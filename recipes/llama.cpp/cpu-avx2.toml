@@ -1,0 +1,47 @@
+# recipes/llama.cpp/cpu-avx2.toml — static musl build for AVX2-class CPUs.
+#
+# Requires AVX2 + FMA + F16C + BMI2 at runtime (exact /proc/cpuinfo flags
+# recorded in [compatibility].cpu_features); no AVX-512 and no other
+# extensions. GGML_NATIVE is explicitly OFF and every ISA option is pinned
+# explicitly so the effective compile flags never depend on build-host
+# defaults (ggml's SSE42/AVX/AVX2/BMI2/FMA/F16C defaults follow INS_ENB,
+# which varies with SOURCE_DATE_EPOCH / cross-compiling state).
+
+revision = 1
+variant = "cpu-avx2"
+patches = []
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_SSE42=ON",
+  "-DGGML_AVX=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_BMI2=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_AVX512=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = ["avx2", "fma", "f16c", "bmi2"]
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

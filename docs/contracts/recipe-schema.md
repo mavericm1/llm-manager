@@ -1,0 +1,423 @@
+# Recipe Schema v1 — frozen contract
+
+> **Status: FROZEN (v1).** Producer: workstream 0A. Consumers: 0B (index
+> schema mapping), 0C (build harness), 0D/0E (recipe authors), 0G (package
+> gates), 0H (release automation), 1A (`knownRecipes` store). This document
+> and `recipes/schema/v1/validate-recipe.py` are the authoritative, mutually
+> consistent definition of the contract. Changes require an explicit schema
+> version bump and owner approval — see §12.
+
+Related frozen docs: `ARCHITECTURE.md` §4 (recipes & build provenance), §5
+(linkage policy), §10 (repository layout), §11 (work split). Where this
+document gives concrete field-level rules that `ARCHITECTURE.md` §4 only
+illustrates ("the short example is not a complete flag list"), this document
+is the elaboration, not a contradiction.
+
+## 1. Overview: the split model
+
+A recipe is **two TOML documents** that merge into one schema-versioned
+document:
+
+1. `recipes/<engine>/source.toml` — **shared source identity**: `schema`,
+   `name`, and the `[source]` table (repository, pinned commit, upstream
+   version, submodule pins, dependency pins). Shared by every variant of the
+   engine because all variants build the same immutable upstream tree.
+2. `recipes/<engine>/<variant>.toml` — **per-variant build definition**:
+   `revision`, `variant`, `patches`, `[build]`, `[compatibility]`,
+   `[package]`. One file per variant; the file name **is** the variant slug
+   (`cpu-generic`, `cpu-avx2`, `cuda12`, `vulkan`, ...).
+
+The merged document is what the build harness, the registry pipeline and the
+`knownRecipes` store consume. The merge is mechanical and conflict-free by
+construction: the two files own **disjoint top-level key sets** (§3). Any
+attempt to place a source-owned key in a variant file (or vice versa) is an
+unknown-key error.
+
+**Validation precedes every network fetch.** The merged document must pass
+`recipes/schema/v1/validate-recipe.py` (exit 0) before the build harness (0C)
+clones the pinned repository, pulls a container image, or fetches anything
+else. The validator is pure and offline: it performs no network I/O, no
+filesystem writes, and never executes anything from the recipe.
+
+## 2. Repository layout
+
+```text
+recipes/<engine>/
+  source.toml          shared source identity + dependency pins
+  <variant>.toml       one file per variant; file name == variant slug
+  patches/             ordered, documented upstream deltas (optional)
+recipes/schema/v1/
+  validate-recipe.py   frozen v1 validator (stdlib-only CLI)
+  test_validate_recipe.py
+testdata/recipes/
+  valid/               accepted fixtures + expected merged JSON
+  invalid/             rejected fixtures (one violation each)
+docs/contracts/
+  recipe-schema.md     this document
+```
+
+Source checkouts, generated trees and upstream histories are never vendored
+(ARCHITECTURE.md §4).
+
+## 3. Merge rules (exact)
+
+1. Parse both files as TOML. A parse error in either file fails validation.
+2. **Allowed top-level keys in `source.toml`:** `schema`, `name`, `source`.
+   **Allowed top-level keys in a variant file:** `revision`, `variant`,
+   `patches`, `build`, `compatibility`, `package`. Any other key in either
+   file is an error (`unknown key '<key>'`), including keys that belong to
+   the other document.
+3. The merged document is exactly:
+
+   ```json
+   {
+     "schema": 1,
+     "name": "<engine>",
+     "revision": 1,
+     "variant": "<variant>",
+     "source": { ... },
+     "patches": [ ... ],
+     "build": { ... },
+     "compatibility": { ... },
+     "package": { ... }
+   }
+   ```
+
+4. Normalization: `source.submodules` and `source.dep` default to `[]` when
+   omitted; `patches` defaults to `[]` when omitted. The merged document
+   always contains all five keys (`source`, `patches`, `build`,
+   `compatibility`, `package`) plus the four scalars.
+5. No conflict resolution exists: the key sets are disjoint, so a "merge
+   conflict" can only manifest as an unknown-key error.
+6. On success the validator prints the **canonical merged JSON** (§9); on any
+   failure it prints `error: ...` lines to stderr and exits 1. All
+   collectable errors are reported in one run.
+
+## 4. `source.toml` reference
+
+```toml
+schema = 1
+name = "llama.cpp"
+
+[source]
+repo = "https://github.com/ggml-org/llama.cpp.git"
+commit = "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e"
+upstream_version = "b13449"
+submodules = []
+dep = []
+```
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `schema` | integer | REQUIRED. Must be exactly `1`. Booleans and non-integers are rejected; unknown versions fail loudly. |
+| `name` | string | REQUIRED. Engine family identifier: `^[A-Za-z0-9][A-Za-z0-9._-]*$` (e.g. `llama.cpp`). Used in registry keys and install paths. |
+| `source.repo` | string | REQUIRED. `https://` git URL, no whitespace. |
+| `source.commit` | string | REQUIRED. Full 40-character lowercase hex git commit SHA (`^[0-9a-f]{40}$`). A full commit is pinned even when tracking a release tag (ARCHITECTURE.md §4). |
+| `source.upstream_version` | string | REQUIRED. Upstream tag/release string (e.g. `b13449`); no whitespace. Kept for human traceability; identity is `commit`. |
+| `source.submodules` | array of tables | OPTIONAL (default `[]`). Each entry: `{ path, commit }` — relative path (no traversal) + full 40-hex commit SHA. Duplicate `path` values are rejected. |
+| `source.dep` | array of tables | OPTIONAL (default `[]`). Additional immutable dependency pins: `{ name, url, sha256 }` — unique non-whitespace name, `https://` URL, 64-hex lowercase digest. |
+
+Unknown keys in `source.toml` (top level or inside `[source]`, submodule or
+dep entries) are rejected.
+
+## 5. Variant file reference
+
+```toml
+revision = 1
+variant = "cpu-generic"
+patches = []
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = ["-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF", "..."]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["LICENSE", "licenses/LICENSE-jsonhpp", "licenses/LICENSE-shaderc"]
+```
+
+### 5.1 Scalars
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `revision` | integer | REQUIRED. Recipe revision, `>= 1`. Bumped whenever the recipe changes in any way that affects the artifact (see §12). |
+| `variant` | string | REQUIRED. Lowercase slug `^[a-z0-9][a-z0-9._-]*$`. **Must equal the file name stem** (`recipes/<engine>/<variant>.toml`). |
+| `patches` | array of tables | OPTIONAL (default `[]`). Ordered patch entries, see §7. |
+
+### 5.2 `[build]`
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `driver` | string | REQUIRED. `"cmake"` or `"cargo"`. |
+| `toolchain` | string | REQUIRED iff `linkage == "fully-static"`; must be exactly `"nix:pkgsStatic"`. **MUST NOT** be present when `linkage == "driver-dependent"`. |
+| `image` | string | REQUIRED iff `linkage == "driver-dependent"`; must be digest-pinned: `<ref>@sha256:<64-hex>` (no whitespace). **MUST NOT** be present when `linkage == "fully-static"`. |
+| `args` | array of strings | REQUIRED (may be empty). Additional driver arguments, passed as individual argv entries (never through a shell). See the prohibitions below. |
+| `targets` | array of strings | REQUIRED, non-empty. Build targets to produce (e.g. `["llama-server"]`). |
+
+**`args` prohibitions (published recipes).** The validator rejects any
+recipe whose `args` contain:
+
+- `-march=native` (substring match — it is rejected even when smuggled
+  inside a compound flag such as `-DCMAKE_C_FLAGS=-march=native`);
+- `GGML_NATIVE` set to any truthy value: `GGML_NATIVE=ON`, `=true`, `=1`
+  (case-insensitive; CMake truthy spellings `YES`/`Y` are also rejected).
+
+Host-native code generation must never leak into published artifacts
+(ARCHITECTURE.md §4–§5). The build harness (0C) additionally audits the
+effective compile commands, but the recipe-level rejection is a hard schema
+rule.
+
+### 5.3 `[compatibility]`
+
+Required fields (exact vocabulary — see §8 for the cross-workstream list):
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `os` | string | REQUIRED. Must be `"linux"` (mandatory in v1). |
+| `arch` | string | REQUIRED. `"x86_64"` or `"aarch64"`. |
+| `backend` | string | REQUIRED. `"cpu"`, `"cuda"` or `"vulkan"`. |
+| `cpu_features` | array of strings | REQUIRED (may be empty). Lowercase Linux `/proc/cpuinfo` flag names (`^[a-z0-9]+(_[a-z0-9]+)*$`, e.g. `avx2`, `f16c`, `sse4_2`). No duplicates. Never inferred from variant labels. |
+| `linkage` | string | REQUIRED. `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
+| `formats` | array of strings | REQUIRED, non-empty. Model format strings (e.g. `["gguf"]`), `^[a-z0-9][a-z0-9._+-]*$`. |
+| `glibc_min` | string | REQUIRED **iff** `linkage == "driver-dependent"`: the minimum host glibc symbol version requirement, `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`). **MUST BE ABSENT** when `linkage == "fully-static"`. |
+| `cuda` | table | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$` e.g. `"75"`, `"90"`, `"120a"`, no duplicates), `ptx_targets` (array, same pattern, may be empty). |
+| `vulkan` | table | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` or `"linked"`). |
+
+Unknown keys in `[compatibility]`, `cuda` or `vulkan` are rejected.
+
+### 5.4 `[package]`
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `executable` | string | REQUIRED. Plain file name of the executable inside the package (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`; no path separators, no traversal). |
+| `adapter` | string | REQUIRED. Adapter identifier (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, e.g. `llama-server`). |
+| `adapter_version` | integer | REQUIRED, `>= 1`. Adapter contract version (`1` in v1). |
+| `license_files` | array of strings | REQUIRED, non-empty. Relative paths (inside the pinned upstream tree) of the license texts to bundle. No absolute paths, no `..` traversal, no backslashes, no empty components. **Basenames must be unique** — the staged `licenses/` directory cannot hold two files with one name. Existence and content are verified by the build harness (0C) at staging time, not by the schema validator. |
+
+## 6. Build rules per linkage class
+
+| Class | `[build]` requirements | ELF outcome (verified by 0G) |
+| --- | --- | --- |
+| `fully-static` | `toolchain = "nix:pkgsStatic"` required; `image` forbidden; `glibc_min` forbidden | Zero `DT_NEEDED`, no `PT_INTERP` (musl static). |
+| `driver-dependent` | `image = "<ref>@sha256:<64-hex>"` required (pinned container); `toolchain` forbidden; `glibc_min` required | Standard `/lib64/ld-linux-x86-64.so.2` `PT_INTERP`, no `/nix/store` paths in `PT_INTERP`/`RPATH`/`RUNPATH`; host glibc + GPU driver interface only (ARCHITECTURE.md §5). |
+
+`linkage = "external"` is not a recipe-built linkage and is rejected (§5.3).
+Official published artifacts are only `fully-static` or `driver-dependent`.
+
+## 7. Patch contract (`[[patches]]`)
+
+Ordered list of patch entries applied strictly in order against the pinned
+tree, with **zero fuzz** (ARCHITECTURE.md §4). Every entry requires exactly
+these fields (unknown keys rejected):
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `file` | string | REQUIRED. Relative path to the patch file (resolved relative to the directory containing the variant recipe), no traversal. Duplicate `file` values within one recipe are rejected. |
+| `sha256` | string | REQUIRED. 64-character lowercase hex digest of the patch file. |
+| `purpose` | string | REQUIRED, non-empty. Why the patch exists. |
+| `upstream_issue` | string | REQUIRED, non-empty. Upstream issue/PR reference or URL. |
+| `removal_condition` | string | REQUIRED, non-empty. Concrete condition under which the patch must be removed (e.g. "upstream fix merged and present in tag X+"). |
+
+The validator checks the schema only; the build harness (0C) must verify
+file existence, digest and strict zero-fuzz application at build time, and
+must fail on any mismatch. Prefer upstream fixes: a large permanent patch
+stack amounts to maintaining a fork and requires reconsidering the engine
+choice (ARCHITECTURE.md §4).
+
+## 8. Shared compatibility vocabulary (frozen, identical across 0A/0B)
+
+These field names and value domains are shared verbatim between the recipe
+schema (this document) and the registry index schema (0B):
+
+| Field | Type / domain |
+| --- | --- |
+| `name` | engine family string (e.g. `"llama.cpp"`) |
+| `variant` | variant slug (e.g. `"cpu-generic"`, `"cpu-avx2"`, `"cuda12"`, `"vulkan"`) |
+| `upstream_version` | upstream tag/release string (e.g. `"b13449"`) |
+| `commit` | full 40-character lowercase hex git commit SHA |
+| `recipe_revision` | positive integer (`>= 1`) — the recipe's `revision` |
+| `os` | `"linux"` (mandatory in v1) |
+| `arch` | `"x86_64"` \| `"aarch64"` (mandatory in v1) |
+| `backend` | `"cpu"` \| `"cuda"` \| `"vulkan"` |
+| `linkage` | `"fully-static"` \| `"driver-dependent"` \| `"external"` (only `"fully-static"` or `"driver-dependent"` for official published artifacts; `"external"` is rejected in recipes) |
+| `cpu_features` | array of lowercase Linux `/proc/cpuinfo` flag names (e.g. `[]` for `cpu-generic`; `["avx2","fma","f16c","bmi2"]` for `cpu-avx2`). Never infer flags from variant labels. |
+| `formats` | non-empty array of model format strings (e.g. `["gguf"]`) |
+| `adapter` | adapter identifier string (e.g. `"llama-server"`) |
+| `adapter_version` | positive integer (`1` in v1) |
+| `executable` | executable filename inside package (e.g. `"llama-server"`) |
+| `glibc_min` | string (e.g. `"2.28"` or `"2.35"`) — REQUIRED iff `linkage == "driver-dependent"`; MUST BE OMITTED/ABSENT when `linkage == "fully-static"` |
+| `cuda` | object REQUIRED iff `backend == "cuda"` (MUST BE ABSENT otherwise): `{ toolkit_version, min_driver_version, sm_targets: string[], ptx_targets: string[] }` |
+| `vulkan` | object REQUIRED iff `backend == "vulkan"` (MUST BE ABSENT otherwise): `{ min_api_version, loader_discovery: "volk" \| "linked" }` |
+
+## 9. Validator CLI contract
+
+```text
+validate-recipe.py <variant.toml>
+validate-recipe.py <source.toml> <variant.toml>
+```
+
+- With one argument the given path must be a variant recipe file; the
+  sibling `source.toml` next to it is located automatically.
+- Exit codes: `0` on success, `1` on any failure (usage, I/O, TOML parse
+  error, validation error).
+- On success: canonical merged JSON on stdout — UTF-8, keys sorted
+  lexicographically, 2-space indent, LF newlines, exactly one trailing
+  newline, no trailing whitespace. Stdout contains nothing else.
+- On failure: one `error: <location>: <message>` line per violation on
+  stderr; stdout stays empty. All collectable violations are reported in a
+  single run.
+- The validator is stdlib-only Python 3.11+ (`tomllib`), performs no network
+  I/O, writes no files, and executes nothing from the recipe.
+
+The build harness (0C) MUST run the validator to completion (exit 0) before
+any network fetch. Downstream consumers (0B mapping, 1A `knownRecipes`)
+consume the canonical merged JSON; because the encoding is canonical, its
+bytes are a stable identity for the merged recipe.
+
+## 10. Staged output contract (consumed by 0C / 0G / 0H)
+
+After a successful verified build, the harness stages the artifact as:
+
+```text
+<staged-root>/
+  <executable>              # [package].executable, e.g. llama-server
+  licenses/                 # copies of every [package].license_files entry
+                            # (basenames are unique by schema rule)
+  meta.json                 # provenance record (below)
+  manifest.unsigned.json    # unsigned release manifest (below)
+```
+
+`manifest.unsigned.json` is produced by the build worker and consumed by the
+restricted release job (0H), which verifies gates and maps it into a signed
+0B index entry. It carries exactly the shared compatibility vocabulary so
+the mapping is mechanical:
+
+```json
+{
+  "schema": 1,
+  "name": "llama.cpp",
+  "variant": "cpu-generic",
+  "upstream_version": "b13449",
+  "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+  "recipe_revision": 1,
+  "adapter": "llama-server",
+  "adapter_version": 1,
+  "executable": "llama-server",
+  "os": "linux",
+  "arch": "x86_64",
+  "backend": "cpu",
+  "linkage": "fully-static",
+  "cpu_features": [],
+  "formats": ["gguf"],
+  "glibc_min": "…",
+  "cuda": { "…": "…" },
+  "vulkan": { "…": "…" },
+  "executable_sha256": "<64-hex>",
+  "executable_size": 123456,
+  "license_files": ["LICENSE", "…"]
+}
+```
+
+Rules: `glibc_min` appears iff `linkage == "driver-dependent"`; `cuda`
+appears iff `backend == "cuda"`; `vulkan` appears iff `backend ==
+"vulkan"`. The archive SHA-256 and URL list are added later by 0H
+packaging; they are not part of the staged manifest.
+
+`meta.json` is the provenance record required by ARCHITECTURE.md §4
+(rebuildable releases). It records, at minimum:
+
+```json
+{
+  "schema": 1,
+  "name": "…", "variant": "…", "recipe_revision": 1,
+  "upstream_version": "…", "commit": "…",
+  "submodules": [], "dep": [],
+  "patches": [ { "file": "…", "sha256": "…" } ],
+  "driver": "cmake",
+  "toolchain": "nix:pkgsStatic",
+  "image": null,
+  "args": [], "targets": [],
+  "environment": {
+    "flake_lock_digest": "<digest of flake.lock inputs>",
+    "compiler": "…",
+    "cmake_version": "…",
+    "cuda_version": null,
+    "container_digest": null,
+    "source_date_epoch": 0
+  },
+  "outputs": [ { "path": "llama-server", "sha256": "<64-hex>", "size": 0 } ]
+}
+```
+
+`toolchain` is non-null for `fully-static` builds; `image`/`container_digest`
+are non-null for `driver-dependent` builds; `cuda_version` is non-null for
+CUDA builds. `SOURCE_DATE_EPOCH` and path remapping are used where
+supported. GitHub build attestations with SLSA-style provenance link these
+inputs to the output digests (0H).
+
+## 11. Initial llama.cpp pin (frozen by 0A)
+
+- Engine: `llama.cpp`
+- Upstream: `https://github.com/ggml-org/llama.cpp.git`
+- Tag: `b13449` (lightweight tag; tag SHA *is* the commit SHA)
+- Commit: `0e66caddc718cfabf35b7c04c4097a8cfa26eb4e`
+- Verified: 2026-12-18 via `nix develop --command git ls-remote --tags
+  --sort=-v:refname https://github.com/ggml-org/llama.cpp.git` and the
+  GitHub API (`/git/ref/tags/b13449`, `/commits/<sha>`).
+- Submodules: `.gitmodules` is empty at this commit; `submodules = []`.
+- Licenses bundled: `LICENSE` (MIT), `licenses/LICENSE-jsonhpp`,
+  `licenses/LICENSE-shaderc`.
+- Variants in v1 scope: `cpu-generic`, `cpu-avx2` (P0, ARCHITECTURE.md §5).
+  `cuda12` (0E gate) and `vulkan` (P1) recipes are not yet frozen.
+
+Note for the manager: upstream has also moved to semver release tags
+(`v1.0.0` … `v1.2.0`, latest `v1.2.0` = `7b923e60af99239b876f33c192b736623ab573cf`)
+alongside the `bXXXX` tags. This contract pins a `bXXXX` tag as specified;
+a future re-pin may prefer the semver release tags. This is a note, not a
+contract conflict.
+
+## 12. Versioning and revision rules
+
+- `schema` is frozen at `1`. Any field-level change (new field, changed
+  domain, new rejection rule) requires a schema version bump (`schema = 2`)
+  with a migration plan, owner approval, and new fixtures. Unknown schema
+  versions fail loudly everywhere.
+- `revision` (per variant, `>= 1`) is bumped whenever anything that affects
+  the artifact changes: source pin, patches, build args, targets,
+  toolchain/image identity, or any `[compatibility]`/`[package]` field.
+  Rebuilding the same upstream commit with different flags requires a new
+  recipe revision and artifact identity (ARCHITECTURE.md §4).
+- Fixtures are part of the contract: every rule above has at least one
+  fixture under `testdata/recipes/` (valid → accepted + expected JSON;
+  invalid → rejected + specific error). Contract changes must update
+  fixtures in the same change.
+
+## 13. v1 scope decisions flagged for manager review
+
+These are contract interpretations made by 0A that a future agent or the
+manager may want to confirm (none contradicts the frozen docs):
+
+1. `linkage = "external"` is rejected in recipes (§5.3, §6): recipes produce
+   official artifacts, and ARCHITECTURE.md §5 restricts official artifacts
+   to `fully-static`/`driver-dependent`.
+2. `cpu_features` and `formats` are required in every recipe (empty arrays
+   allowed for `cpu_features`), so compatibility data is always explicit.
+3. The variant file name must equal the variant slug (§5.1).
+4. `license_files` basenames must be unique (§5.4) because the staged
+   `licenses/` layout is flat.
+5. Patch file existence/digest is not checked by the schema validator; it is
+   a 0C build-time obligation (§7).
+6. `args` may be an empty array; only the native-ISA prohibitions are
+   enforced at schema level (§5.2).

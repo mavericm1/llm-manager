@@ -1,0 +1,23 @@
+revision = 1
+variant = "cpu-generic"
+patches = []
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = ["-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=1"]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

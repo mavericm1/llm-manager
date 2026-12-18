@@ -1,0 +1,36 @@
+revision = 1
+variant = "vulkan"
+patches = []
+
+[build]
+driver = "cmake"
+image = "ghcr.io/llm-manager/toolchain-vulkan@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_VULKAN=ON",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "driver-dependent"
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.vulkan]
+min_api_version = "1.3.0"
+loader_discovery = "volk"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

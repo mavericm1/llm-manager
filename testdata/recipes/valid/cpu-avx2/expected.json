@@ -1,0 +1,58 @@
+{
+  "build": {
+    "args": [
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DGGML_NATIVE=OFF",
+      "-DGGML_SSE42=ON",
+      "-DGGML_AVX=ON",
+      "-DGGML_AVX2=ON",
+      "-DGGML_BMI2=ON",
+      "-DGGML_FMA=ON",
+      "-DGGML_F16C=ON",
+      "-DGGML_AVX512=OFF",
+      "-DCMAKE_EXE_LINKER_FLAGS=-static"
+    ],
+    "driver": "cmake",
+    "targets": [
+      "llama-server"
+    ],
+    "toolchain": "nix:pkgsStatic"
+  },
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "cpu",
+    "cpu_features": [
+      "avx2",
+      "fma",
+      "f16c",
+      "bmi2"
+    ],
+    "formats": [
+      "gguf"
+    ],
+    "linkage": "fully-static",
+    "os": "linux"
+  },
+  "name": "llama.cpp",
+  "package": {
+    "adapter": "llama-server",
+    "adapter_version": 1,
+    "executable": "llama-server",
+    "license_files": [
+      "LICENSE",
+      "licenses/LICENSE-jsonhpp",
+      "licenses/LICENSE-shaderc"
+    ]
+  },
+  "patches": [],
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "dep": [],
+    "repo": "https://github.com/ggml-org/llama.cpp.git",
+    "submodules": [],
+    "upstream_version": "b13449"
+  },
+  "variant": "cpu-avx2"
+}

@@ -1,0 +1,37 @@
+revision = 1
+variant = "cpu-avx2"
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_SSE42=ON",
+  "-DGGML_AVX=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_BMI2=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_AVX512=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = ["avx2", "fma", "f16c", "bmi2"]
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

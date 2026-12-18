@@ -1,0 +1,44 @@
+revision = 2
+variant = "cpu-generic"
+
+[[patches]]
+file = "patches/0001-disable-broken-test.patch"
+sha256 = "5379c53c7d16a80e3a4d61a550fd327a62cd29604b76eda13ceea44f9da7c871"
+purpose = "Disable a flaky CPU backend test that fails on musl static builds"
+upstream_issue = "https://github.com/ggml-org/llama.cpp/issues/0"
+removal_condition = "Remove once the upstream test is fixed and verified in a release after b14000"
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_SSE42=OFF",
+  "-DGGML_AVX=OFF",
+  "-DGGML_AVX2=OFF",
+  "-DGGML_BMI2=OFF",
+  "-DGGML_FMA=OFF",
+  "-DGGML_F16C=OFF",
+  "-DGGML_AVX512=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

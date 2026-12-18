@@ -1,0 +1,18 @@
+# recipes/llama.cpp/source.toml — shared source identity for every llama.cpp
+# variant recipe. Frozen by workstream 0A; see docs/contracts/recipe-schema.md
+# for the full Recipe Schema v1 contract.
+
+schema = 1
+name = "llama.cpp"
+
+[source]
+repo = "https://github.com/ggml-org/llama.cpp.git"
+# Pinned release tag b13449 (a lightweight tag; the tag SHA *is* the commit
+# SHA, verified 2026-12-18 via `git ls-remote` and the GitHub API). Per
+# ARCHITECTURE.md §4, the full commit is pinned even when tracking a tag.
+commit = "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e"
+upstream_version = "b13449"
+# .gitmodules is empty at this commit: there are no git submodules to pin.
+submodules = []
+# No additional dependency pins; all third-party code is vendored in-tree.
+dep = []

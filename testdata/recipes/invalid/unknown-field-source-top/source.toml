@@ -1,0 +1,10 @@
+schema = 1
+name = "llama.cpp"
+extra = 1
+
+[source]
+repo = "https://github.com/ggml-org/llama.cpp.git"
+commit = "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e"
+upstream_version = "b13449"
+submodules = []
+dep = []

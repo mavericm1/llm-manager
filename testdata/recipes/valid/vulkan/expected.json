@@ -1,0 +1,51 @@
+{
+  "build": {
+    "args": [
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DGGML_NATIVE=OFF",
+      "-DGGML_VULKAN=ON"
+    ],
+    "driver": "cmake",
+    "image": "ghcr.io/llm-manager/toolchain-vulkan@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "targets": [
+      "llama-server"
+    ]
+  },
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "vulkan",
+    "cpu_features": [],
+    "formats": [
+      "gguf"
+    ],
+    "glibc_min": "2.35",
+    "linkage": "driver-dependent",
+    "os": "linux",
+    "vulkan": {
+      "loader_discovery": "volk",
+      "min_api_version": "1.3.0"
+    }
+  },
+  "name": "llama.cpp",
+  "package": {
+    "adapter": "llama-server",
+    "adapter_version": 1,
+    "executable": "llama-server",
+    "license_files": [
+      "LICENSE",
+      "licenses/LICENSE-jsonhpp",
+      "licenses/LICENSE-shaderc"
+    ]
+  },
+  "patches": [],
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "dep": [],
+    "repo": "https://github.com/ggml-org/llama.cpp.git",
+    "submodules": [],
+    "upstream_version": "b13449"
+  },
+  "variant": "vulkan"
+}

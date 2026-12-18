@@ -1,0 +1,62 @@
+{
+  "build": {
+    "args": [
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DGGML_NATIVE=OFF",
+      "-DGGML_CUDA=ON",
+      "-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90"
+    ],
+    "driver": "cmake",
+    "image": "ghcr.io/llm-manager/toolchain-cuda12@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "targets": [
+      "llama-server"
+    ]
+  },
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "cuda",
+    "cpu_features": [],
+    "cuda": {
+      "min_driver_version": "550.54.14",
+      "ptx_targets": [
+        "90"
+      ],
+      "sm_targets": [
+        "75",
+        "80",
+        "86",
+        "89",
+        "90"
+      ],
+      "toolkit_version": "12.4"
+    },
+    "formats": [
+      "gguf"
+    ],
+    "glibc_min": "2.35",
+    "linkage": "driver-dependent",
+    "os": "linux"
+  },
+  "name": "llama.cpp",
+  "package": {
+    "adapter": "llama-server",
+    "adapter_version": 1,
+    "executable": "llama-server",
+    "license_files": [
+      "LICENSE",
+      "licenses/LICENSE-jsonhpp",
+      "licenses/LICENSE-shaderc"
+    ]
+  },
+  "patches": [],
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "dep": [],
+    "repo": "https://github.com/ggml-org/llama.cpp.git",
+    "submodules": [],
+    "upstream_version": "b13449"
+  },
+  "variant": "cuda12"
+}

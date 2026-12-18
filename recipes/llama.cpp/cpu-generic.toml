@@ -1,0 +1,47 @@
+# recipes/llama.cpp/cpu-generic.toml — portable x86_64 musl static fallback.
+#
+# Baseline x86_64 ISA only: no optional ISA extension is assumed
+# (ARCHITECTURE.md §5, priority P0). Every upstream ggml ISA default above
+# the x86_64 baseline is disabled explicitly so the result never depends on
+# the build host's defaults (ggml's SSE42/AVX/AVX2/BMI2/FMA/F16C defaults
+# follow INS_ENB, which varies with SOURCE_DATE_EPOCH / cross-compiling
+# state).
+
+revision = 1
+variant = "cpu-generic"
+patches = []
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_SSE42=OFF",
+  "-DGGML_AVX=OFF",
+  "-DGGML_AVX2=OFF",
+  "-DGGML_BMI2=OFF",
+  "-DGGML_FMA=OFF",
+  "-DGGML_F16C=OFF",
+  "-DGGML_AVX512=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

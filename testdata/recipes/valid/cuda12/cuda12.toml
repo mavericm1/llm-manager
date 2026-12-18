@@ -1,0 +1,39 @@
+revision = 1
+variant = "cuda12"
+patches = []
+
+[build]
+driver = "cmake"
+image = "ghcr.io/llm-manager/toolchain-cuda12@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_CUDA=ON",
+  "-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "driver-dependent"
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.cuda]
+toolkit_version = "12.4"
+min_driver_version = "550.54.14"
+sm_targets = ["75", "80", "86", "89", "90"]
+ptx_targets = ["90"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]
