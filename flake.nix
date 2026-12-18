@@ -33,6 +33,22 @@
         let
           pkgs = pkgsFor system;
           nix = nixFor system;
+          # Deterministic build date: nix flake populates
+          # self.lastModifiedDate from the HEAD commit timestamp as a
+          # "YYYYMMDDHHMMSS" UTC string; reformat it to RFC3339
+          # ("YYYY-MM-DDTHH:MM:SSZ") for main.date. A flake source
+          # without VCS metadata (no lastModifiedDate, or an
+          # unexpected shape) falls back to "unknown".
+          mainDate =
+            let
+              lmd = self.lastModifiedDate or "";
+              valid = builtins.isString lmd && builtins.match "[0-9]{14}" lmd != null;
+            in
+            if valid
+            then
+              "${builtins.substring 0 4 lmd}-${builtins.substring 4 2 lmd}-${builtins.substring 6 2 lmd}T${builtins.substring 8 2 lmd}:${builtins.substring 10 2 lmd}:${builtins.substring 12 2 lmd}Z"
+            else
+              "unknown";
         in
         pkgs.buildGoModule {
           pname = "llmmgr";
@@ -49,7 +65,7 @@
             "-X"
             "main.commit=${self.shortRev or self.dirtyShortRev or "unknown"}"
             "-X"
-            "main.date=1970-01-01T00:00:00Z"
+            "main.date=${mainDate}"
           ];
           doCheck = false; # tests run hermetically in checks.go-test
           postInstall = ''

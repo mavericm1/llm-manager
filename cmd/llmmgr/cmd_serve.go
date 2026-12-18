@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
 	"github.com/llm-manager/llm-manager/internal/hwdetect"
 	"github.com/llm-manager/llm-manager/internal/modelstore"
 	"github.com/llm-manager/llm-manager/internal/profiles"
@@ -224,13 +223,18 @@ func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int
 	if err != nil {
 		return nil, 0, err
 	}
-	adapter := llama.NewAdapter(nil)
 
 	entries := make([]router.CatalogEntry, 0, len(ids))
 	provisioned := 0
 	for _, id := range ids {
 		m := doc.Models[id]
-		entry := a.resolveCatalogEntry(ctx, models, adapter, m)
+		// RouterExposed filter: 'llmmgr catalog add --no-router' entries
+		// stay registered in downloadableModels.json but are NEVER served
+		// on the router HTTP API (GET /v1/models and inference).
+		if !m.RouterExposed {
+			continue
+		}
+		entry := a.resolveCatalogEntry(ctx, models, m)
 		if entry.Provisioned {
 			provisioned++
 		}
@@ -240,29 +244,48 @@ func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int
 	return entries, provisioned, nil
 }
 
+// catalogModelRef builds the canonical modelstore query for one catalog
+// entry. The quant and revision suffixes are appended ONLY when the
+// recorded hf_ref does not already carry them, so a ref like
+// "hf:org/repo:f32" with Quant "f32" never degenerates into a double
+// ":f32:f32" (which would miss the local set), and a pinned
+// "hf:org/repo@rev" is not overwritten with another revision.
+func catalogModelRef(m store.DownloadableModel) string {
+	ref := m.HFRef
+	// Split off any "@<rev>" suffix: the quant suffix (if present) lives
+	// between "hf:<org>/<repo>" and the revision.
+	body, rev := ref, ""
+	if i := strings.Index(ref, "@"); i >= 0 {
+		body, rev = ref[:i], ref[i:]
+	}
+	// The quant suffix is present exactly when a ":" follows the
+	// "hf:<org>/<repo>" prefix in the ref body.
+	if m.Quant != "" && !strings.Contains(strings.TrimPrefix(body, "hf:"), ":") {
+		body += ":" + m.Quant
+	}
+	if m.Revision != "" && rev == "" {
+		rev = "@" + m.Revision
+	}
+	return body + rev
+}
+
 // resolveCatalogEntry resolves one catalog entry without ever downloading:
 // the model set must already be local and the engine must already be
 // installed.
-func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manager, adapter *llama.Adapter, m store.DownloadableModel) router.CatalogEntry {
+func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manager, m store.DownloadableModel) router.CatalogEntry {
 	unprovisioned := func(reason string) router.CatalogEntry {
 		return router.CatalogEntry{
 			PublicID: m.ID,
 			// The stub workload only needs an identity: the router never
-			// loads unprovisioned entries.
+			// loads unprovisioned entries. No adapter is attached (the
+			// entry has no resolved engine to translate for).
 			Workload:       adapters.Workload{ID: "catalog-" + m.ID, PublicModelID: m.ID},
 			Provisioned:    false,
 			ProvisionError: reason,
-			Adapter:        adapter,
 		}
 	}
 
-	ref := m.HFRef
-	if m.Quant != "" {
-		ref += ":" + m.Quant
-	}
-	if m.Revision != "" {
-		ref += "@" + m.Revision
-	}
+	ref := catalogModelRef(m)
 	set, err := models.Lookup(ctx, ref)
 	if err != nil {
 		if errors.Is(err, modelstore.ErrModelNotFound) {
@@ -293,6 +316,15 @@ func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manage
 	})
 	if err != nil {
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, err))
+	}
+	// Dynamic multi-engine adapter lookup: the entry is driven by the
+	// adapter the RESOLVED engine declares (llama-server, ik-llama-server
+	// or mistralrs — ARCHITECTURE.md §7: adapters resolve by
+	// (name, version)), never a hardcoded one, so every engine family in
+	// the catalog gets its real adapter and Capabilities(engine).
+	adapter, aerr := a.AdapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	if aerr != nil {
+		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
 	}
 	return router.CatalogEntry{
 		PublicID:     m.ID,

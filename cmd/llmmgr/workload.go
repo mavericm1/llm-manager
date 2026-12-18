@@ -140,9 +140,20 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 	if channel == "" {
 		channel = a.ChannelOrDefault()
 	}
+	// Local-first resolution (ARCHITECTURE.md §6): resolve the trusted-key
+	// set and the local engine inventory BEFORE touching the registry, so
+	// a local-only user (engines built/ingested via 'llmmgr engine build',
+	// no trusted keys) never stalls on a DNS lookup to an unreachable
+	// registry. A malformed key set is not swallowed here: IndexClient
+	// resolves the same set and rejects it loudly below.
+	keys, _ := a.TrustedKeys()
 	idx, err := a.IndexClient()
 	if err != nil {
 		return adapters.EngineRef{}, err
+	}
+	inventory, err := a.Stores().EngineInventory().Read(ctx)
+	if err != nil {
+		return adapters.EngineRef{}, fmt.Errorf("llmmgr: read engine inventory: %w", err)
 	}
 
 	view, err := idx.Candidates(ctx, channel)
@@ -151,10 +162,14 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 	}
 	// A cold or stale index cannot authorize anything, but installed
 	// engines remain usable offline (ARCHITECTURE.md §6 step 3). With
-	// acquisition authorized, try one explicit refresh first so a fresh
-	// machine can bootstrap; a failed refresh degrades to the persisted
-	// (possibly stale) view instead of failing the command.
-	if req.AllowAcquire && len(view.Artifacts) == 0 {
+	// acquisition authorized, trusted keys configured and NO local
+	// installs, try one explicit refresh first so a fresh machine can
+	// bootstrap from the signed registry; a local-only user without keys
+	// never issues a doomed refresh, and a machine that already holds
+	// engines keeps resolving them without any network I/O. A failed
+	// refresh degrades to the persisted (possibly stale) view instead of
+	// failing the command.
+	if req.AllowAcquire && len(view.Artifacts) == 0 && len(keys) > 0 && len(inventory.Installs) == 0 {
 		if _, rerr := idx.Refresh(ctx, channel); rerr == nil {
 			if view, err = idx.Candidates(ctx, channel); err != nil {
 				return adapters.EngineRef{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
@@ -165,10 +180,6 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 	host, err := hwdetect.NewProber().Detect(ctx)
 	if err != nil {
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
-	}
-	inventory, err := a.Stores().EngineInventory().Read(ctx)
-	if err != nil {
-		return adapters.EngineRef{}, fmt.Errorf("llmmgr: read engine inventory: %w", err)
 	}
 	revoked := make(map[string]bool, len(view.KnownRevokedSHA256))
 	for _, d := range view.KnownRevokedSHA256 {
