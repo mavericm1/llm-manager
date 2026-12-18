@@ -19,6 +19,15 @@ verified, prebuilt static engine packages. Users need no build toolchain to run
 an official package. This repository owns the build recipes and release process;
 upstream engine source stays upstream.
 
+**Prebuilt-first policy.** When upstream already publishes compiled release
+binaries that pass our exact linkage and runtime verification gates
+(`fully-static` or `driver-dependent`), `llm-manager` targets and verifies
+those upstream binaries directly rather than recompiling and re-hosting them.
+We build from source only when upstream does not ship compliant
+static/self-contained binaries — for example, upstream `llama.cpp` currently
+ships 30+ shared `.so` libraries in its Linux releases, and `ik_llama.cpp`
+ships no Linux binaries. See `mode = "prebuilt" | "build"` in §4.
+
 ### Process boundary
 
 - **Control plane:** one statically built Go binary (`CGO_ENABLED=0`), built via
@@ -258,6 +267,7 @@ merged view; angle-bracket placeholders must be concrete in a real recipe.
 schema = 1
 revision = 3
 variant = "cpu-generic"
+mode = "build"
 patches = []
 
 [source]
@@ -290,6 +300,19 @@ variants specify `image = "<registry>/<repo>@sha256:<digest>"` referencing the
 pinned container image. Pin a full commit even when following a release tag.
 Pin submodules, dependency revisions, source archives and toolchain identities
 by immutable identity.
+
+Every recipe declares a top-level `mode = "prebuilt" | "build"` selecting how
+the executable is produced, per the prebuilt-first policy in §1:
+
+- `mode = "prebuilt"`: pins upstream release asset URL(s), archive SHA-256,
+  archive format, and a safe relative executable path. Verification downloads
+  and runs the exact same ELF through the identical `readelf -d`/`-l`,
+  clean-runtime, and real-inference gates; if compliant, the signed index
+  points directly at the verified upstream release URL(s) (optional mirror
+  allowed) with pinned digests — no self-compilation or re-hosting.
+- `mode = "build"`: compiles from pinned upstream source via Nix
+  `pkgs.pkgsStatic` (CPU) or a pinned old-glibc container (GPU), used only
+  when no compliant upstream binary exists.
 
 Ordered patch entries name a file, digest, purpose, upstream issue and removal
 condition. Apply strictly in order against the pinned tree; fail on mismatch or
@@ -430,6 +453,12 @@ The full schema also carries compatibility constraints, tested architecture and
 feature support, adapter contract version, provenance references and applicable
 GPU/glibc fields. Distinguish absent requirements from unknown compatibility.
 Do not infer required CPU flags from a variant label.
+
+Signed index `urls` may point directly at verified upstream release assets
+(`mode = "prebuilt"`, §4) or at project-hosted release archives
+(`mode = "build"`), subject to identical verification gates: Minisign
+signature over the exact index bytes, archive and executable SHA-256, ELF
+linkage checks, and licensing review.
 
 ### Trust and installation sequence
 
