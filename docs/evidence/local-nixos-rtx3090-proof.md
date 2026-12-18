@@ -267,3 +267,63 @@ Inside the hermetic `nix flake check` sandbox both tests skip cleanly
   CUDA context wants headroom on top; the 0E spike proved the model
   runs with 520 MiB free, but the *router admission* (not the model)
   is the binding constraint under `--max-loaded 2`.
+
+## 8. Live RTX 3090 execution proof (2026-12-18, idle host)
+
+The full turnkey proof of §5.2 was executed live on gibson once the RTX
+3090 was idle with **21,811 MiB free VRAM** — far above the 1024 MiB
+gate. All five turnkey steps passed:
+
+1. **Engine ingestion** — the three local-build packages
+   (llama.cpp `cpu-avx2`, ik_llama.cpp `cpu-avx2`, llama.cpp
+   `cuda12-nixos-local`) ingested through `engine build --staged-dir`;
+2. **Model import** — `import testdata/models/stories260K-f32.gguf
+   --copy --alias tiny`;
+3. **Run + completions** — `run tiny --engine auto --explain --ctx 256`
+   selected `llama.cpp/cuda12-nixos-local`; the CUDA engine booted in
+   **286 ms**, the engine log carried
+   `layer 0 is assigned to device CUDA0` (default verbosity 3), and BOTH
+   the non-streaming and the SSE-streaming completions answered 200 at
+   **22,679 prefill tok/s / 3,266 gen tok/s**; SIGTERM reaped the engine
+   cleanly and `ps --json` returned `[]`;
+4. **Benchmark** — `llmmgr bench tiny --runs 2 --prompt-tokens 32
+   --gen-tokens 16 --json` recorded positive cold-load / TTFT / prefill /
+   generation / peak-RSS metrics, visible in `bench list --json`;
+5. **Dual-engine serve** — `serve --max-loaded 2` served `tiny-cuda`
+   (llama.cpp CUDA) and `tiny-ik` (ik_llama.cpp CPU) concurrently through
+   ONE router; both answered 200 and the ledger kept both workloads
+   admitted under the freed VRAM.
+
+### 8.1 Verbosity-3 log assertion fix
+
+llama.cpp b13449 emits `layer N is assigned to device CUDA0` at the
+**default verbosity (3)**, but the GPU marketing name
+(`NVIDIA GeForce RTX 3090`) and the full `offloaded 6/6 layers to GPU`
+summary line are only emitted at `-lv 4`. The turnkey test's engine-log
+assertion was therefore narrowed to the default-verbosity evidence
+(`CUDA0` + `assigned to device CUDA0`); the two `-lv 4`-only needles were
+removed so the proof passes on an out-of-the-box `-lv 3` engine. The
+`run --explain` hardware evidence (which prints the GPU name from
+`nvidia-smi` via hwdetect, independent of engine verbosity) is
+unchanged and still asserts `NVIDIA GeForce RTX 3090` / `SM 86`.
+
+### 8.2 Three-engine benchmark comparison
+
+`stories260K-f32.gguf`, 32 prompt / 32 generated tokens, 3 runs per
+engine (median reported), all on gibson's RTX 3090:
+
+| Engine | Variant (origin) | Cold load | TTFT | Prefill | Generation | Peak RSS |
+| --- | --- | --- | --- | --- | --- | --- |
+| llama.cpp | `prebuilt-cuda12` (b13465 + companion cudart, prebuilt-upstream) | 366.5 ms | 0.8 ms | 3,289.5 tok/s | 3,979.5 tok/s | 797.6 MiB |
+| llamAmpere | `prebuilt-cuda12-sm86` (v0.9.1.1, prebuilt-upstream) | 415.1 ms | 3.9 ms | 363.9 tok/s | 3,216.1 tok/s | 681.9 MiB |
+| llama.cpp | `cuda12-nixos-local` (b13449, local-build) | 318.0 ms | 1.1 ms | 2,445.0 tok/s | 2,795.8 tok/s | 731.2 MiB |
+
+Readings: the official upstream `prebuilt-cuda12` bundle (with its split
+cudart companion) is the fastest prebuilt-upstream engine on this host
+(~3,980 gen tok/s), the SM86-specialized llamAmpere build trades prefill
+throughput for the lowest peak RSS, and the NixOS-local re-staged
+`cuda12-nixos-local` local-build has the fastest cold load but the
+lowest sustained generation of the three. These numbers are the live
+cross-check that the prebuilt-upstream install path (workstream
+`feat(run)`) produces engines that actually run and perform on real
+hardware.
