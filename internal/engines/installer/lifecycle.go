@@ -1,0 +1,340 @@
+package installer
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// InstalledView is one installed engine with its lifecycle status, as
+// surfaced by List (ARCHITECTURE.md §6: active / last-known-good / pinned /
+// revoked).
+type InstalledView struct {
+	// Install is the immutable install record.
+	Install store.EngineInstall
+	// Active is true when this digest is the family's active pointer.
+	Active bool
+	// LastKnownGood is true when this digest is the family's
+	// last-known-good pointer.
+	LastKnownGood bool
+	// Pinned is true when this digest is the family's pinned digest.
+	Pinned bool
+	// Revoked is true when the archive OR executable digest is in the
+	// persisted known revocations (ARCHITECTURE.md §6 step 3: revoked
+	// digests are filtered everywhere, including pinned installs).
+	Revoked bool
+}
+
+// List returns a deterministic (name, variant, version, digest sorted)
+// view of all installed engines with their active / last-known-good /
+// pinned / revoked status.
+func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
+	doc, err := in.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("installer: read engineInventory: %w", err)
+	}
+	views := make([]InstalledView, 0, len(doc.Installs))
+	for digest, install := range doc.Installs {
+		revoked, err := in.checkRevokedPair(ctx, digest, install.ExecutableSHA256)
+		if err != nil {
+			return nil, err
+		}
+		view := InstalledView{Install: install, Revoked: revoked}
+		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
+			view.Active = ptr.ActiveDigest == digest
+			view.LastKnownGood = ptr.LastKnownGoodDigest == digest
+			view.Pinned = ptr.PinnedDigest == digest
+		}
+		views = append(views, view)
+	}
+	sort.Slice(views, func(i, j int) bool {
+		a, b := views[i].Install, views[j].Install
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		if a.Variant != b.Variant {
+			return a.Variant < b.Variant
+		}
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		return a.Digest < b.Digest
+	})
+	return views, nil
+}
+
+// Promote makes an installed, non-revoked, on-disk-verified digest the
+// active engine of its family, shifting the previous active digest to
+// last-known-good (ARCHITECTURE.md §6: promote after validated startup;
+// retain the last-known-good for rollback). A pin on a different digest
+// blocks promotion unless the family is repinned first.
+func (in *Installer) Promote(ctx context.Context, digest string) error {
+	install, err := in.verifiedInstall(ctx, digest)
+	if err != nil {
+		return err
+	}
+	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		key := install.Name + "/" + install.Variant
+		ptr := doc.Pointers[key]
+		if ptr.PinnedDigest != "" && ptr.PinnedDigest != digest {
+			return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
+		}
+		if ptr.ActiveDigest != "" && ptr.ActiveDigest != digest {
+			ptr.LastKnownGoodDigest = ptr.ActiveDigest
+		}
+		ptr.ActiveDigest = digest
+		if doc.Pointers == nil {
+			doc.Pointers = map[string]store.EnginePointer{}
+		}
+		doc.Pointers[key] = ptr
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("installer: promote %s: %w", digest, err)
+	}
+	return nil
+}
+
+// Pin marks digest as the pinned digest of its family: it blocks unforced
+// activation of other digests and protects the install from Prune
+// (ARCHITECTURE.md §6). Pinning a missing or revoked digest is refused.
+func (in *Installer) Pin(ctx context.Context, name, variant, digest string) error {
+	install, err := in.verifiedInstall(ctx, digest)
+	if err != nil {
+		return err
+	}
+	if install.Name != name || install.Variant != variant {
+		return fmt.Errorf("installer: install %s belongs to %s/%s, not %s/%s", digest, install.Name, install.Variant, name, variant)
+	}
+	return in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		key := name + "/" + variant
+		ptr := doc.Pointers[key]
+		ptr.PinnedDigest = digest
+		if doc.Pointers == nil {
+			doc.Pointers = map[string]store.EnginePointer{}
+		}
+		doc.Pointers[key] = ptr
+		return nil
+	})
+}
+
+// Unpin clears the pinned digest of a family.
+func (in *Installer) Unpin(ctx context.Context, name, variant string) error {
+	return in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		key := name + "/" + variant
+		ptr, ok := doc.Pointers[key]
+		if !ok {
+			return nil // nothing pinned: idempotent no-op
+		}
+		ptr.PinnedDigest = ""
+		doc.Pointers[key] = ptr
+		return nil
+	})
+}
+
+// Rollback restores the family's last-known-good digest as active,
+// swapping active ↔ last-known-good (ARCHITECTURE.md §6: retain the
+// last-known-good installation for rollback). It refuses when the LKG
+// digest is missing, no longer installed, revoked, or its on-disk
+// executable no longer hashes to the recorded digest.
+func (in *Installer) Rollback(ctx context.Context, name, variant string) (string, error) {
+	doc, err := in.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return "", fmt.Errorf("installer: read engineInventory: %w", err)
+	}
+	key := name + "/" + variant
+	ptr, ok := doc.Pointers[key]
+	if !ok || ptr.LastKnownGoodDigest == "" {
+		return "", fmt.Errorf("installer: %s has no last-known-good digest to roll back to", key)
+	}
+	lkg := ptr.LastKnownGoodDigest
+	if _, err := in.verifiedInstall(ctx, lkg); err != nil {
+		return "", fmt.Errorf("installer: rollback %s: %w", key, err)
+	}
+	newActive := ptr.ActiveDigest
+	if err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		p := doc.Pointers[key]
+		if p.LastKnownGoodDigest != lkg {
+			return fmt.Errorf("installer: rollback %s: last-known-good changed concurrently", key)
+		}
+		p.ActiveDigest, p.LastKnownGoodDigest = lkg, newActive
+		doc.Pointers[key] = p
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("installer: rollback %s: %w", key, err)
+	}
+	return lkg, nil
+}
+
+// PruneResult reports what Prune removed.
+type PruneResult struct {
+	// Removed are the digests of the installs removed (unreferenced:
+	// not active, not last-known-good, not pinned, not held by a live
+	// lease — ARCHITECTURE.md §6).
+	Removed []string
+	// RemovedDirs are the install directories deleted from disk.
+	RemovedDirs []string
+	// LeasesReconciled counts stale leases pruned before pruning.
+	LeasesReconciled int
+}
+
+// Prune removes installs that no pointer, pin or live process lease
+// references (ARCHITECTURE.md §6: "Pruning respects active,
+// last-known-good, pinned and running digests"). Stale leases are
+// reconciled first (PID + process start identity). The engineInventory.json
+// update is committed atomically BEFORE any directory is deleted, so an
+// interrupted prune can never leave a dangling record pointing at removed
+// files nor a removed record pointing at live files.
+func (in *Installer) Prune(ctx context.Context) (PruneResult, error) {
+	var result PruneResult
+	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		removedLeases, err := store.ReconcileStaleLeases(doc)
+		if err != nil {
+			return err
+		}
+		result.LeasesReconciled = len(removedLeases)
+		// Protected = referenced by any lease or any pointer.
+		protected := map[string]bool{}
+		for _, lease := range doc.Leases {
+			protected[lease.EngineDigest] = true
+		}
+		for _, ptr := range doc.Pointers {
+			protected[ptr.ActiveDigest] = true
+			protected[ptr.LastKnownGoodDigest] = true
+			protected[ptr.PinnedDigest] = true
+		}
+		for digest, install := range doc.Installs {
+			if protected[digest] || digest == "" {
+				continue
+			}
+			delete(doc.Installs, digest)
+			result.Removed = append(result.Removed, digest)
+			result.RemovedDirs = append(result.RemovedDirs, install.InstallDir)
+		}
+		sort.Strings(result.Removed)
+		return nil
+	})
+	if err != nil {
+		return PruneResult{}, fmt.Errorf("installer: prune engineInventory: %w", err)
+	}
+	// Delete install directories only AFTER the inventory commit, and
+	// prune empty parent directories up to engines/ (never beyond).
+	enginesDir := in.Paths.EnginesDir()
+	for _, dir := range result.RemovedDirs {
+		clean, err := withinRoot(enginesDir, dir)
+		if err != nil {
+			continue // never delete outside engines/
+		}
+		if err := os.RemoveAll(clean); err != nil {
+			return result, fmt.Errorf("installer: remove install dir %s: %w", clean, err)
+		}
+		pruneEmptyParents(enginesDir, filepath.Dir(clean))
+	}
+	sort.Strings(result.RemovedDirs)
+	return result, nil
+}
+
+// ResolveExecutable returns the spawn-ready adapters.EngineRef for an
+// installed engine digest. It enforces the full trust gate (ARCHITECTURE.md
+// §6 steps 3–4): the archive AND executable digests must not be revoked
+// (INCLUDING pinned installs), the executable must exist on disk and hash
+// to the recorded executable_sha256.
+func (in *Installer) ResolveExecutable(ctx context.Context, digest string) (adapters.EngineRef, error) {
+	install, err := in.verifiedInstall(ctx, digest)
+	if err != nil {
+		return adapters.EngineRef{}, err
+	}
+	return adapters.EngineRef{
+		Digest:          install.Digest,
+		ExecutableSHA256: install.ExecutableSHA256,
+		ExecutablePath:  filepath.Join(install.InstallDir, install.Executable),
+		Name:            install.Name,
+		Variant:         install.Variant,
+		Version:         install.Version,
+		Adapter:         install.Adapter,
+		AdapterVersion:  install.AdapterVersion,
+		Backend:         install.Backend,
+		Linkage:         install.Linkage,
+		Origin:          install.Origin,
+		// Features / SupportedArchitectures stay nil: engineInventory.json
+		// does not carry them (UNKNOWN, not empty — adapters/workload.go).
+	}, nil
+}
+
+// verifiedInstall loads the install record for digest, verifies it is not
+// revoked (both digests) and that its on-disk executable still hashes to
+// the recorded executable_sha256. It is the shared gate for Promote, Pin,
+// Rollback and ResolveExecutable.
+func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.EngineInstall, error) {
+	doc, err := in.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", err)
+	}
+	install, ok := doc.Installs[digest]
+	if !ok {
+		return store.EngineInstall{}, fmt.Errorf("%w: %s", ErrNotInstalled, digest)
+	}
+	revoked, err := in.checkRevokedPair(ctx, digest, install.ExecutableSHA256)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	if revoked {
+		return store.EngineInstall{}, fmt.Errorf("%w: %s (or its executable %s)", ErrArtifactRevoked, digest, install.ExecutableSHA256)
+	}
+	if err := verifyInstalledExecutable(install); err != nil {
+		return store.EngineInstall{}, err
+	}
+	return install, nil
+}
+
+// checkRevokedPair reports whether either digest is revoked.
+func (in *Installer) checkRevokedPair(ctx context.Context, digests ...string) (bool, error) {
+	for _, d := range digests {
+		if d == "" {
+			continue
+		}
+		revoked, err := in.Index.IsDigestRevoked(ctx, d)
+		if err != nil {
+			return false, fmt.Errorf("installer: revocation check for %s: %w", d, err)
+		}
+		if revoked {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// withinRoot reports (cleaned) whether p lies within root, refusing any
+// path that escapes root or passes through a symlink resolving outside
+// (the 1A safe-path contract, config.EnsureWithinRoot).
+func withinRoot(root, p string) (string, error) {
+	return config.EnsureWithinRoot(root, p)
+}
+
+// pruneEmptyParents removes dir and its empty ancestors up to (but never
+// including) stop, so pruned installs leave no stray empty directories.
+func pruneEmptyParents(stop, dir string) {
+	for {
+		if dir == stop || len(dir) <= len(stop) {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) > 0 {
+			return
+		}
+		if err := os.Remove(dir); err != nil {
+			return
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return
+		}
+		dir = parent
+	}
+}

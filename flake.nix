@@ -39,7 +39,7 @@
           version = "0.1.0";
           src = self;
           subPackages = [ "cmd/llmmgr" ];
-          vendorHash = "sha256-Da77rNktr1AUZWtB2s+jBuHhJg+RwSWhYHvDlc8d1+s=";
+          vendorHash = "sha256-9Lii9QrySx/4m7a64J7J89VIv21nTsk4goUYjH3ts+4=";
           env.CGO_ENABLED = "0";
           ldflags = [
             "-s"

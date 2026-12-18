@@ -1,0 +1,463 @@
+package installer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/llm-manager/llm-manager/internal/download"
+	"github.com/llm-manager/llm-manager/internal/engines/index"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+var (
+	// ErrArtifactRevoked marks an operation on an install whose archive
+	// sha256 OR executable_sha256 appears in the persisted known
+	// revocations (ARCHITECTURE.md §6 step 3: revoked digests are filtered
+	// before selection, installation, rollback and launch — including
+	// pinned installs).
+	ErrArtifactRevoked = errors.New("installer: artifact digest is revoked")
+	// ErrIndexExpired marks a new installation refused because the
+	// persisted registry index is expired or absent: an expired index
+	// cannot authorize new installations (ARCHITECTURE.md §6 step 3,
+	// registry-schema.md §8 step 5).
+	ErrIndexExpired = errors.New("installer: registry index is expired or missing; it cannot authorize new installations")
+	// ErrExecutableDigestMismatch marks an extracted engine executable
+	// whose SHA-256 does not match the signed artifact's
+	// executable_sha256 (tampered or corrupt archive contents).
+	ErrExecutableDigestMismatch = errors.New("installer: executable digest mismatch")
+	// ErrNotInstalled marks a lifecycle operation on a digest that has no
+	// entry in engineInventory.json.
+	ErrNotInstalled = errors.New("installer: engine digest is not installed")
+	// ErrPinnedConflict marks an activation attempt on a (name, variant)
+	// family pinned to a DIFFERENT digest: a pin blocks unforced
+	// activation (ARCHITECTURE.md §6: pins are explicit user intent).
+	ErrPinnedConflict = errors.New("installer: engine family is pinned to a different digest")
+)
+
+// Installer performs verified, immutable engine installations and the
+// engine lifecycle (workstream 1H).
+//
+// It wires together the 1A store manager (engineInventory.json), the 1G
+// index client (revocations + candidate authorization) and the 1D download
+// client (mirror-fallback verified transfers). All network I/O happens
+// WITHOUT holding any file lock; engineInventory.json is only touched by
+// short read-modify-write transactions (ARCHITECTURE.md §3).
+type Installer struct {
+	// Paths is the resolved XDG layout.
+	Paths config.Paths
+	// Stores is the 1A store manager.
+	Stores *store.Manager
+	// Index is the 1G signed registry index client.
+	Index *index.Client
+	// Downloads is the 1D verified transfer client.
+	Downloads *download.Client
+	// Limits bounds archive expansion during extraction.
+	Limits ExtractLimits
+	// Now overrides the install timestamp (defaults to time.Now().UTC).
+	Now func() time.Time
+}
+
+// InstallOptions controls one Install call.
+type InstallOptions struct {
+	// Channel is the registry channel to authorize against (default
+	// "stable"; "experimental" requires explicit opt-in).
+	Channel string
+	// Activate promotes the new install to the family's active pointer
+	// after installation. The FIRST install for a (name, variant) family
+	// activates automatically when no active pointer exists yet; later
+	// installs stage alongside the active engine unless Activate is true —
+	// an index refresh never silently replaces a working engine
+	// (ARCHITECTURE.md §6).
+	Activate bool
+	// SkipFreshnessCheck bypasses the expiry authorization check. It must
+	// stay false in production: an expired index cannot authorize new
+	// registry installations (ARCHITECTURE.md §6 step 3).
+	SkipFreshnessCheck bool
+	// Force overrides a pin on a different digest during activation.
+	Force bool
+}
+
+// channelOrDefault returns opts.Channel or the stable default.
+func (o InstallOptions) channelOrDefault() string {
+	if o.Channel == "" {
+		return store.ChannelStable
+	}
+	return o.Channel
+}
+
+// VersionString is the immutable install version identifier:
+// "<upstream_version>-r<recipe_revision>" (ARCHITECTURE.md §6 step 5:
+// engines/<name>/<variant>/<version>/<sha>/).
+func VersionString(artifact store.RegistryArtifact) string {
+	return fmt.Sprintf("%s-r%d", artifact.UpstreamVersion, artifact.RecipeRevision)
+}
+
+// Install downloads, verifies and immutably installs one signed registry
+// artifact (ARCHITECTURE.md §6 steps 3–5):
+//
+//  1. refuse revoked archive or executable digests,
+//  2. refuse when the persisted index is expired (unless explicitly
+//     skipped),
+//  3. serialize per-family installs under an installation flock and return
+//     the existing record idempotently when the artifact is already
+//     installed and verified on disk,
+//  4. download the archive with mirror fallback and full SHA-256
+//     verification,
+//  5. extract safely into a sibling staging directory under engines/ (same
+//     filesystem for atomic promotion),
+//  6. chmod 0755 the executable and verify its SHA-256 against the signed
+//     artifact,
+//  7. atomically rename the staging directory into
+//     engines/<name>/<variant>/<version>/<sha>/,
+//  8. commit the immutable install to engineInventory.json BEFORE changing
+//     any pointer (ARCHITECTURE.md §6 step 5).
+func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifact, opts InstallOptions) (store.EngineInstall, error) {
+	if err := validateArtifact(artifact); err != nil {
+		return store.EngineInstall{}, err
+	}
+	// Step 1: revocation gate — BOTH the archive and the executable
+	// digest (registry-schema.md §8 step 7).
+	if err := in.checkNotRevoked(ctx, artifact.SHA256, artifact.ExecutableSHA256); err != nil {
+		return store.EngineInstall{}, err
+	}
+	// Step 2: expiry authorization gate.
+	if !opts.SkipFreshnessCheck {
+		view, err := in.Index.Candidates(ctx, opts.channelOrDefault())
+		if err != nil {
+			return store.EngineInstall{}, fmt.Errorf("installer: read candidate view: %w", err)
+		}
+		if !view.AuthorizesNewInstalls {
+			return store.EngineInstall{}, fmt.Errorf("%w (channel %q, snapshot %d, expires %q)", ErrIndexExpired, opts.channelOrDefault(), view.LastSnapshot, view.Expires)
+		}
+	}
+
+	// Step 3: per-engine installation flock — keyed by
+	// sha256("<name>/<variant>"). The engineInventory.json store locks are
+	// NOT held here and are NEVER held across the download or extraction
+	// below (ARCHITECTURE.md §3).
+	release, err := acquireInstallLock(ctx, in.Paths.LocksDir(), artifact.Name, artifact.Variant)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	defer release()
+
+	// Fast-fail on a pin blocking activation BEFORE any network I/O (the
+	// authoritative check re-runs inside the engineInventory transaction).
+	if opts.Activate && !opts.Force {
+		doc, err := in.Stores.EngineInventory().Read(ctx)
+		if err != nil {
+			return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", err)
+		}
+		if ptr, ok := doc.Pointers[artifact.Name+"/"+artifact.Variant]; ok &&
+			ptr.PinnedDigest != "" && ptr.PinnedDigest != artifact.SHA256 && ptr.ActiveDigest != "" {
+			return store.EngineInstall{}, fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, artifact.Name, artifact.Variant, ptr.PinnedDigest)
+		}
+	}
+
+	existing, err := in.idempotentHit(ctx, artifact, opts)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	if existing != nil {
+		return *existing, nil
+	}
+
+	// Step 4: verified download with mirror fallback (download.Client
+	// verifies size + SHA-256 over the ENTIRE file before promoting).
+	archivePath, err := in.downloadArchive(ctx, artifact)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	defer func() { _ = os.Remove(archivePath) }()
+
+	// Steps 5–6: bounded safe extraction into a sibling staging directory
+	// under engines/ (same filesystem guarantees the atomic rename), then
+	// executable verification.
+	staged, err := in.stageAndVerify(ctx, artifact, archivePath)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+
+	// Step 7: atomic promotion of the staging directory into the
+	// immutable install path.
+	version := VersionString(artifact)
+	installDir, err := in.Paths.EngineInstallDir(artifact.Name, artifact.Variant, version, artifact.SHA256)
+	if err != nil {
+		_ = os.RemoveAll(staged)
+		return store.EngineInstall{}, fmt.Errorf("installer: resolve install dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(installDir), 0o755); err != nil {
+		_ = os.RemoveAll(staged)
+		return store.EngineInstall{}, fmt.Errorf("installer: create parent of %s: %w", installDir, err)
+	}
+	promoted := false
+	if _, statErr := os.Stat(installDir); statErr == nil {
+		// A concurrent/prior run already published this exact digest:
+		// drop the staging copy and reuse the published install.
+		_ = os.RemoveAll(staged)
+	} else if err := os.Rename(staged, installDir); err != nil {
+		_ = os.RemoveAll(staged)
+		return store.EngineInstall{}, fmt.Errorf("installer: promote staged install to %s: %w", installDir, err)
+	} else {
+		promoted = true
+	}
+
+	// Step 8: commit the immutable install BEFORE changing pointers
+	// (ARCHITECTURE.md §6 step 5). If the commit refuses (e.g. a pin
+	// conflict detected authoritatively), undo this call's promotion so no
+	// unrecorded install directory survives.
+	record, err := in.commitInstall(ctx, artifact, installDir, opts)
+	if err != nil {
+		if promoted {
+			_ = os.RemoveAll(installDir)
+		}
+		return store.EngineInstall{}, err
+	}
+	return record, nil
+}
+
+// idempotentHit checks whether the artifact is already installed and
+// verified on disk. It returns the existing record (optionally promoted)
+// or nil when a fresh installation is required.
+func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryArtifact, opts InstallOptions) (*store.EngineInstall, error) {
+	doc, err := in.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("installer: read engineInventory: %w", err)
+	}
+	existing, ok := doc.Installs[artifact.SHA256]
+	if !ok {
+		return nil, nil
+	}
+	// The install is already recorded: verify the on-disk executable
+	// still matches the signed digest before reusing it.
+	if err := verifyInstalledExecutable(existing); err != nil {
+		return nil, fmt.Errorf("installer: existing install %s failed verification: %w", artifact.SHA256, err)
+	}
+	if !opts.Activate {
+		return &existing, nil
+	}
+	// Activation on an already-installed digest: apply the pointer rules
+	// without re-downloading.
+	if err := in.activateDigest(ctx, artifact.Name, artifact.Variant, artifact.SHA256, opts.Force); err != nil {
+		return nil, err
+	}
+	return &existing, nil
+}
+
+// downloadArchive verifies the artifact archive from artifact.URLs (mirror
+// fallback handled by the 1D client) into the downloads cache.
+func (in *Installer) downloadArchive(ctx context.Context, artifact store.RegistryArtifact) (string, error) {
+	destDir := in.Paths.DownloadsCacheDir()
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", fmt.Errorf("installer: create downloads cache dir: %w", err)
+	}
+	ext := ".bin"
+	if artifact.ArchiveFormat != FormatRaw {
+		ext = "." + artifact.ArchiveFormat
+	}
+	dest := filepath.Join(destDir, fmt.Sprintf("engine-%s%s", artifact.SHA256, ext))
+	res, err := in.Downloads.Download(ctx, download.Request{
+		URLs:          artifact.URLs,
+		DestPath:      dest,
+		BookkeepingDir: destDir,
+		ExpectedSHA256: artifact.SHA256,
+		ExpectedSize:  artifact.Size,
+		RequireSHA256: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("installer: download %s/%s %s: %w", artifact.Name, artifact.Variant, artifact.SHA256, err)
+	}
+	return res.DestPath, nil
+}
+
+// stageAndVerify extracts the archive into a fresh staging directory under
+// engines/ (same filesystem as the final install dir) and verifies the
+// executable digest. On ANY error the staging directory is removed.
+func (in *Installer) stageAndVerify(ctx context.Context, artifact store.RegistryArtifact, archivePath string) (string, error) {
+	enginesDir := in.Paths.EnginesDir()
+	if err := os.MkdirAll(enginesDir, 0o755); err != nil {
+		return "", fmt.Errorf("installer: create engines dir: %w", err)
+	}
+	staged, err := os.MkdirTemp(enginesDir, ".staging-")
+	if err != nil {
+		return "", fmt.Errorf("installer: create staging dir: %w", err)
+	}
+	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, staged, artifact.ExecutablePath, in.Limits); err != nil {
+		_ = os.RemoveAll(staged)
+		return "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
+	}
+	execPath := filepath.Join(staged, filepath.FromSlash(artifact.ExecutablePath))
+	if err := os.Chmod(execPath, 0o755); err != nil {
+		_ = os.RemoveAll(staged)
+		return "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
+	}
+	got, err := hashFileSHA256(execPath)
+	if err != nil {
+		_ = os.RemoveAll(staged)
+		return "", fmt.Errorf("installer: hash extracted executable: %w", err)
+	}
+	if got != artifact.ExecutableSHA256 {
+		_ = os.RemoveAll(staged)
+		return "", fmt.Errorf("%w: %s/%s: expected %s, got %s", ErrExecutableDigestMismatch, artifact.Name, artifact.Variant, artifact.ExecutableSHA256, got)
+	}
+	return staged, nil
+}
+
+// commitInstall records the immutable install in engineInventory.json and
+// applies the pointer rules: the first install for a family activates
+// automatically; later installs only activate with opts.Activate (and are
+// blocked by a pin on a different digest unless Force).
+func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryArtifact, installDir string, opts InstallOptions) (store.EngineInstall, error) {
+	now := time.Now().UTC()
+	if in.Now != nil {
+		now = in.Now().UTC()
+	}
+	record := store.EngineInstall{
+		Digest:           artifact.SHA256,
+		ExecutableSHA256: artifact.ExecutableSHA256,
+		Name:             artifact.Name,
+		Variant:          artifact.Variant,
+		Version:          VersionString(artifact),
+		UpstreamVersion:  artifact.UpstreamVersion,
+		Commit:           artifact.Commit,
+		RecipeRevision:   artifact.RecipeRevision,
+		Adapter:          artifact.Adapter,
+		AdapterVersion:   artifact.AdapterVersion,
+		Executable:       filepath.Base(artifact.ExecutablePath),
+		InstallDir:       installDir,
+		Origin:           store.OriginRegistry,
+		Linkage:          artifact.Linkage,
+		Backend:          artifact.Backend,
+		InstalledAt:      now.Format(time.RFC3339),
+	}
+	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		if doc.Installs == nil {
+			doc.Installs = map[string]store.EngineInstall{}
+		}
+		doc.Installs[artifact.SHA256] = record
+		key := artifact.Name + "/" + artifact.Variant
+		if doc.Pointers == nil {
+			doc.Pointers = map[string]store.EnginePointer{}
+		}
+		ptr := doc.Pointers[key]
+		if ptr.ActiveDigest == "" {
+			// First install for this family: it becomes active.
+			ptr.ActiveDigest = artifact.SHA256
+		} else if opts.Activate {
+			if ptr.PinnedDigest != "" && ptr.PinnedDigest != artifact.SHA256 && !opts.Force {
+				return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
+			}
+			if ptr.ActiveDigest != artifact.SHA256 {
+				ptr.LastKnownGoodDigest = ptr.ActiveDigest
+			}
+			ptr.ActiveDigest = artifact.SHA256
+		}
+		doc.Pointers[key] = ptr
+		return nil
+	})
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("installer: commit engineInventory: %w", err)
+	}
+	return record, nil
+}
+
+// activateDigest applies the pointer promotion rules for an already
+// installed digest (used by the idempotent re-install path and by
+// Promote). It never touches install records.
+func (in *Installer) activateDigest(ctx context.Context, name, variant, digest string, force bool) error {
+	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		key := name + "/" + variant
+		ptr := doc.Pointers[key]
+		if ptr.ActiveDigest == "" {
+			ptr.ActiveDigest = digest
+		} else if ptr.ActiveDigest != digest {
+			if ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && !force {
+				return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
+			}
+			ptr.LastKnownGoodDigest = ptr.ActiveDigest
+			ptr.ActiveDigest = digest
+		}
+		if doc.Pointers == nil {
+			doc.Pointers = map[string]store.EnginePointer{}
+		}
+		doc.Pointers[key] = ptr
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("installer: activate %s: %w", digest, err)
+	}
+	return nil
+}
+
+// checkNotRevoked refuses when either digest is revoked (ARCHITECTURE.md
+// §6 step 3; registry-schema.md §8 step 7).
+func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) error {
+	for _, d := range digests {
+		if d == "" {
+			continue
+		}
+		revoked, err := in.Index.IsDigestRevoked(ctx, d)
+		if err != nil {
+			return fmt.Errorf("installer: revocation check for %s: %w", d, err)
+		}
+		if revoked {
+			return fmt.Errorf("%w: %s", ErrArtifactRevoked, d)
+		}
+	}
+	return nil
+}
+
+// verifyInstalledExecutable verifies that the on-disk executable of an
+// installed engine exists and hashes to the recorded executable_sha256.
+func verifyInstalledExecutable(install store.EngineInstall) error {
+	execPath := filepath.Join(install.InstallDir, install.Executable)
+	fi, err := os.Stat(execPath)
+	if err != nil {
+		return fmt.Errorf("%w: executable %s: %w", ErrNotInstalled, execPath, err)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("installer: executable path %s is a directory", execPath)
+	}
+	got, err := hashFileSHA256(execPath)
+	if err != nil {
+		return fmt.Errorf("installer: hash %s: %w", execPath, err)
+	}
+	if got != install.ExecutableSHA256 {
+		return fmt.Errorf("%w: %s: recorded %s, on-disk %s", ErrExecutableDigestMismatch, execPath, install.ExecutableSHA256, got)
+	}
+	return nil
+}
+
+// validateArtifact rejects artifacts with missing identity or verification
+// fields before anything is fetched.
+func validateArtifact(artifact store.RegistryArtifact) error {
+	if artifact.Name == "" || artifact.Variant == "" {
+		return errors.New("installer: artifact is missing name or variant")
+	}
+	if !isHex64(artifact.SHA256) || !isHex64(artifact.ExecutableSHA256) {
+		return errors.New("installer: artifact sha256 / executable_sha256 must be 64-char lowercase hex")
+	}
+	if artifact.ExecutablePath == "" {
+		return errors.New("installer: artifact executable_path is empty")
+	}
+	if len(artifact.URLs) == 0 {
+		return errors.New("installer: artifact has no URLs")
+	}
+	if artifact.Size <= 0 {
+		return errors.New("installer: artifact size must be >= 1")
+	}
+	switch artifact.ArchiveFormat {
+	case FormatTarZst, FormatTarGz, FormatZip, FormatRaw:
+	default:
+		return fmt.Errorf("installer: unsupported archive format %q", artifact.ArchiveFormat)
+	}
+	if artifact.ArchiveFormat == FormatRaw && artifact.ExecutablePath != artifact.Executable {
+		return errors.New("installer: raw artifact executable_path must equal executable")
+	}
+	return nil
+}
