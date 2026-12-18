@@ -1,0 +1,250 @@
+// Package resolver implements the deterministic three-stage engine
+// selection of ARCHITECTURE.md §8 (workstream 1J) and the `--explain`
+// report:
+//
+//  1. Compatibility filtering (compat.go): revocation, explicit user
+//     filters, pins, expired-index policy, OS/arch, model format and
+//     architecture, required features, CPU ISA features, glibc and backend
+//     constraints (CUDA SM/PTX & driver, Vulkan loader).
+//  2. Resource feasibility (feasibility.go): the advisory hwdetect memory
+//     estimate versus host RAM and the best compatible GPU VRAM. Only
+//     demonstrable impossibilities reject; uncertain fits are flagged.
+//  3. Preference ranking (ranking.go): the v1 static preference order —
+//     backend CUDA → Vulkan → CPU, fit quality, validated AVX2, installed/
+//     pinned preference, stable tie-breaks. It is a static heuristic,
+//     never a speed claim (ARCHITECTURE.md §12).
+//
+// Resolve is pure and deterministic: the same Request always yields the
+// same Decision, and a Decision (with rejections and remedies) is returned
+// even when no engine fits, so `--explain` can always report concrete
+// constraints instead of an opaque spawn error (ARCHITECTURE.md §8).
+//
+// The package is stdlib-only plus the frozen internal contracts
+// (internal/store, internal/engines/adapters, internal/hwdetect): zero new
+// dependencies.
+package resolver
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// EngineFamilyAuto is the explicit auto-selection marker for
+// Request.EngineFamily. An explicit family name (e.g. "llama.cpp")
+// restricts selection strictly to that family — a user override never
+// silently falls back to a different engine (ARCHITECTURE.md §2).
+const EngineFamilyAuto = "auto"
+
+// FitClass is the resource-feasibility verdict of one candidate (stage 2).
+type FitClass string
+
+const (
+	// FitFull means the advisory estimate fits the relevant memory budget.
+	FitFull FitClass = "full"
+	// FitUncertain means the fit cannot be established (missing probe data,
+	// advisory-only VRAM reporting, uncertain estimate) and is flagged
+	// instead of rejected (ARCHITECTURE.md §8: preflight is advisory except
+	// for demonstrable impossibility).
+	FitUncertain FitClass = "uncertain"
+	// FitPartialOffload means the full estimate does not fit VRAM but the
+	// weights fit host RAM, so a proportional partial GPU offload is
+	// proposed with an explicit explanation.
+	FitPartialOffload FitClass = "partial-offload"
+	// FitImpossible means demonstrable impossibility (weights exceed every
+	// relevant memory budget); the candidate is rejected with exact sizes.
+	FitImpossible FitClass = "impossible"
+)
+
+// Stage labels the phase that rejected a candidate.
+type Stage string
+
+const (
+	// StageCompatibility is stage 1: host/model compatibility filtering.
+	StageCompatibility Stage = "compatibility"
+	// StageFeasibility is stage 2: resource feasibility.
+	StageFeasibility Stage = "feasibility"
+	// StagePolicy is stage 1: trust and update policy (revocations, pins,
+	// expired index) and explicit user filters.
+	StagePolicy Stage = "policy"
+)
+
+// Request is one engine-selection input. It is fully self-contained: the
+// caller (1L/1N) supplies the trusted candidate list (index.CandidateView),
+// the host snapshot, the model set and the local engine inventory; the
+// resolver performs no I/O.
+type Request struct {
+	// EngineFamily restricts selection to one engine family. "" or
+	// "auto" selects among all candidates; any other value (e.g.
+	// "llama.cpp") restricts strictly to that family — selection NEVER
+	// silently falls back to another family (ARCHITECTURE.md §2).
+	EngineFamily string
+	// Variant is an optional explicit variant filter (e.g. "cpu-avx2").
+	Variant string
+	// Backend is an optional explicit backend filter: "cpu", "cuda" or
+	// "vulkan". "" means no filter.
+	Backend string
+	// Channel is the registry channel the candidates came from; "" defaults
+	// to store.ChannelStable. It is reported in the explain output.
+	Channel string
+	// Model is the model file set the workload runs.
+	Model store.ModelSet
+	// Options is the normalized runtime profile requested by the user.
+	Options adapters.RuntimeOptions
+	// Host is the bounded hardware capability snapshot (1I). Every section
+	// must be branched on Confidence: unknown is not absence.
+	Host hwdetect.Snapshot
+	// Candidates are the trusted registry artifacts (index.CandidateView
+	// already applied revocation filtering for the snapshot; the resolver
+	// re-checks Revoked defensively because pinned/installed digests must
+	// be filtered even when the view moved on).
+	Candidates []store.RegistryArtifact
+	// AuthorizesNewInstalls comes from index.CandidateView: false exactly
+	// when the registry index is expired (ARCHITECTURE.md §6 step 3: an
+	// expired index cannot authorize new installations, but previously
+	// verified local engines remain usable offline).
+	AuthorizesNewInstalls bool
+	// Revoked maps 64-hex digests (archive sha256 OR executable sha256) to
+	// revoked. Revocation applies EVEN to pinned and installed digests.
+	// A nil map means no revocations.
+	Revoked map[string]bool
+	// Inventory is the local engineInventory.json document (installs,
+	// pointers/pins, leases).
+	Inventory store.EngineInventoryDoc
+	// AllowUpdate permits silently swapping away from an installed active
+	// digest of the same (name, variant). false by default: an index
+	// refresh never silently replaces a working engine (ARCHITECTURE.md
+	// §6).
+	AllowUpdate bool
+}
+
+// Rejection is one structured, explainable candidate failure. Every
+// candidate that does not survive is rejected with a Rejection — candidates
+// are never silently dropped.
+type Rejection struct {
+	// Name is the engine family identifier.
+	Name string
+	// Variant is the variant slug.
+	Variant string
+	// Digest is the candidate archive/asset SHA-256.
+	Digest string
+	// Stage is the phase that rejected the candidate.
+	Stage Stage
+	// Reason is the concrete, human-readable failure reason.
+	Reason string
+}
+
+// SelectedCandidate is the winning selection: the artifact, its local
+// install state, the feasibility verdict and the effective runtime profile.
+type SelectedCandidate struct {
+	// Artifact is the selected registry artifact. For a locally installed
+	// engine whose digest is no longer listed in the snapshot, this is
+	// synthesized from the install record (fields the record does not
+	// carry are empty).
+	Artifact store.RegistryArtifact
+	// Installed is the local install record when the engine is already
+	// installed locally; nil otherwise.
+	Installed *store.EngineInstall
+	// NeedsInstall is true when the engine must be downloaded and
+	// installed before first run.
+	NeedsInstall bool
+	// Fit is the stage-2 feasibility verdict.
+	Fit FitClass
+	// MemoryEstimate is the advisory memory estimate (1I) for this
+	// candidate with the effective options.
+	MemoryEstimate hwdetect.MemoryEstimate
+	// EffectiveOptions is the normalized runtime profile after resolver
+	// decisions (e.g. gpu_layers=-1 for a full CUDA fit, or the proposed
+	// partial-offload layer count).
+	EffectiveOptions adapters.RuntimeOptions
+	// ProposedGPULayers is the proposed partial-offload layer count when
+	// Fit is FitPartialOffload; nil otherwise.
+	ProposedGPULayers *int
+	// Notes records every candidate-level note: fit explanations, PTX-JIT
+	// coverage, install state and uncertainties.
+	Notes []string
+}
+
+// Decision is the full, deterministic resolver outcome. Resolve returns a
+// Decision EVEN on error so callers can still print `--explain`
+// diagnostics when nothing fits (ARCHITECTURE.md §8).
+type Decision struct {
+	// Selected is the winning candidate; nil when nothing fit.
+	Selected *SelectedCandidate
+	// RankReason explains why the winner was chosen, stating the v1 static
+	// preference heuristic explicitly.
+	RankReason string
+	// HardwareEvidence are the deterministic host-snapshot evidence lines
+	// the decision was made from.
+	HardwareEvidence []string
+	// Uncertainties are the unresolved compatibility/feasibility caveats of
+	// the selected candidate (empty when nothing was selected).
+	Uncertainties []string
+	// Rejections are all rejected candidates, sorted deterministically by
+	// stage order, then name, variant, digest and reason.
+	Rejections []Rejection
+	// Remedies are concrete next steps when nothing fit.
+	Remedies []string
+}
+
+// ErrNoCompatibleEngine is the sentinel error returned (wrapped in a
+// *NoFitError) when no candidate is both compatible and feasible.
+var ErrNoCompatibleEngine = errors.New("resolver: no compatible engine")
+
+// NoFitError wraps ErrNoCompatibleEngine with the concrete rejection
+// summary and remedies, so callers can both errors.Is-compare and print
+// actionable diagnostics (ARCHITECTURE.md §8: "return concrete constraints
+// and remedies rather than an opaque spawn error").
+type NoFitError struct {
+	// Rejections is the deterministic rejection summary of all candidates.
+	Rejections []Rejection
+	// Remedies are the concrete next steps.
+	Remedies []string
+}
+
+// Error implements error.
+func (e *NoFitError) Error() string {
+	var b strings.Builder
+	b.WriteString("resolver: no compatible engine")
+	if len(e.Rejections) == 0 {
+		return b.String()
+	}
+	b.WriteString(": ")
+	const maxShown = 8
+	for i, r := range e.Rejections {
+		if i >= maxShown {
+			fmt.Fprintf(&b, "; and %d more rejected candidate(s)", len(e.Rejections)-maxShown)
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "[%s] %s/%s@%s: %s", r.Stage, r.Name, r.Variant, shortDigest(r.Digest), r.Reason)
+	}
+	if len(e.Remedies) > 0 {
+		b.WriteString(" | remedies: ")
+		for i, m := range e.Remedies {
+			if i > 0 {
+				b.WriteString(" | ")
+			}
+			b.WriteString(m)
+		}
+	}
+	return b.String()
+}
+
+// Unwrap makes errors.Is(err, ErrNoCompatibleEngine) true.
+func (e *NoFitError) Unwrap() error { return ErrNoCompatibleEngine }
+
+// shortDigest renders the first 12 hex characters of a digest for compact
+// messages; shorter values pass through unchanged.
+func shortDigest(d string) string {
+	if len(d) <= 12 {
+		return d
+	}
+	return d[:12]
+}
