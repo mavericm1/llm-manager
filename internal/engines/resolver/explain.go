@@ -54,13 +54,22 @@ func Resolve(req Request) (Decision, error) {
 		return dec, err
 	}
 
-	// Stage 3: deterministic preference ranking. When at least one
-	// eligible candidate carries matching local benchmark evidence (2D),
-	// the measured candidates rank first by the optimize goal; otherwise
-	// the v1 static preference heuristic applies unchanged.
+	// Stage 3: deterministic preference ranking with the exact 3-tier
+	// precedence of ARCHITECTURE.md §8 step 3: matching LOCAL benchmark
+	// evidence (tier 1, 2D) always ranks first; when no candidate
+	// carries local evidence, matching trusted COMMUNITY benchmark
+	// evidence (tier 2, 3H) ranks eligible candidates; otherwise the v1
+	// static preference heuristic (tier 3) applies unchanged. Local
+	// measurements outrank comparable trusted community results
+	// (ARCHITECTURE.md §11 Phase 3 exit criterion), and no evidence tier
+	// ever bypasses stage-1/stage-2 invariants, pins or revocations.
 	sorted, measuredRanked := rankByLocalBenchmark(feasibleList, req)
 	if !measuredRanked {
-		sorted = rankBest(feasibleList, req)
+		if communityOrdered, communityRanked := rankByCommunityBenchmark(feasibleList, req); communityRanked {
+			sorted = communityOrdered
+		} else {
+			sorted = rankBest(feasibleList, req)
+		}
 	}
 	best := sorted[0]
 

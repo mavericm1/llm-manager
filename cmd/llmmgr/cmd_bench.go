@@ -4,7 +4,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/llm-manager/llm-manager/internal/bench"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
@@ -29,10 +31,17 @@ import (
 //
 // `llmmgr bench list [--model <query>] [--json]` inspects the saved
 // comparable benchmark records with their hardware and profile
-// fingerprints.
+// fingerprints. `llmmgr bench import-community <bundle.json>` (workstream
+// 3H) verifies a signed community benchmark bundle and caches its
+// verified submissions as trusted secondary ranking evidence.
 func benchCommand(app *App, args []string) int {
-	if len(args) > 0 && args[0] == "list" {
-		return benchListCommand(app, args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "list":
+			return benchListCommand(app, args[1:])
+		case "import-community":
+			return benchImportCommunityCommand(app, args[1:])
+		}
 	}
 	return benchRunCommand(app, args)
 }
@@ -227,6 +236,79 @@ func benchListCommand(app *App, args []string) int {
 		return 0
 	}
 	printBenchRecords(app, records)
+	return 0
+}
+
+// benchImportCommunityCommand implements
+// `llmmgr bench import-community <bundle.json> --sig <bundle.json.minisig>
+// --pubkey <key.pub> [--json]` (workstream 3H, ARCHITECTURE.md §11 Phase 3
+// task 3H): verify one signed community benchmark bundle (detached Minisign
+// signature over the EXACT raw bytes, enforced BEFORE parsing), enforce
+// schema, expiry and per-submission validation, and atomically persist the
+// verified submissions into <CacheHome>/benchmarks/community.json. The
+// submissions become trusted secondary ranking evidence: local
+// measurements always outrank them, and they never bypass pins,
+// revocations or explicit overrides.
+func benchImportCommunityCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("bench import-community", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	sigPath := fs.String("sig", "", "detached Minisign signature file (default: <bundle>.minisig)")
+	asJSON := fs.Bool("json", false, "print the imported bundle as JSON")
+	_, _, pubkeys := applyCommonFlags(fs, app, false)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr bench import-community [options] <bundle.json>\n\noptions:\n")
+		fs.PrintDefaults()
+	}
+	if _, err := parseInterspersed(fs, args); err != nil {
+		return 2
+	}
+	applyCommonFlagValues(app, nil, nil, pubkeys)
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr bench import-community: exactly one bundle path is required")
+		fs.Usage()
+		return 2
+	}
+	bundlePath := fs.Arg(0)
+	sig := strings.TrimSpace(*sigPath)
+	if sig == "" {
+		// Default: the conventional Minisign sidecar of the bundle.
+		sig = bundlePath + ".minisig"
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+
+	keys, err := app.TrustedKeys()
+	if err != nil {
+		return fail(app, err)
+	}
+	if len(keys) == 0 {
+		return fail(app, errors.New("llmmgr: no trusted public keys: pass --pubkey <key.pub> (community bundles are only trusted via explicitly supplied keys)"))
+	}
+	rawBundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		return fail(app, fmt.Errorf("llmmgr: read community bundle %s: %w", bundlePath, err))
+	}
+	rawSig, err := os.ReadFile(sig)
+	if err != nil {
+		return fail(app, fmt.Errorf("llmmgr: read community bundle signature %s: %w", sig, err))
+	}
+
+	st := bench.NewCommunityStore(app.Paths)
+	imported, err := st.ImportVerified(ctx, keys, rawBundle, rawSig, time.Now())
+	if err != nil {
+		return fail(app, err)
+	}
+
+	if *asJSON {
+		if err := writeJSON(app.Stdout, imported); err != nil {
+			return fail(app, err)
+		}
+		return 0
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported community benchmark bundle: %d submission(s), published %s, expires %s (protocol %d)\n",
+		len(imported.Submissions), imported.PublishedAt, imported.Expires, imported.ProtocolVersion)
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: verified submissions cached in %s\n", st.Path())
 	return 0
 }
 

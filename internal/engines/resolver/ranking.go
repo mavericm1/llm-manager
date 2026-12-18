@@ -32,13 +32,24 @@ func rankBest(list []feasible, req Request) []feasible {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 3 local benchmark preference ranking (workstream 2D).
+// Stage 3 benchmark preference ranking (workstreams 2D & 3H).
 //
 // ARCHITECTURE.md §8 step 3: "rank by matching local benchmarks, then
-// trusted comparable measurements, then conservative backend order". The
-// local-benchmark pass runs ONLY over candidates that already survived
+// trusted comparable measurements, then conservative backend order".
+// Stage 3 therefore applies an exact three-tier precedence:
+//
+//   - Tier 1: matching LOCAL benchmark evidence (Request.LocalBenchmarks)
+//     always ranks first — local measurements outrank comparable trusted
+//     community results (ARCHITECTURE.md §11 Phase 3 exit criterion);
+//   - Tier 2: matching trusted COMMUNITY benchmark evidence
+//     (Request.CommunityBenchmarks, verified signed submissions from
+//     bench.CommunityStore) ranks eligible candidates only when no
+//     candidate carries local evidence;
+//   - Tier 3: the conservative v1 static preference heuristic.
+//
+// Both evidence passes run ONLY over candidates that already survived
 // stage 1 (compatibility, revocations, pins, explicit overrides, expired
-// index) and stage 2 (hard feasibility) — a local benchmark NEVER
+// index) and stage 2 (hard feasibility) — no benchmark evidence NEVER
 // bypasses those hard invariants, and it only reorders eligible
 // candidates by their concrete measured evidence.
 // ---------------------------------------------------------------------------
@@ -73,12 +84,26 @@ func matchEvidence(f feasible, req Request, ev BenchmarkEvidence) bool {
 	return ev.ExecutableSHA256 != "" && ev.ExecutableSHA256 == f.artifact.ExecutableSHA256
 }
 
-// bestEvidence returns the candidate's most relevant matching evidence:
-// the latest MeasuredAt wins (ties: higher generation throughput, then
-// earlier input order for determinism). ok is false when no evidence
-// matches.
+// bestEvidence returns the candidate's most relevant matching LOCAL
+// evidence (tier 1): the latest MeasuredAt wins (ties: higher generation
+// throughput, then earlier input order for determinism). ok is false when
+// no local evidence matches.
 func bestEvidence(f feasible, req Request) (ev BenchmarkEvidence, ok bool) {
-	for _, cand := range req.LocalBenchmarks {
+	return bestEvidenceFrom(f, req, req.LocalBenchmarks)
+}
+
+// bestCommunityEvidence returns the candidate's most relevant matching
+// trusted COMMUNITY evidence (tier 2, workstream 3H): the same matching
+// and recency rules as local evidence, applied to the verified signed
+// community submissions. ok is false when no community evidence matches.
+func bestCommunityEvidence(f feasible, req Request) (ev BenchmarkEvidence, ok bool) {
+	return bestEvidenceFrom(f, req, req.CommunityBenchmarks)
+}
+
+// bestEvidenceFrom picks the candidate's most relevant matching evidence
+// from one evidence list.
+func bestEvidenceFrom(f feasible, req Request, list []BenchmarkEvidence) (ev BenchmarkEvidence, ok bool) {
+	for _, cand := range list {
 		if !matchEvidence(f, req, cand) {
 			continue
 		}
@@ -123,13 +148,32 @@ func parseRFC3339(s string) (t time.Time, ok bool) {
 // candidates come first, ranked by Request.OptimizeGoal with the stable
 // tie-breakers engine digest asc → profile fingerprint asc; the remaining
 // candidates follow in the v1 static order. ok is false when no candidate
-// has evidence — the exact existing static heuristic then applies
-// unchanged.
+// has evidence — the caller then falls through to the community pass and
+// the static heuristic.
 func rankByLocalBenchmark(list []feasible, req Request) (ordered []feasible, ok bool) {
+	return rankByEvidence(list, req, bestEvidence)
+}
+
+// rankByCommunityBenchmark orders the feasible list when at least one
+// eligible candidate carries matching trusted community benchmark
+// evidence (3H tier 2), with exactly the same ordering rules as
+// rankByLocalBenchmark. It is only consulted when NO candidate carries
+// local evidence: local measurements outrank comparable trusted
+// community results (ARCHITECTURE.md §11 Phase 3 exit criterion). ok is
+// false when no candidate has community evidence — the exact existing
+// static heuristic then applies unchanged.
+func rankByCommunityBenchmark(list []feasible, req Request) (ordered []feasible, ok bool) {
+	return rankByEvidence(list, req, bestCommunityEvidence)
+}
+
+// rankByEvidence is the shared measured-first ranking pass: candidates
+// whose pick() evidence matches are ranked first by Request.OptimizeGoal,
+// the rest follow in the v1 static order.
+func rankByEvidence(list []feasible, req Request, pick func(feasible, Request) (BenchmarkEvidence, bool)) (ordered []feasible, ok bool) {
 	var measured []measuredCandidate
 	var static []feasible
 	for _, f := range list {
-		if ev, found := bestEvidence(f, req); found {
+		if ev, found := pick(f, req); found {
 			measured = append(measured, measuredCandidate{f: f, ev: ev})
 		} else {
 			static = append(static, f)
@@ -277,23 +321,37 @@ func cmpEvidenceLatency(a, b float64) int {
 	}
 }
 
-// benchmarkRankReason explains a locally-benchmark-ranked winner with its
-// concrete measured evidence (2D): the measured tok/s, TTFT ms, peak RSS
-// MiB and the hardware/profile fingerprints the measurement is valid for.
-// ok is false when the winner carries no matching evidence.
+// benchmarkRankReason explains a benchmark-ranked winner with its concrete
+// measured evidence, distinguishing the three stage-3 tiers: tier 1 cites
+// the matching LOCAL benchmark (2D), tier 2 cites the matching trusted
+// COMMUNITY benchmark (3H). ok is false when the winner carries neither,
+// in which case the v1 static heuristic explanation applies.
 func benchmarkRankReason(top feasible, req Request) (reason string, ok bool) {
-	ev, found := bestEvidence(top, req)
-	if !found {
-		return "", false
+	if ev, found := bestEvidence(top, req); found {
+		goal := req.OptimizeGoal
+		if goal == "" {
+			goal = OptimizeGoalBalanced
+		}
+		return fmt.Sprintf("ranked by matching local benchmark (goal=%s: %.1f gen tok/s, %.1f prefill tok/s, TTFT %.1f ms, e2e %.1f ms, RSS %.1f MiB, hw=%s, profile=%s; measured %s): measured candidates outrank the v1 static preference heuristic (ARCHITECTURE.md §8 step 3); compatibility, feasibility, pins and revocations still apply.",
+			goal, ev.GenTokensPerSec, ev.PrefillTokensPerSec, ev.TTFTMs, ev.EndToEndMs,
+			float64(ev.PeakRSSBytes)/(1024*1024),
+			shortDigest(req.HostFingerprint), shortDigest(ev.ProfileFingerprint), ev.MeasuredAt), true
 	}
-	goal := req.OptimizeGoal
-	if goal == "" {
-		goal = OptimizeGoalBalanced
+	if ev, found := bestCommunityEvidence(top, req); found {
+		goal := req.OptimizeGoal
+		if goal == "" {
+			goal = OptimizeGoalBalanced
+		}
+		source := ev.SourceLabel
+		if strings.TrimSpace(source) == "" {
+			source = "(unattributed)"
+		}
+		return fmt.Sprintf("ranked by trusted community benchmark (goal=%s: %.1f gen tok/s, %.1f prefill tok/s, TTFT %.1f ms, e2e %.1f ms, RSS %.1f MiB, hw=%s, profile=%s, source %q; verified %s): signed community measurements are secondary evidence — they rank below matching local measurements and above the v1 static preference heuristic (ARCHITECTURE.md §8 step 3, §11 phase 3); compatibility, feasibility, pins and revocations still apply.",
+			goal, ev.GenTokensPerSec, ev.PrefillTokensPerSec, ev.TTFTMs, ev.EndToEndMs,
+			float64(ev.PeakRSSBytes)/(1024*1024),
+			shortDigest(req.HostFingerprint), shortDigest(ev.ProfileFingerprint), source, ev.MeasuredAt), true
 	}
-	return fmt.Sprintf("ranked by matching local benchmark (goal=%s: %.1f gen tok/s, %.1f prefill tok/s, TTFT %.1f ms, e2e %.1f ms, RSS %.1f MiB, hw=%s, profile=%s; measured %s): measured candidates outrank the v1 static preference heuristic (ARCHITECTURE.md §8 step 3); compatibility, feasibility, pins and revocations still apply.",
-		goal, ev.GenTokensPerSec, ev.PrefillTokensPerSec, ev.TTFTMs, ev.EndToEndMs,
-		float64(ev.PeakRSSBytes)/(1024*1024),
-		shortDigest(req.HostFingerprint), shortDigest(ev.ProfileFingerprint), ev.MeasuredAt), true
+	return "", false
 }
 
 // lessFeasible is the deterministic stage-3 comparator.

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/llm-manager/llm-manager/internal/bench"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
@@ -189,6 +190,13 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 		profileFingerprint = profiles.Fingerprint(opts)
 	}
 	evidence := a.localBenchmarkEvidence(ctx, req.Set.SetDigest, hwFingerprint)
+	// 3H community evidence: the non-expired verified community
+	// submissions from the community cache store. The resolver treats
+	// them as SECONDARY ranking evidence — they only apply when no
+	// candidate carries matching local benchmark evidence (ARCHITECTURE.md
+	// §11 Phase 3: "Local measurements outrank comparable trusted
+	// community results").
+	communityEvidence := a.communityBenchmarkEvidence(ctx)
 
 	decision, resolveErr := resolver.Resolve(resolver.Request{
 		EngineFamily:          family,
@@ -207,6 +215,7 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 		ProfileFingerprint:    profileFingerprint,
 		OptimizeGoal:          resolver.OptimizeGoalBalanced,
 		LocalBenchmarks:       evidence,
+		CommunityBenchmarks:   communityEvidence,
 	})
 	if req.Explain {
 		_, _ = fmt.Fprintln(a.Stdout, resolver.FormatExplain(decision))
@@ -278,6 +287,49 @@ func (a *App) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hwFing
 			EndToEndMs:          rec.Metrics.EndToEndMs,
 			PeakRSSBytes:        rec.Metrics.PeakRSSBytes,
 			MeasuredAt:          rec.MeasuredAt,
+		})
+	}
+	return out
+}
+
+// communityBenchmarkEvidence loads the non-expired verified community
+// submissions from the community cache store and converts them into
+// resolver stage-3 evidence (workstream 3H). It is best-effort: a store
+// failure warns and yields no evidence, so local benchmarks and the v1
+// static heuristic keep applying instead of failing the resolution.
+func (a *App) communityBenchmarkEvidence(ctx context.Context) []resolver.BenchmarkEvidence {
+	cs := bench.NewCommunityStore(a.Paths)
+	subs, err := cs.ListValid(ctx, time.Now())
+	if err != nil {
+		_, _ = fmt.Fprintf(a.Stderr, "llmmgr: warning: read community benchmark cache: %v\n", err)
+		return nil
+	}
+	return communityEvidenceFromSubmissions(subs)
+}
+
+// communityEvidenceFromSubmissions converts verified community submissions
+// into resolver benchmark evidence. The conversion lives in CLI composition
+// so internal/bench never depends on internal/engines/resolver (no import
+// cycle) while the resolver keeps its zero-dependency evidence contract.
+func communityEvidenceFromSubmissions(subs []bench.CommunitySubmission) []resolver.BenchmarkEvidence {
+	if len(subs) == 0 {
+		return nil
+	}
+	out := make([]resolver.BenchmarkEvidence, 0, len(subs))
+	for _, sub := range subs {
+		out = append(out, resolver.BenchmarkEvidence{
+			EngineDigest:        sub.EngineDigest,
+			ExecutableSHA256:    sub.ExecutableSHA256,
+			ModelSetDigest:      sub.ModelSetDigest,
+			HardwareFingerprint: sub.HardwareFingerprint,
+			ProfileFingerprint:  sub.ProfileFingerprint,
+			GenTokensPerSec:     sub.Metrics.GenTokensPerSec,
+			PrefillTokensPerSec: sub.Metrics.PrefillTokensPerSec,
+			TTFTMs:              sub.Metrics.TTFTMs,
+			EndToEndMs:          sub.Metrics.EndToEndMs,
+			PeakRSSBytes:        sub.Metrics.PeakRSSBytes,
+			MeasuredAt:          sub.VerifiedAt,
+			SourceLabel:         sub.SourceLabel,
 		})
 	}
 	return out

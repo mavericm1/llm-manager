@@ -9,10 +9,17 @@
 //  2. Resource feasibility (feasibility.go): the advisory hwdetect memory
 //     estimate versus host RAM and the best compatible GPU VRAM. Only
 //     demonstrable impossibilities reject; uncertain fits are flagged.
-//  3. Preference ranking (ranking.go): the v1 static preference order —
-//     backend CUDA → Vulkan → CPU, fit quality, validated AVX2, installed/
-//     pinned preference, stable tie-breaks. It is a static heuristic,
-//     never a speed claim (ARCHITECTURE.md §12).
+//  3. Preference ranking (ranking.go), the exact three-tier precedence
+//     of ARCHITECTURE.md §8 step 3: matching LOCAL benchmark evidence
+//     (tier 1) always comes first, then matching trusted COMMUNITY
+//     benchmark evidence (tier 2, workstream 3H: signed community
+//     submissions from bench.CommunityStore), then the v1 static
+//     preference order (tier 3) — backend CUDA → Vulkan → CPU, fit
+//     quality, validated AVX2, installed/pinned preference, stable
+//     tie-breaks. The static order is a heuristic, never a speed claim
+//     (ARCHITECTURE.md §12), and local measurements always outrank
+//     comparable trusted community results (ARCHITECTURE.md §11 Phase 3
+//     exit criterion).
 //
 // Resolve is pure and deterministic: the same Request always yields the
 // same Decision, and a Decision (with rejections and remedies) is returned
@@ -168,11 +175,21 @@ type Request struct {
 	// pin and explicit-override policy — a local benchmark never
 	// bypasses those hard invariants (ARCHITECTURE.md §8 step 3).
 	LocalBenchmarks []BenchmarkEvidence
+	// CommunityBenchmarks are verified trusted community benchmark
+	// submissions (workstream 3H, from bench.CommunityStore):
+	// ARCHITECTURE.md §8 step 3 "then trusted comparable measurements"
+	// and §11 Phase 3 "Local measurements outrank comparable trusted
+	// community results". Community evidence is SECONDARY: it ranks
+	// eligible candidates only when NO candidate carries matching local
+	// benchmark evidence, and it never bypasses stage-1 compatibility,
+	// stage-2 feasibility, pins, revocations or explicit overrides.
+	CommunityBenchmarks []BenchmarkEvidence
 }
 
-// BenchmarkEvidence is one local benchmark measurement the resolver may
-// use for stage-3 preference ranking (workstream 2D). It is the
-// resolver-side projection of a bench.Record: identity fields match the
+// BenchmarkEvidence is one benchmark measurement the resolver may use for
+// stage-3 preference ranking (workstream 2D for local records, 3H for
+// verified community submissions). It is the resolver-side projection of a
+// bench.Record or a bench.CommunitySubmission: identity fields match the
 // 2C comparability key, metric fields the median measurements.
 type BenchmarkEvidence struct {
 	// EngineDigest is the measured engine package/install digest
@@ -202,6 +219,9 @@ type BenchmarkEvidence struct {
 	PeakRSSBytes uint64
 	// MeasuredAt is the RFC 3339 UTC measurement timestamp.
 	MeasuredAt string
+	// SourceLabel is the provenance label of a trusted community
+	// submission (3H); empty for local measurements.
+	SourceLabel string
 }
 
 // Rejection is one structured, explainable candidate failure. Every
