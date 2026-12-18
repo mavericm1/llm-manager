@@ -51,15 +51,34 @@ The fastest path needs **no toolchain and no compiler** — `install-prebuilt`
 verifies the pinned official upstream release asset against its recorded
 SHA-256, extracts it safely (in-root relative symlinks honored), applies the
 NixOS interpreter/RPATH compatibility patch on stub-ld hosts, and commits the
-install with origin `prebuilt-upstream`:
+install with origin `prebuilt-upstream`.
+
+The recipe catalog is **embedded in the `llmmgr` binary**, so the short-name
+form works from any working directory with zero repository checkout. Start by
+seeing what fits THIS machine:
+
+```sh
+./result/bin/llmmgr engine recipes               # catalog + HOST COMPAT verdict per recipe
+./result/bin/llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+./result/bin/llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
+```
+
+`engine recipes` probes CPU features, glibc, the NVIDIA driver/SM coverage and
+Vulkan, prints `yes` / `no: <reason>` per recipe, and syncs the catalog into
+`knownRecipes.json` (opt out with `--no-sync`; `--mode prebuilt|build`,
+`--recipes-dir <dir>` and `--json` are available). A `mode = "build"` short
+name (e.g. `ik_llama.cpp/cpu-avx2`) is refused with a pointer to
+`llmmgr engine build`.
+
+The historical `<recipe.toml>` file form keeps working verbatim (offline /
+deterministic installs point `--asset` at the exact release tarball you
+already have — it must hash to the recipe's pinned sha256):
 
 ```sh
 # CPU (any x86_64 Linux, glibc >= 2.35):
 ./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml --activate
-./result/bin/llmmgr engine install-prebuilt recipes/mistral.rs/prebuilt-cpu.toml --activate
 
-# Offline / deterministic: point --asset at the exact release tarball you
-# already have (it must hash to the recipe's pinned sha256):
+# Offline / deterministic:
 ./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml \
   --asset ./llama-b13465-bin-ubuntu-x64.tar.gz --activate
 
@@ -303,11 +322,14 @@ downloads and registry index caches in `~/.cache/llm-manager/`.
 ## 8. Running on another Linux distro host
 
 **`llmmgr` itself** — copy the single static binary anywhere; no Nix, no
-toolchain, no dependencies:
+toolchain, no dependencies. The recipe catalog is **embedded in the
+binary**, so on the target you get the full zero-checkout UX immediately:
 
 ```sh
 scp ./result/bin/llmmgr user@target:/usr/local/bin/
 ssh user@target 'llmmgr --version'
+ssh user@target 'llmmgr engine recipes'                              # host-compatibility verdicts
+ssh user@target 'llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate'
 ```
 
 **Engines:**

@@ -12,7 +12,12 @@ import (
 	"sort"
 	"strings"
 
+	// The module-root package carries the embedded recipe catalog
+	// (//go:embed recipes/*/*.toml): the single static binary IS the
+	// recipe catalog, so the short-name UX works with zero checkout.
+	llmmanager "github.com/llm-manager/llm-manager"
 	"github.com/llm-manager/llm-manager/internal/engines/installer"
+	"github.com/llm-manager/llm-manager/internal/hwdetect"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
 
@@ -26,7 +31,7 @@ import (
 // last-known-good pointer semantics.
 func engineCommand(app *App, args []string) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, update, pin, unpin, rollback, prune, build, export, import)")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, recipes, update, pin, unpin, rollback, prune, build, export, import)")
 		return 2
 	}
 	switch args[0] {
@@ -36,6 +41,8 @@ func engineCommand(app *App, args []string) int {
 		return engineInstallCommand(app, args[1:])
 	case "install-prebuilt":
 		return engineInstallPrebuiltCommand(app, args[1:])
+	case "recipes":
+		return engineRecipesCommand(app, args[1:])
 	case "update":
 		return engineUpdateCommand(app, args[1:])
 	case "pin":
@@ -212,15 +219,27 @@ type engineInstallPrebuiltJSON struct {
 }
 
 // engineInstallPrebuiltCommand implements
-// `llmmgr engine install-prebuilt <recipe.toml>` (owner-approved Option
-// 1 amendment, ARCHITECTURE.md §1/§4/§5/§6): install a Recipe Schema v1
-// mode = "prebuilt" recipe DIRECTLY — the pinned official upstream
-// release asset is verified against its pinned SHA-256, safely extracted
-// (in-root relative symlinks honored for linkage "prebuilt-upstream"),
-// NixOS-compatibility-patched on stub-ld hosts and committed with origin
-// "prebuilt-upstream". The asset comes from the registry mirror URLs or
-// from a local --asset file (offline); companions come from the recipe
-// or matching --companion local files.
+// `llmmgr engine install-prebuilt <recipe.toml | name/variant>` (owner-
+// approved Option 1 amendment, ARCHITECTURE.md §1/§4/§5/§6): install a
+// Recipe Schema v1 mode = "prebuilt" recipe DIRECTLY — the pinned official
+// upstream release asset is verified against its pinned SHA-256, safely
+// extracted (in-root relative symlinks honored for linkage
+// "prebuilt-upstream"), NixOS-compatibility-patched on stub-ld hosts and
+// committed with origin "prebuilt-upstream". The asset comes from the
+// registry mirror URLs or from a local --asset file (offline); companions
+// come from the recipe or matching --companion local files.
+//
+// Two argument forms are accepted:
+//
+//   - <recipe.toml>: a recipe file on disk (the historical form, kept
+//     100% backward compatible — any argument ending in .toml or naming an
+//     existing regular file goes through InstallFromPrebuiltRecipe
+//     verbatim),
+//   - <name>/<variant>: a catalog short name (e.g.
+//     llama.cpp/prebuilt-cpu) resolved from --recipes-dir or the recipes
+//     EMBEDDED in this binary (zero checkout, any working directory); the
+//     catalog is synced into knownRecipes.json and the install runs
+//     through InstallFromPrebuiltRecipeFS — the exact same verified path.
 func engineInstallPrebuiltCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine install-prebuilt", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
@@ -230,9 +249,10 @@ func engineInstallPrebuiltCommand(app *App, args []string) int {
 	var companions stringListFlag
 	fs.Var(&companions, "companion", "local file for one companion archive (repeatable, in recipe order)")
 	noNixOSPatch := fs.Bool("no-nixos-patch", false, "skip the NixOS interpreter/RUNPATH compatibility patch for prebuilt-upstream executables")
+	recipesDir := fs.String("recipes-dir", "", "resolve a <name>/<variant> short name from this recipe directory instead of the recipes embedded in this binary")
 	asJSON := fs.Bool("json", false, "print the install result as JSON")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stderr, `usage: llmmgr engine install-prebuilt <recipe.toml> [options]
+		_, _ = fmt.Fprint(app.Stderr, `usage: llmmgr engine install-prebuilt <recipe.toml | name/variant> [options]
 
 Install a Recipe Schema v1 mode = "prebuilt" recipe directly: the pinned
 official upstream release asset is SHA-256-verified, safely extracted
@@ -240,6 +260,11 @@ official upstream release asset is SHA-256-verified, safely extracted
 under engines/<name>/<variant>/<version>/<digest>/ with origin
 "prebuilt-upstream".
 
+  # Short name from the recipes embedded in this binary (zero checkout):
+  llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+  llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
+
+  # Or a recipe file on disk (verbatim historical form):
   llmmgr engine install-prebuilt recipes/llama.cpp/prebuilt-upstream-llama-vulkan.toml
   llmmgr engine install-prebuilt recipe.toml --asset ./llama-bin.tar.gz --activate
 
@@ -251,29 +276,80 @@ options:
 		return 2
 	}
 	if fs.NArg() != 1 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine install-prebuilt: exactly one <recipe.toml> is required")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine install-prebuilt: exactly one <recipe.toml> or <name>/<variant> is required")
 		fs.Usage()
 		return 2
 	}
-	recipePath, err := filepath.Abs(fs.Arg(0))
-	if err != nil {
-		return fail(app, err)
-	}
-	rst, err := os.Stat(recipePath)
-	if err != nil {
-		return fail(app, fmt.Errorf("recipe %s: %w", fs.Arg(0), err))
-	}
-	if !rst.Mode().IsRegular() {
-		return fail(app, fmt.Errorf("recipe %s is not a regular file", fs.Arg(0)))
+	arg := fs.Arg(0)
+
+	// A .toml path — or any existing regular file — keeps the historical
+	// direct-file behavior verbatim (100% backward compatible).
+	asPath := strings.HasSuffix(arg, ".toml")
+	if !asPath {
+		if st, serr := os.Stat(arg); serr == nil && st.Mode().IsRegular() {
+			asPath = true
+		}
 	}
 
 	ctx, cancel := app.commandContext()
 	defer cancel()
+
+	if asPath {
+		recipePath, err := filepath.Abs(arg)
+		if err != nil {
+			return fail(app, err)
+		}
+		rst, err := os.Stat(recipePath)
+		if err != nil {
+			return fail(app, fmt.Errorf("recipe %s: %w", arg, err))
+		}
+		if !rst.Mode().IsRegular() {
+			return fail(app, fmt.Errorf("recipe %s is not a regular file", arg))
+		}
+		inst, err := app.Installer()
+		if err != nil {
+			return fail(app, err)
+		}
+		install, err := inst.InstallFromPrebuiltRecipe(ctx, recipePath, installer.PrebuiltRecipeOptions{
+			Activate:            *activate,
+			Force:               *force,
+			LocalAssetPath:      strings.TrimSpace(*asset),
+			LocalCompanionPaths: []string(companions),
+			SkipNixOSPatch:      *noNixOSPatch,
+		})
+		if err != nil {
+			return fail(app, fmt.Errorf("install-prebuilt %s: %w", arg, err))
+		}
+		return reportPrebuiltInstall(app, ctx, install, *asJSON)
+	}
+
+	// Short name: resolve <name>/<variant> from --recipes-dir or the
+	// recipes embedded in this binary.
+	fsys, root, err := recipeCatalogFS(*recipesDir)
+	if err != nil {
+		return fail(app, err)
+	}
+	entries, err := installer.DiscoverRecipes(fsys, root)
+	if err != nil {
+		return fail(app, fmt.Errorf("recipes: %w", err))
+	}
+	entry, err := installer.LookupRecipe(entries, arg)
+	if err != nil {
+		return fail(app, fmt.Errorf("install-prebuilt %s: %w", arg, err))
+	}
+	if entry.Mode != store.ModePrebuilt {
+		return fail(app, fmt.Errorf("install-prebuilt %s: %s is a mode = \"build\" recipe; build it with 'llmmgr engine build' (see 'llmmgr engine recipes --mode build' for the full catalog)", arg, entry.Key()))
+	}
+	// Keep knownRecipes.json populated and inspectable (best effort: the
+	// install itself commits the recipe identity through the verified path).
+	if _, serr := installer.SyncKnownRecipes(ctx, app.Stores(), entries); serr != nil {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: knownRecipes.json sync failed: %v\n", serr)
+	}
 	inst, err := app.Installer()
 	if err != nil {
 		return fail(app, err)
 	}
-	install, err := inst.InstallFromPrebuiltRecipe(ctx, recipePath, installer.PrebuiltRecipeOptions{
+	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, entry, installer.PrebuiltRecipeOptions{
 		Activate:            *activate,
 		Force:               *force,
 		LocalAssetPath:      strings.TrimSpace(*asset),
@@ -281,15 +357,22 @@ options:
 		SkipNixOSPatch:      *noNixOSPatch,
 	})
 	if err != nil {
-		return fail(app, fmt.Errorf("install-prebuilt %s: %w", fs.Arg(0), err))
+		return fail(app, fmt.Errorf("install-prebuilt %s: %w", arg, err))
 	}
+	return reportPrebuiltInstall(app, ctx, install, *asJSON)
+}
+
+// reportPrebuiltInstall prints (or JSON-prints) the result of one
+// prebuilt-recipe install: the immutable install identity and the
+// activation status.
+func reportPrebuiltInstall(app *App, ctx context.Context, install store.EngineInstall, asJSON bool) int {
 	activated := false
 	if doc, derr := app.Stores().EngineInventory().Read(ctx); derr == nil {
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			activated = ptr.ActiveDigest == install.Digest
 		}
 	}
-	if *asJSON {
+	if asJSON {
 		if err := writeJSON(app.Stdout, engineInstallPrebuiltJSON{
 			Name:             install.Name,
 			Variant:          install.Variant,
@@ -311,6 +394,227 @@ options:
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr:   active")
 	} else {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr:   staged (not active; the family's active digest is unchanged)")
+	}
+	return 0
+}
+
+// embeddedRecipesRoot is the catalog root inside the embedded FS
+// (//go:embed recipes/*/*.toml keeps the "recipes/" prefix).
+const embeddedRecipesRoot = "recipes"
+
+// recipeCatalogFS resolves the recipe catalog filesystem: a non-empty dir
+// names a local recipe directory (os.DirFS, root "."), otherwise the
+// recipes EMBEDDED in this binary are used (root "recipes") — so the
+// catalog works from ANY working directory with ZERO repository checkout.
+func recipeCatalogFS(dir string) (fs.FS, string, error) {
+	if d := strings.TrimSpace(dir); d != "" {
+		st, err := os.Stat(d)
+		if err != nil {
+			return nil, "", fmt.Errorf("recipes dir %s: %w", d, err)
+		}
+		if !st.IsDir() {
+			return nil, "", fmt.Errorf("recipes dir %s is not a directory", d)
+		}
+		return os.DirFS(d), ".", nil
+	}
+	return llmmanager.EmbeddedRecipes, embeddedRecipesRoot, nil
+}
+
+// engineRecipeJSON is the machine-readable row of `engine recipes --json`.
+type engineRecipeJSON struct {
+	Name            string `json:"name"`
+	Variant         string `json:"variant"`
+	Mode            string `json:"mode"`
+	Backend         string `json:"backend"`
+	Linkage         string `json:"linkage"`
+	Version         string `json:"version"`
+	UpstreamVersion string `json:"upstream_version"`
+	Revision        int    `json:"revision"`
+	RecipeSHA256    string `json:"recipe_sha256"`
+	HostCompatible  bool   `json:"host_compatible"`
+	CompatReason    string `json:"compat_reason,omitempty"`
+}
+
+// engineRecipesCommand implements `llmmgr engine recipes`: list the whole
+// Recipe Schema v1 catalog (the recipes EMBEDDED in this binary, or a
+// --recipes-dir override) with a per-recipe host-compatibility verdict —
+// OS/arch, CPU ISA features, glibc floor, NVIDIA driver/SM coverage and
+// Vulkan availability — so the user sees at a glance which recipes fit
+// THIS machine. Unless --no-sync is given, the discovered catalog is
+// upserted into knownRecipes.json (schema 1, atomic) so it stays
+// populated and inspectable.
+func engineRecipesCommand(app *App, args []string) int {
+	fset := flag.NewFlagSet("engine recipes", flag.ContinueOnError)
+	fset.SetOutput(app.Stderr)
+	mode := fset.String("mode", "all", "filter the catalog: all (default), prebuilt or build")
+	recipesDir := fset.String("recipes-dir", "", "discover the catalog from this recipe directory instead of the recipes embedded in this binary")
+	syncFlag := fset.Bool("sync", false, "upsert the discovered catalog into knownRecipes.json (the default; kept for explicitness)")
+	noSync := fset.Bool("no-sync", false, "skip the knownRecipes.json sync")
+	asJSON := fset.Bool("json", false, "print the recipe catalog as a JSON array")
+	fset.Usage = func() {
+		_, _ = fmt.Fprint(app.Stderr, `usage: llmmgr engine recipes [options]
+
+List the Recipe Schema v1 recipe catalog embedded in this binary (or a
+--recipes-dir override) with a per-recipe host-compatibility verdict
+(OS/arch, CPU features, glibc, NVIDIA driver/SM, Vulkan):
+
+  llmmgr engine recipes
+  llmmgr engine recipes --mode prebuilt
+  llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+
+Unless --no-sync is given, the catalog is synced into knownRecipes.json
+(~/.local/state/llm-manager/) so it stays populated and inspectable.
+
+options:
+`)
+		fset.PrintDefaults()
+	}
+	if _, err := parseInterspersed(fset, args); err != nil {
+		return 2
+	}
+	if fset.NArg() != 0 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine recipes: takes no positional arguments")
+		fset.Usage()
+		return 2
+	}
+	switch *mode {
+	case "all", "prebuilt", "build":
+	default:
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr engine recipes: --mode must be all, prebuilt or build, got %q\n", *mode)
+		fset.Usage()
+		return 2
+	}
+	if *syncFlag && *noSync {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine recipes: --sync and --no-sync conflict")
+		fset.Usage()
+		return 2
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+
+	fsys, root, err := recipeCatalogFS(*recipesDir)
+	if err != nil {
+		return fail(app, err)
+	}
+	entries, err := installer.DiscoverRecipes(fsys, root)
+	if err != nil {
+		return fail(app, fmt.Errorf("recipes: %w", err))
+	}
+
+	// Sync the FULL catalog (the --mode filter only narrows the display).
+	synced := 0
+	if !*noSync {
+		n, serr := installer.SyncKnownRecipes(ctx, app.Stores(), entries)
+		if serr != nil {
+			return fail(app, serr)
+		}
+		synced = n
+	}
+
+	// Host probe: the compatibility verdict is per THIS machine.
+	host, err := hwdetect.NewProber().Detect(ctx)
+	if err != nil {
+		return fail(app, fmt.Errorf("host probe: %w", err))
+	}
+
+	type recipeRow struct {
+		entry      installer.RecipeEntry
+		compatible bool
+		reason     string
+	}
+	var rows []recipeRow
+	prebuiltCount, buildCount := 0, 0
+	for _, e := range entries {
+		if e.Mode == store.ModePrebuilt {
+			prebuiltCount++
+		} else {
+			buildCount++
+		}
+		if *mode != "all" && e.Mode != *mode {
+			continue
+		}
+		compat, reason := installer.EvaluateRecipeCompatibility(e, host)
+		rows = append(rows, recipeRow{entry: e, compatible: compat, reason: reason})
+	}
+
+	if *asJSON {
+		out := make([]engineRecipeJSON, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, engineRecipeJSON{
+				Name:            r.entry.Name,
+				Variant:         r.entry.Variant,
+				Mode:            r.entry.Mode,
+				Backend:         r.entry.Compatibility.Backend,
+				Linkage:         r.entry.Compatibility.Linkage,
+				Version:         versionString(r.entry.UpstreamVersion, r.entry.Revision),
+				UpstreamVersion: r.entry.UpstreamVersion,
+				Revision:        r.entry.Revision,
+				RecipeSHA256:    r.entry.RecipeSHA256,
+				HostCompatible:  r.compatible,
+				CompatReason:    r.reason,
+			})
+		}
+		if err := writeJSON(app.Stdout, out); err != nil {
+			return fail(app, err)
+		}
+		return 0
+	}
+
+	// Clean table: RECIPE (<name>/<variant>), MODE, BACKEND, LINKAGE,
+	// VERSION, HOST COMPAT (yes / no: <concise reason>).
+	headers := []string{"RECIPE", "MODE", "BACKEND", "LINKAGE", "VERSION", "HOST COMPAT"}
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = len(h)
+	}
+	cells := make([][]string, 0, len(rows))
+	for _, r := range rows {
+		compat := "yes"
+		if !r.compatible {
+			compat = "no: " + r.reason
+		}
+		row := []string{
+			r.entry.Key(),
+			r.entry.Mode,
+			r.entry.Compatibility.Backend,
+			r.entry.Compatibility.Linkage,
+			versionString(r.entry.UpstreamVersion, r.entry.Revision),
+			compat,
+		}
+		for i, c := range row {
+			if len(c) > widths[i] {
+				widths[i] = len(c)
+			}
+		}
+		cells = append(cells, row)
+	}
+	printRow := func(row []string) {
+		var b strings.Builder
+		for i, c := range row {
+			b.WriteString(c)
+			if i < len(row)-1 {
+				for j := len(c); j < widths[i]; j++ {
+					b.WriteByte(' ')
+				}
+				b.WriteByte(' ')
+			}
+		}
+		_, _ = fmt.Fprintln(app.Stdout, strings.TrimRight(b.String(), " "))
+	}
+	printRow(headers)
+	for _, row := range cells {
+		printRow(row)
+	}
+	if len(rows) == 0 {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: no recipes match --mode %s\n", *mode)
+	}
+	if *noSync {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %d recipe(s) listed; catalog: %d prebuilt, %d build; knownRecipes.json not synced (--no-sync)\n",
+			len(rows), prebuiltCount, buildCount)
+	} else {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %d recipe(s) listed; catalog: %d prebuilt, %d build; synced %d recipe(s) into knownRecipes.json\n",
+			len(rows), prebuiltCount, buildCount, synced)
 	}
 	return 0
 }

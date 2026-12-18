@@ -63,7 +63,7 @@ anything.
 | `llmmgr rm <model-ref>` | Remove a model set (`--yes`) |
 | `llmmgr ps` | Managed instances, workload, engine digest, PID, state (`--json`) |
 | `llmmgr logs` | Engine logs, including the last failed start (`--tail`) |
-| `llmmgr engine …` | Engine packages: `list`, `install`, `install-prebuilt`, `update`, `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import` |
+| `llmmgr engine …` | Engine packages: `list`, `install`, `install-prebuilt`, `recipes`, `update`, `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import` |
 | `llmmgr catalog …` | Router-allowed downloadable-model catalog: `add`, `list`, `rm` |
 | `llmmgr profile …` | Named runtime profiles (`profiles.toml`): `list`, `show`, `set`, `rm` |
 | `llmmgr bench …` | Benchmark a model (server API or llama-bench), `list` records, `import-community` signed bundles |
@@ -113,7 +113,9 @@ the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
   `b13465`), `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
   `v0.9.5`) and `llamAmpere/prebuilt-cuda12-sm86` (llamAmpere release
   `v0.9.1.1`, the RTX 30-series / Ampere SM 86-specialized llama.cpp
-  fork) — install with `llmmgr engine install-prebuilt <recipe.toml>`.
+  fork) — install with `llmmgr engine install-prebuilt <recipe.toml>` or
+  the embedded-catalog short name `llmmgr engine install-prebuilt
+  llama.cpp/prebuilt-cpu --activate` (see below).
 
 Each is proven end-to-end (build-stage pipeline, live install + inference on
 NixOS, clean Ubuntu 22.04 runtime, NixOS RPATH hardening) in
@@ -127,6 +129,41 @@ EULA Attachment A review
 ([`docs/licensing/publish-status.json`](docs/licensing/publish-status.json));
 the `prebuilt-cuda12` recipe consumes the official upstream asset under the
 same licensing review.
+
+### Embedded recipe catalog: the zero-checkout single-binary UX
+
+The recipe catalog is **embedded in the binary** (`//go:embed
+recipes/*/*.toml`, single source of truth — zero duplicated recipe
+files). The one static `llmmgr` binary therefore carries all 12 shipped
+recipes and the super-clean short-name UX works from ANY working directory
+on ANY Linux host with **no repository checkout at all**:
+
+```sh
+# See the whole catalog with a per-recipe verdict for THIS machine
+# (OS/arch, CPU features, glibc, NVIDIA driver/SM, Vulkan):
+llmmgr engine recipes
+llmmgr engine recipes --mode prebuilt     # only the installable prebuilt recipes
+
+# Install by short name — no .toml path, no network fetch of recipes:
+llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
+```
+
+`llmmgr engine recipes` probes the host and prints `RECIPE / MODE /
+BACKEND / LINKAGE / VERSION / HOST COMPAT` (`yes` or `no: <concise
+reason>`) so you see at a glance which recipes fit this machine; unless
+`--no-sync` is given it also upserts the full catalog into
+`knownRecipes.json` (`~/.local/state/llm-manager/`) so it stays populated
+and inspectable. `--json` is the machine-readable surface; `--recipes-dir
+<dir>` discovers a local recipe directory instead of the embedded catalog.
+
+`llmmgr engine install-prebuilt <name>/<variant>` resolves the short name
+against the embedded catalog (or `--recipes-dir`), syncs
+`knownRecipes.json`, and installs through the exact same verified
+prebuilt path (pinned SHA-256, safe extraction, NixOS compatibility
+patch); a `mode = "build"` short name is refused with a pointer to
+`llmmgr engine build`. The historical `<recipe.toml>` file form keeps
+working verbatim (100% backward compatible).
 
 ## Local state & layout (XDG)
 
