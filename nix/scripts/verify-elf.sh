@@ -15,7 +15,23 @@
 #                     --glibc-max ceiling (e.g. 2.35 for Ubuntu 22.04,
 #                     2.28 for AlmaLinux 8).
 #
-# Both classes reject ANY /nix/store occurrence in PT_INTERP, DT_RPATH or
+#   prebuilt-upstream Official upstream Linux release binaries consumed
+#                     directly (mode = "prebuilt"; owner-approved Option 1
+#                     amendment, ARCHITECTURE.md §5). The ELF must use
+#                     exactly the standard /lib64/ld-linux-x86-64.so.2
+#                     interpreter; every RPATH/RUNPATH entry must be $ORIGIN
+#                     or $ORIGIN/<safe-relative-subpath> (no "..", no
+#                     absolute host paths, no /nix/store); every DT_NEEDED
+#                     entry must be either in the host base + per-backend
+#                     driver allowlist (libc/libm/libdl/libpthread/librt/
+#                     loader/libstdc++/libgcc_s/libgomp, + libcuda.so.1 for
+#                     cuda, + libvulkan.so.1 for vulkan) or a local .so file
+#                     that actually exists strictly inside the immutable
+#                     package root (--package-root, default: dirname
+#                     <binary>); libpython* is always rejected; and every
+#                     required GLIBC_<ver> must be <= --glibc-max.
+#
+# All classes reject ANY /nix/store occurrence in PT_INTERP, DT_RPATH or
 # DT_RUNPATH so Nix store paths can never leak into portable artifacts.
 #
 # Exit codes: 0 = pass (concise summary on stdout); 1 = fail (one or more
@@ -25,7 +41,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: verify-elf --class <fully-static|driver-dependent> [options] <binary>
+Usage: verify-elf --class <fully-static|driver-dependent|prebuilt-upstream> [options] <binary>
 
 Verify that an ELF executable conforms to the llm-manager linkage policy
 (ARCHITECTURE.md §5).
@@ -38,11 +54,23 @@ Options:
                                            interpreter, DT_NEEDED a subset of
                                            the backend allowlist, and every
                                            required GLIBC_<ver> <= --glibc-max.
+                         prebuilt-upstream standard /lib64/ld-linux-x86-64.so.2
+                                           interpreter, $ORIGIN-only
+                                           RPATH/RUNPATH, DT_NEEDED limited to
+                                           the host base + backend driver
+                                           allowlist or local .so files inside
+                                           --package-root (never libpython*),
+                                           and every required GLIBC_<ver> <=
+                                           --glibc-max.
   --backend <name>     cpu | cuda | vulkan (default: cpu). driver-dependent
                        requires cuda or vulkan.
   --glibc-max <ver>    Maximum allowed required GLIBC_<ver> symbol version,
                        e.g. 2.35 (Ubuntu 22.04) or 2.28 (AlmaLinux 8).
-                       Required for driver-dependent.
+                       Required for driver-dependent and prebuilt-upstream.
+  --package-root <dir> Install/package root used to resolve local .so files
+                       for --class prebuilt-upstream (default: dirname
+                       <binary>). Every resolved library must stay strictly
+                       inside this directory.
   --arch <arch>        Expected ELF machine architecture (default: x86_64).
   -h, --help           Print this help text and exit.
 
@@ -61,6 +89,7 @@ CLASS=""
 BACKEND="cpu"
 GLIBC_MAX=""
 ARCH="x86_64"
+PACKAGE_ROOT=""
 BINARY=""
 
 while [ "$#" -gt 0 ]; do
@@ -84,6 +113,11 @@ while [ "$#" -gt 0 ]; do
       GLIBC_MAX="$2"
       shift 2
       ;;
+    --package-root)
+      [ "$#" -ge 2 ] || fail_usage "--package-root requires a value"
+      PACKAGE_ROOT="$2"
+      shift 2
+      ;;
     --arch)
       [ "$#" -ge 2 ] || fail_usage "--arch requires a value"
       ARCH="$2"
@@ -104,10 +138,13 @@ done
 
 # --- argument validation -----------------------------------------------------
 
-[ -n "$CLASS" ] || fail_usage "--class is required (fully-static|driver-dependent)"
+[ -n "$CLASS" ] ||
+  fail_usage "--class is required (fully-static|driver-dependent|prebuilt-upstream)"
 case "$CLASS" in
-  fully-static | driver-dependent) ;;
-  *) fail_usage "invalid --class '$CLASS' (expected fully-static or driver-dependent)" ;;
+  fully-static | driver-dependent | prebuilt-upstream) ;;
+  *)
+    fail_usage "invalid --class '$CLASS' (expected fully-static, driver-dependent or prebuilt-upstream)"
+    ;;
 esac
 
 case "$BACKEND" in
@@ -120,7 +157,11 @@ if [ "$CLASS" = "driver-dependent" ]; then
     cuda | vulkan) ;;
     *) fail_usage "driver-dependent requires --backend cuda or --backend vulkan (got '$BACKEND')" ;;
   esac
-  [ -n "$GLIBC_MAX" ] || fail_usage "driver-dependent requires --glibc-max <ver> (e.g. 2.35)"
+fi
+
+if [ "$CLASS" = "driver-dependent" ] || [ "$CLASS" = "prebuilt-upstream" ]; then
+  [ -n "$GLIBC_MAX" ] ||
+    fail_usage "$CLASS requires --glibc-max <ver> (e.g. 2.35)"
 fi
 
 if [ -n "$GLIBC_MAX" ]; then
@@ -138,6 +179,17 @@ esac
 if [ ! -f "$BINARY" ] || [ ! -r "$BINARY" ]; then
   fail_usage "binary '$BINARY' does not exist or is not readable"
 fi
+
+# Package root for local .so resolution (prebuilt-upstream): the declared
+# --package-root, or the directory containing the binary by default.
+if [ -n "$PACKAGE_ROOT" ]; then
+  [ -d "$PACKAGE_ROOT" ] || fail_usage "--package-root '$PACKAGE_ROOT' is not a directory"
+  PACKAGE_ROOT="$(cd "$PACKAGE_ROOT" && pwd -P)"
+else
+  PACKAGE_ROOT="$(cd "$(dirname "$BINARY")" && pwd -P)"
+fi
+PACKAGE_ROOT_REAL="$(realpath "$PACKAGE_ROOT")"
+EXE_DIR="$(cd "$(dirname "$BINARY")" && pwd -P)"
 
 command -v readelf >/dev/null 2>&1 || fail_usage "readelf (binutils) not found in PATH"
 
@@ -187,10 +239,12 @@ while IFS= read -r line; do
     *"(RPATH)"*)
       RPATH_VALUE="${line#*Library rpath: }"
       RPATH_VALUE="${RPATH_VALUE%%\]*}"
+      RPATH_VALUE="${RPATH_VALUE#\[}"
       ;;
     *"(RUNPATH)"*)
       RUNPATH_VALUE="${line#*Library runpath: }"
       RUNPATH_VALUE="${RUNPATH_VALUE%%\]*}"
+      RUNPATH_VALUE="${RUNPATH_VALUE#\[}"
       ;;
   esac
 done < <(printf '%s\n' "$dynamic" | grep -E '\((RPATH|RUNPATH)\)' || true)
@@ -227,6 +281,32 @@ fi
 # --- class-specific checks ----------------------------------------------------
 
 MAX_REQUIRED=""
+
+# Symbol version ceiling: every required GLIBC_<ver> must be <= --glibc-max,
+# compared numerically via sort -V (never string compare). The GLIBC_ prefix
+# is stripped before comparison: sort -V orders letter-initial strings after
+# digit-initial ones, so comparing "GLIBC_2.32" against "2.35" would always
+# report an overrun (0E finding — fixed 2026-12-18). Non-numeric GLIBC tags
+# (e.g. GLIBC_ABI_DT_RELR) are not version requirements.
+check_glibc_ceiling() {
+  local version_info ver biggest
+  version_info="$(readelf -V "$BINARY" 2>&1 || true)"
+  REQUIRED_VERSIONS=()
+  while IFS= read -r ver; do
+    [ -n "$ver" ] || continue
+    REQUIRED_VERSIONS+=("$ver")
+  done < <(printf '%s\n' "$version_info" | grep -oE 'GLIBC_[0-9][0-9.]*' | sed -e 's/^GLIBC_//' | sort -u || true)
+
+  if [ "${#REQUIRED_VERSIONS[@]}" -gt 0 ]; then
+    MAX_REQUIRED="$(printf '%s\n' "${REQUIRED_VERSIONS[@]}" | sort -V | tail -n 1)"
+    for ver in "${REQUIRED_VERSIONS[@]}"; do
+      biggest="$(printf '%s\n%s\n' "$GLIBC_MAX" "$ver" | sort -V | tail -n 1)"
+      if [ "$biggest" != "$GLIBC_MAX" ]; then
+        err "required symbol version $ver exceeds --glibc-max $GLIBC_MAX"
+      fi
+    done
+  fi
+}
 
 if [ "$CLASS" = "fully-static" ]; then
   if [ "${#NEEDED[@]}" -gt 0 ]; then
@@ -275,28 +355,138 @@ if [ "$CLASS" = "driver-dependent" ]; then
     fi
   done
 
-  # Symbol version ceiling: every required GLIBC_<ver> must be <= --glibc-max,
-  # compared numerically via sort -V (never string compare). The GLIBC_ prefix
-  # is stripped before comparison: sort -V orders letter-initial strings after
-  # digit-initial ones, so comparing "GLIBC_2.32" against "2.35" would always
-  # report an overrun (0E finding — fixed 2026-12-18). Non-numeric GLIBC tags
-  # (e.g. GLIBC_ABI_DT_RELR) are not version requirements.
-  version_info="$(readelf -V "$BINARY" 2>&1 || true)"
-  REQUIRED_VERSIONS=()
-  while IFS= read -r ver; do
-    [ -n "$ver" ] || continue
-    REQUIRED_VERSIONS+=("$ver")
-  done < <(printf '%s\n' "$version_info" | grep -oE 'GLIBC_[0-9][0-9.]*' | sed -e 's/^GLIBC_//' | sort -u || true)
+  # Symbol version ceiling (shared logic, see check_glibc_ceiling above).
+  check_glibc_ceiling
+fi
 
-  if [ "${#REQUIRED_VERSIONS[@]}" -gt 0 ]; then
-    MAX_REQUIRED="$(printf '%s\n' "${REQUIRED_VERSIONS[@]}" | sort -V | tail -n 1)"
-    for ver in "${REQUIRED_VERSIONS[@]}"; do
-      biggest="$(printf '%s\n%s\n' "$GLIBC_MAX" "$ver" | sort -V | tail -n 1)"
-      if [ "$biggest" != "$GLIBC_MAX" ]; then
-        err "required symbol version $ver exceeds --glibc-max $GLIBC_MAX"
+if [ "$CLASS" = "prebuilt-upstream" ]; then
+  # Interpreter: exactly the standard distro loader — no /nix/store, no
+  # custom interpreter paths (the global /nix/store leak check above also
+  # covers PT_INTERP/DT_RPATH/DT_RUNPATH for every class).
+  if [ -z "$INTERP" ]; then
+    err "prebuilt-upstream binary must have a PT_INTERP program header"
+  elif [ "$INTERP" != "/lib64/ld-linux-x86-64.so.2" ]; then
+    err "PT_INTERP must be exactly /lib64/ld-linux-x86-64.so.2 (found: $INTERP)"
+  fi
+
+  # Host base runtime + per-backend GPU driver interface. Everything else
+  # must resolve to a local .so file inside the immutable package root.
+  ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1
+             ld-linux-x86-64.so.2 libstdc++.so.6 libgcc_s.so.1 libgomp.so.1)
+  case "$BACKEND" in
+    cuda) ALLOWLIST+=(libcuda.so.1) ;;
+    vulkan) ALLOWLIST+=(libvulkan.so.1) ;;
+  esac
+
+  # RPATH/RUNPATH: every entry must be "$ORIGIN" or
+  # "$ORIGIN/<safe-relative-subpath>" — no "..", no absolute host paths, no
+  # empty entries. Collected $ORIGIN-expanded search dirs feed the local
+  # .so resolution below.
+  SEARCH_DIRS=()
+  # SC2016: the literal string $ORIGIN is intentional — it is the dynamic
+  # loader's own token, never a shell variable.
+  # shellcheck disable=SC2016
+  origin_prefix='$ORIGIN/'
+  for tag_value in "$RPATH_VALUE" "$RUNPATH_VALUE"; do
+    [ -n "$tag_value" ] || continue
+    entries=()
+    IFS=':' read -r -a entries <<< "$tag_value"
+    for entry in "${entries[@]}"; do
+      if [ -z "$entry" ]; then
+        err "RPATH/RUNPATH contains an empty entry (an empty entry means the current working directory)"
+        continue
+      fi
+      # shellcheck disable=SC2016
+      if [ "$entry" = '$ORIGIN' ]; then
+        SEARCH_DIRS+=("$EXE_DIR")
+        continue
+      fi
+      case "$entry" in
+        "$origin_prefix"*)
+          sub="${entry#"$origin_prefix"}"
+          # Reject leading/trailing slashes and empty components.
+          if ! [[ "$sub" =~ ^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$ ]]; then
+            err "RPATH/RUNPATH entry '$entry' is not a safe relative subpath of \$ORIGIN"
+            continue
+          fi
+          # Reject "." and ".." path components.
+          unsafe=0
+          parts=()
+          IFS='/' read -r -a parts <<< "$sub"
+          for part in "${parts[@]}"; do
+            if [ "$part" = ".." ] || [ "$part" = "." ]; then
+              unsafe=1
+            fi
+          done
+          if [ "$unsafe" -eq 1 ]; then
+            err "RPATH/RUNPATH entry '$entry' contains an unsafe path component"
+            continue
+          fi
+          SEARCH_DIRS+=("$EXE_DIR/$sub")
+          ;;
+        *)
+          err "RPATH/RUNPATH entry '$entry' is not \$ORIGIN-relative (absolute host paths and \$ORIGIN-less entries are rejected)"
+          ;;
+      esac
+    done
+  done
+
+  # DT_NEEDED: allowlisted host/driver sonames, or local .so files that
+  # actually exist strictly inside the immutable package root. Search order:
+  # $ORIGIN-expanded RPATH/RUNPATH dirs, then the executable directory,
+  # then its lib/ subdirectory (matching the loader's own fallbacks).
+  for needed in "${NEEDED[@]}"; do
+    case "$needed" in
+      */* | '')
+        err "DT_NEEDED '$needed' is not a plain library soname"
+        continue
+        ;;
+    esac
+    if [[ "$needed" == libpython* ]]; then
+      err "DT_NEEDED '$needed' (libpython*) is rejected: engine binaries must not depend on a Python interpreter"
+      continue
+    fi
+    in_allowlist=0
+    for allowed in "${ALLOWLIST[@]}"; do
+      if [ "$needed" = "$allowed" ]; then
+        in_allowlist=1
+        break
       fi
     done
-  fi
+    if [ "$in_allowlist" -eq 1 ]; then
+      continue
+    fi
+    found_local=0
+    for dir in "${SEARCH_DIRS[@]}" "$EXE_DIR" "$EXE_DIR/lib"; do
+      candidate="$dir/$needed"
+      [ -e "$candidate" ] || continue
+      real="$(realpath "$candidate" 2>/dev/null || true)"
+      if [ -z "$real" ]; then
+        err "local library '$needed' at '$candidate' could not be resolved"
+        found_local=2
+        continue
+      fi
+      case "$real" in
+        "$PACKAGE_ROOT_REAL" | "$PACKAGE_ROOT_REAL"/*)
+          # Inside the package root (in-root relative symlinks for
+          # versioned .so chains such as libggml.so -> libggml.so.1.3.0
+          # resolve here and are allowed — ARCHITECTURE.md §6).
+          found_local=1
+          break
+          ;;
+        *)
+          err "local library '$needed' resolves outside the package root ($PACKAGE_ROOT_REAL): $real"
+          found_local=2
+          ;;
+      esac
+    done
+    if [ "$found_local" -eq 0 ]; then
+      err "DT_NEEDED '$needed' is neither in the $BACKEND allowlist nor a local .so inside the package root ($PACKAGE_ROOT_REAL)"
+    fi
+  done
+
+  # Symbol version ceiling (shared logic, see check_glibc_ceiling above).
+  check_glibc_ceiling
 fi
 
 # --- result -------------------------------------------------------------------
@@ -319,6 +509,9 @@ if [ -n "$INTERP" ]; then
   echo "  PT_INTERP: $INTERP"
 else
   echo "  PT_INTERP: none"
+fi
+if [ "$CLASS" = "prebuilt-upstream" ]; then
+  echo "  package root: $PACKAGE_ROOT_REAL"
 fi
 if [ -n "$MAX_REQUIRED" ]; then
   echo "  max required GLIBC version: $MAX_REQUIRED (limit: $GLIBC_MAX)"
