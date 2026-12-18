@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -56,22 +57,26 @@ func pullCommand(app *App, args []string) int {
 	return 0
 }
 
-// importCommand implements `llmmgr import <file.gguf>` (ARCHITECTURE.md
-// §2/§3): register a local GGUF in the reserved local namespace by managed
-// copy or managed symlink (the default). Both --copy and --symlink at once
-// is a contradiction and is rejected.
+// importCommand implements `llmmgr import <file.gguf|dir>` (ARCHITECTURE.md
+// §2/§3): register a local GGUF or safetensors snapshot directory in the
+// reserved local namespace by managed copy or managed symlink (the
+// default). Both --copy and --symlink at once is a contradiction and is
+// rejected. A directory source imports as a safetensors snapshot set
+// (workstream 3A/3B, ARCHITECTURE.md §3): the frozen modelstore contract
+// requires a root config.json, a tokenizer file and sharded or single
+// safetensors weights inside it.
 func importCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	name := fs.String("name", "", "display repo name (default: sanitized filename stem)")
 	quant := fs.String("quant", "", "quantization label")
-	mmproj := fs.String("mmproj", "", "companion vision projector file to import alongside")
+	mmproj := fs.String("mmproj", "", "companion vision projector file to import alongside (GGUF file imports only)")
 	alias := &stringListFlag{}
 	fs.Var(alias, "alias", "record a user-chosen lookup alias on the set (repeatable)")
 	copyMode := fs.Bool("copy", false, "copy the content into the model directory (default: symlink)")
 	symlink := fs.Bool("symlink", false, "create a managed symlink to the file (default)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf>\n\noptions:\n")
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf|snapshot-dir>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
@@ -81,7 +86,7 @@ func importCommand(app *App, args []string) int {
 		return fail(app, fmt.Errorf("choose either --copy or --symlink, not both"))
 	}
 	if fs.NArg() != 1 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr import: exactly one source file is required")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr import: exactly one source file or snapshot directory is required")
 		fs.Usage()
 		return 2
 	}
@@ -92,22 +97,48 @@ func importCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
-	set, err := models.Import(ctx, fs.Arg(0), modelstore.ImportOptions{
-		Name:       *name,
-		Quant:      *quant,
-		MMProjPath: *mmproj,
-		Copy:       *copyMode,
-		Aliases:    *alias,
-	})
+
+	src := fs.Arg(0)
+	isDir := false
+	if fi, serr := os.Stat(src); serr == nil && fi.IsDir() {
+		isDir = true
+	}
+	var set store.ModelSet
+	if isDir {
+		// Safetensors snapshot directory import (workstream 3B):
+		// --mmproj has no meaning for snapshot sets (vision projectors
+		// are GGUF companions) and is rejected rather than dropped.
+		if *mmproj != "" {
+			return fail(app, fmt.Errorf("--mmproj applies to GGUF file imports only; snapshot directories carry their own members"))
+		}
+		set, err = models.ImportSnapshotDir(ctx, src, modelstore.ImportOptions{
+			Name:    *name,
+			Quant:   *quant,
+			Copy:    *copyMode,
+			Aliases: *alias,
+		})
+	} else {
+		set, err = models.Import(ctx, src, modelstore.ImportOptions{
+			Name:       *name,
+			Quant:      *quant,
+			MMProjPath: *mmproj,
+			Copy:       *copyMode,
+			Aliases:    *alias,
+		})
+	}
 	if err != nil {
-		return fail(app, fmt.Errorf("import %s: %w", fs.Arg(0), err))
+		return fail(app, fmt.Errorf("import %s: %w", src, err))
 	}
 	mode := "symlink"
 	if *copyMode {
 		mode = "copy"
 	}
-	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported %s (%s mode, %d member(s), digest %s)\n",
-		modelDisplayID(set), mode, len(set.Members), shortDigest(set.SetDigest))
+	kind := "GGUF"
+	if isDir {
+		kind = "snapshot"
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported %s %s (%s mode, %d member(s), digest %s)\n",
+		kind, modelDisplayID(set), mode, len(set.Members), shortDigest(set.SetDigest))
 	return 0
 }
 

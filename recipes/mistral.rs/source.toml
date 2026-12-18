@@ -1,0 +1,30 @@
+# recipes/mistral.rs/source.toml — shared source identity for every
+# mistral.rs variant recipe. Workstream 3B (Rust engine; ARCHITECTURE.md
+# §5 target priorities P2: "Rust driver, safetensors set support and
+# adapter conformance", §11 Phase 3 task 3B); see
+# docs/contracts/recipe-schema.md for the full Recipe Schema v1 contract.
+#
+# mistral.rs (https://github.com/EricLBuehler/mistral.rs) is the Rust
+# inference engine built on Candle. It serves BOTH safetensors snapshot
+# sets (plain format) and GGUF quantized models from one executable
+# (`mistralrs serve`), which is why its recipe declares
+# formats = ["safetensors", "gguf"] and it gets a dedicated adapter
+# (internal/engines/adapters/mistralrs).
+
+schema = 1
+name = "mistral.rs"
+
+[source]
+repo = "https://github.com/EricLBuehler/mistral.rs.git"
+# Pinned v0.9.5 release tag, verified 2026-12-18 via
+# `nix develop --command git ls-remote --tags
+# https://github.com/EricLBuehler/mistral.rs.git`: v0.9.5 is a lightweight
+# tag, so the tag SHA *is* the commit SHA. Per ARCHITECTURE.md §4 the full
+# commit is pinned even when following a release tag.
+commit = "465191d0b0a7e2432d327b0de06204ab3f94d3a2"
+upstream_version = "v0.9.5"
+# .gitmodules does not exist at this commit: no git submodules to pin.
+submodules = []
+# No additional dependency pins: the Cargo.lock in the pinned tree pins
+# every crates.io dependency (the cargo driver builds --locked --offline).
+dep = []

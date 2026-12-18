@@ -15,6 +15,7 @@ import (
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters/mistralrs"
 	"github.com/llm-manager/llm-manager/internal/engines/index"
 	"github.com/llm-manager/llm-manager/internal/engines/installer"
 	"github.com/llm-manager/llm-manager/internal/engines/supervisor"
@@ -258,10 +259,11 @@ func (a *App) Installer() (*installer.Installer, error) {
 }
 
 // AdapterRegistry builds the adapter registry with the v1 llama-server
-// adapter AND the experimental ik-llama-server adapter registered
-// (ARCHITECTURE.md §7). ik_llama.cpp is a separate engine family with its
-// own adapter record (§5 P2, §11 2E): both adapters coexist side by side,
-// resolved by (name, version).
+// adapter, the experimental ik-llama-server adapter AND the workstream 3B
+// mistral.rs adapter registered (ARCHITECTURE.md §7). mistral.rs is a
+// separate engine family with its own adapter record (§5 P2 "Rust driver,
+// safetensors set support and adapter conformance", §11 Phase 3 task 3B):
+// all adapters coexist side by side, resolved by (name, version).
 func (a *App) AdapterRegistry() *adapters.Registry {
 	reg := adapters.NewRegistry()
 	// The adapters take no HTTP client at construction; the supervisor
@@ -276,6 +278,11 @@ func (a *App) AdapterRegistry() *adapters.Registry {
 		// Unreachable for the built-in adapter; panic loudly rather
 		// than serve a broken registry.
 		panic(fmt.Sprintf("llmmgr: register ik-llama-server adapter: %v", err))
+	}
+	if err := mistralrs.NewAdapter(nil).Register(reg); err != nil {
+		// Unreachable for the built-in adapter; panic loudly rather
+		// than serve a broken registry.
+		panic(fmt.Sprintf("llmmgr: register mistralrs adapter: %v", err))
 	}
 	return reg
 }

@@ -31,7 +31,7 @@ Commands:
   run                  Resolve a model reference, ensure an engine, run and supervise it
   serve                Start the OpenAI-compatible router
   pull                 Download a model without starting it
-  import               Register a local GGUF by copy or symlink
+  import               Register a local GGUF or safetensors snapshot dir by copy or symlink
   list                 List local model sets
   inspect              Show a resolved model set: members, hashes, metadata, aliases
   rm                   Remove a model set

@@ -17,7 +17,10 @@
 #        mode = "build"    — acquire the pinned source (or a verified local
 #                            checkout via --source-dir), apply ordered patches
 #                            strictly (digest + zero-fuzz), then invoke the
-#                            shared driver build/drivers/cmake.sh.
+#                            shared driver for the recipe's build.driver:
+#                            build/drivers/cmake.sh (driver = "cmake") or
+#                            build/drivers/cargo.sh (driver = "cargo", Rust
+#                            engines per ARCHITECTURE.md §4).
 #        mode = "prebuilt" — invoke the shared driver
 #                            build/drivers/prebuilt.sh (verified upstream
 #                            asset acquisition).
@@ -243,7 +246,11 @@ fi
 # derivation; see the header note).
 # ---------------------------------------------------------------------------
 
-if [ "$MODE" = "build" ] && [ "$LINKAGE" = "fully-static" ] &&
+# The static-cpu shell re-entry is a CMake-driver concern (the pkgsStatic
+# musl C/C++ toolchain). Cargo fully-static builds use the Rust musl target
+# instead and are validated by build/drivers/cargo.sh itself, so the
+# re-entry applies only to driver = "cmake" (workstream 3B).
+if [ "$MODE" = "build" ] && [ "$DRIVER" = "cmake" ] && [ "$LINKAGE" = "fully-static" ] &&
   [ "${LLMGR_BUILD_ENGINE_REEXEC:-0}" != "1" ] && ! have_musl_toolchain; then
   echo "build-engine: entering nix develop .#static-cpu (pkgsStatic musl toolchain)" >&2
   # exec replaces this process (EXIT traps do not run), so clean up first.
@@ -252,7 +259,8 @@ if [ "$MODE" = "build" ] && [ "$LINKAGE" = "fully-static" ] &&
   exec env LLMGR_BUILD_ENGINE_REEXEC=1 \
     nix develop "$REPO_ROOT#static-cpu" --command bash "$ABS_SELF" "${ORIG_ARGS[@]}"
 fi
-if [ "${LLMGR_BUILD_ENGINE_REEXEC:-0}" = "1" ] && ! have_musl_toolchain; then
+if [ "$MODE" = "build" ] && [ "$DRIVER" = "cmake" ] &&
+  [ "${LLMGR_BUILD_ENGINE_REEXEC:-0}" = "1" ] && ! have_musl_toolchain; then
   die "static-cpu environment does not provide a musl toolchain; check nix/static-cpu.nix"
 fi
 
@@ -282,9 +290,10 @@ export SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
 # ---------------------------------------------------------------------------
 
 if [ "$MODE" = "build" ]; then
-  if [ "$DRIVER" != "cmake" ]; then
-    die "build driver '$DRIVER' is not supported yet (only 'cmake'; 'cargo' is planned for phase 3 per ARCHITECTURE.md §4)"
-  fi
+  case "$DRIVER" in
+    cmake | cargo) ;;
+    *) die "unsupported build driver '$DRIVER' (supported drivers: 'cmake', 'cargo'; see ARCHITECTURE.md §4)" ;;
+  esac
   if [ "$LINKAGE" = "fully-static" ] && [ -z "$TOOLCHAIN" ]; then
     die "fully-static build requires build.toolchain = \"nix:pkgsStatic\""
   fi
@@ -383,7 +392,7 @@ if [ "$MODE" = "build" ]; then
     cp "$license_src" "$STAGE/licenses/$(basename -- "$license_rel")"
   done < <(jq -j '.package.license_files[] + "\u0000"' "$MERGED_JSON")
 
-  # --- shared CMake+Ninja driver -------------------------------------------
+  # --- shared build driver (CMake+Ninja or Cargo, per build.driver) --------
   driver_args=(
     --src "$SRC_DIR"
     --build "$WORK_DIR/build"
@@ -403,10 +412,18 @@ if [ "$MODE" = "build" ]; then
   done < <(jq -j '.build.targets[] + "\u0000"' "$MERGED_JSON")
   while IFS= read -r -d '' build_arg; do
     [ -n "$build_arg" ] || continue
-    driver_args+=(--cmake-arg "$build_arg")
+    if [ "$DRIVER" = "cargo" ]; then
+      driver_args+=(--cargo-arg "$build_arg")
+    else
+      driver_args+=(--cmake-arg "$build_arg")
+    fi
   done < <(jq -j '.build.args[] + "\u0000"' "$MERGED_JSON")
 
-  "$REPO_ROOT/build/drivers/cmake.sh" "${driver_args[@]}"
+  if [ "$DRIVER" = "cargo" ]; then
+    "$REPO_ROOT/build/drivers/cargo.sh" "${driver_args[@]}"
+  else
+    "$REPO_ROOT/build/drivers/cmake.sh" "${driver_args[@]}"
+  fi
 else
   # mode == "prebuilt": verified upstream asset acquisition driver.
   prebuilt_args=(
@@ -520,6 +537,11 @@ if mode == "build":
         "container_digest": fragment.get("container_digest"),
         "source_date_epoch": int(source_date_epoch),
     }
+    # Cargo-driver builds record the exact cargo version alongside the
+    # rustc compiler line (workstream 3B; recipe-schema.md §10 records
+    # toolchain versions "where applicable").
+    if fragment.get("cargo_version") is not None:
+        meta["environment"]["cargo_version"] = fragment["cargo_version"]
 else:
     prebuilt = fragment["prebuilt"]
     # The 0C prebuilt driver records the exact byte size of the acquired

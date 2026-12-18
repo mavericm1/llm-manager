@@ -1,0 +1,67 @@
+# recipes/mistral.rs/cpu-generic.toml — static musl CPU build of
+# mistral.rs (workstream 3B).
+#
+# Prebuilt-first policy audit (ARCHITECTURE.md §1/§4, evidence in
+# docs/evidence/3B-mistralrs-audit-report.md): upstream v0.9.5 publishes
+# `mistralrs-cpu-x86_64-unknown-linux-gnu.tar.gz`, but that binary is a
+# dynamically linked glibc PIE: `verify-elf --class fully-static` FAILS
+# with 4 DT_NEEDED entries (libgcc_s.so.1, libm.so.6, libc.so.6,
+# ld-linux-x86-64.so.2) and PT_INTERP /lib64/ld-linux-x86-64.so.2. It is
+# also a CPU-only build with no compliance path under our linkage classes
+# (a driver-dependent relabel is impossible: backend is cpu). Therefore
+# the prebuilt-first policy resolves to mode = "build" for this engine:
+# we compile the pinned tree hermetically with the Rust musl target and
+# RUSTFLAGS="-C target-feature=+crt-static" via the shared cargo driver,
+# producing a fully-static ELF (zero DT_NEEDED, no PT_INTERP).
+#
+# No cuda12 variant is shipped yet: the upstream CUDA prebuilds were not
+# audited against the driver-dependent gate (see the evidence report),
+# and a from-source CUDA build requires the 0E old-glibc container
+# qualification before publication.
+
+revision = 1
+variant = "cpu-generic"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): the upstream v0.9.5 CPU
+# release binary fails verify-elf --class fully-static (dynamic glibc), so
+# this variant builds from the pinned source.
+mode = "build"
+patches = []
+
+[build]
+# Shared Cargo driver (workstream 3B): cargo fetch --locked (trusted fetch
+# phase), then cargo build --locked --offline --release --bin mistralrs
+# targeting x86_64-unknown-linux-musl with crt-static. The driver rejects
+# host-native ISA leakage (target-cpu=native) and records the exact rustc
+# and cargo versions in meta.json.
+driver = "cargo"
+toolchain = "nix:pkgsStatic"
+# No extra cargo args: the upstream default feature set is CPU-only
+# (Candle); CUDA/Metal backends are opt-in upstream features that this
+# variant must NOT enable (ARCHITECTURE.md §5: no silent GPU fallback and
+# no unvalidated GPU coverage in a CPU package).
+args = []
+# The CLI package `mistralrs-cli` declares [[bin]] name = "mistralrs"
+# (default-run = "mistralrs"); the cargo driver passes each target as
+# `--bin <target>`.
+targets = ["mistralrs"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+# mistral.rs serve loads BOTH safetensors snapshot sets (plain format,
+# -m <dir>) and GGUF quantized models (-f <file.gguf>) — verified against
+# the live v0.9.5 `mistralrs serve --help` (docs/evidence/
+# 3B-mistralrs-audit-report.md).
+formats = ["safetensors", "gguf"]
+
+[package]
+executable = "mistralrs"
+adapter = "mistralrs"
+adapter_version = 1
+# The pinned tree carries the root MIT LICENSE (Copyright (c) 2024 Eric
+# Buehler); no other license files are bundled (verified at the pinned
+# commit: no licenses/ directory exists upstream).
+license_files = ["LICENSE"]
