@@ -359,7 +359,9 @@ func (in *Installer) locateExportArchive(ctx context.Context, artifact store.Reg
 		return "", fmt.Errorf("installer: no local archive matches %s/%s (%s...): pass an explicit archive path or configure a registry so the archive can be fetched and verified",
 			artifact.Name, artifact.Variant, shortDigestForExport(artifact.SHA256))
 	}
-	return in.downloadArchive(ctx, artifact)
+	// The export bundle path has no progress sink: nil is the clean
+	// no-op (InstallOptions.OnProgress semantics).
+	return in.downloadArchive(ctx, artifact, nil)
 }
 
 // verifyBundleArchiveFile verifies that the file at path has the exact

@@ -59,6 +59,13 @@ type PrebuiltRecipeOptions struct {
 	// flag). The patch is otherwise applied automatically on NixOS hosts
 	// running the stub-ld.
 	SkipNixOSPatch bool
+	// OnProgress, when non-nil, receives the throttled progress events of
+	// the pinned upstream asset download AND of every companion archive
+	// download that is not supplied locally (forwarded into
+	// download.Request.OnProgress). The zero value (nil) is a clean
+	// no-op: an install without a progress sink behaves exactly as before
+	// (100% backward compatible).
+	OnProgress func(download.ProgressEvent)
 }
 
 // PrebuiltRecipeProvenanceName is the additional provenance file inside
@@ -701,7 +708,7 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 			companions[i].Size = fileSizeOrZero(p)
 			continue
 		}
-		p, size, err := in.downloadPrebuiltCompanion(ctx, artifact, i, companions[i])
+		p, size, err := in.downloadPrebuiltCompanion(ctx, artifact, i, companions[i], opts.OnProgress)
 		if err != nil {
 			return store.EngineInstall{}, err
 		}
@@ -832,6 +839,7 @@ func (in *Installer) resolvePrebuiltAsset(ctx context.Context, artifact store.Re
 		BookkeepingDir: destDir,
 		ExpectedSHA256: artifact.SHA256,
 		RequireSHA256:  true,
+		OnProgress:     opts.OnProgress,
 	})
 	if err != nil {
 		return resolvedAsset{}, fmt.Errorf("installer: download prebuilt asset %s/%s %s: %w", artifact.Name, artifact.Variant, artifact.SHA256, err)
@@ -841,8 +849,9 @@ func (in *Installer) resolvePrebuiltAsset(ctx context.Context, artifact store.Re
 
 // downloadPrebuiltCompanion verifies one companion archive through the
 // 1D client (full SHA-256 verification; the recipe contract pins no
-// companion size) into the downloads cache.
-func (in *Installer) downloadPrebuiltCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive) (string, int64, error) {
+// companion size) into the downloads cache. onProgress (may be nil) is
+// forwarded into the download request.
+func (in *Installer) downloadPrebuiltCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive, onProgress func(download.ProgressEvent)) (string, int64, error) {
 	if in.Downloads == nil {
 		return "", 0, fmt.Errorf("installer: companion %d of %s/%s has no local file and no download client is configured", index, artifact.Name, artifact.Variant)
 	}
@@ -857,6 +866,7 @@ func (in *Installer) downloadPrebuiltCompanion(ctx context.Context, artifact sto
 		BookkeepingDir: destDir,
 		ExpectedSHA256: comp.SHA256,
 		RequireSHA256:  true,
+		OnProgress:     onProgress,
 	})
 	if err != nil {
 		return "", 0, fmt.Errorf("installer: download companion %d of %s/%s %s: %w", index, artifact.Name, artifact.Variant, comp.SHA256, err)

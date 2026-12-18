@@ -113,6 +113,22 @@ func runtimeIntentPresent(fs *flag.FlagSet) bool {
 	return present
 }
 
+// profileHelpText is the structured `llmmgr profile --help` usage printed
+// to stdout (exit 0).
+const profileHelpText = `llmmgr profile — manage named runtime profiles (profiles.toml)
+
+Usage:
+  llmmgr profile <subcommand> [options]
+
+Subcommands:
+  list               List the configured profiles
+  show               Show one full profile record with its fingerprint
+  set                Create or replace one profile (REPLACE semantics)
+  rm                 Remove one profile
+
+Run "llmmgr profile <subcommand> --help" for subcommand-specific options.
+`
+
 // profileCommand implements `llmmgr profile <list|show|set|rm>`: named
 // runtime profiles persisted in profiles.toml beside config.toml and
 // aliases.toml (ARCHITECTURE.md §4 "Three independent documents" item 3:
@@ -120,6 +136,10 @@ func runtimeIntentPresent(fs *flag.FlagSet) bool {
 // quantization, flash attention — is how a workload runs, and 2A persists
 // workload options plus capability checks as a normalized fingerprint).
 func profileCommand(app *App, args []string) int {
+	if parentHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, profileHelpText)
+		return 0
+	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr profile: a subcommand is required (list, show, set, rm)")
 		return 2

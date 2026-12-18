@@ -88,6 +88,12 @@ type InstallOptions struct {
 	// patch on NixOS stub-ld hosts; it is a documented NO-OP everywhere
 	// else and for every other linkage.
 	SkipNixOSPatch bool
+	// OnProgress, when non-nil, receives the throttled progress events of
+	// the artifact archive download AND of every companion archive
+	// download (forwarded into download.Request.OnProgress). The zero
+	// value (nil) is a clean no-op: an install without a progress sink
+	// behaves exactly as before (100% backward compatible).
+	OnProgress func(download.ProgressEvent)
 }
 
 // channelOrDefault returns opts.Channel or the stable default.
@@ -162,12 +168,12 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 	// Prebuilt artifacts may carry companion archives (owner-approved
 	// Option 1 amendment): each is verified through the identical client
 	// BEFORE anything is staged.
-	archivePath, err := in.downloadArchive(ctx, artifact)
+	archivePath, err := in.downloadArchive(ctx, artifact, opts.OnProgress)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
 	defer func() { _ = os.Remove(archivePath) }()
-	companionPaths, err := in.downloadCompanions(ctx, artifact)
+	companionPaths, err := in.downloadCompanions(ctx, artifact, opts.OnProgress)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
@@ -184,8 +190,9 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 // artifact through the 1D client (mirror fallback, full SHA-256 + size
 // verification over the ENTIRE file) into the downloads cache and returns
 // the local paths in artifact order. An artifact without companions
-// yields no paths and performs no I/O.
-func (in *Installer) downloadCompanions(ctx context.Context, artifact store.RegistryArtifact) ([]string, error) {
+// yields no paths and performs no I/O. onProgress (may be nil) is
+// forwarded into every companion download request.
+func (in *Installer) downloadCompanions(ctx context.Context, artifact store.RegistryArtifact, onProgress func(download.ProgressEvent)) ([]string, error) {
 	if len(artifact.Companions) == 0 {
 		return nil, nil
 	}
@@ -203,6 +210,7 @@ func (in *Installer) downloadCompanions(ctx context.Context, artifact store.Regi
 			ExpectedSHA256: comp.SHA256,
 			ExpectedSize:   comp.Size,
 			RequireSHA256:  true,
+			OnProgress:     onProgress,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("installer: download companion %d of %s/%s %s: %w", i, artifact.Name, artifact.Variant, artifact.SHA256, err)
@@ -366,8 +374,9 @@ func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryA
 }
 
 // downloadArchive verifies the artifact archive from artifact.URLs (mirror
-// fallback handled by the 1D client) into the downloads cache.
-func (in *Installer) downloadArchive(ctx context.Context, artifact store.RegistryArtifact) (string, error) {
+// fallback handled by the 1D client) into the downloads cache. onProgress
+// (may be nil) is forwarded into the download request.
+func (in *Installer) downloadArchive(ctx context.Context, artifact store.RegistryArtifact, onProgress func(download.ProgressEvent)) (string, error) {
 	destDir := in.Paths.DownloadsCacheDir()
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", fmt.Errorf("installer: create downloads cache dir: %w", err)
@@ -384,6 +393,7 @@ func (in *Installer) downloadArchive(ctx context.Context, artifact store.Registr
 		ExpectedSHA256: artifact.SHA256,
 		ExpectedSize:   artifact.Size,
 		RequireSHA256:  true,
+		OnProgress:     onProgress,
 	})
 	if err != nil {
 		return "", fmt.Errorf("installer: download %s/%s %s: %w", artifact.Name, artifact.Variant, artifact.SHA256, err)

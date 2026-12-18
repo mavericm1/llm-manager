@@ -11,10 +11,29 @@ import (
 	"github.com/llm-manager/llm-manager/internal/store"
 )
 
+// catalogHelpText is the structured `llmmgr catalog --help` usage printed
+// to stdout (exit 0).
+const catalogHelpText = `llmmgr catalog — manage the downloadable-model catalog
+
+Usage:
+  llmmgr catalog <subcommand> [options]
+
+Subcommands:
+  add                Register one router-allowed downloadable model
+  list               List the configured catalog entries
+  rm                 Remove one catalog entry
+
+Run "llmmgr catalog <subcommand> --help" for subcommand-specific options.
+`
+
 // catalogCommand implements `llmmgr catalog <add|list|rm>`: management of
 // the downloadable-model catalog (downloadableModels.json, ARCHITECTURE.md
 // §3/§9) — the router-allowed model definitions, distinct from CLI aliases.
 func catalogCommand(app *App, args []string) int {
+	if parentHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, catalogHelpText)
+		return 0
+	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr catalog: a subcommand is required (add, list, rm)")
 		return 2

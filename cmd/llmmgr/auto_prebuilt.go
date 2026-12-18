@@ -266,7 +266,13 @@ func (a *App) autoInstallEmbeddedPrebuilt(ctx context.Context, req workloadReque
 	if err != nil {
 		return adapters.EngineRef{}, err
 	}
-	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, winner, installer.PrebuiltRecipeOptions{Activate: true})
+	// The cold-start download progress renders on stderr only (TTY bar /
+	// milestone lines); stdout keeps the startup summary machine-clean.
+	pr := NewProgressRenderer(a.Stderr)
+	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, winner, installer.PrebuiltRecipeOptions{
+		Activate:   true,
+		OnProgress: downloadProgressAdapter(pr, winner.Key()),
+	})
 	if err != nil {
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: auto-install %s: %w", winner.Key(), err)
 	}

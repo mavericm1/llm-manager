@@ -21,6 +21,47 @@ import (
 	"github.com/llm-manager/llm-manager/internal/store"
 )
 
+// parentHelpRequested reports whether a parent subcommand's argument list
+// (the first argument after the parent name) requests help: -h, --help or
+// the "help" subcommand form. Shared by every parent dispatcher
+// (engine, catalog, profile, bench): a help request prints the structured
+// parent usage to app.Stdout and exits 0, while a MISSING subcommand keeps
+// exiting 2 with the usage message on stderr.
+func parentHelpRequested(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help")
+}
+
+// flagHelpRequested is parentHelpRequested restricted to the flag forms:
+// leaf subcommands that accept positional arguments must not swallow a
+// literal "help" positional.
+func flagHelpRequested(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help")
+}
+
+// engineHelpText is the structured `llmmgr engine --help` usage printed to
+// stdout (exit 0).
+const engineHelpText = `llmmgr engine — manage engine packages
+
+Usage:
+  llmmgr engine <subcommand> [options]
+
+Subcommands:
+  list               List installed engines with pointer status
+  recipes            List the recipe catalog with per-recipe host-compatibility verdicts
+  install            Install a channel artifact for one family (<name>/<variant>)
+  install-prebuilt   Install a mode = "prebuilt" recipe directly (verified upstream release asset)
+  update             Refresh the channel index and update installed families
+  pin                Pin a family to an exact artifact digest
+  unpin              Remove a family pin
+  rollback           Promote the family's last-known-good digest back to active
+  prune              Remove installs no pointer, pin or live lease references
+  build              Build an engine from a recipe or ingest an already-staged build
+  export             Export a signed offline bundle
+  import             Import a signed offline bundle (zero network I/O)
+
+Run "llmmgr engine <subcommand> --help" for subcommand-specific options.
+`
+
 // engineCommand implements `llmmgr engine <subcommand>` (ARCHITECTURE.md
 // §2/§6): engine package management separate from models — list, install,
 // update, pin, unpin, rollback, prune, the phase-2 local build (build),
@@ -30,6 +71,10 @@ import (
 // which enforces revocations, index expiry, pins and the active /
 // last-known-good pointer semantics.
 func engineCommand(app *App, args []string) int {
+	if parentHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, engineHelpText)
+		return 0
+	}
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, recipes, update, pin, unpin, rollback, prune, build, export, import)")
 		return 2
@@ -192,10 +237,14 @@ func engineInstallCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
+	// Download progress renders on stderr only (TTY bar / milestone
+	// lines), so the install result on stdout stays machine-greppable.
+	pr := NewProgressRenderer(app.Stderr)
 	install, err := inst.Install(ctx, artifact, installer.InstallOptions{
-		Channel:  app.ChannelOrDefault(),
-		Activate: true,
-		Force:    *force,
+		Channel:    app.ChannelOrDefault(),
+		Activate:   true,
+		Force:      *force,
+		OnProgress: downloadProgressAdapter(pr, name+"/"+variant),
 	})
 	if err != nil {
 		return fail(app, fmt.Errorf("install %s/%s: %w", name, variant, err))
@@ -310,12 +359,16 @@ options:
 		if err != nil {
 			return fail(app, err)
 		}
+		// Download progress renders on stderr only, so the --json result
+		// on stdout stays a single parseable JSON document.
+		pr := NewProgressRenderer(app.Stderr)
 		install, err := inst.InstallFromPrebuiltRecipe(ctx, recipePath, installer.PrebuiltRecipeOptions{
 			Activate:            *activate,
 			Force:               *force,
 			LocalAssetPath:      strings.TrimSpace(*asset),
 			LocalCompanionPaths: []string(companions),
 			SkipNixOSPatch:      *noNixOSPatch,
+			OnProgress:          downloadProgressAdapter(pr, arg),
 		})
 		if err != nil {
 			return fail(app, fmt.Errorf("install-prebuilt %s: %w", arg, err))
@@ -349,12 +402,14 @@ options:
 	if err != nil {
 		return fail(app, err)
 	}
+	pr := NewProgressRenderer(app.Stderr)
 	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, entry, installer.PrebuiltRecipeOptions{
 		Activate:            *activate,
 		Force:               *force,
 		LocalAssetPath:      strings.TrimSpace(*asset),
 		LocalCompanionPaths: []string(companions),
 		SkipNixOSPatch:      *noNixOSPatch,
+		OnProgress:          downloadProgressAdapter(pr, arg),
 	})
 	if err != nil {
 		return fail(app, fmt.Errorf("install-prebuilt %s: %w", arg, err))
@@ -704,6 +759,9 @@ func engineUpdateCommand(app *App, args []string) int {
 		}
 	}
 
+	// One renderer for the whole update: the label changes per family,
+	// which resets the per-transfer progress state automatically.
+	pr := NewProgressRenderer(app.Stderr)
 	exit := 0
 	for _, key := range order {
 		f := families[key]
@@ -739,9 +797,10 @@ func engineUpdateCommand(app *App, args []string) int {
 			continue
 		}
 		install, err := inst.Install(ctx, best, installer.InstallOptions{
-			Channel:  ch,
-			Activate: true,
-			Force:    *force,
+			Channel:    ch,
+			Activate:   true,
+			Force:      *force,
+			OnProgress: downloadProgressAdapter(pr, key),
 		})
 		if err != nil {
 			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: %s: update failed: %v\n", key, err)

@@ -172,17 +172,21 @@ func runCommand(app *App, args []string) int {
 	}
 }
 
-// pullProgress prints bounded pull progress lines to stdout.
+// pullProgress routes every pull progress notification through the
+// per-App ProgressRenderer (progress.go): a single-line TTY bar with
+// human-readable sizes, rolling rate and ETA on a terminal, clean
+// milestone lines when piped. Progress is written to app.Stderr ONLY —
+// the stdout stream of pull/run stays free of progress noise.
 func (a *App) pullProgress(p modelstore.PullProgress) {
-	if p.RelativePath == "" {
-		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: %s (%d/%d members)\n", p.Phase, p.MembersDone, p.MembersTotal)
-		return
-	}
-	if p.TotalBytes > 0 {
-		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: %s %s: %d/%d bytes\n", p.Phase, p.RelativePath, p.BytesTransferred, p.TotalBytes)
-		return
-	}
-	_, _ = fmt.Fprintf(a.Stdout, "llmmgr: %s %s: %d bytes\n", p.Phase, p.RelativePath, p.BytesTransferred)
+	a.pullRenderer().Notify(progressInput{
+		Phase:            string(p.Phase),
+		Label:            p.RelativePath,
+		BytesTransferred: p.BytesTransferred,
+		ResumedFrom:      p.ResumedFrom,
+		TotalBytes:       p.TotalBytes,
+		MembersDone:      p.MembersDone,
+		MembersTotal:     p.MembersTotal,
+	})
 }
 
 // modelDisplayID renders the canonical user-facing identity of a model

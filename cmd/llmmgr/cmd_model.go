@@ -14,7 +14,9 @@ import (
 // pullCommand implements `llmmgr pull <model-ref>` (ARCHITECTURE.md §2):
 // download a model without starting it. The full 6-step pull transaction
 // (alias expansion, commit pinning, metadata probe, resumable verified
-// transfer, publish) lives in 1C/1D/1E; the CLI only reports progress.
+// transfer, publish) lives in 1C/1D/1E; the CLI only reports progress —
+// via app.pullProgress, which renders the TTY bar / milestone lines on
+// app.Stderr (progress.go) so stdout stays machine-clean.
 func pullCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)

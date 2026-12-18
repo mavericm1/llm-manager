@@ -15,6 +15,19 @@ import (
 	"github.com/llm-manager/llm-manager/internal/profiles"
 )
 
+// benchHelpText is the structured `llmmgr bench --help` usage printed to
+// stdout (exit 0).
+const benchHelpText = `llmmgr bench — benchmark a model and inspect benchmark records
+
+Usage:
+  llmmgr bench [options] <model-query>      Measure one locally available model
+  llmmgr bench list [options]               List the saved comparable benchmark records
+  llmmgr bench import-community [options]   Import a signed community benchmark bundle
+
+Run "llmmgr bench list --help" or "llmmgr bench import-community --help"
+for subcommand-specific options.
+`
+
 // benchCommand implements `llmmgr bench <model-query>` (workstream 2C,
 // ARCHITECTURE.md §8 "Later measurement loop" and §11 Phase 2 task 2C):
 // measure load time, time to first token, prefill/generation throughput
@@ -35,6 +48,10 @@ import (
 // 3H) verifies a signed community benchmark bundle and caches its
 // verified submissions as trusted secondary ranking evidence.
 func benchCommand(app *App, args []string) int {
+	if parentHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, benchHelpText)
+		return 0
+	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "list":
@@ -195,8 +212,15 @@ func benchListCommand(app *App, args []string) int {
 	modelQuery := fs.String("model", "", "filter records by model reference substring or set digest")
 	asJSON := fs.Bool("json", false, "print the records as a JSON array")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr bench list [options]\n\noptions:\n")
+		// fs.Output() keeps the error path on stderr and lets the -h /
+		// --help path below redirect the usage to stdout.
+		_, _ = fmt.Fprintf(fs.Output(), "usage: llmmgr bench list [options]\n\noptions:\n")
 		fs.PrintDefaults()
+	}
+	if flagHelpRequested(args) {
+		fs.SetOutput(app.Stdout)
+		fs.Usage()
+		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
@@ -256,8 +280,15 @@ func benchImportCommunityCommand(app *App, args []string) int {
 	asJSON := fs.Bool("json", false, "print the imported bundle as JSON")
 	_, _, pubkeys := applyCommonFlags(fs, app, false)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr bench import-community [options] <bundle.json>\n\noptions:\n")
+		// fs.Output() keeps the error path on stderr and lets the -h /
+		// --help path below redirect the usage to stdout.
+		_, _ = fmt.Fprintf(fs.Output(), "usage: llmmgr bench import-community [options] <bundle.json>\n\noptions:\n")
 		fs.PrintDefaults()
+	}
+	if flagHelpRequested(args) {
+		fs.SetOutput(app.Stdout)
+		fs.Usage()
+		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
