@@ -19,6 +19,10 @@ coverage.out
 .env
 .env.local
 
+# Python cruft
+__pycache__/
+*.pyc
+
 # Editor / OS cruft
 *.swp
 *~
