@@ -603,6 +603,9 @@ class TestPrebuiltMode(EngineBuildTestCase):
         self.assertEqual(meta["prebuilt"]["archive_format"], "tar.zst")
         self.assertEqual(meta["prebuilt"]["executable_path"], "llama-server")
         self.assertEqual(meta["prebuilt"]["executable_sha256"], exe_sha)
+        # The driver records the exact byte size of the acquired upstream
+        # asset (0H reads prebuilt.asset_size as the artifact 'size').
+        self.assertEqual(meta["prebuilt"]["asset_size"], asset.stat().st_size)
         manifest = json.loads(
             (staged / "manifest.unsigned.json").read_text(encoding="utf-8")
         )

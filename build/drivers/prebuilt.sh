@@ -291,11 +291,16 @@ fi
 # Provenance fragment for meta.json (frozen recipe-schema.md §10)
 # ---------------------------------------------------------------------------
 
-python3 - "$META_OUT" "$RECIPE_JSON" "$exe_sha" "$SOURCE_KIND" <<'PY'
+# Exact byte size of the acquired upstream asset (downloaded or --asset).
+# Recorded as prebuilt.asset_size so 0H packaging can report the exact
+# artifact 'size' without a fallback (0H handoff / 0H-cleanup 2026-12).
+ASSET_SIZE=$(stat -c %s "$ASSET")
+
+python3 - "$META_OUT" "$RECIPE_JSON" "$exe_sha" "$SOURCE_KIND" "$ASSET_SIZE" <<'PY'
 import json
 import sys
 
-out_path, recipe_path, exe_sha, source_kind = sys.argv[1:5]
+out_path, recipe_path, exe_sha, source_kind, asset_size = sys.argv[1:6]
 with open(recipe_path, encoding="utf-8") as fh:
     prebuilt = json.load(fh)["prebuilt"]
 fragment = {
@@ -305,6 +310,7 @@ fragment = {
         "archive_format": prebuilt["archive_format"],
         "executable_path": prebuilt["executable_path"],
         "executable_sha256": exe_sha,
+        "asset_size": int(asset_size),
         "source": source_kind,
     }
 }

@@ -521,7 +521,17 @@ if mode == "build":
         "source_date_epoch": int(source_date_epoch),
     }
 else:
-    meta["prebuilt"] = fragment["prebuilt"]
+    prebuilt = fragment["prebuilt"]
+    # The 0C prebuilt driver records the exact byte size of the acquired
+    # upstream asset; fail closed if it is missing (0H consumes
+    # prebuilt.asset_size as the artifact 'size' — no fallback allowed).
+    asset_size = prebuilt.get("asset_size")
+    if type(asset_size) is not int or asset_size < 1:
+        sys.exit(
+            "build-engine: ERROR: prebuilt driver fragment has no valid "
+            f"prebuilt.asset_size (got {asset_size!r}); refusing to stage"
+        )
+    meta["prebuilt"] = prebuilt
 
 manifest = {
     "schema": 1,

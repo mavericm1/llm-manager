@@ -82,7 +82,13 @@ REQUIRED_TOOLCHAIN_NOTICES = (
     "NOTICE-gcc-runtime-libraries.md",
     "miniaudio-dual-license-notice.txt",
     "sheredom-subprocess-unlicense.txt",
+    "GPL-3.0.txt",
 )
+
+# Synthetic byte size of the upstream prebuilt asset recorded by the 0C
+# driver as prebuilt.asset_size (deliberately != len(EXE_BYTES) so the
+# tests prove the artifact 'size' comes from asset_size, not the fallback).
+PREBUILT_ASSET_SIZE = 3141592
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -112,8 +118,12 @@ class ReleaseTestBase(unittest.TestCase):
     # -- synthetic staged build ------------------------------------------
 
     def make_staged(self, *, variant: str = "cpu-generic", mode: str = "build",
-                    backend: str = "cpu", linkage: str = "fully-static") -> dict:
-        """Create a recipe-schema §10 staged directory and return the manifest."""
+                    backend: str = "cpu", linkage: str = "fully-static",
+                    prebuilt_asset_size: int | None = PREBUILT_ASSET_SIZE) -> dict:
+        """Create a recipe-schema §10 staged directory and return the manifest.
+
+        prebuilt_asset_size: value recorded by the 0C prebuilt driver as
+        prebuilt.asset_size; None simulates a legacy fragment without it."""
         staged = self.tmp / "staged" / variant
         licenses = staged / "licenses"
         licenses.mkdir(parents=True)
@@ -189,6 +199,21 @@ class ReleaseTestBase(unittest.TestCase):
                 "prebuilt": None,
             })
         else:
+            prebuilt_fragment = {
+                "urls": [
+                    "https://github.com/example/example-engine/releases/download/"
+                    "v1.2.3/example-engine-1.2.3-linux-x86_64.tar.zst",
+                    "https://mirror.example.org/example-engine/v1.2.3/"
+                    "example-engine-1.2.3-linux-x86_64.tar.zst",
+                ],
+                "sha256": sha256_bytes(b"synthetic upstream prebuilt asset"),
+                "archive_format": "tar.zst",
+                "executable_path": "llama-server",
+                "executable_sha256": EXE_SHA256,
+                "source": "local-file",
+            }
+            if prebuilt_asset_size is not None:
+                prebuilt_fragment["asset_size"] = prebuilt_asset_size
             meta.update({
                 "driver": None,
                 "toolchain": None,
@@ -196,19 +221,7 @@ class ReleaseTestBase(unittest.TestCase):
                 "args": [],
                 "targets": [],
                 "environment": None,
-                "prebuilt": {
-                    "urls": [
-                        "https://github.com/example/example-engine/releases/download/"
-                        "v1.2.3/example-engine-1.2.3-linux-x86_64.tar.zst",
-                        "https://mirror.example.org/example-engine/v1.2.3/"
-                        "example-engine-1.2.3-linux-x86_64.tar.zst",
-                    ],
-                    "sha256": sha256_bytes(b"synthetic upstream prebuilt asset"),
-                    "archive_format": "tar.zst",
-                    "executable_path": "llama-server",
-                    "executable_sha256": EXE_SHA256,
-                    "source": "local-file",
-                },
+                "prebuilt": prebuilt_fragment,
             })
 
         write_json(staged / "manifest.unsigned.json", manifest)
@@ -569,7 +582,68 @@ class TestPackageGateA(ReleaseTestBase):
 
 
 # --------------------------------------------------------------------------
-# 4. Snapshot assembly + ephemeral Minisign signing + 0B validation
+# 4. Prebuilt asset_size provenance (0C records prebuilt.asset_size; 0H
+#    reads it cleanly — no stderr fallback warning when present)
+# --------------------------------------------------------------------------
+
+
+class TestPrebuiltAssetSize(ReleaseTestBase):
+    def package_prebuilt(self, variant: str = "cpu-generic") -> subprocess.CompletedProcess:
+        staged = self.tmp / "staged" / variant
+        manifest = json.loads(
+            (staged / "manifest.unsigned.json").read_text(encoding="utf-8")
+        )
+        gate_report = self.make_gate_report(manifest)
+        out_dir = self.tmp / f"out-{variant}"
+        return self.run_package(staged, gate_report, out_dir)
+
+    def rewrite_prebuilt_meta(self, variant: str, mutate) -> None:
+        meta_path = self.tmp / "staged" / variant / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        mutate(meta["prebuilt"])
+        write_json(meta_path, meta)
+
+    def artifact_for(self, variant: str = "cpu-generic") -> dict:
+        path = (
+            self.tmp / f"out-{variant}"
+            / f"llama.cpp-{variant}-{UPSTREAM_VERSION}-r{RECIPE_REVISION}-linux-x86_64.artifact.json"
+        )
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_recorded_asset_size_is_used_without_warning(self) -> None:
+        self.make_staged(variant="cpu-generic", mode="prebuilt")
+        proc = self.package_prebuilt()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("WARNING", proc.stderr,
+                         "a recorded prebuilt.asset_size must not trigger the fallback warning")
+        self.assertEqual(self.artifact_for()["size"], PREBUILT_ASSET_SIZE)
+
+    def test_malformed_asset_size_is_refused(self) -> None:
+        self.make_staged(variant="cpu-generic", mode="prebuilt")
+        self.rewrite_prebuilt_meta("cpu-generic", lambda p: p.update({"asset_size": "huge"}))
+        proc = self.package_prebuilt()
+        self.assertNotEqual(proc.returncode, 0, "malformed asset_size must be refused")
+        self.assertIn("asset_size", proc.stderr)
+        self.assertEqual(
+            list((self.tmp / "out-cpu-generic").glob("*"))
+            if (self.tmp / "out-cpu-generic").exists() else [],
+            [],
+            "no outputs may be written for a malformed asset_size",
+        )
+
+    def test_legacy_fragment_without_asset_size_falls_back_with_warning(self) -> None:
+        self.make_staged(variant="cpu-generic", mode="prebuilt")
+        self.rewrite_prebuilt_meta("cpu-generic", lambda p: p.pop("asset_size", None))
+        proc = self.package_prebuilt()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("WARNING", proc.stderr,
+                      "legacy fragments without asset_size must warn loudly")
+        self.assertEqual(self.artifact_for()["size"], len(EXE_BYTES),
+                         "legacy fallback size is the executable size")
+
+
+# --------------------------------------------------------------------------
+# 5. Snapshot assembly + ephemeral Minisign signing + 0B validation
 # --------------------------------------------------------------------------
 
 
@@ -648,6 +722,9 @@ class TestSnapshot(ReleaseTestBase):
         out_dir = self.tmp / "out-prebuilt"
         proc = self.run_package(self.tmp / "staged" / "cpu-avx2", gate_report, out_dir)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+        # Clean prebuilt.asset_size read: no stderr fallback warning.
+        self.assertNotIn("WARNING", proc.stderr)
+        self.assertNotIn("asset_size", proc.stderr)
 
         # Prebuilt-first policy: no .tar.zst is produced.
         self.assertEqual(list(out_dir.glob("*.tar.zst")), [])
@@ -667,6 +744,11 @@ class TestSnapshot(ReleaseTestBase):
         self.assertEqual(artifact["archive_format"], "tar.zst")
         self.assertEqual(artifact["executable_path"], "llama-server")
         self.assertEqual(artifact["executable_sha256"], EXE_SHA256)
+        self.assertEqual(
+            artifact["size"], PREBUILT_ASSET_SIZE,
+            "artifact size must be the recorded prebuilt.asset_size, "
+            "not the executable-size fallback",
+        )
         self.assertNotIn("flake_lock_sha256", artifact["provenance"],
                          "prebuilt provenance must not carry flake_lock_sha256")
         self.assertIn("recipe_sha256", artifact["provenance"])

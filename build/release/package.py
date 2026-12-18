@@ -97,13 +97,17 @@ SUPPORTED_ARCHITECTURES = None
 
 # 0F §8.1: toolchain/runtime notice files (docs/licensing/notices/) that must
 # be bundled into every fully-static musl+GCC (nix:pkgsStatic) CPU artifact
-# alongside the staged licenses/.
+# alongside the staged licenses/. GPL-3.0.txt is the verbatim GNU General
+# Public License v3 text (extracted from the pinned GCC tarball's COPYING3):
+# required alongside the exception because the GCC runtime libraries are
+# GPL-3.0-or-later (0F §4/§8.1).
 REQUIRED_TOOLCHAIN_NOTICES = (
     "musl-COPYRIGHT-1.2.6.txt",
     "gcc-runtime-library-exception-3.1.txt",
     "NOTICE-gcc-runtime-libraries.md",
     "miniaudio-dual-license-notice.txt",
     "sheredom-subprocess-unlicense.txt",
+    "GPL-3.0.txt",
 )
 
 # 0F §8.2 aggregate root licenseConcluded for the statically-linked CPU
@@ -768,20 +772,27 @@ def package(staged: Path, gate_report: Path, out_dir: Path,
         artifact["executable_path"] = str(prebuilt["executable_path"])
         artifact["sha256"] = str(prebuilt["sha256"])
         artifact["urls"] = list(urls)
+        # The 0C prebuilt driver records the exact byte size of the upstream
+        # asset (prebuilt.asset_size). Present => use it verbatim (fail closed
+        # on a malformed value). Absent => legacy staged fragment: fall back to
+        # the executable size and warn loudly.
         asset_size = prebuilt.get("asset_size")
-        if isinstance(asset_size, int) and asset_size >= 1:
+        if asset_size is not None:
+            if type(asset_size) is not int or asset_size < 1:
+                fail(
+                    "meta.json: prebuilt.asset_size must be an integer >= 1 "
+                    f"(the exact upstream asset byte size), got {asset_size!r}"
+                )
             artifact["size"] = asset_size
         else:
-            # The 0C prebuilt fragment does not yet record the upstream asset
-            # size; fall back to the executable size and warn loudly. (0C
-            # should record prebuilt.asset_size; flagged in the 0H handoff.)
-            artifact["size"] = int(manifest["executable_size"])
             print(
                 "package: WARNING: meta.json prebuilt record has no asset_size; "
                 "using the executable size as a fallback for the artifact 'size' "
-                "field (0C should record the upstream asset size)",
+                "field (legacy staged fragment — re-stage to record "
+                "prebuilt.asset_size)",
                 file=sys.stderr,
             )
+            artifact["size"] = int(manifest["executable_size"])
 
     atomic_write_bytes(outputs["spdx"], sbom_bytes)
     atomic_write_bytes(outputs["artifact"], canonical_bytes(artifact))
