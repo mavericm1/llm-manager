@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
@@ -29,9 +31,10 @@ import (
 //
 // The API key is resolved from --api-key, then LLMMGR_API_KEY, then the
 // configured router API-key environment variable; the bind policy is
-// validated BEFORE binding and the key is never printed. SIGINT/SIGTERM
-// shut the HTTP server, the router and every supervised engine down
-// cleanly.
+// validated BEFORE binding and the key is never printed. SIGHUP hot-reloads
+// the catalog from downloadableModels.json (atomic, no-download, never
+// interrupting active streams). SIGINT/SIGTERM shut the HTTP server, the
+// router and every supervised engine down cleanly.
 func serveCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
@@ -161,6 +164,17 @@ func serveCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, fmt.Errorf("listen %s: %w", addr, err))
 	}
+
+	// Catalog hot-reload on SIGHUP (operator workflow: edit
+	// downloadableModels.json, then `kill -HUP <pid>`). The reload is
+	// strictly no-download (buildServeCatalog), fully validated before the
+	// atomic swap (an invalid catalog leaves the previous working catalog
+	// active), and never interrupts active streams or resident slots.
+	sighupCh := make(chan os.Signal, 1)
+	signal.Notify(sighupCh, syscall.SIGHUP)
+	defer signal.Stop(sighupCh)
+	go watchCatalogReload(app, ctx, rt, sighupCh)
+
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(entries), provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {
@@ -201,6 +215,34 @@ func serveCommand(app *App, args []string) int {
 	}
 	_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
 	return 0
+}
+
+// watchCatalogReload handles the SIGHUP catalog hot-reload loop until ctx
+// is done: every SIGHUP re-reads downloadableModels.json through
+// buildServeCatalog (strictly no-download: missing model sets or engines
+// keep their entry registered but unprovisioned) and swaps the router
+// catalog atomically via rt.ReloadCatalog. A failed read or a rejected
+// (invalid) catalog logs a clear NON-FATAL warning and keeps the previous
+// working catalog active — serve never crashes on a bad reload.
+func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sighupCh <-chan os.Signal) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sighupCh:
+			entries, provisioned, err := app.buildServeCatalog(ctx)
+			if err != nil {
+				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
+				continue
+			}
+			if err := rt.ReloadCatalog(entries...); err != nil {
+				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload rejected (%v); keeping the previous catalog active\n", err)
+				continue
+			}
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
+				len(entries), provisioned)
+		}
+	}
 }
 
 // buildServeCatalog resolves every downloadableModels.json entry into a

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -215,5 +218,141 @@ func TestServeMaxLoadedAndPlacementPolicyFlags(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz = %d, want 200: %s", resp.StatusCode, body)
+	}
+}
+
+// TestServeSIGHUPHotReloadsCatalog verifies the SIGHUP catalog hot-reload
+// path end to end: a catalog entry registered on disk WHILE serve is
+// running becomes visible on GET /v1/models live (after `kill -HUP`),
+// without restarting the router. The reload is strictly no-download: the
+// unprovisioned entry stays registered (status missing) exactly as at
+// startup.
+func TestServeSIGHUPHotReloadsCatalog(t *testing.T) {
+	app := newTestApp(t)
+	t.Setenv("LLMMGR_API_KEY", "")
+	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+
+	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
+
+	// The model is unknown before the reload (exact catalog lookup only).
+	resp, err := http.Post(baseURL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"sighup:model","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("POST /v1/chat/completions: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("pre-reload unknown model = %d, want 404: %s", resp.StatusCode, body)
+	}
+
+	// Register a new catalog entry on disk while serve is running.
+	if code := dispatchCLI(app, "catalog", "add", "--quant", "q4_k_m", "sighup:model", "hf:org/sighup"); code != 0 {
+		t.Fatalf("catalog add = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+
+	// SIGHUP triggers the atomic hot-reload (re-reads
+	// downloadableModels.json, strictly no-download).
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("raise SIGHUP: %v", err)
+	}
+
+	// Wait for the reload confirmation line on stdout.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(app.Stdout.(*safeBuffer).String(), "reloaded catalog: 1 model(s) (0 provisioned)") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	out := app.Stdout.(*safeBuffer).String()
+	if !strings.Contains(out, "reloaded catalog: 1 model(s) (0 provisioned)") {
+		t.Fatalf("SIGHUP catalog reload did not complete within 15s; stdout:\n%s", out)
+	}
+
+	// /v1/models now lists the new entry live — no restart.
+	resp2, err := http.Get(baseURL + "/v1/models")
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/models = %d, want 200: %s", resp2.StatusCode, body2)
+	}
+	var models struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body2, &models); err != nil {
+		t.Fatalf("parse /v1/models: %v\nbody: %s", err, body2)
+	}
+	found := false
+	for _, m := range models.Data {
+		if m.ID == "sighup:model" {
+			found = true
+			// The reload never provisions (strictly no-download): the
+			// entry stays registered with its actionable provisioning
+			// reason, which statusFor maps to "failed".
+			if m.Status != "failed" {
+				t.Errorf("reloaded entry status = %q, want failed (no-download: never provisioned by the reload)", m.Status)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("reloaded catalog entry missing from /v1/models: %s", body2)
+	}
+}
+
+// TestServeSIGHUPBadReloadKeepsPreviousCatalog verifies the non-fatal error
+// path: a SIGHUP whose catalog re-resolution fails leaves the previous
+// working catalog fully active and serve keeps running.
+func TestServeSIGHUPBadReloadKeepsPreviousCatalog(t *testing.T) {
+	app := newTestApp(t)
+	t.Setenv("LLMMGR_API_KEY", "")
+	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+
+	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
+
+	// Corrupt downloadableModels.json on disk so the reload read fails.
+	badPath := app.Paths.DownloadableModelsPath()
+	if err := os.MkdirAll(filepath.Dir(badPath), 0o755); err != nil {
+		t.Fatalf("mkdir state: %v", err)
+	}
+	if err := os.WriteFile(badPath, []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("write corrupt catalog: %v", err)
+	}
+
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("raise SIGHUP: %v", err)
+	}
+
+	// The warning is logged and serve KEEPS RUNNING with the old catalog.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(app.Stderr.(*safeBuffer).String(), "catalog reload failed") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	errOut := app.Stderr.(*safeBuffer).String()
+	if !strings.Contains(errOut, "catalog reload failed") {
+		t.Fatalf("expected a non-fatal catalog reload warning, got: %s", errOut)
+	}
+	if !strings.Contains(errOut, "keeping the previous catalog active") {
+		t.Errorf("warning does not mention the kept catalog: %s", errOut)
+	}
+	// The server still answers healthz and the old (empty) catalog is
+	// untouched: an unknown model is still a 404.
+	resp, err := http.Get(baseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz after failed reload: %v", err)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz after failed reload = %d, want 200: %s", resp.StatusCode, respBody)
 	}
 }

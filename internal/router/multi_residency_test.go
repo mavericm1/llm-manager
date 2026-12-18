@@ -663,9 +663,11 @@ func TestPerSlotIdleTTL(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if hA.State() != adapters.StateStopped {
-		t.Errorf("handle A state = %q after its idle unload, want stopped", hA.State())
-	}
+	// statusFor reports "unloaded" the moment the slot is marked stopping;
+	// the handle's terminal state follows asynchronously via the stop
+	// goroutine — wait for it instead of racing it (the -race scheduler
+	// delay made the immediate check flaky).
+	waitHandleState(t, hA, adapters.StateStopped, 3*time.Second)
 	if got := rt.sched.statusFor(entryB); got != StatusReady {
 		t.Errorf("B status = %q while still within its own IdleTTL window, want ready", got)
 	}
@@ -682,7 +684,21 @@ func TestPerSlotIdleTTL(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if hB.State() != adapters.StateStopped {
-		t.Errorf("handle B state = %q after its idle unload, want stopped", hB.State())
+	waitHandleState(t, hB, adapters.StateStopped, 3*time.Second)
+}
+
+// waitHandleState polls a fake handle until it reaches the target state or
+// the timeout expires. It bridges the asynchronous stop goroutine: a slot
+// reports StatusUnloaded while slotStopping, before the handle finished
+// its ready → stopping → stopped transition.
+func waitHandleState(t *testing.T, h *fake.FakeHandle, want adapters.InstanceState, timeout time.Duration) {
+	t.Helper()
+	deadline := time.After(timeout)
+	for h.State() != want {
+		select {
+		case <-deadline:
+			t.Fatalf("handle state = %q, want %q (timed out after %s)", h.State(), want, timeout)
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }

@@ -105,6 +105,34 @@ func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
 	return e, ok
 }
 
+// Replace atomically hot-reloads the catalog with the given entries: EVERY
+// entry is validated BEFORE anything is swapped (the same rules as
+// NewCatalog: non-empty public ID, no duplicates, a workload per entry), so
+// an invalid replacement fails cleanly and leaves the existing catalog
+// 100% untouched. On success the internal map is swapped under c.mu.Lock():
+// readers see either the complete old or the complete new catalog, never a
+// torn state. An empty entry list is a valid (empty) catalog.
+func (c *Catalog) Replace(entries ...CatalogEntry) error {
+	next := make(map[string]CatalogEntry, len(entries))
+	for i := range entries {
+		e := entries[i]
+		if strings.TrimSpace(e.PublicID) == "" {
+			return fmt.Errorf("router: catalog entry %d has an empty public ID", i)
+		}
+		if _, exists := next[e.PublicID]; exists {
+			return fmt.Errorf("router: duplicate catalog entry for public ID %q", e.PublicID)
+		}
+		if e.Workload.ID == "" {
+			return fmt.Errorf("router: catalog entry %q has no workload", e.PublicID)
+		}
+		next[e.PublicID] = e
+	}
+	c.mu.Lock()
+	c.entries = next
+	c.mu.Unlock()
+	return nil
+}
+
 // List returns all entries sorted by PublicID (deterministic listing).
 func (c *Catalog) List() []CatalogEntry {
 	c.mu.RLock()

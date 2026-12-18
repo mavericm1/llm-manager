@@ -252,9 +252,10 @@ func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
 // with minimal LRU eviction, slot reservation through shutdown, crash
 // monitoring and per-slot idle-TTL unloading.
 type scheduler struct {
-	cfg    Config
-	loader adapters.WorkloadLoader
-	ledger *ResourceLedger // nil = pure slot-count scheduling
+	cfg     Config
+	loader  adapters.WorkloadLoader
+	ledger  *ResourceLedger // nil = pure slot-count scheduling
+	metrics *routerMetrics  // shared router telemetry counters
 
 	mu         sync.Mutex
 	closed     bool
@@ -268,8 +269,10 @@ type scheduler struct {
 }
 
 // newScheduler validates the config, applies defaults and starts the idle
-// monitor. Callers must Close it.
-func newScheduler(cfg Config, loader adapters.WorkloadLoader) (*scheduler, error) {
+// monitor. The metrics counter set is shared with the owning Router
+// (nil-safe: a private set is used when none is supplied). Callers must
+// Close it.
+func newScheduler(cfg Config, loader adapters.WorkloadLoader, metrics *routerMetrics) (*scheduler, error) {
 	if loader == nil {
 		return nil, errors.New("router: a workload loader is required")
 	}
@@ -277,10 +280,14 @@ func newScheduler(cfg Config, loader adapters.WorkloadLoader) (*scheduler, error
 	if err != nil {
 		return nil, err
 	}
+	if metrics == nil {
+		metrics = &routerMetrics{}
+	}
 	s := &scheduler{
 		cfg:        cfg,
 		loader:     loader,
 		ledger:     cfg.Ledger,
+		metrics:    metrics,
 		slots:      map[string]*residentSlot{},
 		groupByKey: map[string]*waitGroup{},
 		history:    map[string]ModelStatus{},
@@ -318,6 +325,7 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 	// Bounded queue: reject when queued waiters are at the depth limit.
 	if s.queuedCountLocked() >= s.cfg.MaxQueueDepth {
 		s.mu.Unlock()
+		s.metrics.queueRejects.Add(1)
 		return nil, ErrQueueFull
 	}
 	g := s.groupByKey[key]
@@ -718,6 +726,7 @@ func (s *scheduler) armRepumpLocked(d time.Duration) {
 // The caller must hold s.mu.
 func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Reservation) {
 	g.loadCtx, g.cancel = context.WithCancel(context.Background())
+	s.metrics.coldLoads.Add(1)
 	slot := &residentSlot{
 		key:         g.key,
 		state:       slotLoading,
@@ -737,6 +746,11 @@ func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Res
 // exit path releases the ledger reservation before the waiters are woken.
 func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	h, err := s.loader.Start(g.loadCtx, slot.workload)
+	if err != nil {
+		// Telemetry: every loader.Start failure or abort counts (the
+		// waiters still receive the classified outcome below).
+		s.metrics.loadFailures.Add(1)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -869,6 +883,11 @@ func (s *scheduler) removeGroupLocked(g *waitGroup) {
 // watcher frees the slot. The caller must hold s.mu.
 func (s *scheduler) beginStopLocked(slot *residentSlot) {
 	slot.state = slotStopping
+	// Telemetry: every scheduler-initiated resident stop counts as an
+	// eviction (minimal-LRU eviction, drain-before-switch or idle-TTL
+	// unload). Graceful router Close stops handles directly and never
+	// inflates this counter.
+	s.metrics.evictions.Add(1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 		defer cancel()

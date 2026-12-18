@@ -436,9 +436,9 @@ func TestIdleTTLUnload(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if h.State() != adapters.StateStopped {
-		t.Errorf("handle state = %q after idle unload, want stopped", h.State())
-	}
+	// The stop is asynchronous (statusFor reports "unloaded" while the
+	// slot is stopping) — wait for the handle's terminal state.
+	waitHandleState(t, h, adapters.StateStopped, 3*time.Second)
 }
 
 func TestCrashRecovery(t *testing.T) {

@@ -6,8 +6,10 @@
 // cold-load coalescing, in-flight refcounting, fairness by oldest waiting
 // group, min-residency drain-before-switch, reservation-backed admission
 // with minimal LRU eviction, slot reservation through shutdown, crash
-// monitoring and per-slot idle-TTL unloading) and the unbuffered SSE
-// reverse proxy with client-cancellation propagation.
+// monitoring and per-slot idle-TTL unloading), the unbuffered SSE
+// reverse proxy with client-cancellation propagation, the router
+// telemetry (GET /metrics: Prometheus + JSON) and the atomic SIGHUP
+// catalog hot-reload.
 //
 // Stdlib-only by contract: the package imports only the standard library
 // and the frozen internal packages (adapters runtime contract, hwdetect
@@ -25,7 +27,8 @@ import (
 )
 
 // Router is the OpenAI-compatible HTTP surface: GET /healthz (always open,
-// independent of cold model state), GET /v1/models and the inference
+// independent of cold model state), GET /metrics (Prometheus + JSON
+// telemetry, ARCHITECTURE.md §9), GET /v1/models and the inference
 // endpoints POST /v1/chat/completions, POST /v1/completions and
 // POST /v1/embeddings, protected by bearer authentication when an API key
 // is configured.
@@ -35,6 +38,10 @@ type Router struct {
 	limiter *BodyLimiter
 	apiKey  string
 	mux     *http.ServeMux
+	// metrics is the shared thread-safe counter set (read by
+	// MetricsSnapshot, incremented by the request handlers and the
+	// scheduler).
+	metrics *routerMetrics
 }
 
 // NewRouter validates the bind policy (ARCHITECTURE.md §9), applies the
@@ -54,7 +61,8 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	if err != nil {
 		return nil, err
 	}
-	sched, err := newScheduler(cfg, loader)
+	metrics := &routerMetrics{}
+	sched, err := newScheduler(cfg, loader, metrics)
 	if err != nil {
 		return nil, err
 	}
@@ -64,10 +72,14 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 		limiter: NewBodyLimiter(cfg.MaxRequestBodyBytes, cfg.MaxConcurrentBodyBytes),
 		apiKey:  cfg.APIKey,
 		mux:     http.NewServeMux(),
+		metrics: metrics,
 	}
 	// /healthz stays accessible independently of cold model state and is
 	// never bearer-protected (ARCHITECTURE.md §9).
 	rt.mux.HandleFunc("GET /healthz", rt.handleHealthz)
+	// /metrics: router telemetry (Prometheus text + JSON), authenticated
+	// like the rest of the protected surface (ARCHITECTURE.md §9).
+	rt.mux.Handle("GET /metrics", rt.requireBearerAuth(http.HandlerFunc(rt.handleMetrics)))
 	rt.mux.Handle("GET /v1/models", rt.requireBearerAuth(http.HandlerFunc(rt.handleModels)))
 	rt.mux.Handle("POST /v1/chat/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointChatCompletions)))
 	rt.mux.Handle("POST /v1/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointCompletions)))
@@ -87,6 +99,21 @@ func (rt *Router) Handler() http.Handler { return rt.mux }
 // cancellation.
 func (rt *Router) Close(ctx context.Context) error {
 	return rt.sched.Close(ctx)
+}
+
+// ReloadCatalog atomically hot-reloads the catalog (SIGHUP workflow): every
+// new entry is validated BEFORE the swap, so an invalid catalog (empty or
+// duplicate public IDs, entries without a workload) fails cleanly and
+// leaves the existing catalog 100% untouched. Active streams and
+// still-cataloged resident slots continue undisturbed — the scheduler is
+// not touched at all; only future catalog lookups see the new entries.
+// Successful reloads increment CatalogReloadsTotal.
+func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
+	if err := rt.catalog.Replace(entries...); err != nil {
+		return err
+	}
+	rt.metrics.catalogReloads.Add(1)
+	return nil
 }
 
 // modelEntryJSON is one GET /v1/models data entry: the OpenAI list shape
@@ -151,18 +178,31 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		}
 		defer release()
 
+		// Telemetry (ARCHITECTURE.md §9 /metrics): one inference attempt
+		// entered admission; classify it succeeded/failed by the response
+		// status actually written.
+		rt.metrics.requestsTotal.Add(1)
+		rec := &statusRecorder{ResponseWriter: w}
+		defer func() {
+			if rec.status >= 200 && rec.status < 400 {
+				rt.metrics.requestsSucceeded.Add(1)
+			} else {
+				rt.metrics.requestsFailed.Add(1)
+			}
+		}()
+
 		// 2. Exact catalog lookup of the top-level "model" value: unknown
 		//    IDs answer with an OpenAI-shaped 404 and ZERO network fetch
 		//    and ZERO loader invocation.
 		m, err := extractModel(body)
 		if err != nil {
-			WriteOpenAIError(w, http.StatusBadRequest, errTypeInvalidRequest,
+			WriteOpenAIError(rec, http.StatusBadRequest, errTypeInvalidRequest,
 				"missing_model", "model", `request body must carry a top-level string "model" field`)
 			return
 		}
 		entry, ok := rt.catalog.Get(m.id)
 		if !ok {
-			WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest,
+			WriteOpenAIError(rec, http.StatusNotFound, errTypeInvalidRequest,
 				"model_not_found", "model",
 				"the model "+m.id+" is not in the provisioned catalog; configure it in downloadableModels.json")
 			return
@@ -174,14 +214,14 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 			if entry.ProvisionError != "" {
 				detail = entry.ProvisionError
 			}
-			WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer,
+			WriteOpenAIError(rec, http.StatusServiceUnavailable, errTypeServer,
 				"model_unavailable", "model", detail)
 			return
 		}
 
 		// 4. Endpoint capability gate BEFORE acquiring residency.
 		if !entry.Capabilities.SupportsEndpoint(endpoint) {
-			WriteOpenAIError(w, http.StatusBadRequest, errTypeInvalidRequest,
+			WriteOpenAIError(rec, http.StatusBadRequest, errTypeInvalidRequest,
 				"endpoint_unsupported", "model",
 				"the engine for model "+entry.PublicID+" does not support "+string(endpoint))
 			return
@@ -193,7 +233,7 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		//    error or client disconnect.
 		lease, err := rt.sched.Acquire(r.Context(), entry)
 		if err != nil {
-			rt.writeAcquireError(w, entry.PublicID, err)
+			rt.writeAcquireError(rec, entry.PublicID, err)
 			return
 		}
 		defer lease.Release()
@@ -210,7 +250,7 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 
 		// 7. Unbuffered reverse proxy with client-cancellation
 		//    propagation.
-		rt.proxyTo(w, r, lease, outBody)
+		rt.proxyTo(rec, r, lease, outBody)
 	})
 }
 
