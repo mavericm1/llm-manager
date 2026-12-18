@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "installs": {
+    "1111111111111111111111111111111111111111111111111111111111111111": {
+      "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "executable_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "name": "llama.cpp",
+      "variant": "cpu-generic",
+      "version": "b13449-r1",
+      "upstream_version": "b13449",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "recipe_revision": 1,
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "executable": "llama-server",
+      "install_dir": "~/.local/share/llm-manager/engines/llama.cpp/cpu-generic/b13449-r1/1111111111111111111111111111111111111111111111111111111111111111",
+      "origin": "registry",
+      "linkage": "fully-static",
+      "backend": "cpu",
+      "installed_at": "2026-12-17T00:00:00Z"
+    }
+  },
+  "pointers": {
+    "llama.cpp/cpu-generic": {
+      "active_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "last_known_good_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "pinned_digest": ""
+    }
+  },
+  "leases": []
+}

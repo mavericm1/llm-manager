@@ -1,0 +1,552 @@
+package store
+
+import (
+	"fmt"
+	"strings"
+)
+
+// This file defines the exact five typed documents persisted under
+// ~/.local/state/llm-manager/ (ARCHITECTURE.md §3,
+// docs/contracts/store-layout.md). Every document carries "schema": 1.
+
+// Registry channels (ARCHITECTURE.md §6, registry-schema.md §3).
+const (
+	ChannelStable       = "stable"
+	ChannelExperimental = "experimental"
+)
+
+// Mode selects how an engine executable is produced (recipe-schema.md §5.1,
+// prebuilt-first policy).
+const (
+	ModeBuild    = "build"
+	ModePrebuilt = "prebuilt"
+)
+
+// Model set origins (ARCHITECTURE.md §3: imports get a reserved local
+// namespace; a symlink is an explicit exception to managed ownership).
+const (
+	OriginHub           = "hub"
+	OriginImportCopy    = "import-copy"
+	OriginImportSymlink = "import-symlink"
+)
+
+// Engine install origins.
+const (
+	OriginRegistry   = "registry"
+	OriginLocalBuild = "local-build"
+)
+
+// Compile-time proof that every document implements Document.
+var (
+	_ Document = (*KnownRecipesDoc)(nil)
+	_ Document = (*DownloadableModelsDoc)(nil)
+	_ Document = (*ModelInventoryDoc)(nil)
+	_ Document = (*EngineListDoc)(nil)
+	_ Document = (*EngineInventoryDoc)(nil)
+)
+
+// ---------------------------------------------------------------------------
+// 1. knownRecipes.json — known engine build recipes, source pins, variant
+// metadata and recipe revisions.
+// ---------------------------------------------------------------------------
+
+// KnownRecipesDoc is the knownRecipes.json document. Recipes are keyed by
+// "<name>/<variant>".
+type KnownRecipesDoc struct {
+	Schema  int                      `json:"schema"`
+	Recipes map[string]KnownRecipe   `json:"recipes"`
+}
+
+// KnownRecipe is one known engine build recipe (the recipe-schema.md v1
+// merged projection relevant to selection and installation).
+type KnownRecipe struct {
+	Name             string                 `json:"name"`
+	Variant          string                 `json:"variant"`
+	Mode             string                 `json:"mode"`
+	Revision         int                    `json:"revision"`
+	UpstreamVersion  string                 `json:"upstream_version"`
+	Commit           string                 `json:"commit"`
+	RecipeSHA256     string                 `json:"recipe_sha256"`
+	Compatibility    CompatibilitySummary   `json:"compatibility"`
+	UpdatedAt        string                 `json:"updated_at"`
+}
+
+// CompatibilitySummary is the shared compatibility vocabulary, frozen
+// identically across recipe schema v1 §8 and registry schema v1 §4.
+// glibc_min / cuda / vulkan follow the same conditional rules:
+// glibc_min appears iff linkage == "driver-dependent", cuda iff backend ==
+// "cuda", vulkan iff backend == "vulkan".
+type CompatibilitySummary struct {
+	OS          string      `json:"os"`
+	Arch        string      `json:"arch"`
+	Backend     string      `json:"backend"`
+	Linkage     string      `json:"linkage"`
+	CPUFeatures []string    `json:"cpu_features"`
+	Formats     []string    `json:"formats"`
+	GlibcMin    string      `json:"glibc_min,omitempty"`
+	CUDA        *CudaInfo   `json:"cuda,omitempty"`
+	Vulkan      *VulkanInfo `json:"vulkan,omitempty"`
+}
+
+// CudaInfo carries the CUDA requirement block (registry-schema.md §4.2).
+type CudaInfo struct {
+	ToolkitVersion   string   `json:"toolkit_version"`
+	MinDriverVersion string   `json:"min_driver_version"`
+	SMTargets        []string `json:"sm_targets"`
+	PTXTargets       []string `json:"ptx_targets"`
+}
+
+// VulkanInfo carries the Vulkan requirement block (registry-schema.md §4.2).
+type VulkanInfo struct {
+	MinAPIVersion   string `json:"min_api_version"`
+	LoaderDiscovery string `json:"loader_discovery"` // "volk" | "linked"
+}
+
+// NewKnownRecipesDoc returns the clean initialized schema-1 default.
+func NewKnownRecipesDoc() KnownRecipesDoc {
+	return KnownRecipesDoc{Schema: SchemaVersion, Recipes: map[string]KnownRecipe{}}
+}
+
+// StoreID implements Document.
+func (*KnownRecipesDoc) StoreID() StoreID { return StoreKnownRecipes }
+
+// Validate checks document invariants.
+func (d *KnownRecipesDoc) Validate() error {
+	if d.Schema != SchemaVersion {
+		return fmt.Errorf("%w: knownRecipes schema is %d, want %d", ErrUnsupportedSchema, d.Schema, SchemaVersion)
+	}
+	for key, r := range d.Recipes {
+		want := r.Name + "/" + r.Variant
+		if key != want {
+			return fmt.Errorf("knownRecipes: recipe key %q does not match name/variant %q", key, want)
+		}
+		if r.Name == "" || r.Variant == "" {
+			return fmt.Errorf("knownRecipes: recipe %q has empty name or variant", key)
+		}
+		if r.Mode != ModeBuild && r.Mode != ModePrebuilt {
+			return fmt.Errorf("knownRecipes: recipe %q has mode %q, want \"build\" or \"prebuilt\"", key, r.Mode)
+		}
+		if r.Revision < 1 {
+			return fmt.Errorf("knownRecipes: recipe %q has revision %d, want >= 1", key, r.Revision)
+		}
+		if err := r.Compatibility.Validate(); err != nil {
+			return fmt.Errorf("knownRecipes: recipe %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// Validate checks the compatibility summary against the frozen vocabulary.
+func (c *CompatibilitySummary) Validate() error {
+	if c.OS != "linux" {
+		return fmt.Errorf("os %q must be \"linux\" in v1", c.OS)
+	}
+	if c.Arch != "x86_64" && c.Arch != "aarch64" {
+		return fmt.Errorf("arch %q must be \"x86_64\" or \"aarch64\"", c.Arch)
+	}
+	switch c.Backend {
+	case "cpu", "cuda", "vulkan":
+	default:
+		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\" or \"vulkan\"", c.Backend)
+	}
+	switch c.Linkage {
+	case "fully-static", "driver-dependent":
+	default:
+		return fmt.Errorf("linkage %q must be \"fully-static\" or \"driver-dependent\"", c.Linkage)
+	}
+	if c.Linkage == "fully-static" && c.GlibcMin != "" {
+		return fmt.Errorf("glibc_min must be absent for linkage \"fully-static\"")
+	}
+	if c.Linkage == "driver-dependent" && c.GlibcMin == "" {
+		return fmt.Errorf("glibc_min is required for linkage \"driver-dependent\"")
+	}
+	if c.Backend == "cuda" && c.CUDA == nil {
+		return fmt.Errorf("cuda block is required for backend \"cuda\"")
+	}
+	if c.Backend != "cuda" && c.CUDA != nil {
+		return fmt.Errorf("cuda block must be absent for backend %q", c.Backend)
+	}
+	if c.Backend == "vulkan" && c.Vulkan == nil {
+		return fmt.Errorf("vulkan block is required for backend \"vulkan\"")
+	}
+	if c.Backend != "vulkan" && c.Vulkan != nil {
+		return fmt.Errorf("vulkan block must be absent for backend %q", c.Backend)
+	}
+	if len(c.Formats) == 0 {
+		return fmt.Errorf("formats must be non-empty")
+	}
+	if c.CUDA != nil && len(c.CUDA.SMTargets) == 0 {
+		return fmt.Errorf("cuda.sm_targets must be non-empty")
+	}
+	if c.Vulkan != nil && c.Vulkan.LoaderDiscovery != "volk" && c.Vulkan.LoaderDiscovery != "linked" {
+		return fmt.Errorf("vulkan.loader_discovery %q must be \"volk\" or \"linked\"", c.Vulkan.LoaderDiscovery)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// 2. downloadableModels.json — known/configured downloadable-model catalog:
+// canonical HF refs, quants and router-allowed model definitions.
+// ---------------------------------------------------------------------------
+
+// DownloadableModelsDoc is the downloadableModels.json document. Models are
+// keyed by their catalog id.
+type DownloadableModelsDoc struct {
+	Schema int                 `json:"schema"`
+	Models map[string]DownloadableModel `json:"models"`
+}
+
+// DownloadableModel is one configured downloadable / router-allowed catalog
+// entry (ARCHITECTURE.md §3, §9: the router catalog is distinct from CLI
+// aliases and persisted here).
+type DownloadableModel struct {
+	ID             string         `json:"id"`
+	HFRef          string         `json:"hf_ref"`
+	Quant          string         `json:"quant"`
+	Revision       string         `json:"revision"`
+	Description    string         `json:"description"`
+	EnginePolicy   string         `json:"engine_policy"`
+	RuntimeOptions map[string]any `json:"runtime_options"`
+	Capabilities   []string       `json:"capabilities"`
+	RouterExposed  bool           `json:"router_exposed"`
+	UpdatedAt      string         `json:"updated_at"`
+}
+
+// NewDownloadableModelsDoc returns the clean initialized schema-1 default.
+func NewDownloadableModelsDoc() DownloadableModelsDoc {
+	return DownloadableModelsDoc{Schema: SchemaVersion, Models: map[string]DownloadableModel{}}
+}
+
+// StoreID implements Document.
+func (*DownloadableModelsDoc) StoreID() StoreID { return StoreDownloadableModels }
+
+// Validate checks document invariants.
+func (d *DownloadableModelsDoc) Validate() error {
+	if d.Schema != SchemaVersion {
+		return fmt.Errorf("%w: downloadableModels schema is %d, want %d", ErrUnsupportedSchema, d.Schema, SchemaVersion)
+	}
+	for key, m := range d.Models {
+		if key != m.ID {
+			return fmt.Errorf("downloadableModels: model key %q does not match id %q", key, m.ID)
+		}
+		if !strings.HasPrefix(m.HFRef, "hf:") {
+			return fmt.Errorf("downloadableModels: model %q: hf_ref %q must start with \"hf:\"", key, m.HFRef)
+		}
+		if m.Quant != "" && strings.ToLower(m.Quant) != m.Quant {
+			return fmt.Errorf("downloadableModels: model %q: quant %q must be lowercase", key, m.Quant)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// 3. modelInventory.json — locally downloaded/imported model file sets.
+// ---------------------------------------------------------------------------
+
+// ModelInventoryDoc is the modelInventory.json document. Sets are keyed by
+// their deterministic set digest.
+type ModelInventoryDoc struct {
+	Schema int               `json:"schema"`
+	Sets   map[string]ModelSet `json:"sets"`
+}
+
+// ModelSet is one immutable model file set (ARCHITECTURE.md §3: a model is
+// an immutable file set; hash a canonical encoding of the member records
+// for the set digest).
+type ModelSet struct {
+	SetDigest      string       `json:"set_digest"`
+	Source         string       `json:"source"`
+	Org            string       `json:"org"`
+	Repo           string       `json:"repo"`
+	Revision       string       `json:"revision"`
+	Quant          string       `json:"quant"`
+	Format         string       `json:"format"`
+	Origin         string       `json:"origin"`
+	BaseDir        string       `json:"base_dir"`
+	Members        []FileMember `json:"members"`
+	Metadata       GGUFMetadata `json:"metadata"`
+	Aliases        []string     `json:"aliases"`
+	VerifiedOrigin string       `json:"verified_origin"`
+	CreatedAt      string       `json:"created_at"`
+	LastUsedAt     string       `json:"last_used_at"`
+}
+
+// FileMember is one member record of a model set.
+type FileMember struct {
+	Role          string `json:"role"`
+	RelativePath  string `json:"relative_path"`
+	Size          int64  `json:"size"`
+	SHA256        string `json:"sha256"`
+	SymlinkTarget string `json:"symlink_target,omitempty"`
+}
+
+// GGUFMetadata is the parsed GGUF header metadata (bounded reads, 1E).
+type GGUFMetadata struct {
+	Architecture  string `json:"architecture"`
+	ContextLength int64  `json:"context_length"`
+	QuantType     string `json:"quant_type"`
+	LayerCount    int    `json:"layer_count"`
+	KVHeads       int    `json:"kv_heads"`
+	HeadDim       int    `json:"head_dim"`
+	FileType      string `json:"file_type"`
+}
+
+// NewModelInventoryDoc returns the clean initialized schema-1 default.
+func NewModelInventoryDoc() ModelInventoryDoc {
+	return ModelInventoryDoc{Schema: SchemaVersion, Sets: map[string]ModelSet{}}
+}
+
+// StoreID implements Document.
+func (*ModelInventoryDoc) StoreID() StoreID { return StoreModelInventory }
+
+// Validate checks document invariants.
+func (d *ModelInventoryDoc) Validate() error {
+	if d.Schema != SchemaVersion {
+		return fmt.Errorf("%w: modelInventory schema is %d, want %d", ErrUnsupportedSchema, d.Schema, SchemaVersion)
+	}
+	for key, set := range d.Sets {
+		if key != set.SetDigest {
+			return fmt.Errorf("modelInventory: set key %q does not match set_digest %q", key, set.SetDigest)
+		}
+		switch set.Origin {
+		case OriginHub, OriginImportCopy, OriginImportSymlink:
+		default:
+			return fmt.Errorf("modelInventory: set %q has origin %q, want hub|import-copy|import-symlink", key, set.Origin)
+		}
+		if len(set.Members) == 0 {
+			return fmt.Errorf("modelInventory: set %q has no members", key)
+		}
+		recomputed, err := ComputeSetDigest(set.Members)
+		if err != nil {
+			return fmt.Errorf("modelInventory: set %q: %w", key, err)
+		}
+		if recomputed != set.SetDigest {
+			return fmt.Errorf("modelInventory: set %q: set_digest does not match canonical member encoding (%s)", key, recomputed)
+		}
+	}
+	return nil
+}
+
+// SharedMemberRefCounts counts how many sets reference each member
+// relative path, so removal of one quant can never delete a shared file
+// (such as an mmproj projector) still referenced by another set
+// (ARCHITECTURE.md §3).
+func (d *ModelInventoryDoc) SharedMemberRefCounts() map[string]int {
+	counts := make(map[string]int)
+	for _, set := range d.Sets {
+		seen := make(map[string]bool, len(set.Members))
+		for _, m := range set.Members {
+			if seen[m.RelativePath] {
+				continue // one set counts a path once
+			}
+			seen[m.RelativePath] = true
+			counts[m.RelativePath]++
+		}
+	}
+	return counts
+}
+
+// ---------------------------------------------------------------------------
+// 4. engineList.json — verified registry engines, channel history and
+// revocations. Aligned 100% with the frozen registry contract (0B).
+// ---------------------------------------------------------------------------
+
+// EngineListDoc is the engineList.json document: persisted channel history
+// (registry-schema.md §9: last_snapshot, last_sha256, known_revoked_sha256
+// embedded verbatim so 1G/1H can persist next_state atomically) plus the
+// currently listed artifacts per channel.
+type EngineListDoc struct {
+	Schema   int                      `json:"schema"`
+	Channels map[string]ChannelState  `json:"channels"`
+}
+
+// ChannelState is the persisted state of one registry channel. The first
+// three history fields are frozen by registry-schema.md §9.
+type ChannelState struct {
+	// Frozen channel-history fields (registry-schema.md §9).
+	LastSnapshot       int      `json:"last_snapshot"`
+	LastSHA256         string   `json:"last_sha256"`
+	KnownRevokedSHA256 []string `json:"known_revoked_sha256"`
+	// Snapshot metadata for the currently listed artifacts.
+	PublishedAt        string             `json:"published_at"`
+	Expires            string             `json:"expires"`
+	SnapshotVerifiedAt string             `json:"snapshot_verified_at"`
+	Artifacts          []RegistryArtifact `json:"artifacts"`
+}
+
+// RegistryArtifact is one signed registry artifact, field-for-field aligned
+// with registry/schema/v1/schema.json (frozen 0B contract).
+type RegistryArtifact struct {
+	// Identity (registry-schema.md §4.1).
+	Name           string `json:"name"`
+	Variant        string `json:"variant"`
+	UpstreamVersion string `json:"upstream_version"`
+	Commit         string `json:"commit"`
+	RecipeRevision int    `json:"recipe_revision"`
+	Mode           string `json:"mode"`
+	Adapter        string `json:"adapter"`
+	AdapterVersion int    `json:"adapter_version"`
+	Executable     string `json:"executable"`
+	// Compatibility (frozen-identical to recipe schema v1 §8).
+	OS          string             `json:"os"`
+	Arch        string             `json:"arch"`
+	Backend     string             `json:"backend"`
+	Linkage     string             `json:"linkage"`
+	CPUFeatures []string           `json:"cpu_features"`
+	Formats     []string           `json:"formats"`
+	// Capability metadata (§4.3). nil SupportedArchitectures marshals as
+	// null = compatibility UNKNOWN; [] marshals as [] = tested, none.
+	SupportedArchitectures []string `json:"supported_architectures"`
+	Features               []string `json:"features"`
+	GlibcMin               string   `json:"glibc_min,omitempty"`
+	CUDA                   *CudaInfo `json:"cuda,omitempty"`
+	Vulkan                 *VulkanInfo `json:"vulkan,omitempty"`
+	// Transport & verification (§4.4).
+	ArchiveFormat   string   `json:"archive_format"`
+	ExecutablePath  string   `json:"executable_path"`
+	SHA256          string   `json:"sha256"`
+	Size            int64    `json:"size"`
+	ExecutableSHA256 string  `json:"executable_sha256"`
+	URLs            []string `json:"urls"`
+	Provenance      ArtifactProvenance `json:"provenance"`
+}
+
+// ArtifactProvenance mirrors registry-schema.md §5.
+type ArtifactProvenance struct {
+	RecipeSHA256     string `json:"recipe_sha256"`
+	FlakeLockSHA256  string `json:"flake_lock_sha256,omitempty"`
+	SBOMSHA256       string `json:"sbom_sha256"`
+	AttestationURL   string `json:"attestation_url,omitempty"`
+}
+
+// NewEngineListDoc returns the clean initialized schema-1 default.
+func NewEngineListDoc() EngineListDoc {
+	return EngineListDoc{Schema: SchemaVersion, Channels: map[string]ChannelState{}}
+}
+
+// StoreID implements Document.
+func (*EngineListDoc) StoreID() StoreID { return StoreEngineList }
+
+// Validate checks document invariants.
+func (d *EngineListDoc) Validate() error {
+	if d.Schema != SchemaVersion {
+		return fmt.Errorf("%w: engineList schema is %d, want %d", ErrUnsupportedSchema, d.Schema, SchemaVersion)
+	}
+	for name, ch := range d.Channels {
+		if name != ChannelStable && name != ChannelExperimental {
+			return fmt.Errorf("engineList: unknown channel %q", name)
+		}
+		if ch.LastSnapshot < 0 {
+			return fmt.Errorf("engineList: channel %q: last_snapshot %d must be >= 0", name, ch.LastSnapshot)
+		}
+		for _, a := range ch.Artifacts {
+			if a.Name == "" || a.Variant == "" {
+				return fmt.Errorf("engineList: channel %q: artifact with empty name or variant", name)
+			}
+			if a.Mode != ModeBuild && a.Mode != ModePrebuilt {
+				return fmt.Errorf("engineList: channel %q: artifact %s/%s has mode %q", name, a.Name, a.Variant, a.Mode)
+			}
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// 5. engineInventory.json — locally installed/built engine packages,
+// pointers, pins and process leases.
+// ---------------------------------------------------------------------------
+
+// EngineInventoryDoc is the engineInventory.json document. Installs are
+// keyed by the archive sha256 (or local digest).
+type EngineInventoryDoc struct {
+	Schema   int                      `json:"schema"`
+	Installs map[string]EngineInstall `json:"installs"`
+	Pointers map[string]EnginePointer `json:"pointers"`
+	Leases   []ProcessLease           `json:"leases"`
+}
+
+// EngineInstall is one immutable installed engine package.
+type EngineInstall struct {
+	Digest          string `json:"digest"`
+	ExecutableSHA256 string `json:"executable_sha256"`
+	Name            string `json:"name"`
+	Variant         string `json:"variant"`
+	Version         string `json:"version"`
+	UpstreamVersion string `json:"upstream_version"`
+	Commit          string `json:"commit"`
+	RecipeRevision  int    `json:"recipe_revision"`
+	Adapter         string `json:"adapter"`
+	AdapterVersion  int    `json:"adapter_version"`
+	Executable      string `json:"executable"`
+	InstallDir      string `json:"install_dir"`
+	Origin          string `json:"origin"` // "registry" | "local-build"
+	Linkage         string `json:"linkage"`
+	Backend         string `json:"backend"`
+	InstalledAt     string `json:"installed_at"`
+}
+
+// EnginePointer tracks the active / last-known-good / pinned digest for one
+// "<name>/<variant>" family (ARCHITECTURE.md §6: updates, rollback, pins).
+type EnginePointer struct {
+	ActiveDigest        string `json:"active_digest"`
+	LastKnownGoodDigest string `json:"last_known_good_digest"`
+	PinnedDigest        string `json:"pinned_digest"`
+}
+
+// ProcessLease is one running engine process lease: PID plus process start
+// identity, so a recycled PID can never impersonate a live engine
+// (ARCHITECTURE.md §3: "Validate PID plus process start identity when
+// reconciling stale leases").
+type ProcessLease struct {
+	LeaseID        string `json:"lease_id"`
+	WorkloadID     string `json:"workload_id"`
+	ModelSetDigest string `json:"model_set_digest"`
+	EngineDigest   string `json:"engine_digest"`
+	PID            int    `json:"pid"`
+	ProcStartTime  uint64 `json:"proc_start_time"`
+	Endpoint       string `json:"endpoint"`
+	State          string `json:"state"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// NewEngineInventoryDoc returns the clean initialized schema-1 default.
+func NewEngineInventoryDoc() EngineInventoryDoc {
+	return EngineInventoryDoc{
+		Schema:   SchemaVersion,
+		Installs: map[string]EngineInstall{},
+		Pointers: map[string]EnginePointer{},
+		Leases:   []ProcessLease{},
+	}
+}
+
+// StoreID implements Document.
+func (*EngineInventoryDoc) StoreID() StoreID { return StoreEngineInventory }
+
+// Validate checks document invariants.
+func (d *EngineInventoryDoc) Validate() error {
+	if d.Schema != SchemaVersion {
+		return fmt.Errorf("%w: engineInventory schema is %d, want %d", ErrUnsupportedSchema, d.Schema, SchemaVersion)
+	}
+	for key, in := range d.Installs {
+		if key != in.Digest {
+			return fmt.Errorf("engineInventory: install key %q does not match digest %q", key, in.Digest)
+		}
+		if in.Origin != OriginRegistry && in.Origin != OriginLocalBuild {
+			return fmt.Errorf("engineInventory: install %q has origin %q, want registry|local-build", key, in.Origin)
+		}
+	}
+	for key := range d.Pointers {
+		if !strings.Contains(key, "/") {
+			return fmt.Errorf("engineInventory: pointer key %q must be \"<name>/<variant>\"", key)
+		}
+	}
+	for _, lease := range d.Leases {
+		if lease.LeaseID == "" {
+			return fmt.Errorf("engineInventory: lease with empty lease_id")
+		}
+		if lease.PID <= 0 {
+			return fmt.Errorf("engineInventory: lease %q has invalid pid %d", lease.LeaseID, lease.PID)
+		}
+	}
+	return nil
+}

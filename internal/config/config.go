@@ -1,0 +1,291 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// SchemaVersion is the config/aliases document schema version. Unknown
+// versions fail loudly.
+const SchemaVersion = 1
+
+// DefaultRouterAPIKeyEnv is the environment variable consulted for the
+// router bearer API key when config.toml does not override it.
+const DefaultRouterAPIKeyEnv = "LLMGR_ROUTER_API_KEY"
+
+// DefaultHFTokenEnv is the environment variable consulted for the Hugging
+// Face token when config.toml does not override it.
+const DefaultHFTokenEnv = "HF_TOKEN"
+
+// Config is the global configuration document (<config>/config.toml).
+//
+// It intentionally carries NO secrets: HF_TOKEN and the router bearer API
+// key are referenced by environment variable name only and resolved at
+// runtime via ResolveSecrets (ARCHITECTURE.md §3: "Resolve credentials
+// separately from environment or explicit secret options; omit them from
+// logs and metadata").
+type Config struct {
+	Schema   int              `toml:"schema"`
+	Router   RouterConfig     `toml:"router"`
+	Engine   EngineConfig     `toml:"engine"`
+	Download DownloadConfig   `toml:"download"`
+}
+
+// RouterConfig controls `llmmgr serve` (ARCHITECTURE.md §9).
+type RouterConfig struct {
+	Bind           string `toml:"bind"`             // default "127.0.0.1:8080"
+	MaxLoaded      int    `toml:"max_loaded"`       // default 1 (v1)
+	IdleTTLSeconds int    `toml:"idle_ttl_seconds"` // default 300 (5 minutes)
+	APIKeyEnv      string  `toml:"api_key_env"`     // default LLMGR_ROUTER_API_KEY
+}
+
+// EngineConfig controls registry channel selection (ARCHITECTURE.md §6).
+type EngineConfig struct {
+	Channel     string `toml:"channel"`      // "stable" (default) | "experimental"
+	RegistryURL string `toml:"registry_url"` // https:// registry base URL
+}
+
+// DownloadConfig controls model downloads (ARCHITECTURE.md §3).
+type DownloadConfig struct {
+	HFEndpoint string `toml:"hf_endpoint"` // default https://huggingface.co
+	TokenEnv   string `toml:"token_env"`   // default HF_TOKEN
+	Concurrent int    `toml:"concurrent"`  // concurrent file transfers, default 4
+}
+
+// DefaultConfig returns the conservative default configuration.
+func DefaultConfig() *Config {
+	return &Config{
+		Schema: SchemaVersion,
+		Router: RouterConfig{
+			Bind:           "127.0.0.1:8080",
+			MaxLoaded:      1,
+			IdleTTLSeconds: 300,
+			APIKeyEnv:      DefaultRouterAPIKeyEnv,
+		},
+		Engine: EngineConfig{
+			Channel:     "stable",
+			RegistryURL: "https://registry.llm-manager.example/v1",
+		},
+		Download: DownloadConfig{
+			HFEndpoint: "https://huggingface.co",
+			TokenEnv:   DefaultHFTokenEnv,
+			Concurrent: 4,
+		},
+	}
+}
+
+// LoadConfig reads config.toml at path and applies defaults for omitted
+// fields. A missing file yields the default configuration. Unknown keys
+// and invalid values are rejected.
+func LoadConfig(path string) (*Config, error) {
+	cfg := DefaultConfig()
+	if err := decodeTOML(path, cfg); err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Validate checks the configuration for internally consistent values.
+func (c *Config) Validate() error {
+	if c.Schema != SchemaVersion {
+		return fmt.Errorf("unsupported config schema %d (expected %d)", c.Schema, SchemaVersion)
+	}
+	if c.Router.Bind == "" {
+		return errors.New("router.bind must not be empty")
+	}
+	if _, _, err := net.SplitHostPort(c.Router.Bind); err != nil {
+		return fmt.Errorf("router.bind %q is not host:port: %w", c.Router.Bind, err)
+	}
+	if c.Router.MaxLoaded < 1 {
+		return errors.New("router.max_loaded must be >= 1")
+	}
+	if c.Router.IdleTTLSeconds < 0 {
+		return errors.New("router.idle_ttl_seconds must be >= 0")
+	}
+	if c.Router.APIKeyEnv == "" {
+		return errors.New("router.api_key_env must not be empty")
+	}
+	switch c.Engine.Channel {
+	case "stable", "experimental":
+	default:
+		return fmt.Errorf("engine.channel %q must be \"stable\" or \"experimental\"", c.Engine.Channel)
+	}
+	if c.Engine.RegistryURL == "" {
+		return errors.New("engine.registry_url must not be empty")
+	}
+	if err := validateHTTPSURL("engine.registry_url", c.Engine.RegistryURL); err != nil {
+		return err
+	}
+	if c.Download.HFEndpoint == "" {
+		return errors.New("download.hf_endpoint must not be empty")
+	}
+	if err := validateHTTPSURL("download.hf_endpoint", c.Download.HFEndpoint); err != nil {
+		return err
+	}
+	if c.Download.TokenEnv == "" {
+		return errors.New("download.token_env must not be empty")
+	}
+	if c.Download.Concurrent < 1 {
+		return errors.New("download.concurrent must be >= 1")
+	}
+	return nil
+}
+
+// AliasEntry maps one local alias name to a Hub reference and optional
+// quantization (ARCHITECTURE.md §2).
+type AliasEntry struct {
+	HFRef       string `toml:"hf_ref"`
+	Quant       string `toml:"quant"`
+	Description string `toml:"description"`
+}
+
+// Aliases is the local alias document (<config>/aliases.toml). It remains
+// authoritative for user-defined names; modelInventory.json stores resolved
+// alias mappings as a convenience.
+type Aliases struct {
+	Schema  int                    `toml:"schema"`
+	Entries map[string]AliasEntry  `toml:"alias"`
+}
+
+// DefaultAliases returns an empty alias document.
+func DefaultAliases() *Aliases {
+	return &Aliases{Schema: SchemaVersion, Entries: map[string]AliasEntry{}}
+}
+
+// LoadAliases reads aliases.toml at path. A missing file yields an empty
+// alias document. Unknown keys and invalid entries are rejected.
+func LoadAliases(path string) (*Aliases, error) {
+	al := DefaultAliases()
+	if err := decodeTOML(path, al); err != nil {
+		return nil, err
+	}
+	if err := al.Validate(); err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	return al, nil
+}
+
+// Validate checks alias entries: names must be safe segments, hf_ref must
+// be a non-empty "hf:<org>/<repo>[:<quant>][@<rev>]" reference, and quant
+// must be a lowercase slug when present. Duplicate (ambiguous) names are
+// impossible in the map itself; conflicting explicit quants and cycles are
+// rejected at expansion time (workstream 1C).
+func (a *Aliases) Validate() error {
+	if a.Schema != SchemaVersion {
+		return fmt.Errorf("unsupported aliases schema %d (expected %d)", a.Schema, SchemaVersion)
+	}
+	for name, entry := range a.Entries {
+		if err := ValidateSegment(name); err != nil {
+			return fmt.Errorf("alias name %q: %w", name, err)
+		}
+		if entry.HFRef == "" {
+			return fmt.Errorf("alias %q: hf_ref must not be empty", name)
+		}
+		if !strings.HasPrefix(entry.HFRef, "hf:") {
+			return fmt.Errorf("alias %q: hf_ref %q must start with \"hf:\"", name, entry.HFRef)
+		}
+		rest := strings.TrimPrefix(entry.HFRef, "hf:")
+		if strings.Count(rest, "/") < 1 {
+			return fmt.Errorf("alias %q: hf_ref %q must contain <org>/<repo>", name, entry.HFRef)
+		}
+		if entry.Quant != "" && strings.ToLower(entry.Quant) != entry.Quant {
+			return fmt.Errorf("alias %q: quant %q must be lowercase", name, entry.Quant)
+		}
+	}
+	return nil
+}
+
+func validateHTTPSURL(field, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s %q is not a valid URL: %w", field, raw, err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("%s must be an https:// URL, got %q", field, u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("%s %q has no host", field, raw)
+	}
+	return nil
+}
+
+// decodeTOML decodes path into doc, rejecting unknown keys. A missing file
+// is not an error (defaults apply).
+func decodeTOML(path string, doc any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("config: read %s: %w", path, err)
+	}
+	md, err := toml.Decode(string(data), doc)
+	if err != nil {
+		return fmt.Errorf("config: parse %s: %w", path, err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		keys := make([]string, 0, len(undecoded))
+		for _, k := range undecoded {
+			keys = append(keys, k.String())
+		}
+		return fmt.Errorf("config: %s: unknown keys: %v", path, keys)
+	}
+	return nil
+}
+
+// Secrets holds credentials resolved separately from configuration
+// (ARCHITECTURE.md §3). Secrets are never serialized into JSON state,
+// config documents or logs; String()/Redacted() expose only presence.
+type Secrets struct {
+	HFToken      string
+	RouterAPIKey string
+}
+
+// ResolveSecrets reads credentials from the environment: HF_TOKEN (or the
+// configured token env override) and the router bearer API key (or the
+// configured key env override). Explicit flag-provided secrets are layered
+// in by the CLI (workstream 1L), never stored.
+func ResolveSecrets(tokenEnv, apiKeyEnv string) Secrets {
+	if tokenEnv == "" {
+		tokenEnv = DefaultHFTokenEnv
+	}
+	if apiKeyEnv == "" {
+		apiKeyEnv = DefaultRouterAPIKeyEnv
+	}
+	return Secrets{
+		HFToken:      os.Getenv(tokenEnv),
+		RouterAPIKey: os.Getenv(apiKeyEnv),
+	}
+}
+
+// Redacted describes secret presence without revealing values; it is the
+// only form safe to log.
+func (s Secrets) Redacted() map[string]string {
+	return map[string]string{
+		"hf_token":       presence(s.HFToken),
+		"router_api_key": presence(s.RouterAPIKey),
+	}
+}
+
+// String implements fmt.Stringer with redaction: secret values are never
+// printed.
+func (s Secrets) String() string {
+	r := s.Redacted()
+	return fmt.Sprintf("Secrets{hf_token=%s, router_api_key=%s}", r["hf_token"], r["router_api_key"])
+}
+
+func presence(v string) string {
+	if v == "" {
+		return "<unset>"
+	}
+	return "<set>"
+}

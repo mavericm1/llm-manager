@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "models": {
+    "qwen3:8b": {
+      "id": "qwen3:8b",
+      "hf_ref": "hf:Qwen/Qwen3-8B-GGUF",
+      "quant": "q4_k_m",
+      "revision": "695e5736d0c39db2b0672b6d5a4f5718c05c6f42",
+      "description": "Qwen3 8B Instruct GGUF, Q4_K_M",
+      "engine_policy": "auto",
+      "runtime_options": {
+        "ctx": 8192,
+        "n_gpu_layers": -1
+      },
+      "capabilities": [
+        "chat",
+        "completions"
+      ],
+      "router_exposed": true,
+      "updated_at": "2026-12-17T00:00:00Z"
+    },
+    "qwen3:8b-vision": {
+      "id": "qwen3:8b-vision",
+      "hf_ref": "hf:Qwen/Qwen3-8B-GGUF",
+      "quant": "q4_k_m",
+      "revision": "695e5736d0c39db2b0672b6d5a4f5718c05c6f42",
+      "description": "Qwen3 8B with vision projector (mmproj)",
+      "engine_policy": "llama.cpp",
+      "runtime_options": {
+        "ctx": 4096
+      },
+      "capabilities": [
+        "chat",
+        "embeddings"
+      ],
+      "router_exposed": false,
+      "updated_at": "2026-12-17T00:00:00Z"
+    }
+  }
+}

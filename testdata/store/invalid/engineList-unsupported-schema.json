@@ -1,0 +1,109 @@
+{
+  "schema": 2,
+  "channels": {
+    "stable": {
+      "last_snapshot": 42,
+      "last_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "known_revoked_sha256": [],
+      "published_at": "2026-12-01T00:00:00Z",
+      "expires": "2027-02-01T00:00:00Z",
+      "snapshot_verified_at": "2026-12-01T12:00:00Z",
+      "artifacts": [
+        {
+          "name": "llama.cpp",
+          "variant": "cpu-generic",
+          "upstream_version": "b13449",
+          "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+          "recipe_revision": 1,
+          "mode": "build",
+          "adapter": "llama-server",
+          "adapter_version": 1,
+          "executable": "llama-server",
+          "os": "linux",
+          "arch": "x86_64",
+          "backend": "cpu",
+          "linkage": "fully-static",
+          "cpu_features": [],
+          "formats": [
+            "gguf"
+          ],
+          "supported_architectures": [
+            "llama",
+            "qwen2"
+          ],
+          "features": [
+            "chat",
+            "completions"
+          ],
+          "archive_format": "tar.zst",
+          "executable_path": "llama-server",
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "size": 52428800,
+          "executable_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "urls": [
+            "https://github.com/llm-manager/llm-manager/releases/download/b13449-r1/llama.cpp-b13449-cpu-generic.tar.zst"
+          ],
+          "provenance": {
+            "recipe_sha256": "9f2c1e5a4b8d63f0712cd45b6a8e9f0123456789abcdef0123456789abcdef01",
+            "flake_lock_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "sbom_sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+          }
+        },
+        {
+          "name": "llama.cpp",
+          "variant": "cpu-avx2",
+          "upstream_version": "b13449",
+          "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+          "recipe_revision": 1,
+          "mode": "build",
+          "adapter": "llama-server",
+          "adapter_version": 1,
+          "executable": "llama-server",
+          "os": "linux",
+          "arch": "x86_64",
+          "backend": "cpu",
+          "linkage": "fully-static",
+          "cpu_features": [
+            "avx2",
+            "bmi2",
+            "f16c",
+            "fma",
+            "sse4_2"
+          ],
+          "formats": [
+            "gguf"
+          ],
+          "supported_architectures": null,
+          "features": [
+            "chat",
+            "completions"
+          ],
+          "archive_format": "tar.zst",
+          "executable_path": "llama-server",
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+          "size": 52428801,
+          "executable_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "urls": [
+            "https://github.com/llm-manager/llm-manager/releases/download/b13449-r1/llama.cpp-b13449-cpu-avx2.tar.zst"
+          ],
+          "provenance": {
+            "recipe_sha256": "1a2b3c4d5e6f708192a3b4c5d6e7f809123456789abcdef0123456789abcdef01",
+            "flake_lock_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+            "sbom_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+          }
+        }
+      ]
+    },
+    "experimental": {
+      "last_snapshot": 7,
+      "last_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+      "known_revoked_sha256": [
+        "9999999999999999999999999999999999999999999999999999999999999999"
+      ],
+      "published_at": "2026-12-10T00:00:00Z",
+      "expires": "2027-01-10T00:00:00Z",
+      "snapshot_verified_at": "2026-12-10T06:00:00Z",
+      "artifacts": []
+    }
+  }
+}

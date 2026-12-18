@@ -1,0 +1,51 @@
+{
+  "schema": 2,
+  "recipes": {
+    "llama.cpp/cpu-generic": {
+      "name": "llama.cpp",
+      "variant": "cpu-generic",
+      "mode": "build",
+      "revision": 1,
+      "upstream_version": "b13449",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "recipe_sha256": "9f2c1e5a4b8d63f0712cd45b6a8e9f0123456789abcdef0123456789abcdef01",
+      "compatibility": {
+        "os": "linux",
+        "arch": "x86_64",
+        "backend": "cpu",
+        "linkage": "fully-static",
+        "cpu_features": [],
+        "formats": [
+          "gguf"
+        ]
+      },
+      "updated_at": "2026-12-17T00:00:00Z"
+    },
+    "llama.cpp/cpu-avx2": {
+      "name": "llama.cpp",
+      "variant": "cpu-avx2",
+      "mode": "build",
+      "revision": 1,
+      "upstream_version": "b13449",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "recipe_sha256": "1a2b3c4d5e6f708192a3b4c5d6e7f809123456789abcdef0123456789abcdef01",
+      "compatibility": {
+        "os": "linux",
+        "arch": "x86_64",
+        "backend": "cpu",
+        "linkage": "fully-static",
+        "cpu_features": [
+          "avx2",
+          "bmi2",
+          "f16c",
+          "fma",
+          "sse4_2"
+        ],
+        "formats": [
+          "gguf"
+        ]
+      },
+      "updated_at": "2026-12-17T00:00:00Z"
+    }
+  }
+}

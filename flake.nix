@@ -24,6 +24,39 @@
           pkgs = pkgsFor system;
           nixpkgsRev = nixpkgs.shortRev or nixpkgs.rev or "unknown";
         };
+
+      # Go control-plane binary (workstream 1A): one statically built,
+      # CGO_ENABLED=0 binary via buildGoModule, verified fully-static by
+      # verify-elf at postInstall time (AGENTGUIDE.md §2).
+      mkLLMmgr =
+        system:
+        let
+          pkgs = pkgsFor system;
+          nix = nixFor system;
+        in
+        pkgs.buildGoModule {
+          pname = "llmmgr";
+          version = "0.1.0";
+          src = self;
+          subPackages = [ "cmd/llmmgr" ];
+          vendorHash = "sha256-pbA/AlBz3cQYRTMnQ/qBPcinYOKokrBLNhkbRTq54gE=";
+          env.CGO_ENABLED = "0";
+          ldflags = [
+            "-s"
+            "-w"
+            "-X"
+            "main.version=0.1.0"
+            "-X"
+            "main.commit=${self.shortRev or self.dirtyShortRev or "unknown"}"
+            "-X"
+            "main.date=1970-01-01T00:00:00Z"
+          ];
+          doCheck = false; # tests run hermetically in checks.go-test
+          postInstall = ''
+            ${nix.verifyElf}/bin/verify-elf --class fully-static --arch x86_64 $out/bin/llmmgr
+          '';
+          meta.mainProgram = "llmmgr";
+        };
     in
     {
       devShells = forAllSystems (
@@ -81,6 +114,7 @@
         in
         {
           verify-elf = nix.verifyElf;
+          llmmgr = mkLLMmgr system;
         }
       );
 
@@ -165,6 +199,27 @@
           } ''
             export PYTHONDONTWRITEBYTECODE=1
             python3 -m unittest discover -s "$src/registry/schema/v1" -v
+            touch "$out"
+          '';
+
+          # Go unit + vet tests (workstream 1A): runs go vet ./... and
+          # go test ./... hermetically (vendored deps, no network) using
+          # the same buildGoModule derivation as packages.llmmgr.
+          go-test = (mkLLMmgr system).overrideAttrs (old: {
+            doCheck = true;
+            checkPhase = ''
+              runHook preCheck
+              go vet ./...
+              go test ./...
+              runHook postCheck
+            '';
+          });
+
+          # Static-binary gate (workstream 1A): the packaged llmmgr runs
+          # and is verified fully-static (zero DT_NEEDED, no PT_INTERP).
+          llmmgr-static = pkgs.runCommand "llmmgr-static-check" { } ''
+            ${mkLLMmgr system}/bin/llmmgr --version
+            ${nix.verifyElf}/bin/verify-elf --class fully-static --arch x86_64 ${mkLLMmgr system}/bin/llmmgr
             touch "$out"
           '';
         }

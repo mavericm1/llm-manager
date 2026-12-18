@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "sets": {
+    "c28bd3e189baffe4fbff1af602a1bb1d8453c00152b05382d0031187a7771889": {
+      "set_digest": "c28bd3e189baffe4fbff1af602a1bb1d8453c00152b05382d0031187a7771889",
+      "source": "hf:Qwen/Qwen3-8B-GGUF:Q4_K_M",
+      "org": "Qwen",
+      "repo": "Qwen3-8B-GGUF",
+      "revision": "695e5736d0c39db2b0672b6d5a4f5718c05c6f42",
+      "quant": "q4_k_m",
+      "format": "gguf",
+      "origin": "hub",
+      "base_dir": "models/Qwen/Qwen3-8B-GGUF/695e5736d0c39db2b0672b6d5a4f5718c05c6f42",
+      "members": [
+        {
+          "role": "mmproj",
+          "relative_path": "mmproj-F16.gguf",
+          "size": 659000000,
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        },
+        {
+          "role": "model",
+          "relative_path": "Qwen3-8B-Q4_K_M-00001-of-00002.gguf",
+          "size": 4612000000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "role": "model",
+          "relative_path": "Qwen3-8B-Q4_K_M-00002-of-00002.gguf",
+          "size": 1230000000,
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "metadata": {
+        "architecture": "qwen3",
+        "context_length": 40960,
+        "quant_type": "Q4_K_M",
+        "layer_count": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "file_type": "1"
+      },
+      "aliases": [
+        "qwen3:8b"
+      ],
+      "verified_origin": "hf-api-lfs-metadata",
+      "created_at": "2026-12-17T00:00:00Z",
+      "last_used_at": "2026-12-17T00:00:00Z"
+    }
+  }
+}
