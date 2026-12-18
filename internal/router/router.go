@@ -1,14 +1,17 @@
 // Package router implements the OpenAI-compatible model router (workstream
-// 1N, ARCHITECTURE.md §9): the provisioned catalog with exact-ID lookup,
-// bearer authentication and the loopback bind policy, bounded request
-// bodies, the single-resident admission scheduler (bounded queue,
-// single-flight cold-load coalescing, in-flight refcounting, fairness by
-// oldest waiting group, min-residency drain-before-switch, slot reservation
-// through shutdown, crash monitoring and idle-TTL unloading) and the
-// unbuffered SSE reverse proxy with client-cancellation propagation.
+// 1N, ARCHITECTURE.md §9; multi-model residency scheduler workstream 3E,
+// §11 Phase 3): the provisioned catalog with exact-ID lookup, bearer
+// authentication and the loopback bind policy, bounded request bodies, the
+// multi-model admission scheduler (bounded queue, per-key single-flight
+// cold-load coalescing, in-flight refcounting, fairness by oldest waiting
+// group, min-residency drain-before-switch, reservation-backed admission
+// with minimal LRU eviction, slot reservation through shutdown, crash
+// monitoring and per-slot idle-TTL unloading) and the unbuffered SSE
+// reverse proxy with client-cancellation propagation.
 //
 // Stdlib-only by contract: the package imports only the standard library
-// and the frozen internal packages (adapters runtime contract).
+// and the frozen internal packages (adapters runtime contract, hwdetect
+// snapshot types).
 package router
 
 import (
@@ -35,7 +38,7 @@ type Router struct {
 }
 
 // NewRouter validates the bind policy (ARCHITECTURE.md §9), applies the
-// configuration defaults and wires the catalog, the single-resident
+// configuration defaults and wires the catalog, the multi-model residency
 // scheduler over the given workload loader, and the body limiter.
 func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*Router, error) {
 	if catalog == nil {
@@ -212,8 +215,8 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 }
 
 // writeAcquireError maps scheduler acquisition errors to OpenAI-shaped
-// responses: 400 validation, 429 queue full, 503 startup/unavailable,
-// 504 wait/load timeout.
+// responses: 400 validation, 429 queue full, 503 startup/unavailable/
+// placement-impossible, 504 wait/load timeout.
 func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err error) {
 	switch {
 	case errors.Is(err, ErrQueueFull):
@@ -225,6 +228,13 @@ func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err 
 	case errors.Is(err, ErrRouterClosed):
 		WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer, "router_closing", "",
 			"the router is shutting down")
+	case errors.Is(err, ErrPlacementImpossible):
+		// Demonstrable impossibility (ARCHITECTURE.md §8): the workload can
+		// never fit the allowed devices — an actionable 503, never a wait
+		// and never an eviction of healthy residents.
+		WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer,
+			"insufficient_capacity", "model",
+			"the engine for model "+publicID+" cannot fit the available device capacity; free memory or choose a smaller model")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		// The client disconnected; there is nobody left to answer.
 		return

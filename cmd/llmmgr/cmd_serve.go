@@ -15,6 +15,7 @@ import (
 
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
+	"github.com/llm-manager/llm-manager/internal/hwdetect"
 	"github.com/llm-manager/llm-manager/internal/modelstore"
 	"github.com/llm-manager/llm-manager/internal/profiles"
 	"github.com/llm-manager/llm-manager/internal/router"
@@ -43,6 +44,8 @@ func serveCommand(app *App, args []string) int {
 	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default 10s)")
 	maxQueue := fs.Int("max-queue", 0, "maximum queued waiters; 429 beyond (default 32)")
 	maxBodyMB := fs.Int("max-body-mb", 0, "per-request body limit in MiB; 413 beyond (default 16)")
+	maxLoaded := fs.Int("max-loaded", 0, "number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)")
+	placementPolicy := fs.String("placement-policy", "", `multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only"`)
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr serve [options]\n\noptions:\n")
@@ -52,6 +55,23 @@ func serveCommand(app *App, args []string) int {
 		return 2
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+
+	// Multi-model residency (workstream 3E): --max-loaded wins over the
+	// configured router.max_loaded (validated >= 1 at config load, default
+	// 1); negative values are rejected before anything else runs.
+	resolvedMaxLoaded := app.Config.Router.MaxLoaded
+	if *maxLoaded != 0 {
+		resolvedMaxLoaded = *maxLoaded
+	}
+	if resolvedMaxLoaded < 1 {
+		return fail(app, fmt.Errorf("invalid --max-loaded %d: must be >= 1", resolvedMaxLoaded))
+	}
+	policy := router.PlacementPolicy(strings.TrimSpace(*placementPolicy))
+	switch policy {
+	case "", router.PolicySingleFirst, router.PolicyTensorSplit, router.PolicyCPUOnly:
+	default:
+		return fail(app, fmt.Errorf("invalid --placement-policy %q: want \"single-first\", \"tensor-split\" or \"cpu-only\"", *placementPolicy))
+	}
 
 	// Bind address: explicit flags win, then the configured bind, then
 	// the documented default.
@@ -105,13 +125,25 @@ func serveCommand(app *App, args []string) int {
 		idleTTL = *idleTTLFlag
 	}
 	routerCfg := router.Config{
-		MaxLoaded:       app.Config.Router.MaxLoaded,
+		MaxLoaded:       resolvedMaxLoaded,
 		MaxQueueDepth:   *maxQueue,
 		LoadTimeout:     *loadTimeout,
 		MinResidency:    *minResidency,
 		IdleTTL:         idleTTL,
 		APIKey:          key,
 		Host:            bindHost,
+		PlacementPolicy: policy,
+	}
+	// Multi-model residency (workstream 3E): reservation-backed admission
+	// needs a per-device capacity ledger — probe the hardware once at
+	// startup. max-loaded=1 keeps the exact single-resident scheduling
+	// (no ledger).
+	if resolvedMaxLoaded > 1 {
+		snap, err := hwdetect.NewProber().Detect(ctx)
+		if err != nil {
+			return fail(app, fmt.Errorf("hardware probe for multi-model residency (max-loaded %d): %w", resolvedMaxLoaded, err))
+		}
+		routerCfg.Ledger = router.LedgerFromSnapshot(snap, 0.05)
 	}
 	// --max-body-mb scales both body bounds at the documented 4:1
 	// concurrent:request ratio (router defaults 64 MiB / 16 MiB).
@@ -130,6 +162,9 @@ func serveCommand(app *App, args []string) int {
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(entries), provisioned, ln.Addr().String())
+	if resolvedMaxLoaded > 1 {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
+	}
 	if key != "" {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: bearer API key enabled (never printed)")
 	} else {

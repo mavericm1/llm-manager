@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/hwdetect"
 )
 
 // ModelStatus is the availability status a catalog entry reports on
@@ -57,6 +58,12 @@ type CatalogEntry struct {
 	// Adapter is the entry's engine adapter, used for TranslateModelID
 	// when proxying. May be nil (no translation).
 	Adapter adapters.Adapter
+	// MemoryEstimate is the advisory device-memory estimate for the
+	// entry's workload (workstream 3E placement input, ARCHITECTURE.md
+	// §8). When nil and the scheduler runs with a resource ledger, the
+	// estimate is computed on the fly from the workload via
+	// hwdetect.EstimateWorkloadMemory.
+	MemoryEstimate *hwdetect.MemoryEstimate
 }
 
 // Catalog is the provisioned model catalog: exact PublicID lookup only

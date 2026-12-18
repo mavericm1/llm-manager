@@ -22,20 +22,27 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 		cfg.MaxConcurrentBodyBytes != DefaultMaxConcurrentBodyBytes {
 		t.Errorf("unexpected defaults: %+v", cfg)
 	}
-	if _, err := (Config{MaxLoaded: 2}).withDefaults(); err == nil {
-		t.Error("MaxLoaded=2 accepted, want rejection (v1: exactly one resident)")
+	// Workstream 3E: any MaxLoaded >= 1 is supported (multi-model
+	// reservation-backed residency); only negative values are rejected.
+	multi, err := (Config{MaxLoaded: 2}).withDefaults()
+	if err != nil {
+		t.Errorf("MaxLoaded=2 rejected, want acceptance (3E multi-model): %v", err)
+	}
+	if multi.MaxLoaded != 2 {
+		t.Errorf("MaxLoaded = %d, want 2", multi.MaxLoaded)
+	}
+	if _, err := (Config{MaxLoaded: -1}).withDefaults(); err == nil {
+		t.Error("MaxLoaded=-1 accepted, want rejection")
 	}
 }
 
-// inFlightOf reads the resident's in-flight refcount (test inspection).
+// inFlightOf reads the total in-flight refcount across all resident slots
+// (test inspection).
 func inFlightOf(t *testing.T, rt *Router) int {
 	t.Helper()
 	rt.sched.mu.Lock()
 	defer rt.sched.mu.Unlock()
-	if rt.sched.residentR == nil {
-		return 0
-	}
-	return rt.sched.residentR.inFlight
+	return inFlightLocked(rt.sched)
 }
 
 func TestSingleFlightCoalescing(t *testing.T) {
@@ -243,7 +250,7 @@ func TestQueueFull429(t *testing.T) {
 	deadline := time.After(10 * time.Second)
 	for {
 		rt.sched.mu.Lock()
-		idle := len(rt.sched.groups) == 0 && rt.sched.residentR != nil && inFlightLocked(rt.sched) == 0
+		idle := len(rt.sched.groups) == 0 && len(rt.sched.slots) > 0 && inFlightLocked(rt.sched) == 0
 		rt.sched.mu.Unlock()
 		if idle {
 			break
@@ -256,12 +263,14 @@ func TestQueueFull429(t *testing.T) {
 	}
 }
 
-// inFlightLocked reads the resident in-flight count; caller holds mu.
+// inFlightLocked sums the in-flight counts across all resident slots; caller
+// holds mu.
 func inFlightLocked(s *scheduler) int {
-	if s.residentR == nil {
-		return 0
+	total := 0
+	for _, slot := range s.slots {
+		total += slot.inFlight
 	}
-	return s.residentR.inFlight
+	return total
 }
 
 // waitStarted blocks until the gate loader's Start was invoked.

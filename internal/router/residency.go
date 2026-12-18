@@ -4,23 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/hwdetect"
 )
 
 // Residency defaults (ARCHITECTURE.md §9: "Default max-loaded=1 in v1",
 // "unload idle engines after a configurable TTL (default 5 minutes)").
 const (
-	// DefaultMaxLoaded is the number of resident workloads (v1: exactly 1).
+	// DefaultMaxLoaded is the default number of resident workloads (v1: 1).
 	DefaultMaxLoaded = 1
 	// DefaultMaxQueueDepth bounds the number of queued waiters.
 	DefaultMaxQueueDepth = 32
 	// DefaultLoadTimeout bounds how long a waiter waits for cold-load
 	// readiness before a 504.
 	DefaultLoadTimeout = 60 * time.Second
-	// DefaultMinResidency amortizes engine starts: the resident is not
+	// DefaultMinResidency amortizes engine starts: a resident is not
 	// switched away from before this window elapses.
 	DefaultMinResidency = 10 * time.Second
 	// DefaultIdleTTL is how long an idle resident (no in-flight requests,
@@ -40,20 +42,23 @@ var (
 	ErrRouterClosed = errors.New("router: router is shut down")
 )
 
-// Config configures the router and its single-resident scheduler. Zero (or
-// negative) values fall back to the documented defaults.
+// Config configures the router and its multi-model residency scheduler
+// (workstream 3E). Zero values fall back to the documented defaults; any
+// MaxLoaded >= 1 is supported (ARCHITECTURE.md §11 Phase 3: "mixed workloads
+// can coexist, drain and recover without double-booking reservations").
 type Config struct {
-	// MaxLoaded is the number of resident workloads. v1 supports exactly
-	// one (ARCHITECTURE.md §9: "Default max-loaded=1 in v1").
+	// MaxLoaded is the number of concurrently resident workloads. 0
+	// selects DefaultMaxLoaded (1); any value >= 1 is allowed; negative
+	// values are rejected.
 	MaxLoaded int
 	// MaxQueueDepth bounds queued waiters; exceeding it rejects with 429.
 	MaxQueueDepth int
 	// LoadTimeout bounds cold-load waiting per request (504 on expiry).
 	LoadTimeout time.Duration
-	// MinResidency is the minimum time a resident stays before a switch
-	// to another waiting workload group.
+	// MinResidency is the minimum time a resident stays before it becomes
+	// an eviction/drain candidate for another waiting workload group.
 	MinResidency time.Duration
-	// IdleTTL stops an idle resident engine after this duration.
+	// IdleTTL stops an idle resident engine after this duration (per slot).
 	IdleTTL time.Duration
 	// ShutdownTimeout bounds graceful engine shutdown on switch/close.
 	ShutdownTimeout time.Duration
@@ -66,6 +71,20 @@ type Config struct {
 	APIKey string
 	// Host is the bind host; non-loopback hosts require APIKey.
 	Host string
+
+	// Ledger is the per-device capacity ledger (workstream 3D). When
+	// non-nil, every load reserves its placement's allocations through the
+	// ledger before loader.Start runs, and the reservation is held until
+	// the process is fully reaped — zero double-booking, zero overlapping
+	// VRAM allocations. When nil, scheduling is pure slot-count based
+	// (the exact 1N single-resident behavior for MaxLoaded=1).
+	Ledger *ResourceLedger
+	// PlacementPolicy selects the multi-GPU placement policy (3F). Empty
+	// selects PolicySingleFirst.
+	PlacementPolicy PlacementPolicy
+	// AllowedGPUs optionally pins placement to a subset of GPU indices
+	// (empty = every GPU of the backend kind in the ledger).
+	AllowedGPUs []int
 }
 
 // withDefaults validates and applies the documented defaults.
@@ -73,8 +92,8 @@ func (c Config) withDefaults() (Config, error) {
 	if c.MaxLoaded == 0 {
 		c.MaxLoaded = DefaultMaxLoaded
 	}
-	if c.MaxLoaded != 1 {
-		return c, fmt.Errorf("router: MaxLoaded %d is not supported: v1 serves exactly one resident workload", c.MaxLoaded)
+	if c.MaxLoaded < 1 {
+		return c, fmt.Errorf("router: MaxLoaded %d must be >= 1", c.MaxLoaded)
 	}
 	if c.MaxQueueDepth < 0 {
 		return c, errors.New("router: MaxQueueDepth must be >= 0")
@@ -100,10 +119,16 @@ func (c Config) withDefaults() (Config, error) {
 	if c.MaxConcurrentBodyBytes <= 0 {
 		c.MaxConcurrentBodyBytes = DefaultMaxConcurrentBodyBytes
 	}
+	if c.PlacementPolicy == "" {
+		c.PlacementPolicy = PolicySingleFirst
+	}
+	if !validPlacementPolicy(c.PlacementPolicy) {
+		return c, fmt.Errorf("router: placement policy %q must be \"single-first\", \"tensor-split\" or \"cpu-only\"", c.PlacementPolicy)
+	}
 	return c, nil
 }
 
-// Lease is one in-flight reference to the resident engine (ARCHITECTURE.md
+// Lease is one in-flight reference to a resident engine (ARCHITECTURE.md
 // §9 step 4: "Acquire an in-flight reference atomically with the ready-state
 // check"). The caller MUST Release the lease exactly when the proxied
 // response — including the full lifetime of an SSE stream — completes,
@@ -132,27 +157,53 @@ func (l *Lease) Release() {
 // Scheduler internals.
 // ---------------------------------------------------------------------------
 
-// slotKind is the residency slot phase.
-type slotKind int
+// slotState is the residency phase of one slot (workstream 3E: the single
+// 1N slot becomes a map of independently scheduled slots keyed by
+// ResidencyKey).
+type slotState int
 
 const (
-	slotFree     slotKind = iota // no engine, no load in flight
-	slotLoading                  // one loader.Start in flight for a group
-	slotLoaded                   // a ready resident engine
-	slotStopping                 // intentional shutdown; the slot stays reserved until the process fully exits
+	// slotLoading: one loader.Start in flight for the slot's group.
+	slotLoading slotState = iota
+	// slotReady: a ready resident engine serving requests.
+	slotReady
+	// slotStopping: intentional shutdown in progress; the slot (and its
+	// ledger reservation) stays held until the process fully exits.
+	slotStopping
 )
 
-// resident is the currently loaded engine instance.
-type resident struct {
-	key      string
-	handle   adapters.ProcessHandle
-	readyAt  time.Time
-	inFlight int
-	draining bool
-	// exited is closed by the exit watcher once the process exit was
-	// observed; Close waits on it.
-	exited chan struct{}
+// residentSlot is one scheduled workload: its residency key, the placement
+// plan and ledger reservation backing it (when a ledger is configured), the
+// process handle once ready, and the in-flight/drain bookkeeping.
+type residentSlot struct {
+	key   string
+	state slotState
+	// workload is the (possibly placement-translated) workload the engine
+	// runs.
+	workload adapters.Workload
+	// reservation is the ledger reservation held from admission until the
+	// process is reaped (nil when no ledger is configured).
+	reservation *Reservation
+	// group is the wait group whose load this slot is serving (set while
+	// slotLoading).
+	group *waitGroup
+	// handle is the process handle (set once slotReady).
+	handle adapters.ProcessHandle
+
+	readyAt    time.Time
+	lastUsedAt time.Time
+	// idleSince is when the slot's in-flight count last dropped to zero
+	// (the per-slot idle-TTL window start).
+	idleSince           time.Time
+	inFlight            int
+	draining            bool
+	exited              chan struct{}
+	exitedOnce          sync.Once
+	reservationReleased bool
 }
+
+// closeExited closes the slot's exited channel exactly once (idempotent).
+func (sl *residentSlot) closeExited() { sl.exitedOnce.Do(func() { close(sl.exited) }) }
 
 // waiter is one queued acquisition request.
 type waiter struct {
@@ -173,34 +224,45 @@ type waiterResult struct {
 type waitGroup struct {
 	key      string
 	workload adapters.Workload
-	order    int64 // FIFO order of the group's first waiter
+	// estimate is the advisory memory estimate used for placement:
+	// CatalogEntry.MemoryEstimate when provided, else computed from the
+	// workload on the fly (workstream 3E).
+	estimate hwdetect.MemoryEstimate
 	waiters  []*waiter
 	loadCtx  context.Context // canceled only when ALL waiters have left
 	cancel   context.CancelFunc
 	resolved bool // outcome delivered or the group was abandoned
 }
 
-// scheduler is the single-resident admission scheduler: bounded queue,
-// single-flight coalescing, in-flight refcounting, fairness by oldest
-// waiting group, min-residency drain-before-switch, slot reservation
-// through shutdown, crash monitoring and idle-TTL unloading.
+// placementRequest builds the 3F placement request for the group's workload.
+func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
+	return PlacementRequest{
+		Backend:     g.workload.Engine.Backend,
+		Estimate:    g.estimate,
+		Policy:      cfg.PlacementPolicy,
+		AllowedGPUs: cfg.AllowedGPUs,
+		LayerCount:  g.workload.ModelSet.Metadata.LayerCount,
+	}
+}
+
+// scheduler is the multi-model admission scheduler (workstream 3E,
+// ARCHITECTURE.md §9 + §11 Phase 3): bounded queue, per-key single-flight
+// coalescing, in-flight refcounting, fairness by oldest waiting group,
+// min-residency drain-before-switch, per-slot reservation-backed admission
+// with minimal LRU eviction, slot reservation through shutdown, crash
+// monitoring and per-slot idle-TTL unloading.
 type scheduler struct {
 	cfg    Config
 	loader adapters.WorkloadLoader
+	ledger *ResourceLedger // nil = pure slot-count scheduling
 
 	mu         sync.Mutex
 	closed     bool
-	slotKind   slotKind
-	loadGroup  *waitGroup // slotLoading
-	residentR  *resident  // slotLoaded | slotStopping
+	slots      map[string]*residentSlot // keyed by ResidencyKey
 	groups     []*waitGroup
 	groupByKey map[string]*waitGroup
-	stopping   []*resident // residents with an initiated shutdown, not yet exited
-	seq        int64
 	history    map[string]ModelStatus // last terminal status per key (failed/unloaded)
-	busy       bool
-	idleSince  time.Time
-	repump     *time.Timer // delayed re-evaluation while MinResidency elapses
+	repump     *time.Timer            // delayed re-evaluation while MinResidency elapses
 	closeCh    chan struct{}
 	idleReset  chan struct{}
 }
@@ -218,6 +280,8 @@ func newScheduler(cfg Config, loader adapters.WorkloadLoader) (*scheduler, error
 	s := &scheduler{
 		cfg:        cfg,
 		loader:     loader,
+		ledger:     cfg.Ledger,
+		slots:      map[string]*residentSlot{},
 		groupByKey: map[string]*waitGroup{},
 		history:    map[string]ModelStatus{},
 		closeCh:    make(chan struct{}),
@@ -228,8 +292,8 @@ func newScheduler(cfg Config, loader adapters.WorkloadLoader) (*scheduler, error
 }
 
 // Acquire obtains one in-flight reference for the entry's workload
-// (ARCHITECTURE.md §9 steps 3–4). Fast path: a ready resident matching the
-// workload's ResidencyKey that is not draining is admitted atomically.
+// (ARCHITECTURE.md §9 steps 3–4). Fast path: a ready resident slot matching
+// the workload's ResidencyKey that is not draining is admitted atomically.
 // Otherwise the request joins (or creates) its key's FIFO wait group; N
 // concurrent requests for the same key coalesce into ONE shared
 // loader.Start. The call blocks until the engine is ready, the request
@@ -242,16 +306,14 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 		s.mu.Unlock()
 		return nil, ErrRouterClosed
 	}
-	// Fast path: resident matches, ready, not draining → atomic inFlight++.
-	if s.slotKind == slotLoaded && s.residentR != nil {
-		r := s.residentR
-		if r.key == key && !r.draining {
-			r.inFlight++
-			s.markBusyLocked()
-			lease := &Lease{s: s, key: key, handle: r.handle, endpoint: r.handle.Endpoint()}
-			s.mu.Unlock()
-			return lease, nil
-		}
+	// Fast path: slot matches, ready, not draining → atomic inFlight++.
+	if slot, ok := s.slots[key]; ok && slot.state == slotReady && !slot.draining {
+		slot.inFlight++
+		slot.lastUsedAt = time.Now()
+		slot.idleSince = time.Time{}
+		lease := &Lease{s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
+		s.mu.Unlock()
+		return lease, nil
 	}
 	// Bounded queue: reject when queued waiters are at the depth limit.
 	if s.queuedCountLocked() >= s.cfg.MaxQueueDepth {
@@ -260,14 +322,12 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 	}
 	g := s.groupByKey[key]
 	if g == nil {
-		g = &waitGroup{key: key, workload: entry.Workload, order: s.seq}
-		s.seq++
+		g = &waitGroup{key: key, workload: entry.Workload, estimate: s.estimateFor(entry)}
 		s.groupByKey[key] = g
 		s.groups = append(s.groups, g)
 	}
 	w := &waiter{group: g, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
-	s.markBusyLocked()
 	s.pumpLocked()
 	s.mu.Unlock()
 
@@ -304,6 +364,30 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 	}
 }
 
+// estimateFor resolves the advisory memory estimate for one catalog entry:
+// the entry's explicit MemoryEstimate when provided, else the on-the-fly
+// estimate from the workload (weights + KV cache + compute buffers + driver
+// context, ARCHITECTURE.md §8).
+func (s *scheduler) estimateFor(entry CatalogEntry) hwdetect.MemoryEstimate {
+	if entry.MemoryEstimate != nil {
+		return *entry.MemoryEstimate
+	}
+	return estimateWorkloadMemory(entry.Workload)
+}
+
+// estimateWorkloadMemory computes the advisory memory estimate of a workload
+// from its members and parsed metadata (the resolver's stage-2 arithmetic,
+// ARCHITECTURE.md §8).
+func estimateWorkloadMemory(w adapters.Workload) hwdetect.MemoryEstimate {
+	var weights uint64
+	for _, m := range w.Members {
+		if m.Size > 0 {
+			weights += uint64(m.Size)
+		}
+	}
+	return hwdetect.EstimateWorkloadMemory(weights, w.ModelSet.Metadata, w.Options, w.Engine.Backend)
+}
+
 // queuedCountLocked returns the total number of queued (not yet admitted)
 // waiters. The caller must hold s.mu.
 func (s *scheduler) queuedCountLocked() int {
@@ -316,67 +400,305 @@ func (s *scheduler) queuedCountLocked() int {
 
 // pumpLocked drives the admission state machine. The caller must hold s.mu.
 // It is invoked after every state change; it never blocks.
+//
+// Each cycle first admits every group whose key has a ready, non-draining
+// slot (a ready slot already holds its capacity, so admitting it never
+// steals resources from a waiting group), then starts loads for the
+// remaining waiting groups in FIFO order — oldest first — while capacity
+// and the reservation-through-reap rule allow. Eviction decisions are
+// therefore always made for the oldest waiting group first (1N fairness),
+// while MaxLoaded > 1 admits distinct workloads concurrently.
 func (s *scheduler) pumpLocked() {
 	if s.closed {
 		return
 	}
+	// Drain progression first: a draining slot with no in-flight requests
+	// is stopped now (never killing a live stream).
+	s.progressDrainsLocked()
 	for {
-		switch s.slotKind {
-		case slotFree:
-			if len(s.groups) == 0 {
-				return
-			}
-			g := s.groups[0]
+		progressed := false
+		// 1. Admit every group with a ready, non-draining slot.
+		for _, g := range append([]*waitGroup(nil), s.groups...) {
 			if len(g.waiters) == 0 {
 				s.removeGroupLocked(g)
+				progressed = true
 				continue
 			}
-			s.beginLoadLocked(g)
-			return
-		case slotLoading:
-			// The shared loader.Start is in flight; its waiters are held
-			// until ready, failure or cancellation. Nothing else to do.
-			return
-		case slotLoaded:
-			r := s.residentR
-			// Fairness + min residency: when another group is waiting and
-			// MinResidency elapsed, stop admitting fresh requests for the
-			// current workload (drain) and switch once in-flight hits 0.
-			// While MinResidency is still elapsing, arm a delayed
-			// re-evaluation so a switch is never missed when the last
-			// in-flight request released early.
-			if len(s.groups) > 0 && s.groups[0].key != r.key && !r.draining {
-				if remaining := s.cfg.MinResidency - time.Since(r.readyAt); remaining > 0 {
-					s.armRepumpLocked(remaining)
-				} else {
-					r.draining = true
+			if slot, ok := s.slots[g.key]; ok && slot.state == slotReady && !slot.draining {
+				s.admitGroupLocked(slot, g)
+				progressed = true
+			}
+		}
+		// 2. Start loads for waiting groups without slots, oldest first.
+		// While ANY slot is mid-shutdown its reservation (and the VRAM it
+		// backs) is held until the process is fully reaped: no new load may
+		// start overlapping it (zero double-booking). The reaps re-pump.
+		if !s.anySlotStoppingLocked() {
+			for _, g := range append([]*waitGroup(nil), s.groups...) {
+				if len(g.waiters) == 0 {
+					continue
+				}
+				if _, ok := s.slots[g.key]; ok {
+					continue // loading, stopping or draining: held
+				}
+				if s.tryAdmitLocked(g) {
+					progressed = true
+					break // re-evaluate from the oldest group
 				}
 			}
-			if r.draining {
-				if r.inFlight == 0 {
-					s.beginStopLocked(r)
-				}
-				return
-			}
-			// Serve the oldest waiting group when it matches the resident.
-			if len(s.groups) > 0 && s.groups[0].key == r.key {
-				s.admitGroupLocked(r, s.groups[0])
-				continue
-			}
-			return
-		case slotStopping:
-			// The exit watcher frees the slot once the process fully
-			// exited (slot reserved through shutdown — no overlapping
-			// engine allocations).
+		}
+		if !progressed {
 			return
 		}
 	}
 }
 
+// anySlotStoppingLocked reports whether any slot is mid-shutdown. The caller
+// must hold s.mu.
+func (s *scheduler) anySlotStoppingLocked() bool {
+	for _, slot := range s.slots {
+		if slot.state == slotStopping {
+			return true
+		}
+	}
+	return false
+}
+
+// progressDrainsLocked stops every draining slot whose in-flight count has
+// dropped to zero (ARCHITECTURE.md §9: "Drain existing streams before
+// switching"). The caller must hold s.mu.
+func (s *scheduler) progressDrainsLocked() {
+	for _, slot := range s.slots {
+		if slot.state == slotReady && slot.draining && slot.inFlight == 0 {
+			s.beginStopLocked(slot)
+		}
+	}
+}
+
+// tryAdmitLocked attempts to admit one waiting group by starting its load:
+// directly when a slot is free (and, with a ledger, when the placement
+// reserves cleanly), otherwise through minimal LRU eviction, slot draining
+// or — for a demonstrably impossible placement — an immediate actionable
+// failure. It reports whether it changed state (started a load, began
+// stopping victims, marked a drain or failed the group). The caller must
+// hold s.mu.
+func (s *scheduler) tryAdmitLocked(g *waitGroup) bool {
+	if s.ledger == nil {
+		if len(s.slots) < s.cfg.MaxLoaded {
+			s.beginLoadLocked(g, g.workload, nil)
+			return true
+		}
+		return s.evictSlotsLocked()
+	}
+	return s.tryAdmitLedgerLocked(g)
+}
+
+// tryAdmitLedgerLocked is the reservation-backed admission path (workstream
+// 3E): plan against the current free capacity and reserve atomically; when
+// capacity or the slot limit blocks the start, check demonstrable
+// impossibility (fail fast), otherwise evict the minimal LRU prefix of idle
+// victims or drain eligible active slots. The caller must hold s.mu.
+func (s *scheduler) tryAdmitLedgerLocked(g *waitGroup) bool {
+	req := g.placementRequest(s.cfg)
+
+	// 1. Direct attempt: plan against CURRENT free capacity and reserve.
+	if len(s.slots) < s.cfg.MaxLoaded {
+		if plan, err := PlanPlacement(s.ledger, req); err == nil {
+			if s.startWithPlanLocked(g, plan) {
+				return true
+			}
+		}
+	}
+
+	// 2. Capacity plan against TOTAL usable capacity (reservations
+	//    ignored): demonstrable impossibility fails fast with an actionable
+	//    error — never evicting healthy residents, never waiting out
+	//    LoadTimeout (ARCHITECTURE.md §8: preflight is advisory EXCEPT for
+	//    demonstrable impossibility).
+	capPlan, err := PlanPlacementForCapacity(s.ledger, req)
+	if err != nil {
+		s.history[g.key] = StatusFailed
+		s.failGroupLocked(g, fmt.Errorf("%w: %v", ErrPlacementImpossible, err))
+		return true
+	}
+
+	// The capacity plan fits right now (a concurrent reservation freed up
+	// or the direct attempt raced): start with it.
+	if len(s.slots) < s.cfg.MaxLoaded && s.startWithPlanLocked(g, capPlan) {
+		return true
+	}
+
+	// 3. Minimal LRU eviction: the minimal prefix of idle victims whose
+	//    release makes the capacity plan fit (CanFitWithEviction is a pure
+	//    simulation; the victims' reservations stay held until reaped).
+	victims := s.idleVictimsLocked()
+	victimIDs := make([]string, 0, len(victims))
+	for _, v := range victims {
+		victimIDs = append(victimIDs, v.reservation.ID)
+	}
+	prefix, ok := s.ledger.CanFitWithEviction(capPlan.Allocations, victimIDs)
+	if !ok {
+		// Even every idle victim is not enough: the remaining reservations
+		// belong to active or not-yet-eligible slots. Drain them fairly.
+		return s.makeRoomLocked()
+	}
+	if len(prefix) == 0 && len(s.slots) >= s.cfg.MaxLoaded {
+		// Capacity fits without eviction but the slot limit is full: free
+		// at least the LRU-oldest idle slot.
+		if len(victims) == 0 {
+			return s.makeRoomLocked()
+		}
+		prefix = []string{victims[0].reservation.ID}
+	}
+	stopped := false
+	for _, id := range prefix {
+		if slot := s.slotByReservationID(id); slot != nil && slot.state == slotReady {
+			// Hold the reservation until Stop finishes & the process is
+			// reaped (zero overlapping VRAM allocations).
+			s.beginStopLocked(slot)
+			stopped = true
+		}
+	}
+	if stopped {
+		// The reaps re-pump the scheduler: TryReserve then books the
+		// waiting workload cleanly.
+		return true
+	}
+	return s.makeRoomLocked()
+}
+
+// startWithPlanLocked reserves the plan's allocations and starts the load
+// when the reservation commits atomically. It returns false (leaving the
+// scheduler unchanged) when the reservation is rejected. The caller must
+// hold s.mu.
+func (s *scheduler) startWithPlanLocked(g *waitGroup, plan PlacementPlan) bool {
+	res, err := s.ledger.TryReserve(g.key, plan.Allocations)
+	if err != nil {
+		return false
+	}
+	wl, err := translatePlacement(g.workload, plan)
+	if err != nil {
+		// Untranslatable placement: release immediately and fail the group.
+		s.ledger.Release(res.ID)
+		s.history[g.key] = StatusFailed
+		s.failGroupLocked(g, err)
+		return true
+	}
+	s.beginLoadLocked(g, wl, res)
+	return true
+}
+
+// translatePlacement applies the placement plan to a COPY of the workload's
+// runtime options (ApplyPlacementToOptions never mutates the base).
+func translatePlacement(w adapters.Workload, plan PlacementPlan) (adapters.Workload, error) {
+	opts, err := ApplyPlacementToOptions(w.Engine.Adapter, w.Options, plan)
+	if err != nil {
+		return adapters.Workload{}, err
+	}
+	out := w
+	out.Options = opts
+	return out, nil
+}
+
+// evictSlotsLocked is the pure slot-count eviction path (no ledger): free
+// the minimal number of idle LRU slots so the oldest waiting group fits
+// under MaxLoaded. The caller must hold s.mu.
+func (s *scheduler) evictSlotsLocked() bool {
+	need := len(s.slots) - s.cfg.MaxLoaded + 1
+	victims := s.idleVictimsLocked()
+	if len(victims) >= need {
+		for _, v := range victims[:need] {
+			s.beginStopLocked(v)
+		}
+		return true
+	}
+	return s.makeRoomLocked()
+}
+
+// idleVictimsLocked returns every slot eligible for eviction — ready, idle
+// (in-flight == 0), past MinResidency and not already draining — sorted LRU
+// (lastUsedAt ascending, key tie-break for determinism). The caller must
+// hold s.mu.
+func (s *scheduler) idleVictimsLocked() []*residentSlot {
+	var out []*residentSlot
+	for _, slot := range s.slots {
+		if slot.state != slotReady || slot.draining || slot.inFlight > 0 {
+			continue
+		}
+		if s.ledger != nil && slot.reservation == nil {
+			continue
+		}
+		if !s.minResidencyElapsedLocked(slot) {
+			continue
+		}
+		out = append(out, slot)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].lastUsedAt.Equal(out[j].lastUsedAt) {
+			return out[i].key < out[j].key
+		}
+		return out[i].lastUsedAt.Before(out[j].lastUsedAt)
+	})
+	return out
+}
+
+// slotByReservationID finds the slot holding the given reservation.
+func (s *scheduler) slotByReservationID(id string) *residentSlot {
+	for _, slot := range s.slots {
+		if slot.reservation != nil && slot.reservation.ID == id {
+			return slot
+		}
+	}
+	return nil
+}
+
+// minResidencyElapsedLocked reports whether the slot has lived long enough
+// to become an eviction/drain candidate.
+func (s *scheduler) minResidencyElapsedLocked(slot *residentSlot) bool {
+	return time.Since(slot.readyAt) >= s.cfg.MinResidency
+}
+
+// makeRoomLocked marks every MinResidency-eligible ready slot as draining
+// (never killing an in-flight stream: new requests for it queue fairly while
+// its streams drain) and arms a delayed re-evaluation so a MinResidency
+// expiry is never missed. It then stops every newly drained idle slot
+// immediately. The scheduler wakes as soon as an in-flight count hits zero
+// (releaseInFlight) or the timer fires. It reports whether it marked any
+// slot. The caller must hold s.mu.
+func (s *scheduler) makeRoomLocked() bool {
+	marked := false
+	var minRemaining time.Duration
+	armedAny := false
+	for _, slot := range s.slots {
+		if slot.state != slotReady || slot.draining {
+			continue
+		}
+		if s.minResidencyElapsedLocked(slot) {
+			slot.draining = true
+			marked = true
+			continue
+		}
+		remaining := s.cfg.MinResidency - time.Since(slot.readyAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+		if !armedAny || remaining < minRemaining {
+			minRemaining = remaining
+			armedAny = true
+		}
+	}
+	if armedAny {
+		s.armRepumpLocked(minRemaining)
+	}
+	// Stop newly drained idle slots now (their reservation frees for the
+	// waiting group); active ones stop when their streams drain.
+	s.progressDrainsLocked()
+	return marked
+}
+
 // armRepumpLocked schedules one delayed pumpLocked re-evaluation after d
-// (used while MinResidency elapses with another group waiting). Stale
-// timers are harmless: each firing only re-runs the idempotent state
-// machine. The caller must hold s.mu.
+// (used while MinResidency elapses). Stale timers are harmless: each firing
+// only re-runs the idempotent state machine. The caller must hold s.mu.
 func (s *scheduler) armRepumpLocked(d time.Duration) {
 	if d <= 0 {
 		d = time.Millisecond
@@ -391,36 +713,45 @@ func (s *scheduler) armRepumpLocked(d time.Duration) {
 	})
 }
 
-// beginLoadLocked starts the single shared cold load for one group.
+// beginLoadLocked starts the single shared cold load for one group, creating
+// its slot (and booking the ledger reservation up front when configured).
 // The caller must hold s.mu.
-func (s *scheduler) beginLoadLocked(g *waitGroup) {
+func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Reservation) {
 	g.loadCtx, g.cancel = context.WithCancel(context.Background())
-	s.slotKind = slotLoading
-	s.loadGroup = g
-	go s.runLoad(g)
+	slot := &residentSlot{
+		key:         g.key,
+		state:       slotLoading,
+		workload:    wl,
+		reservation: res,
+		group:       g,
+		readyAt:     time.Now(),
+		lastUsedAt:  time.Now(),
+		exited:      make(chan struct{}),
+	}
+	s.slots[g.key] = slot
+	go s.runLoad(slot, g)
 }
 
 // runLoad invokes the ONE loader.Start shared by all of the group's
-// waiters and installs the resulting resident, or fails the group.
-func (s *scheduler) runLoad(g *waitGroup) {
-	h, err := s.loader.Start(g.loadCtx, g.workload)
+// waiters and installs the resulting resident, or fails the group. Every
+// exit path releases the ledger reservation before the waiters are woken.
+func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
+	h, err := s.loader.Start(g.loadCtx, slot.workload)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.slotKind == slotLoading && s.loadGroup == g {
-		s.slotKind = slotFree
-		s.loadGroup = nil
-	}
 	if g.resolved {
 		// All waiters left before the outcome arrived (disconnect or
-		// timeout hygiene): the load context was canceled. Tear down any
-		// handle that still materialized SYNCHRONOUSLY so the slot is
-		// fully reserved through shutdown — the next workload never
-		// overlaps a dying process.
+		// timeout hygiene) or Close aborted the load: the load context was
+		// canceled. Tear down any handle that still materialized
+		// SYNCHRONOUSLY so the slot is fully reserved through shutdown —
+		// the next workload never overlaps a dying process — and release
+		// the reservation immediately.
 		if err == nil && h != nil {
 			_ = h.Stop(context.Background())
 		}
+		s.detachSlotLocked(slot)
 		s.pumpLocked()
 		return
 	}
@@ -429,7 +760,10 @@ func (s *scheduler) runLoad(g *waitGroup) {
 		g.cancel() // release the load context resources
 	}
 	if err != nil {
+		// Failed cold load: release the reservation BEFORE failing the
+		// waiters (ReservedBytes returns cleanly to its pre-attempt state).
 		s.history[g.key] = StatusFailed
+		s.detachSlotLocked(slot)
 		s.failGroupLocked(g, err)
 		s.pumpLocked()
 		return
@@ -437,33 +771,33 @@ func (s *scheduler) runLoad(g *waitGroup) {
 	if s.closed {
 		// Shutdown raced the load: do not install a new resident.
 		_ = h.Stop(context.Background())
+		s.detachSlotLocked(slot)
 		s.pumpLocked()
 		return
 	}
-	r := &resident{
-		key:     g.key,
-		handle:  h,
-		readyAt: time.Now(),
-		exited:  make(chan struct{}),
-	}
-	s.slotKind = slotLoaded
-	s.residentR = r
-	// Admit every waiter of the group with one shared startup outcome.
-	s.admitGroupLocked(r, g)
-	go s.watchExit(r)
+	// Install the resident and admit every waiter with the shared outcome.
+	slot.handle = h
+	slot.readyAt = time.Now()
+	slot.lastUsedAt = slot.readyAt
+	slot.state = slotReady
+	s.admitGroupLocked(slot, g)
+	go s.watchExit(slot)
 	s.pumpLocked()
 }
 
 // admitGroupLocked hands one in-flight lease to every pending waiter of the
 // group and removes the group. The caller must hold s.mu.
-func (s *scheduler) admitGroupLocked(r *resident, g *waitGroup) {
+func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
+	now := time.Now()
 	for _, w := range g.waiters {
 		if w.done {
 			continue
 		}
 		w.done = true
-		r.inFlight++
-		lease := &Lease{s: s, key: r.key, handle: r.handle, endpoint: r.handle.Endpoint()}
+		slot.inFlight++
+		slot.lastUsedAt = now
+		slot.idleSince = time.Time{}
+		lease := &Lease{s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
 		w.resultCh <- waiterResult{lease: lease} // buffered(1): never blocks
 	}
 	s.removeGroupLocked(g)
@@ -484,7 +818,8 @@ func (s *scheduler) failGroupLocked(g *waitGroup, err error) {
 
 // dropWaiter removes one disconnected/timed-out waiter. It removes ONLY
 // that waiter: a shared load stays alive while other waiters still need it,
-// and the load context is canceled only when ALL waiters have left.
+// and the load context is canceled only when ALL waiters have left (which
+// releases the slot's reservation once the aborted load tears down).
 func (s *scheduler) dropWaiter(w *waiter) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -500,7 +835,7 @@ func (s *scheduler) dropWaiter(w *waiter) {
 		}
 	}
 	if len(g.waiters) == 0 {
-		if s.slotKind == slotLoading && s.loadGroup == g {
+		if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g {
 			// Last waiter gone: cancel the shared load cleanly and detach
 			// the abandoned group so a fresh request starts a new load.
 			g.resolved = true
@@ -509,8 +844,6 @@ func (s *scheduler) dropWaiter(w *waiter) {
 			}
 		}
 		s.removeGroupLocked(g)
-	} else {
-		s.markBusyLocked()
 	}
 	s.pumpLocked()
 }
@@ -527,51 +860,68 @@ func (s *scheduler) removeGroupLocked(g *waitGroup) {
 			break
 		}
 	}
-	s.markBusyLocked()
 }
 
-// beginStopLocked initiates an intentional shutdown of the resident while
-// KEEPING the residency slot reserved: loader.Start for the next workload
-// only runs after the old process has completely exited (no overlapping
-// VRAM allocations). The exit watcher frees the slot. The caller must hold
-// s.mu.
-func (s *scheduler) beginStopLocked(r *resident) {
-	s.slotKind = slotStopping
-	s.stopping = append(s.stopping, r)
+// beginStopLocked initiates an intentional shutdown of one slot while
+// KEEPING its residency slot and ledger reservation held: loader.Start for
+// the next workload only runs after the old process has completely exited
+// and its reservation released (no overlapping VRAM allocations). The exit
+// watcher frees the slot. The caller must hold s.mu.
+func (s *scheduler) beginStopLocked(slot *residentSlot) {
+	slot.state = slotStopping
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 		defer cancel()
-		_ = r.handle.Stop(ctx) // the exit watcher observes the exit via Wait()
+		_ = slot.handle.Stop(ctx) // the exit watcher observes the exit via Wait()
 	}()
 }
 
-// watchExit monitors one resident's process exit (ARCHITECTURE.md §9: crash
-// monitoring). An unexpected crash clears the resident slot and records
-// failed status; an intentional shutdown records unloaded and releases the
-// reserved slot so the next waiting group can load.
-func (s *scheduler) watchExit(r *resident) {
-	result := <-r.handle.Wait()
+// watchExit monitors one slot's process exit (ARCHITECTURE.md §9: crash
+// monitoring). An unexpected crash records failed status; an intentional
+// shutdown records unloaded; BOTH release the slot's reservation only AFTER
+// the process was fully reaped and free the slot so the next waiting group
+// can load.
+func (s *scheduler) watchExit(slot *residentSlot) {
+	result := <-slot.handle.Wait()
 	s.mu.Lock()
-	for i, rr := range s.stopping {
-		if rr == r {
-			s.stopping = append(s.stopping[:i], s.stopping[i+1:]...)
-			break
+	if cur, ok := s.slots[slot.key]; ok && cur == slot {
+		if result.Intentional {
+			s.history[slot.key] = StatusUnloaded
+		} else {
+			s.history[slot.key] = StatusFailed
 		}
-	}
-	if s.slotKind == slotLoaded || s.slotKind == slotStopping {
-		if s.residentR == r {
-			if result.Intentional {
-				s.history[r.key] = StatusUnloaded
-			} else {
-				s.history[r.key] = StatusFailed
-			}
-			s.slotKind = slotFree
-			s.residentR = nil
-			s.pumpLocked()
-		}
+		// Release ONLY after the process reaped: the reservation held the
+		// VRAM budget through shutdown.
+		s.releaseReservationLocked(slot)
+		delete(s.slots, slot.key)
+		s.pumpLocked()
 	}
 	s.mu.Unlock()
-	close(r.exited)
+	slot.closeExited()
+}
+
+// detachSlotLocked removes a slot that never became ready (aborted or failed
+// load): releasing its reservation immediately and closing its exited
+// channel exactly once. The caller must hold s.mu.
+func (s *scheduler) detachSlotLocked(slot *residentSlot) {
+	if cur, ok := s.slots[slot.key]; ok && cur == slot {
+		delete(s.slots, slot.key)
+	}
+	s.releaseReservationLocked(slot)
+	slot.closeExited()
+}
+
+// releaseReservationLocked releases the slot's ledger reservation exactly
+// once (idempotent; safe from every exit path). The caller must hold s.mu.
+func (s *scheduler) releaseReservationLocked(slot *residentSlot) {
+	if slot.reservation == nil || slot.reservationReleased {
+		return
+	}
+	slot.reservationReleased = true
+	if s.ledger != nil {
+		s.ledger.Release(slot.reservation.ID)
+	}
+	slot.reservation = nil
 }
 
 // releaseInFlight drops one in-flight reference when the full response (or
@@ -580,84 +930,68 @@ func (s *scheduler) watchExit(r *resident) {
 func (s *scheduler) releaseInFlight(key string, h adapters.ProcessHandle) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.slotKind == slotLoaded && s.residentR != nil &&
-		s.residentR.key == key && s.residentR.handle == h {
-		r := s.residentR
-		if r.inFlight > 0 {
-			r.inFlight--
+	if slot, ok := s.slots[key]; ok && slot.state == slotReady && slot.handle == h {
+		if slot.inFlight > 0 {
+			slot.inFlight--
 		}
-		s.markBusyLocked()
+		if slot.inFlight == 0 {
+			slot.idleSince = time.Now()
+			select {
+			case s.idleReset <- struct{}{}:
+			default:
+			}
+		}
 		s.pumpLocked()
 	}
 }
 
-// markBusyLocked refreshes the idle window bookkeeping. The caller must
-// hold s.mu.
-func (s *scheduler) markBusyLocked() {
-	busy := len(s.groups) > 0 ||
-		(s.slotKind == slotLoaded && s.residentR != nil && s.residentR.inFlight > 0)
-	if busy {
-		s.busy = true
-		return
-	}
-	if !s.busy {
-		return // still idle; keep the existing idle window
-	}
-	s.busy = false
-	s.idleSince = time.Now()
-	select {
-	case s.idleReset <- struct{}{}:
-	default:
-	}
-}
-
-// idleMonitor stops an idle resident (in-flight == 0, no waiters) after
-// IdleTTL and stops when the scheduler closes.
+// idleMonitor evaluates idle unloading periodically AND whenever a slot's
+// in-flight count drops to zero (idleReset). The per-slot decision lives in
+// checkIdle (per-slot idleSince vs IdleTTL); the monitor only paces the
+// evaluations — resetting a shared timer per event would make every slot
+// expire in lockstep instead of independently.
 func (s *scheduler) idleMonitor() {
-	timer := time.NewTimer(s.cfg.IdleTTL)
-	defer timer.Stop()
+	ticker := time.NewTicker(s.cfg.IdleTTL)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-s.closeCh:
 			return
 		case <-s.idleReset:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(s.cfg.IdleTTL)
-		case <-timer.C:
 			s.checkIdle()
-			timer.Reset(s.cfg.IdleTTL)
+		case <-ticker.C:
+			s.checkIdle()
 		}
 	}
 }
 
-// checkIdle performs one idle-unload evaluation.
+// checkIdle performs one per-slot idle-unload evaluation: every idle slot
+// independently unloads after IdleTTL without touching other active
+// resident slots.
 func (s *scheduler) checkIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.busy {
+	if s.closed {
 		return
 	}
-	if s.slotKind != slotLoaded || s.residentR == nil {
-		return
+	for _, slot := range s.slots {
+		if slot.state != slotReady || slot.draining || slot.inFlight > 0 {
+			continue
+		}
+		if _, waiting := s.groupByKey[slot.key]; waiting {
+			continue
+		}
+		if slot.idleSince.IsZero() || time.Since(slot.idleSince) < s.cfg.IdleTTL {
+			continue
+		}
+		s.beginStopLocked(slot)
 	}
-	r := s.residentR
-	if r.inFlight > 0 || r.draining || len(s.groups) > 0 {
-		return
-	}
-	if time.Since(s.idleSince) < s.cfg.IdleTTL {
-		return
-	}
-	s.beginStopLocked(r)
 }
 
 // statusFor reports the availability status of one catalog entry
 // (ARCHITECTURE.md §9: missing, downloading, loading, ready, unloaded or
-// failed). It never exposes filesystem paths.
+// failed) across multiple concurrent resident slots. It never exposes
+// filesystem paths.
 func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
 	if entry.Downloading {
 		return StatusDownloading
@@ -671,17 +1005,13 @@ func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
 	key := entry.Workload.ResidencyKey()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	switch s.slotKind {
-	case slotLoading:
-		if s.loadGroup != nil && s.loadGroup.key == key {
+	if slot, ok := s.slots[key]; ok {
+		switch slot.state {
+		case slotLoading:
 			return StatusLoading
-		}
-	case slotLoaded:
-		if s.residentR != nil && s.residentR.key == key {
+		case slotReady:
 			return StatusReady
-		}
-	case slotStopping:
-		if s.residentR != nil && s.residentR.key == key {
+		case slotStopping:
 			return StatusUnloaded
 		}
 	}
@@ -691,9 +1021,11 @@ func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
 	return StatusUnloaded
 }
 
-// Close gracefully stops any resident engine, rejects queued waiters and
-// stops the background timers. It honors ctx cancellation and bounds the
-// resident shutdown with ShutdownTimeout.
+// Close gracefully stops every resident and loading slot concurrently,
+// waits for all processes to be reaped, releases ALL ledger reservations
+// (ledger.InvariantCheck() == nil, ReservedBytes == 0) and rejects queued
+// waiters. It honors ctx cancellation and bounds each engine shutdown with
+// ShutdownTimeout.
 func (s *scheduler) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -712,50 +1044,59 @@ func (s *scheduler) Close(ctx context.Context) error {
 	for _, g := range groups {
 		s.failGroupLocked(g, ErrRouterClosed)
 	}
-	// Collect every resident that must be reaped: the slot resident plus
-	// any resident with an initiated shutdown that has not exited yet.
-	var residents []*resident
-	if s.slotKind == slotLoaded || s.slotKind == slotStopping {
-		if s.residentR != nil {
-			residents = append(residents, s.residentR)
-		}
-	}
-	for _, r := range s.stopping {
-		dup := false
-		for _, have := range residents {
-			if have == r {
-				dup = true
-				break
+	// Collect every slot and abort every in-flight shared load: the runLoad
+	// cleanup path tears down any materialized handle synchronously and
+	// releases the reservation.
+	slots := make([]*residentSlot, 0, len(s.slots))
+	for _, slot := range s.slots {
+		if slot.state == slotLoading && slot.group != nil {
+			slot.group.resolved = true
+			if slot.group.cancel != nil {
+				slot.group.cancel()
 			}
 		}
-		if !dup {
-			residents = append(residents, r)
-		}
+		slots = append(slots, slot)
 	}
-	s.stopping = nil
-	if s.slotKind == slotLoading && s.loadGroup != nil {
-		s.loadGroup.resolved = true
-		if s.loadGroup.cancel != nil {
-			s.loadGroup.cancel()
-		}
-	}
-	s.slotKind = slotFree
-	s.loadGroup = nil
-	s.residentR = nil
 	s.mu.Unlock()
 
 	close(s.closeCh) // stop the idle monitor
 
-	for _, r := range residents {
-		stopCtx, cancel := context.WithTimeout(ctx, s.cfg.ShutdownTimeout)
-		_ = r.handle.Stop(stopCtx) // idempotent; the exit watcher observes
-		cancel()
+	// Stop every resident handle concurrently (idempotent; the exit
+	// watchers observe the exits via Wait()).
+	var wg sync.WaitGroup
+	for _, slot := range slots {
+		if slot.handle == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(sl *residentSlot) {
+			defer wg.Done()
+			stopCtx, cancel := context.WithTimeout(ctx, s.cfg.ShutdownTimeout)
+			defer cancel()
+			_ = sl.handle.Stop(stopCtx)
+		}(slot)
+	}
+
+	// Wait for every slot to be fully reaped (its exited channel closes
+	// only after the process exited AND its reservation was released).
+	for _, slot := range slots {
 		select {
-		case <-r.exited:
+		case <-slot.exited:
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(s.cfg.ShutdownTimeout):
 			return fmt.Errorf("router: resident engine did not exit within %s", s.cfg.ShutdownTimeout)
+		}
+	}
+	wg.Wait()
+
+	// Defensive: release any reservation still held (idempotent) so the
+	// ledger is provably clean after Close.
+	if s.ledger != nil {
+		for _, slot := range slots {
+			s.mu.Lock()
+			s.releaseReservationLocked(slot)
+			s.mu.Unlock()
 		}
 	}
 	return nil

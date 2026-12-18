@@ -172,3 +172,48 @@ func TestServeUnknownModelIs404(t *testing.T) {
 		t.Fatalf("unknown model = %d, want 404: %s", resp.StatusCode, body)
 	}
 }
+
+// TestServeMaxLoadedAndPlacementPolicyFlags verifies the workstream 3E CLI
+// surface: --max-loaded validates (>= 1, negative rejected before anything
+// else runs), --placement-policy validates its enum, and a valid multi-model
+// configuration (--max-loaded 2 --placement-policy tensor-split) starts
+// cleanly with the probed resource ledger wired into the router.
+func TestServeMaxLoadedAndPlacementPolicyFlags(t *testing.T) {
+	t.Setenv("LLMMGR_API_KEY", "")
+	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+
+	// Negative --max-loaded is rejected.
+	app := newTestApp(t)
+	if code := dispatchCLI(app, "serve", "--max-loaded", "-1", "--port", "0"); code == 0 {
+		t.Fatalf("serve --max-loaded -1 = 0, want non-zero")
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "max-loaded") {
+		t.Fatalf("expected a --max-loaded error, got: %s", app.Stderr.(*safeBuffer).String())
+	}
+
+	// Unknown placement policies are rejected.
+	app2 := newTestApp(t)
+	if code := dispatchCLI(app2, "serve", "--placement-policy", "bogus", "--port", "0"); code == 0 {
+		t.Fatalf("serve --placement-policy bogus = 0, want non-zero")
+	}
+	if !strings.Contains(app2.Stderr.(*safeBuffer).String(), "placement-policy") {
+		t.Fatalf("expected a --placement-policy error, got: %s", app2.Stderr.(*safeBuffer).String())
+	}
+
+	// A valid multi-model configuration starts and serves.
+	app3 := newTestApp(t)
+	baseURL, _ := startServe(t, app3, "--host", "127.0.0.1", "--port", "0",
+		"--max-loaded", "2", "--placement-policy", "tensor-split")
+	if !strings.Contains(app3.Stdout.(*safeBuffer).String(), "max-loaded 2") {
+		t.Errorf("expected the multi-model residency startup line, got: %s", app3.Stdout.(*safeBuffer).String())
+	}
+	resp, err := http.Get(baseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz = %d, want 200: %s", resp.StatusCode, body)
+	}
+}
