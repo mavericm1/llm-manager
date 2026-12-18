@@ -135,6 +135,46 @@
         }
       );
 
+      # `nix run .#llmmgr` app: packages.llmmgr stays the 100% pure static
+      # ELF (AGENTGUIDE.md §2: CGO_ENABLED=0, zero DT_NEEDED, no PT_INTERP,
+      # zero /nix/store references — portable to any Linux distro). This
+      # thin shell wrapper only extends the RUNTIME environment for the
+      # NixOS prebuilt-upstream compatibility patch that the Go binary
+      # applies at install time (internal/engines/installer/nixos_compat.go):
+      #
+      #   - patchelf + binutils are APPENDED to PATH (after the caller's
+      #     PATH, so explicit user overrides keep precedence): a plain
+      #     NixOS shell carries neither tool, and the patch fails loudly
+      #     ("patchelf is required") without them;
+      #   - NIX_GCC_LIB / NIX_GLIBC_LIB / NIX_VULKAN_LIB point at the
+      #     deterministic Nix store runtime dirs the patch discovery reads
+      #     (caller-provided values win via ${VAR:-default}).
+      apps = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+          llmmgrApp = pkgs.writeShellScriptBin "llmmgr-app" ''
+            export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin"
+            export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.gcc-unwrapped.lib}/lib}"
+            export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
+            export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"
+            exec ${mkLLMmgr system}/bin/llmmgr "$@"
+          '';
+        in
+        {
+          llmmgr = {
+            type = "app";
+            program = "${llmmgrApp}/bin/llmmgr-app";
+            meta.description = "llm-manager (llmmgr) CLI with patchelf/binutils available for the NixOS prebuilt compatibility patch";
+          };
+          default = {
+            type = "app";
+            program = "${llmmgrApp}/bin/llmmgr-app";
+            meta.description = "llm-manager (llmmgr) CLI (default app)";
+          };
+        }
+      );
+
       lib = forAllSystems (
         system:
         let

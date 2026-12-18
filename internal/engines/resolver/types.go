@@ -308,24 +308,27 @@ type NoFitError struct {
 	Remedies []string
 }
 
-// Error implements error.
+// Error implements error. The remedies are ALWAYS appended when present —
+// even when NO candidate was rejected at all (the empty-pool case: zero
+// registry candidates and zero local installs produce no rejections), so a
+// zero-engine host still prints actionable next steps instead of the bare
+// sentinel message.
 func (e *NoFitError) Error() string {
 	var b strings.Builder
 	b.WriteString("resolver: no compatible engine")
-	if len(e.Rejections) == 0 {
-		return b.String()
-	}
-	b.WriteString(": ")
-	const maxShown = 8
-	for i, r := range e.Rejections {
-		if i >= maxShown {
-			fmt.Fprintf(&b, "; and %d more rejected candidate(s)", len(e.Rejections)-maxShown)
-			break
+	if len(e.Rejections) > 0 {
+		b.WriteString(": ")
+		const maxShown = 8
+		for i, r := range e.Rejections {
+			if i >= maxShown {
+				fmt.Fprintf(&b, "; and %d more rejected candidate(s)", len(e.Rejections)-maxShown)
+				break
+			}
+			if i > 0 {
+				b.WriteString("; ")
+			}
+			fmt.Fprintf(&b, "[%s] %s/%s@%s: %s", r.Stage, r.Name, r.Variant, shortDigest(r.Digest), r.Reason)
 		}
-		if i > 0 {
-			b.WriteString("; ")
-		}
-		fmt.Fprintf(&b, "[%s] %s/%s@%s: %s", r.Stage, r.Name, r.Variant, shortDigest(r.Digest), r.Reason)
 	}
 	if len(e.Remedies) > 0 {
 		b.WriteString(" | remedies: ")

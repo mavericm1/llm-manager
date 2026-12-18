@@ -731,3 +731,70 @@ func TestNoFitErrorString(t *testing.T) {
 		t.Errorf("explain report must include remedies:\n%s", report)
 	}
 }
+
+// TestNoFitErrorZeroRejectionsPrintsRemedies covers the zero-engine case:
+// a NoFitError with NO rejections (the empty-pool case — zero registry
+// candidates and zero local installs) must STILL print its remedies in
+// Error() instead of returning the bare sentinel, while
+// errors.Is(err, ErrNoCompatibleEngine) keeps holding.
+func TestNoFitErrorZeroRejectionsPrintsRemedies(t *testing.T) {
+	err := &NoFitError{
+		Rejections: nil,
+		Remedies: []string{
+			"no engine candidates are available: refresh the registry index or install an engine first",
+			"prebuilt-first: run 'llmmgr engine install-prebuilt <recipe.toml>' or 'llmmgr engine update' or pass --engine-bin <path>",
+		},
+	}
+	if !errors.Is(err, ErrNoCompatibleEngine) {
+		t.Fatalf("error = %v, want ErrNoCompatibleEngine", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "resolver: no compatible engine") {
+		t.Errorf("error message = %q, want the sentinel prefix", msg)
+	}
+	if !strings.Contains(msg, "remedies:") {
+		t.Errorf("error message = %q, want remedies even when Rejections is empty", msg)
+	}
+	for _, want := range []string{
+		"no engine candidates are available",
+		"llmmgr engine install-prebuilt <recipe.toml>",
+		"llmmgr engine update",
+		"--engine-bin <path>",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error message = %q, want it to contain %q", msg, want)
+		}
+	}
+}
+
+// TestZeroCandidateRemedyIsPrebuiltFirst verifies the zero-candidate
+// Resolve path (no registry candidates, no local installs) carries the
+// actionable prebuilt-first hint in both Decision.Remedies and the
+// NoFitError message.
+func TestZeroCandidateRemedyIsPrebuiltFirst(t *testing.T) {
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.Candidates = nil
+	dec, err := Resolve(req)
+	if !errors.Is(err, ErrNoCompatibleEngine) {
+		t.Fatalf("error = %v, want ErrNoCompatibleEngine", err)
+	}
+	if len(dec.Rejections) != 0 {
+		t.Errorf("Rejections = %+v, want none for an empty pool", dec.Rejections)
+	}
+	if !containsSub(dec.Remedies, "llmmgr engine install-prebuilt <recipe.toml>") {
+		t.Errorf("Remedies = %v, want the prebuilt install-prebuilt hint", dec.Remedies)
+	}
+	if !containsSub(dec.Remedies, "llmmgr engine update") {
+		t.Errorf("Remedies = %v, want the engine update hint", dec.Remedies)
+	}
+	if !containsSub(dec.Remedies, "--engine-bin <path>") {
+		t.Errorf("Remedies = %v, want the --engine-bin hint", dec.Remedies)
+	}
+	var noFit *NoFitError
+	if !errors.As(err, &noFit) {
+		t.Fatalf("error %v is not *NoFitError", err)
+	}
+	if !strings.Contains(noFit.Error(), "remedies:") {
+		t.Errorf("NoFitError.Error() = %q, want the remedies section", noFit.Error())
+	}
+}

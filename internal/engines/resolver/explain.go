@@ -110,6 +110,10 @@ func remediesFor(req Request, rejs []Rejection) []string {
 	}
 	if len(req.Candidates) == 0 && len(req.Inventory.Installs) == 0 {
 		add("no engine candidates are available: refresh the registry index or install an engine first")
+		// Actionable prebuilt-first hint (ARCHITECTURE.md §1/§4
+		// prebuilt-first policy): a zero-engine host must learn the exact
+		// next commands instead of a bare "no compatible engine".
+		add("prebuilt-first: run 'llmmgr engine install-prebuilt <recipe.toml>' or 'llmmgr engine update' or pass --engine-bin <path>")
 	}
 	for _, r := range rejs {
 		reason := r.Reason
