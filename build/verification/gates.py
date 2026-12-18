@@ -658,6 +658,18 @@ def run_inference_gates(
     trace_file = tmpdir / "strace.txt"
     stderr_file = tmpdir / "server.stderr.log"
 
+    # Headless server: disable the built-in web UI. The flag spelling is
+    # adapter-specific and must match the staged artifact's adapter:
+    #   - "llama-server" (upstream llama.cpp): --no-webui
+    #   - "ik-llama-server" (ik_llama.cpp fork, workstream 2E): --webui
+    #     none — the fork has no --no-webui flag at all and rejects it as
+    #     "unknown argument" (verified against the pinned fork build).
+    adapter = str(manifest.get("adapter", "llama-server"))
+    if adapter == "ik-llama-server":
+        webui_args = ["--webui", "none"]
+    else:
+        webui_args = ["--no-webui"]
+
     argv = [
         "strace", "-f", "-e", "trace=openat,openat2,execve", "-o", str(trace_file),
         "env", "-i",
@@ -670,7 +682,7 @@ def run_inference_gates(
         "--port", str(port),
         "--ctx-size", "256",
         "--threads", "2",
-        "--no-webui",
+        *webui_args,
     ]
 
     base = f"http://127.0.0.1:{port}"
@@ -693,8 +705,13 @@ def run_inference_gates(
             pass
 
     with stderr_file.open("wb") as errfh:
+        # cwd pins the engine's working directory to the gate's temp dir:
+        # engines may write runtime side-files into their CWD (the
+        # ik_llama.cpp fork's default LOG_TARGET lazily opens ./llama.log),
+        # and the caller's directory must never be polluted by a gate run.
         proc = subprocess.Popen(
-            argv, stdout=subprocess.DEVNULL, stderr=errfh, start_new_session=True
+            argv, stdout=subprocess.DEVNULL, stderr=errfh,
+            cwd=str(tmpdir), start_new_session=True
         )
         try:
             # --- readiness: race /health polling against child exit ----------

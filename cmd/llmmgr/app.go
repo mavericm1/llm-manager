@@ -13,6 +13,7 @@ import (
 	"github.com/llm-manager/llm-manager/internal/config"
 	"github.com/llm-manager/llm-manager/internal/download"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
 	"github.com/llm-manager/llm-manager/internal/engines/index"
 	"github.com/llm-manager/llm-manager/internal/engines/installer"
@@ -257,16 +258,24 @@ func (a *App) Installer() (*installer.Installer, error) {
 }
 
 // AdapterRegistry builds the adapter registry with the v1 llama-server
-// adapter registered (ARCHITECTURE.md §7).
+// adapter AND the experimental ik-llama-server adapter registered
+// (ARCHITECTURE.md §7). ik_llama.cpp is a separate engine family with its
+// own adapter record (§5 P2, §11 2E): both adapters coexist side by side,
+// resolved by (name, version).
 func (a *App) AdapterRegistry() *adapters.Registry {
 	reg := adapters.NewRegistry()
-	// The llama adapter takes no HTTP client at construction; the
-	// supervisor owns process lifecycle. Registration cannot fail for
-	// the frozen v1 adapter, but the error is surfaced regardless.
+	// The adapters take no HTTP client at construction; the supervisor
+	// owns process lifecycle. Registration cannot fail for the built-in
+	// adapters, but the error is surfaced regardless.
 	if err := llama.NewAdapter(nil).Register(reg); err != nil {
 		// Unreachable for the built-in adapter; panic loudly rather
 		// than serve a broken registry.
 		panic(fmt.Sprintf("llmmgr: register llama adapter: %v", err))
+	}
+	if err := ikllama.NewAdapter(nil).Register(reg); err != nil {
+		// Unreachable for the built-in adapter; panic loudly rather
+		// than serve a broken registry.
+		panic(fmt.Sprintf("llmmgr: register ik-llama-server adapter: %v", err))
 	}
 	return reg
 }

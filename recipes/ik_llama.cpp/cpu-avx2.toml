@@ -1,0 +1,97 @@
+# recipes/ik_llama.cpp/cpu-avx2.toml — static musl build of ik_llama.cpp
+# for AVX2-class CPUs.
+#
+# Workstream 2E (experimental engine; ARCHITECTURE.md §5 P2: "Experimental
+# engine and adapter record; test divergent flags, quants and backends").
+#
+# ik_llama.cpp ships NO Linux release binaries (no GitHub Releases at all),
+# so the prebuilt-first policy (ARCHITECTURE.md §1/§4) resolves to
+# mode = "build" for every variant of this engine.
+#
+# Fork-specific CMake reality (verified against the pinned commit
+# d3d432da88ac67a9a16b1d7be8ed7da0b85e319b — do NOT copy the upstream
+# b13449 flag list blindly):
+#   - The fork keeps the OLD ggml layout: the CPU backend lives inside
+#     ggml.c/ggml-quants.c (no ggml-cpu/ directory), so GGML_SSE42,
+#     GGML_BMI2, GGML_BACKEND_DL and GGML_CPU_ALL_VARIANTS DO NOT EXIST
+#     here. Only GGML_NATIVE/GGML_AVX/GGML_AVX2/GGML_FMA/GGML_F16C/
+#     GGML_AVX512* exist.
+#   - With GGML_NATIVE=OFF the ggml ISA defaults follow INS_ENB, which is
+#     ON whenever GGML_NATIVE_DEFAULT is ON (non-cross-compiling) — so
+#     every ISA option is pinned explicitly here for determinism.
+#   - GGML_STATIC=ON is the fork's native static-link switch: on non-MSVC
+#     it adds `add_link_options(-static)` globally (ggml/src/CMakeLists.txt).
+#     -DCMAKE_EXE_LINKER_FLAGS=-static is kept as the belt-and-braces
+#     spelling used by the llama.cpp recipes.
+#   - The server example is nested under LLAMA_BUILD_EXAMPLES in this fork
+#     (examples/CMakeLists.txt: `if (LLAMA_BUILD_EXAMPLES) ... if
+#     (LLAMA_BUILD_SERVER) add_subdirectory(server)`), so
+#     LLAMA_BUILD_EXAMPLES=ON is REQUIRED to build the llama-server target
+#     (only that target is built; the other examples are never compiled).
+#   - LLAMA_SERVER_SSL / LLAMA_SERVER_SQLITE3 are the fork's server option
+#     names (upstream b13449 uses LLAMA_OPENSSL); both stay OFF — no
+#     OpenSSL, no SQLite in the shipped binary.
+#   - LLAMA_CURL stays OFF: no libcurl dependency (and no dynamic
+#     library) in the shipped binary.
+#
+# OpenMP is kept ON: the musl toolchain ships libgomp.a and static linking
+# (libgomp.a + -static) produces a fully static binary (the same approach
+# workstream 0D proved for llama.cpp b13449). The fork's ggml uses its own
+# pthreads threadpool for graph scheduling regardless.
+#
+# Runtime requirement: AVX2 + FMA + F16C (exact /proc/cpuinfo flags in
+# [compatibility].cpu_features). The fork README documents the CPU backend
+# as requiring "AVX2 or better"; no AVX-512 is enabled or assumed.
+
+revision = 1
+variant = "cpu-avx2"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): ik_llama.cpp ships no
+# Linux (or any) release binaries, so this variant builds from source.
+mode = "build"
+patches = []
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_STATIC=ON",
+  "-DGGML_CCACHE=OFF",
+  "-DGGML_OPENMP=ON",
+  "-DGGML_AVX=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_AVX512=OFF",
+  "-DGGML_RPC=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=ON",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_CURL=OFF",
+  "-DLLAMA_SERVER_SSL=OFF",
+  "-DLLAMA_SERVER_SQLITE3=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = ["avx2", "fma", "f16c"]
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "ik-llama-server"
+adapter_version = 1
+# The pinned tree carries exactly one license text: the root MIT LICENSE
+# (covering the ggml, llama.cpp and ik_llama.cpp authors). The vendored
+# third-party headers (cpp-httplib, nlohmann/json, sheredom, stb,
+# miniaudio) ship with inline copyright notices and no separate license
+# files; sqlite_modern_cpp/License.txt and gguf-py/LICENSE cover components
+# that are NOT compiled into this binary (LLAMA_SERVER_SQLITE3=OFF;
+# gguf-py is Python tooling) and are not bundled.
+license_files = ["LICENSE"]

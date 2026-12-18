@@ -1,0 +1,32 @@
+# recipes/ik_llama.cpp/source.toml — shared source identity for every
+# ik_llama.cpp variant recipe. Workstream 2E (experimental engine,
+# ARCHITECTURE.md §5 target priorities P2, §11 Phase 2 task 2E); see
+# docs/contracts/recipe-schema.md for the full Recipe Schema v1 contract.
+#
+# ik_llama.cpp is an independent llama.cpp fork ("better CPU performance",
+# SOTA quantization types) that last synced from upstream in August 2024
+# and has diverged substantially since (per its README). It is treated as
+# a SEPARATE engine with its own adapter record (ik-llama-server), never
+# as a llama.cpp variant.
+
+schema = 1
+name = "ik_llama.cpp"
+
+[source]
+repo = "https://github.com/ikawrakow/ik_llama.cpp.git"
+# Pinned main-branch commit, verified 2026-12-18 via
+# `nix develop --command git ls-remote
+# https://github.com/ikawrakow/ik_llama.cpp.git refs/heads/main` →
+# d3d432da88ac67a9a16b1d7be8ed7da0b85e319b (commit date 2026-12-18,
+# "CUDA Pascal: head size 256 vec_f32 instances ..."). Per ARCHITECTURE.md
+# §4 the full commit is pinned; the fork publishes no release tags on main
+# (the only tag, t0002, points at an older commit), so upstream_version
+# records the pinned branch + short SHA for human traceability.
+commit = "d3d432da88ac67a9a16b1d7be8ed7da0b85e319b"
+upstream_version = "main-d3d432da"
+# .gitmodules exists but is empty at this commit: no git submodules to pin.
+submodules = []
+# No additional dependency pins; all third-party code is vendored in-tree
+# (vendor/cpp-httplib, vendor/nlohmann, vendor/sheredom, vendor/stb,
+# vendor/miniaudio, spm-headers).
+dep = []
