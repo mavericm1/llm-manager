@@ -1,0 +1,29 @@
+revision = 1
+variant = "prebuilt-raw-executable"
+mode = "prebuilt"
+
+# Prebuilt-first (ARCHITECTURE.md §1/§4): a single raw ELF upstream asset
+# (archive_format = "raw"); executable_path must then equal
+# [package].executable.
+
+[prebuilt]
+urls = [
+  "https://github.com/example/example-engine/releases/download/v1.2.3/example-server-linux-x86_64",
+]
+sha256 = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+archive_format = "raw"
+executable_path = "example-server"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "example-server"
+adapter = "example-server"
+adapter_version = 1
+license_files = ["LICENSE"]

@@ -26,6 +26,7 @@
       "min_api_version": "1.3.0"
     }
   },
+  "mode": "build",
   "name": "llama.cpp",
   "package": {
     "adapter": "llama-server",
@@ -38,6 +39,7 @@
     ]
   },
   "patches": [],
+  "prebuilt": null,
   "revision": 1,
   "schema": 1,
   "source": {

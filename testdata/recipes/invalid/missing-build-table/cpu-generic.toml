@@ -1,5 +1,6 @@
 revision = 1
 variant = "cpu-generic"
+mode = "build"
 patches = []
 
 [compatibility]

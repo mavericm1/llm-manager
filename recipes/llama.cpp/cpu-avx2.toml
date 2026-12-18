@@ -9,6 +9,10 @@
 
 revision = 1
 variant = "cpu-avx2"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): upstream llama.cpp Linux
+# releases currently ship 30+ shared .so files and no compliant
+# static/self-contained executable, so this variant builds from source.
+mode = "build"
 patches = []
 
 [build]

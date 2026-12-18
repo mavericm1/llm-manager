@@ -1,0 +1,42 @@
+{
+  "build": null,
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "cpu",
+    "cpu_features": [],
+    "formats": [
+      "gguf"
+    ],
+    "linkage": "fully-static",
+    "os": "linux"
+  },
+  "mode": "prebuilt",
+  "name": "example-engine",
+  "package": {
+    "adapter": "example-server",
+    "adapter_version": 1,
+    "executable": "example-server",
+    "license_files": [
+      "LICENSE"
+    ]
+  },
+  "patches": [],
+  "prebuilt": {
+    "archive_format": "raw",
+    "executable_path": "example-server",
+    "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+    "urls": [
+      "https://github.com/example/example-engine/releases/download/v1.2.3/example-server-linux-x86_64"
+    ]
+  },
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "dep": [],
+    "repo": "https://github.com/example/example-engine.git",
+    "submodules": [],
+    "upstream_version": "v1.2.3"
+  },
+  "variant": "prebuilt-raw-executable"
+}

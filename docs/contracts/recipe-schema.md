@@ -6,6 +6,12 @@
 > and `recipes/schema/v1/validate-recipe.py` are the authoritative, mutually
 > consistent definition of the contract. Changes require an explicit schema
 > version bump and owner approval — see §12.
+>
+> **Amendment 2026-12-17 (owner-approved, workstream 0A-amendment):** added
+> the required top-level `mode = "prebuilt" | "build"` key within schema v1,
+> implementing the prebuilt-first policy in `ARCHITECTURE.md` §1/§4/§6. No v1
+> recipes had been published or consumed at amendment time; every fixture was
+> updated in the same change. See §5.1, §5.5 and §12.
 
 Related frozen docs: `ARCHITECTURE.md` §4 (recipes & build provenance), §5
 (linkage policy), §10 (repository layout), §11 (work split). Where this
@@ -22,10 +28,14 @@ document:
    `name`, and the `[source]` table (repository, pinned commit, upstream
    version, submodule pins, dependency pins). Shared by every variant of the
    engine because all variants build the same immutable upstream tree.
-2. `recipes/<engine>/<variant>.toml` — **per-variant build definition**:
-   `revision`, `variant`, `patches`, `[build]`, `[compatibility]`,
-   `[package]`. One file per variant; the file name **is** the variant slug
-   (`cpu-generic`, `cpu-avx2`, `cuda12`, `vulkan`, ...).
+2. `recipes/<engine>/<variant>.toml` — **per-variant definition**:
+   `revision`, `variant`, `mode`, `patches`, `[build]` **or** `[prebuilt]`,
+   `[compatibility]`, `[package]`. One file per variant; the file name
+   **is** the variant slug (`cpu-generic`, `cpu-avx2`, `cuda12`, `vulkan`,
+   ...). `mode` selects how the executable is produced: `"build"` compiles
+   from the pinned upstream source (`[build]`), `"prebuilt"` verifies and
+   consumes a pinned upstream release asset directly (`[prebuilt]`) — the
+   owner-approved prebuilt-first policy (ARCHITECTURE.md §1/§4).
 
 The merged document is what the build harness, the registry pipeline and the
 `knownRecipes` store consume. The merge is mechanical and conflict-free by
@@ -64,9 +74,9 @@ Source checkouts, generated trees and upstream histories are never vendored
 1. Parse both files as TOML. A parse error in either file fails validation.
 2. **Allowed top-level keys in `source.toml`:** `schema`, `name`, `source`.
    **Allowed top-level keys in a variant file:** `revision`, `variant`,
-   `patches`, `build`, `compatibility`, `package`. Any other key in either
-   file is an error (`unknown key '<key>'`), including keys that belong to
-   the other document.
+   `mode`, `patches`, `build`, `prebuilt`, `compatibility`, `package`. Any
+   other key in either file is an error (`unknown key '<key>'`), including
+   keys that belong to the other document.
 3. The merged document is exactly:
 
    ```json
@@ -75,18 +85,25 @@ Source checkouts, generated trees and upstream histories are never vendored
      "name": "<engine>",
      "revision": 1,
      "variant": "<variant>",
+     "mode": "build",
      "source": { ... },
      "patches": [ ... ],
      "build": { ... },
+     "prebuilt": null,
      "compatibility": { ... },
      "package": { ... }
    }
    ```
 
+   `mode` is `"build"` or `"prebuilt"`. `"build"` and `"prebuilt"` are
+   **always both present**: exactly one is non-null, selected by `mode`
+   (`"build"` non-null / `"prebuilt"` null, and vice versa), so the merged
+   shape is mode-independent for consumers.
 4. Normalization: `source.submodules` and `source.dep` default to `[]` when
    omitted; `patches` defaults to `[]` when omitted. The merged document
-   always contains all five keys (`source`, `patches`, `build`,
-   `compatibility`, `package`) plus the four scalars.
+   always contains all of `source`, `patches`, `build`, `prebuilt`,
+   `compatibility`, `package` plus the scalars `schema`, `name`, `revision`,
+   `variant`, `mode`.
 5. No conflict resolution exists: the key sets are disjoint, so a "merge
    conflict" can only manifest as an unknown-key error.
 6. On success the validator prints the **canonical merged JSON** (§9); on any
@@ -125,6 +142,7 @@ dep entries) are rejected.
 ```toml
 revision = 1
 variant = "cpu-generic"
+mode = "build"
 patches = []
 
 [build]
@@ -154,9 +172,14 @@ license_files = ["LICENSE", "licenses/LICENSE-jsonhpp", "licenses/LICENSE-shader
 | --- | --- | --- |
 | `revision` | integer | REQUIRED. Recipe revision, `>= 1`. Bumped whenever the recipe changes in any way that affects the artifact (see §12). |
 | `variant` | string | REQUIRED. Lowercase slug `^[a-z0-9][a-z0-9._-]*$`. **Must equal the file name stem** (`recipes/<engine>/<variant>.toml`). |
+| `mode` | string | REQUIRED. `"build"` or `"prebuilt"` — how the executable is produced (ARCHITECTURE.md §1/§4 prebuilt-first policy). `"build"`: `[build]` REQUIRED, `[prebuilt]` MUST BE ABSENT, `patches` allowed (default `[]`). `"prebuilt"`: `[prebuilt]` REQUIRED (§5.5), `[build]` MUST BE ABSENT, `patches` MUST BE ABSENT or `[]`. Any other value is rejected. |
 | `patches` | array of tables | OPTIONAL (default `[]`). Ordered patch entries, see §7. |
 
-### 5.2 `[build]`
+### 5.2 `[build]` (mode = "build")
+
+REQUIRED when `mode == "build"` (rules below unchanged) and **MUST BE
+ABSENT** when `mode == "prebuilt"` (a prebuilt upstream asset is verified,
+not compiled).
 
 | Key | Type | Rule |
 | --- | --- | --- |
@@ -206,7 +229,40 @@ Unknown keys in `[compatibility]`, `cuda` or `vulkan` are rejected.
 | `adapter_version` | integer | REQUIRED, `>= 1`. Adapter contract version (`1` in v1). |
 | `license_files` | array of strings | REQUIRED, non-empty. Relative paths (inside the pinned upstream tree) of the license texts to bundle. No absolute paths, no `..` traversal, no backslashes, no empty components. **Basenames must be unique** — the staged `licenses/` directory cannot hold two files with one name. Existence and content are verified by the build harness (0C) at staging time, not by the schema validator. |
 
+### 5.5 `[prebuilt]` (mode = "prebuilt")
+
+REQUIRED when `mode == "prebuilt"` and **MUST BE ABSENT** when
+`mode == "build"`. Pins the exact upstream release asset that the manager
+verifies and consumes directly instead of recompiling (ARCHITECTURE.md §1/§4
+prebuilt-first policy). `[build]` MUST BE ABSENT and `patches` MUST BE
+ABSENT or `[]` in this mode — a prebuilt binary cannot be patched.
+
+| Key | Type | Rule |
+| --- | --- | --- |
+| `urls` | array of strings | REQUIRED, non-empty. `https://` URLs of the upstream release asset(s) serving identical bytes (optional mirror allowed). No whitespace, no duplicates. |
+| `sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the downloaded upstream asset (archive, or the raw ELF when `archive_format == "raw"`). |
+| `archive_format` | string | REQUIRED. `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"zip"` \| `"raw"`. |
+| `executable_path` | string | REQUIRED. Safe relative path (no leading `/`, no `..`, no NUL/whitespace, no empty components) to the executable inside the archive. When `archive_format == "raw"`, it MUST equal `[package].executable`. |
+| `executable_sha256` | string | OPTIONAL. 64-character lowercase hex SHA-256 of the executable. **Present** = the digest is pinned ahead of verification; **absent** = the digest is computed and recorded during 0C/0G staging (it then appears in the staged `meta.json` / release manifest). There is no null form in TOML: omit the key. |
+
+Unknown keys in `[prebuilt]` are rejected.
+
+**Verification semantics.** The harness (0C) downloads the asset and 0G
+verifies the **exact same ELF** through the identical gates as a
+`mode = "build"` artifact: `readelf -d` / `readelf -l` linkage checks
+against the per-backend allowlist for the declared `linkage` class,
+clean-runtime library-load inspection, and real inference with the intended
+backend (ARCHITECTURE.md §5). If compliant, the signed 0B index points
+directly at the verified upstream release URL(s) (optional mirror allowed)
+with the pinned digests — no self-compilation or re-hosting (§6). Both
+modes produce the same staged output layout and `meta.json` provenance
+contract (§10).
+
 ## 6. Build rules per linkage class
+
+These rules apply to `mode = "build"` recipes (the `[build]` table is absent
+in `mode = "prebuilt"` recipes, whose ELF outcome is verified by the same 0G
+gates — §5.5):
 
 | Class | `[build]` requirements | ELF outcome (verified by 0G) |
 | --- | --- | --- |
@@ -218,7 +274,9 @@ Official published artifacts are only `fully-static` or `driver-dependent`.
 
 ## 7. Patch contract (`[[patches]]`)
 
-Ordered list of patch entries applied strictly in order against the pinned
+When `mode == "prebuilt"`, `patches` MUST BE ABSENT or `[]`: a prebuilt
+upstream binary cannot be patched. Otherwise (and by default) an ordered
+list of patch entries applied strictly in order against the pinned
 tree, with **zero fuzz** (ARCHITECTURE.md §4). Every entry requires exactly
 these fields (unknown keys rejected):
 
@@ -288,7 +346,8 @@ bytes are a stable identity for the merged recipe.
 
 ## 10. Staged output contract (consumed by 0C / 0G / 0H)
 
-After a successful verified build, the harness stages the artifact as:
+After a successful verified build (`mode = "build"`) or verified prebuilt
+staging (`mode = "prebuilt"`), the harness stages the artifact as:
 
 ```text
 <staged-root>/
@@ -342,6 +401,7 @@ packaging; they are not part of the staged manifest.
 {
   "schema": 1,
   "name": "…", "variant": "…", "recipe_revision": 1,
+  "mode": "build",
   "upstream_version": "…", "commit": "…",
   "submodules": [], "dep": [],
   "patches": [ { "file": "…", "sha256": "…" } ],
@@ -367,6 +427,15 @@ CUDA builds. `SOURCE_DATE_EPOCH` and path remapping are used where
 supported. GitHub build attestations with SLSA-style provenance link these
 inputs to the output digests (0H).
 
+Both modes go through the identical 0G ELF + clean-runtime + inference gates
+and produce the same staged output layout and `meta.json` contract. For
+`mode = "prebuilt"`, `meta.json` records `"mode": "prebuilt"` plus the
+upstream release asset provenance — `prebuilt.urls`, `prebuilt.sha256`
+(archive digest), `prebuilt.archive_format`, `prebuilt.executable_path` and
+`executable_sha256` (pinned or computed during staging) — while the build
+fields (`driver`, `toolchain`, `image`, `args`, `targets`,
+`environment`) are null/empty: nothing was compiled by this project.
+
 ## 11. Initial llama.cpp pin (frozen by 0A)
 
 - Engine: `llama.cpp`
@@ -381,6 +450,10 @@ inputs to the output digests (0H).
   `licenses/LICENSE-shaderc`.
 - Variants in v1 scope: `cpu-generic`, `cpu-avx2` (P0, ARCHITECTURE.md §5).
   `cuda12` (0E gate) and `vulkan` (P1) recipes are not yet frozen.
+- Both shipped variants declare `mode = "build"`: upstream `llama.cpp`
+  Linux releases currently ship 30+ shared `.so` files and no compliant
+  static/self-contained executable, so the prebuilt-first policy (0A-
+  amendment) resolves to a source build for this engine.
 
 Note for the manager: upstream has also moved to semver release tags
 (`v1.0.0` … `v1.2.0`, latest `v1.2.0` = `7b923e60af99239b876f33c192b736623ab573cf`)
@@ -394,6 +467,13 @@ contract conflict.
   domain, new rejection rule) requires a schema version bump (`schema = 2`)
   with a migration plan, owner approval, and new fixtures. Unknown schema
   versions fail loudly everywhere.
+  **Documented exception:** the `mode = "prebuilt" | "build"` key was added
+  within v1 on 2026-12-17 under explicit owner approval (workstream
+  0A-amendment, implementing the approved `ARCHITECTURE.md` prebuilt-first
+  amendment). No v1 recipes had been published or consumed at that time,
+  all fixtures and the validator were updated in the same change, and no
+  migration is possible or needed. This is the only field-level change made
+  without a version bump.
 - `revision` (per variant, `>= 1`) is bumped whenever anything that affects
   the artifact changes: source pin, patches, build args, targets,
   toolchain/image identity, or any `[compatibility]`/`[package]` field.
@@ -421,3 +501,10 @@ manager may want to confirm (none contradicts the frozen docs):
    a 0C build-time obligation (§7).
 6. `args` may be an empty array; only the native-ISA prohibitions are
    enforced at schema level (§5.2).
+ 7. `mode` is required in every variant file; there is no default (§5.1).
+    `mode = "prebuilt"` recipes pin `executable_sha256` only when the
+    digest is known ahead of verification — omission means the digest is
+    computed and recorded during 0C/0G staging (§5.5).
+ 8. With `archive_format = "raw"`, `prebuilt.executable_path` must equal
+    `[package].executable` (§5.5); for archive formats it is the path of
+    the executable inside the archive.

@@ -1,0 +1,30 @@
+revision = 1
+variant = "prebuilt-cpu-static"
+mode = "prebuilt"
+
+# Prebuilt-first (ARCHITECTURE.md §1/§4): upstream publishes a compliant
+# fully-static Linux release asset, so the manager verifies that exact ELF
+# instead of recompiling. executable_sha256 is pinned ahead of verification.
+
+[prebuilt]
+urls = [
+  "https://github.com/example/example-engine/releases/download/v1.2.3/example-engine-1.2.3-linux-x86_64.tar.zst",
+]
+sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+archive_format = "tar.zst"
+executable_path = "bin/example-server"
+executable_sha256 = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "example-server"
+adapter = "example-server"
+adapter_version = 1
+license_files = ["LICENSE"]

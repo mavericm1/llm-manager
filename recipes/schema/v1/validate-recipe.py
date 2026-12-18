@@ -11,7 +11,14 @@ Usage:
 With one argument the sibling ``source.toml`` of the given variant file is
 used automatically. The tool parses both files, merges them according to the
 v1 merge rules, validates every v1 rule (unknown keys are rejected), and on
-success prints the canonical merged JSON document to stdout:
+success prints the canonical merged JSON document to stdout.
+
+Every variant declares a top-level ``mode = "build" | "prebuilt"`` (owner-
+approved prebuilt-first amendment, ARCHITECTURE.md §1/§4): ``"build"``
+requires ``[build]`` and forbids ``[prebuilt]``; ``"prebuilt"`` requires
+``[prebuilt]`` (pinned upstream release asset) and forbids ``[build]``. The
+canonical merged JSON always contains ``"mode"``, ``"build"`` (null for
+``"prebuilt"``) and ``"prebuilt"`` (null for ``"build"``)::
 
     * UTF-8, keys sorted lexicographically, 2-space indent, LF newlines,
       exactly one trailing newline, no trailing whitespace.
@@ -76,14 +83,24 @@ LOADER_DISCOVERY_VALUES = ("volk", "linked")
 # classification (ARCHITECTURE.md §5) and is rejected here.
 LINKAGE_VALUES = ("fully-static", "driver-dependent")
 TOOLCHAIN_VALUE = "nix:pkgsStatic"
+# How the executable is produced (owner-approved prebuilt-first amendment,
+# ARCHITECTURE.md §1/§4): "build" compiles from pinned source, "prebuilt"
+# verifies and consumes an upstream release asset directly.
+MODE_VALUES = ("build", "prebuilt")
+# Accepted archive formats for a pinned upstream release asset.
+ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip", "raw")
 
 SOURCE_TOP_KEYS = {"schema", "name", "source"}
-VARIANT_TOP_KEYS = {"revision", "variant", "patches", "build", "compatibility", "package"}
+VARIANT_TOP_KEYS = {
+    "revision", "variant", "mode", "patches",
+    "build", "prebuilt", "compatibility", "package",
+}
 SOURCE_KEYS = {"repo", "commit", "upstream_version", "submodules", "dep"}
 SUBMODULE_KEYS = {"path", "commit"}
 DEP_KEYS = {"name", "url", "sha256"}
 PATCH_KEYS = {"file", "sha256", "purpose", "upstream_issue", "removal_condition"}
 BUILD_KEYS = {"driver", "toolchain", "image", "args", "targets"}
+PREBUILT_KEYS = {"urls", "sha256", "archive_format", "executable_path", "executable_sha256"}
 COMPATIBILITY_KEYS = {
     "os", "arch", "backend", "cpu_features", "linkage", "formats",
     "glibc_min", "cuda", "vulkan",
@@ -417,7 +434,15 @@ def validate_variant(doc, path: Path, errors: list[str]) -> dict | None:
                 f"stem '{path.stem}' (recipes/<engine>/<variant>.toml)",
             )
 
-    result: dict = {"revision": revision, "variant": variant}
+    mode = require_nonempty_str(doc, "mode", str(path), errors)
+    if mode is not None and mode not in MODE_VALUES:
+        fail(
+            errors,
+            f"{path}: 'mode' must be one of "
+            f"{', '.join(repr(v) for v in MODE_VALUES)}, got '{mode}'",
+        )
+
+    result: dict = {"revision": revision, "variant": variant, "mode": mode}
 
     # patches (optional, defaults to [])
     patches: list[dict] = []
@@ -464,6 +489,12 @@ def validate_variant(doc, path: Path, errors: list[str]) -> dict | None:
                         "removal_condition": patch.get("removal_condition"),
                     }
                 )
+    if mode == "prebuilt" and patches:
+        fail(
+            errors,
+            f"{path}: mode 'prebuilt' must not specify non-empty 'patches' "
+            "(a prebuilt upstream binary cannot be patched)",
+        )
     result["patches"] = patches
 
     return result
@@ -567,6 +598,137 @@ def validate_build(variant_doc: dict, path: Path, linkage, errors: list[str]):
         result["toolchain"] = build["toolchain"]
     if has_image and isinstance(build.get("image"), str):
         result["image"] = build["image"]
+    return result
+
+
+def validate_prebuilt(
+    variant_doc: dict, path: Path, package_executable, errors: list[str]
+):
+    """Validate the ``[prebuilt]`` table of a ``mode = "prebuilt"`` recipe.
+
+    Pins the exact upstream release asset (URL(s), archive SHA-256, archive
+    format, executable path). The build harness (0C) downloads the asset and
+    0G verifies the exact same ELF through the identical linkage,
+    clean-runtime and real-inference gates as a ``mode = "build"`` artifact
+    (ARCHITECTURE.md §1, §4, §6).
+    """
+    where = f"{path}: [prebuilt]"
+    if "prebuilt" not in variant_doc:
+        fail(
+            errors,
+            f"{path}: mode 'prebuilt' requires a '[prebuilt]' table "
+            "{ urls, sha256, archive_format, executable_path"
+            "[, executable_sha256] }",
+        )
+        return None
+    prebuilt = variant_doc["prebuilt"]
+    if not isinstance(prebuilt, dict):
+        fail(errors, f"{path}: '[prebuilt]' must be a table")
+        return None
+    check_unknown_keys(prebuilt, PREBUILT_KEYS, where, errors)
+
+    # urls: non-empty array of https:// URLs, no whitespace, no duplicates.
+    urls = None
+    if "urls" not in prebuilt:
+        fail(errors, f"{where}: missing required key 'urls'")
+    else:
+        raw_urls = prebuilt["urls"]
+        if not isinstance(raw_urls, list):
+            fail(errors, f"{where}: 'urls' must be an array of strings")
+        else:
+            urls = []
+            seen_urls: set[str] = set()
+            for index, url in enumerate(raw_urls):
+                entry_where = f"{where}: urls[{index}]"
+                if not isinstance(url, str):
+                    fail(errors, f"{entry_where} must be a string")
+                    continue
+                if (
+                    not url.startswith("https://")
+                    or len(url) <= len("https://")
+                    or any(ch.isspace() for ch in url)
+                ):
+                    fail(
+                        errors,
+                        f"{entry_where}: must be an https:// URL without "
+                        f"whitespace: '{url}'",
+                    )
+                    continue
+                if url in seen_urls:
+                    fail(errors, f"{where}: 'urls' contains duplicate entry '{url}'")
+                    continue
+                seen_urls.add(url)
+                urls.append(url)
+            if len(urls) == 0:
+                fail(errors, f"{where}: 'urls' must be a non-empty array")
+                urls = None
+
+    archive_sha = require_str(prebuilt, "sha256", where, errors)
+    if archive_sha is not None and not RE_SHA256.match(archive_sha):
+        fail(
+            errors,
+            f"{where}: 'sha256' must be a 64-character lowercase hex digest "
+            f"of the downloaded upstream asset, got '{archive_sha}'",
+        )
+
+    archive_format = require_nonempty_str(prebuilt, "archive_format", where, errors)
+    if archive_format is not None and archive_format not in ARCHIVE_FORMAT_VALUES:
+        fail(
+            errors,
+            f"{where}: 'archive_format' must be one of "
+            f"{', '.join(repr(v) for v in ARCHIVE_FORMAT_VALUES)}, "
+            f"got '{archive_format}'",
+        )
+
+    executable_path = require_nonempty_str(prebuilt, "executable_path", where, errors)
+    if executable_path is not None:
+        if any(ch.isspace() or ch == "\x00" for ch in executable_path):
+            fail(
+                errors,
+                f"{where}: 'executable_path' must not contain whitespace or "
+                f"NUL: '{executable_path}'",
+            )
+        check_rel_path(executable_path, where, "executable_path", errors)
+        if (
+            archive_format == "raw"
+            and package_executable is not None
+            and executable_path != package_executable
+        ):
+            fail(
+                errors,
+                f"{where}: with archive_format 'raw', 'executable_path' must "
+                f"equal [package].executable '{package_executable}', got "
+                f"'{executable_path}'",
+            )
+
+    # executable_sha256: OPTIONAL. Present = the digest is pinned ahead of
+    # verification; absent = the digest is computed and recorded during 0C/0G
+    # staging (the staged meta.json / release manifest then carries it).
+    executable_sha = None
+    if "executable_sha256" in prebuilt:
+        executable_sha = require_str(prebuilt, "executable_sha256", where, errors)
+        if executable_sha is not None and not RE_SHA256.match(executable_sha):
+            fail(
+                errors,
+                f"{where}: 'executable_sha256' must be a 64-character "
+                f"lowercase hex digest, got '{executable_sha}'",
+            )
+
+    if (
+        urls is None
+        or archive_sha is None
+        or archive_format is None
+        or executable_path is None
+    ):
+        return None
+    result = {
+        "urls": urls,
+        "sha256": archive_sha,
+        "archive_format": archive_format,
+        "executable_path": executable_path,
+    }
+    if executable_sha is not None:
+        result["executable_sha256"] = executable_sha
     return result
 
 
@@ -862,6 +1024,12 @@ def validate_pair(source_path: Path, variant_path: Path) -> tuple[dict | None, l
     if variant is None:
         return None, errors
 
+    mode = variant["mode"]
+    if mode not in MODE_VALUES:
+        # The mode error is already recorded; without a valid mode the
+        # [build]/[prebuilt] requirements are undecidable.
+        return None, errors
+
     # Cross-field rules need the compatibility block first.
     compat_raw = variant_doc.get("compatibility")
     linkage = None
@@ -870,16 +1038,39 @@ def validate_pair(source_path: Path, variant_path: Path) -> tuple[dict | None, l
         if isinstance(linkage_value, str) and linkage_value in LINKAGE_VALUES:
             linkage = linkage_value
 
-    build = validate_build(variant_doc, variant_path, linkage, errors)
     compatibility = validate_compatibility(variant_doc, variant_path, errors)
     package = validate_package(variant_doc, variant_path, errors)
 
-    if (
-        source is None
-        or build is None
-        or compatibility is None
-        or package is None
-    ):
+    build = None
+    prebuilt = None
+    if mode == "build":
+        if "prebuilt" in variant_doc:
+            fail(
+                errors,
+                f"{variant_path}: mode 'build' must NOT specify a "
+                "'[prebuilt]' table (only mode = \"prebuilt\" may)",
+            )
+        build = validate_build(variant_doc, variant_path, linkage, errors)
+    else:  # mode == "prebuilt"
+        if "build" in variant_doc:
+            fail(
+                errors,
+                f"{variant_path}: mode 'prebuilt' must NOT specify a "
+                "'[build]' table (upstream release assets are verified, "
+                "not compiled)",
+            )
+        package_executable = (
+            package.get("executable") if isinstance(package, dict) else None
+        )
+        prebuilt = validate_prebuilt(
+            variant_doc, variant_path, package_executable, errors
+        )
+
+    if source is None or compatibility is None or package is None:
+        return None, errors
+    if mode == "build" and build is None:
+        return None, errors
+    if mode == "prebuilt" and prebuilt is None:
         return None, errors
 
     name = source_doc.get("name")
@@ -889,9 +1080,13 @@ def validate_pair(source_path: Path, variant_path: Path) -> tuple[dict | None, l
         "name": name if isinstance(name, str) else None,
         "revision": variant["revision"],
         "variant": variant["variant"],
+        "mode": mode,
         "source": source,
         "patches": variant["patches"],
+        # Exactly one of build/prebuilt is non-null, selected by mode; both
+        # keys are always present so the merged shape is mode-independent.
         "build": build,
+        "prebuilt": prebuilt,
         "compatibility": compatibility,
         "package": package,
     }

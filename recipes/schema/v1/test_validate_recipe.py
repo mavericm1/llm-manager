@@ -12,6 +12,8 @@ The suite verifies:
   merged JSON matches the hand-authored ``expected.json`` byte for byte;
 * every fixture under ``testdata/recipes/invalid`` is rejected with exit 1
   and a specific error message on stderr (stdout stays empty);
+* the canonical merged JSON always carries ``"mode"``, ``"build"`` (null
+  for ``"prebuilt"``) and ``"prebuilt"`` (null for ``"build"``);
 * the CLI merge modes (single variant argument with sibling auto-location,
   and explicit ``source.toml variant.toml``) behave identically;
 * the shipped ``recipes/llama.cpp`` recipes validate against the frozen
@@ -77,7 +79,27 @@ INVALID_CASES = {
     "float-revision": "'revision' must be an integer",
     "missing-source-table": "missing required table '[source]'",
     "bad-os": "'os' must be one of",
+    # mode = "prebuilt" | "build" (owner-approved prebuilt-first amendment)
+    "missing-mode": "missing required key 'mode'",
+    "invalid-mode-value": "'mode' must be one of 'build', 'prebuilt'",
+    "build-with-prebuilt": "must NOT specify a '[prebuilt]' table",
+    "prebuilt-with-build": "must NOT specify a '[build]' table",
+    "prebuilt-missing-prebuilt-table": "requires a '[prebuilt]' table",
+    "prebuilt-with-patches": "must not specify non-empty 'patches'",
+    "prebuilt-http-url": "must be an https:// URL without whitespace",
+    "prebuilt-executable-traversal": "path traversal",
+    "prebuilt-bad-archive-format": "'archive_format' must be one of",
+    "prebuilt-bad-sha256": "'sha256' must be a 64-character lowercase hex digest",
 }
+
+# Valid fixtures whose merged document must carry mode = "build" and a null
+# "prebuilt" (and vice versa for the prebuilt fixtures below).
+BUILD_MODE_FIXTURES = ("cpu-generic", "cpu-avx2", "cuda12", "patched", "vulkan")
+PREBUILT_MODE_FIXTURES = (
+    "prebuilt-cpu-static",
+    "prebuilt-cuda-driver-dependent",
+    "prebuilt-raw-executable",
+)
 
 
 def run_validator(*args: str) -> subprocess.CompletedProcess:
@@ -99,7 +121,7 @@ class TestValidFixtures(unittest.TestCase):
 
     def test_valid_fixtures(self):
         fixtures = sorted(p for p in VALID_DIR.iterdir() if p.is_dir())
-        self.assertGreaterEqual(len(fixtures), 5)
+        self.assertGreaterEqual(len(fixtures), 8)
         for fixture in fixtures:
             with self.subTest(fixture=fixture.name):
                 proc = run_validator(str(variant_file(fixture)))
@@ -111,6 +133,42 @@ class TestValidFixtures(unittest.TestCase):
                 # Byte-exact canonical encoding (sorted keys, 2-space indent,
                 # LF newlines, one trailing newline).
                 self.assertEqual(proc.stdout, expected_text)
+
+    def test_build_mode_merged_shape(self):
+        """mode = "build": "build" non-null, "prebuilt" null in merged JSON."""
+        for name in BUILD_MODE_FIXTURES:
+            with self.subTest(fixture=name):
+                fixture = VALID_DIR / name
+                proc = run_validator(str(variant_file(fixture)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                merged = json.loads(proc.stdout)
+                self.assertEqual(merged["mode"], "build")
+                self.assertIsNotNone(merged["build"])
+                self.assertIsNone(merged["prebuilt"])
+
+    def test_prebuilt_mode_merged_shape(self):
+        """mode = "prebuilt": "prebuilt" non-null, "build" null; both keys
+        always present so the merged shape is mode-independent."""
+        for name in PREBUILT_MODE_FIXTURES:
+            with self.subTest(fixture=name):
+                fixture = VALID_DIR / name
+                proc = run_validator(str(variant_file(fixture)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                merged = json.loads(proc.stdout)
+                self.assertEqual(merged["mode"], "prebuilt")
+                self.assertIsNone(merged["build"])
+                self.assertIsNotNone(merged["prebuilt"])
+                prebuilt = merged["prebuilt"]
+                self.assertTrue(prebuilt["urls"])
+                self.assertRegex(
+                    prebuilt["sha256"], r"^[0-9a-f]{64}$"
+                )
+                self.assertIn(
+                    prebuilt["archive_format"],
+                    ("tar.gz", "tar.zst", "tar.xz", "zip", "raw"),
+                )
+                self.assertFalse(prebuilt["executable_path"].startswith("/"))
+                self.assertNotIn("..", prebuilt["executable_path"].split("/"))
 
 
 class TestValidatorCliModes(unittest.TestCase):
@@ -189,6 +247,10 @@ class TestShippedLlamaCppRecipes(unittest.TestCase):
         self.assertEqual(merged["name"], "llama.cpp")
         self.assertEqual(merged["variant"], "cpu-generic")
         self.assertEqual(merged["revision"], 1)
+        # Upstream llama.cpp Linux releases ship 30+ .so files, so the
+        # prebuilt-first policy resolves to a source build here.
+        self.assertEqual(merged["mode"], "build")
+        self.assertIsNone(merged["prebuilt"])
         self.assertEqual(merged["source"]["commit"], PINNED_COMMIT)
         self.assertEqual(merged["source"]["upstream_version"], "b13449")
         self.assertEqual(
@@ -209,6 +271,8 @@ class TestShippedLlamaCppRecipes(unittest.TestCase):
     def test_cpu_avx2(self):
         merged = self._validate("cpu-avx2.toml")
         self.assertEqual(merged["variant"], "cpu-avx2")
+        self.assertEqual(merged["mode"], "build")
+        self.assertIsNone(merged["prebuilt"])
         self.assertEqual(merged["source"]["commit"], PINNED_COMMIT)
         self.assertEqual(merged["compatibility"]["linkage"], "fully-static")
         self.assertEqual(merged["build"]["toolchain"], "nix:pkgsStatic")

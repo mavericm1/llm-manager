@@ -1,0 +1,17 @@
+revision = 1
+variant = "cpu-generic"
+mode = "prebuilt"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "example-server"
+adapter = "example-server"
+adapter_version = 1
+license_files = ["LICENSE"]

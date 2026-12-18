@@ -28,6 +28,7 @@
     "linkage": "fully-static",
     "os": "linux"
   },
+  "mode": "build",
   "name": "llama.cpp",
   "package": {
     "adapter": "llama-server",
@@ -48,6 +49,7 @@
       "upstream_issue": "https://github.com/ggml-org/llama.cpp/issues/0"
     }
   ],
+  "prebuilt": null,
   "revision": 2,
   "schema": 1,
   "source": {

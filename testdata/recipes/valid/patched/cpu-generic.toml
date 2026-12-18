@@ -1,5 +1,6 @@
 revision = 2
 variant = "cpu-generic"
+mode = "build"
 
 [[patches]]
 file = "patches/0001-disable-broken-test.patch"

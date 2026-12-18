@@ -33,6 +33,7 @@
     "linkage": "fully-static",
     "os": "linux"
   },
+  "mode": "build",
   "name": "llama.cpp",
   "package": {
     "adapter": "llama-server",
@@ -45,6 +46,7 @@
     ]
   },
   "patches": [],
+  "prebuilt": null,
   "revision": 1,
   "schema": 1,
   "source": {

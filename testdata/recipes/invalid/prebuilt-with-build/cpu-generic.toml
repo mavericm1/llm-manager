@@ -1,0 +1,29 @@
+revision = 1
+variant = "cpu-generic"
+mode = "prebuilt"
+
+[prebuilt]
+urls = ["https://github.com/example/example-engine/releases/download/v1.2.3/example-engine-1.2.3-linux-x86_64.tar.zst"]
+sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+archive_format = "tar.zst"
+executable_path = "bin/example-server"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "fully-static"
+formats = ["gguf"]
+
+[package]
+executable = "example-server"
+adapter = "example-server"
+adapter_version = 1
+license_files = ["LICENSE"]
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = ["-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF"]
+targets = ["llama-server"]

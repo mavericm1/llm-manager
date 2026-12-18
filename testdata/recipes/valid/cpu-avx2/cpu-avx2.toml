@@ -1,5 +1,6 @@
 revision = 1
 variant = "cpu-avx2"
+mode = "build"
 
 [build]
 driver = "cmake"

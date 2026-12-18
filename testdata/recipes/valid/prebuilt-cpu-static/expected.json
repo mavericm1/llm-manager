@@ -1,0 +1,43 @@
+{
+  "build": null,
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "cpu",
+    "cpu_features": [],
+    "formats": [
+      "gguf"
+    ],
+    "linkage": "fully-static",
+    "os": "linux"
+  },
+  "mode": "prebuilt",
+  "name": "example-engine",
+  "package": {
+    "adapter": "example-server",
+    "adapter_version": 1,
+    "executable": "example-server",
+    "license_files": [
+      "LICENSE"
+    ]
+  },
+  "patches": [],
+  "prebuilt": {
+    "archive_format": "tar.zst",
+    "executable_path": "bin/example-server",
+    "executable_sha256": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752",
+    "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "urls": [
+      "https://github.com/example/example-engine/releases/download/v1.2.3/example-engine-1.2.3-linux-x86_64.tar.zst"
+    ]
+  },
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "dep": [],
+    "repo": "https://github.com/example/example-engine.git",
+    "submodules": [],
+    "upstream_version": "v1.2.3"
+  },
+  "variant": "prebuilt-cpu-static"
+}

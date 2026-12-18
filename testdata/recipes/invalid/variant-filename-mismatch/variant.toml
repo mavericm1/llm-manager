@@ -1,5 +1,6 @@
 revision = 1
 variant = "other"
+mode = "build"
 patches = []
 
 [build]

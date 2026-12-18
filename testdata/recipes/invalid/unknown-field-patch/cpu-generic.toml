@@ -1,5 +1,6 @@
 revision = 1
 variant = "cpu-generic"
+mode = "build"
 patches = [
   { file = "patches/0001-x.patch", sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", purpose = "p", upstream_issue = "u", removal_condition = "r", note = "n" },
 ]

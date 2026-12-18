@@ -1,0 +1,9 @@
+schema = 1
+name = "example-engine"
+
+[source]
+repo = "https://github.com/example/example-engine.git"
+commit = "0123456789abcdef0123456789abcdef01234567"
+upstream_version = "v1.2.3"
+submodules = []
+dep = []

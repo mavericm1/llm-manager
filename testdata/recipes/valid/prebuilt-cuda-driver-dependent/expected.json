@@ -1,0 +1,56 @@
+{
+  "build": null,
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "cuda",
+    "cpu_features": [],
+    "cuda": {
+      "min_driver_version": "525.60.13",
+      "ptx_targets": [],
+      "sm_targets": [
+        "75",
+        "80",
+        "86",
+        "89",
+        "90"
+      ],
+      "toolkit_version": "12.4"
+    },
+    "formats": [
+      "gguf"
+    ],
+    "glibc_min": "2.28",
+    "linkage": "driver-dependent",
+    "os": "linux"
+  },
+  "mode": "prebuilt",
+  "name": "example-engine",
+  "package": {
+    "adapter": "example-server",
+    "adapter_version": 1,
+    "executable": "example-server",
+    "license_files": [
+      "LICENSE"
+    ]
+  },
+  "patches": [],
+  "prebuilt": {
+    "archive_format": "tar.gz",
+    "executable_path": "example-engine-1.2.3/bin/example-server",
+    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "urls": [
+      "https://github.com/example/example-engine/releases/download/v1.2.3/example-engine-1.2.3-linux-x86_64-cuda12.tar.gz",
+      "https://mirror.example.com/example-engine/example-engine-1.2.3-linux-x86_64-cuda12.tar.gz"
+    ]
+  },
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "dep": [],
+    "repo": "https://github.com/example/example-engine.git",
+    "submodules": [],
+    "upstream_version": "v1.2.3"
+  },
+  "variant": "prebuilt-cuda-driver-dependent"
+}

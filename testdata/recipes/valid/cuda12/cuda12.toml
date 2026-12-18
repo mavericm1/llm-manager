@@ -1,5 +1,6 @@
 revision = 1
 variant = "cuda12"
+mode = "build"
 patches = []
 
 [build]
