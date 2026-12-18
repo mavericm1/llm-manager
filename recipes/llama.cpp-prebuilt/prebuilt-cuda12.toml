@@ -1,0 +1,86 @@
+# recipes/llama.cpp-prebuilt/prebuilt-cuda12.toml — zero-compile CUDA 12
+# variant from the official upstream llama.cpp b13465 GitHub Release.
+#
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
+# upstream Linux release binary is consumed directly under
+# linkage = "prebuilt-upstream". Verified 2026-12-18 (see
+# docs/evidence/option1-prebuilt-upstream-proof.md):
+#
+#   - asset llama-b13465-bin-ubuntu-cuda-12.8-x64.tar.gz: same bundle
+#     layout as the CPU/Vulkan assets (wrapper directory, bundled .so tree,
+#     LICENSE), with libggml-cuda.so in place of the other backends;
+#   - libggml-cuda.so DT_NEEDED includes libcudart.so.12, libcublas.so.12
+#     and libcublasLt.so.12 — the CUDA runtime/compute libraries the
+#     upstream release does NOT bundle in the main asset. Upstream ships
+#     them as a separate companion archive (its release.yml says
+#     "extract next to the binaries ($ORIGIN rpath)"), pinned here as
+#     [[prebuilt.companions]]; the installer extracts companion entries
+#     beside the executable so the transitive $ORIGIN DT_RPATH resolves
+#     them with zero LD_LIBRARY_PATH;
+#   - libggml-cuda.so also DT_NEEDEDs libcuda.so.1: the HOST NVIDIA driver
+#     interface (never shipped — /run/opengl-driver/lib on NixOS);
+#   - llama-server: standard /lib64 PT_INTERP, RUNPATH [$ORIGIN], max
+#     required GLIBC 2.34;
+#   - verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35
+#     --arch x86_64 --package-root <tree>: PASS.
+#
+# SM/PTX coverage (truthful record of the upstream binary): the release
+# workflow builds WITHOUT CMAKE_CUDA_ARCHITECTURES, so ggml-cuda's default
+# broad set applies (ggml/src/ggml-cuda/CMakeLists.txt at the pinned tag,
+# CUDA 12.8 branch): SASS for 86-real, 89-real, 120a-real; PTX (virtual)
+# for 50, 61, 70, 75, 80, 90.
+
+revision = 1
+variant = "prebuilt-cuda12"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13465/llama-b13465-bin-ubuntu-cuda-12.8-x64.tar.gz",
+]
+# Measured 2026-12-18 (sha256sum of the downloaded asset).
+sha256 = "6faf21a7b717ad25646bd2ff26c079d3820d1dab73f13171bda076d0ae972bec"
+archive_format = "tar.gz"
+executable_path = "llama-b13465/llama-server"
+executable_sha256 = "130b3f0092944df99d79a5a5328d3316b904c3a7079128328af9fac37711d997"
+
+# The split CUDA runtime bundle (libcudart.so.12, libcublas.so.12,
+# libcublasLt.so.12 in one wrapper directory). Measured 2026-12-18.
+[[prebuilt.companions]]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13465/cudart-llama-b13465-bin-ubuntu-cuda-12.8-x64.tar.gz",
+]
+sha256 = "be5a75485768d41fa06680f0a1b0a11194d05bc1a45cb863e39f5da165156018"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# Ubuntu 22.04 baseline; the binary's max required GLIBC is 2.34.
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.cuda]
+# The upstream release workflow builds in nvidia/cuda:12.8.2-devel-
+# ubuntu24.04 (.github/workflows/release.yml at the pinned tag).
+toolkit_version = "12.8.2"
+# CUDA 12.x minor-version-compatibility minimum driver (Linux) — same
+# floor the from-source cuda12.toml recipe records.
+min_driver_version = "525.60.13"
+# SASS (real) architectures embedded in libggml-cuda.so (ggml-cuda
+# CMakeLists default set, CUDA 12.8 branch).
+sm_targets = ["86", "89", "120a"]
+# PTX (virtual) architectures for JIT forward-compatibility.
+ptx_targets = ["50", "61", "70", "75", "80", "90"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-b13465/LICENSE",
+]

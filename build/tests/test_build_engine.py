@@ -23,7 +23,12 @@ Coverage (per the 0C workstream brief):
    injects ``-march=native`` is caught by the ``compile_commands.json`` audit.
 4. ``mode = "prebuilt"`` happy path plus tamper / traversal / non-static
    rejection via ``--prebuilt-file``.
-5. Validation-before-fetch: an invalid recipe fails immediately with no
+5. ``linkage = "prebuilt-upstream"`` (owner-approved Option 1 amendment):
+   in-root relative symlinks honored, whole package tree staged,
+   ``verify-elf --class prebuilt-upstream --package-root`` gate,
+   ``upstream_license`` + companion pins recorded in meta.json, and
+   absolute / escaping / hardlink entries still rejected.
+6. Validation-before-fetch: an invalid recipe fails immediately with no
    staged output.
 """
 
@@ -141,6 +146,9 @@ def write_recipe(
     upstream_version: str = "v0.0.1",
     linkage: str = "fully-static",
     license_files: list[str] | None = None,
+    backend: str = "cpu",
+    glibc_min: str | None = None,
+    upstream_license: str | None = None,
 ) -> Path:
     recipe_dir.mkdir(parents=True, exist_ok=True)
     (recipe_dir / "source.toml").write_text(
@@ -200,19 +208,34 @@ def write_recipe(
         lines.append(f"executable_path = \"{prebuilt['executable_path']}\"")
         if "executable_sha256" in prebuilt:
             lines.append(f"executable_sha256 = \"{prebuilt['executable_sha256']}\"")
+        # Companion archives MUST follow every scalar [prebuilt] key: in
+        # TOML, [[prebuilt.companions]] tables absorb later scalar keys.
+        for comp in prebuilt.get("companions", []):
+            lines.append("")
+            lines.append("[[prebuilt.companions]]")
+            lines.append("urls = [")
+            for url in comp["urls"]:
+                lines.append(f"  \"{url}\",")
+            lines.append("]")
+            lines.append(f"sha256 = \"{comp['sha256']}\"")
+            lines.append(f"archive_format = \"{comp['archive_format']}\"")
     lines.append("")
     lines.append("[compatibility]")
     lines.append("os = \"linux\"")
     lines.append("arch = \"x86_64\"")
-    lines.append("backend = \"cpu\"")
+    lines.append(f"backend = \"{backend}\"")
     lines.append("cpu_features = []")
     lines.append(f"linkage = \"{linkage}\"")
+    if glibc_min is not None:
+        lines.append(f"glibc_min = \"{glibc_min}\"")
     lines.append("formats = [\"gguf\"]")
     lines.append("")
     lines.append("[package]")
     lines.append("executable = \"llama-server\"")
     lines.append("adapter = \"llama-server\"")
     lines.append("adapter_version = 1")
+    if upstream_license is not None:
+        lines.append(f"upstream_license = \"{upstream_license}\"")
     lic_list = license_files if license_files is not None else ["LICENSE"]
     lines.append("license_files = [")
     for lic in lic_list:
@@ -684,6 +707,249 @@ class TestPrebuiltMode(EngineBuildTestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertRegex(result.stderr, r"(?i)verify-elf|fully-static|linkage|ELF")
         # No staged directory may be published when the ELF gate fails.
+        self.assert_no_staged_output(self.out_dir)
+
+
+class TestPrebuiltUpstreamMode(EngineBuildTestCase):
+    """Owner-approved Option 1 amendment: linkage = "prebuilt-upstream".
+
+    Covers the prebuilt.sh prebuilt-upstream branch end-to-end, fully
+    offline via --prebuilt-file:
+
+    1. happy path: a real dynamically-linked ELF bundle (compiled with the
+       dev-shell cc, patched to the standard /lib64 interpreter) with an
+       in-root RELATIVE symlink version chain packages, stages the ENTIRE
+       tree and passes ``verify-elf --class prebuilt-upstream
+       --package-root <staged-root>``;
+    2. empty license_files + upstream_license + companion pins: the build
+       succeeds and records the license/companion provenance in meta.json;
+    3. absolute, escaping and hardlink symlink entries stay rejected
+       (rules match internal/engines/installer/extract.go).
+    """
+
+    def make_upstream_bundle(
+        self,
+        *,
+        link_kind: str = "in-root",
+    ) -> tuple[Path, str, str]:
+        """Compile a real dynamic ELF fixture and package it as a .tar.gz.
+
+        The bundle mimics an official upstream release layout: a single
+        wrapper directory ``fake-upstream/`` holding ``llama-server``
+        (RUNPATH $ORIGIN/lib, standard /lib64 PT_INTERP), the local library
+        ``lib/libgglmock.so.1.0.0`` and a ``lib/libgglmock.so.1`` symlink
+        version chain, plus ``LICENSE``.
+
+        ``link_kind`` selects the lib symlink entry: "in-root" (the legal
+        relative chain), "absolute" (/etc/passwd), "escaping"
+        (../../evil) or "hardlink" (a hardlink to the real .so).
+
+        Returns (asset_path, archive_sha256, exe_sha256).
+        """
+        pack = self.tmp / "pack-upstream"
+        (pack / "lib").mkdir(parents=True)
+        (pack / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
+        lib_src = pack / "lib" / "libgglmock.so.1.0.0"
+
+        # Compile the fixture: a dynamic ELF linking the local library
+        # through $ORIGIN/lib, repointed at the standard distro interpreter
+        # (the same technique nix/verify-elf.nix uses).
+        src = self.tmp / "fixture-src"
+        src.mkdir()
+        (src / "lib.c").write_text("int mock_add(int a, int b) { return a + b; }\n")
+        (src / "main.c").write_text(
+            "#include <stdio.h>\n"
+            "extern int mock_add(int, int);\n"
+            "int main(void) { printf(\"%s\\n\", mock_add(20, 22) ? \"ok\" : \"bad\"); return 0; }\n"
+        )
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", "-Wl,-soname,libgglmock.so.1",
+             "-o", str(lib_src), str(src / "lib.c")],
+            check=True, capture_output=True,
+        )
+        exe_src = self.tmp / "llama-server-fixture"
+        subprocess.run(
+            ["cc", "-O2", "-o", str(exe_src), str(src / "main.c"), str(lib_src),
+             "-Wl,-rpath,$ORIGIN/lib"],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["patchelf", "--set-interpreter", "/lib64/ld-linux-x86-64.so.2",
+             "--set-rpath", "$ORIGIN/lib", str(exe_src)],
+            check=True, capture_output=True,
+        )
+        shutil.copyfile(exe_src, pack / "llama-server")
+
+        # The lib/libgglmock.so.1 version-chain entry (created after the
+        # library exists so the hardlink variant has a target).
+        lib_link = pack / "lib" / "libgglmock.so.1"
+        if link_kind == "hardlink":
+            os.link(lib_src, lib_link)
+        elif link_kind == "in-root":
+            os.symlink("libgglmock.so.1.0.0", lib_link)
+        elif link_kind == "absolute":
+            os.symlink("/etc/passwd", lib_link)
+        elif link_kind == "escaping":
+            # Three levels up from fake-upstream/lib/ escapes the root.
+            os.symlink("../../../evil", lib_link)
+        else:
+            raise AssertionError(f"unknown link_kind {link_kind!r}")
+
+        tar_path = self.tmp / "upstream-bundle.tar"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            tf.add(pack, arcname="fake-upstream")
+        return tar_path, sha256_file(tar_path), sha256_file(pack / "llama-server")
+
+    def make_upstream_recipe(self, asset_sha: str, exe_sha: str, **kwargs) -> Path:
+        recipe_dir = self.tmp / "recipes-prebuilt-upstream" / "fake-engine"
+        prebuilt = {
+            "urls": ["https://example.invalid/releases/fake-upstream.tar.gz"],
+            "sha256": asset_sha,
+            "archive_format": "tar.gz",
+            "executable_path": "fake-upstream/llama-server",
+            "executable_sha256": exe_sha,
+        }
+        prebuilt.update(kwargs.pop("prebuilt_extra", {}))
+        return write_recipe(
+            recipe_dir,
+            variant="prebuilt-upstream",
+            commit="0" * 40,
+            mode="prebuilt",
+            prebuilt=prebuilt,
+            linkage="prebuilt-upstream",
+            glibc_min="2.35",
+            **kwargs,
+        )
+
+    def test_prebuilt_upstream_happy_path_full_tree_and_symlink(self) -> None:
+        asset, asset_sha, exe_sha = self.make_upstream_bundle()
+        variant_toml = self.make_upstream_recipe(
+            asset_sha, exe_sha, license_files=["fake-upstream/LICENSE"]
+        )
+        result = run_build(
+            variant_toml, self.out_dir, work_dir=self.work_dir, prebuilt_file=asset
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        staged = self.staged_dir(self.out_dir, variant="prebuilt-upstream")
+        self.assertTrue(staged.is_dir())
+        # The ENTIRE package tree was staged (wrapper flattened): the
+        # executable sits beside its bundled library tree.
+        staged_exe = staged / "llama-server"
+        self.assertTrue(staged_exe.is_file())
+        self.assertEqual(sha256_file(staged_exe), exe_sha)
+        self.assertTrue((staged / "lib" / "libgglmock.so.1.0.0").is_file())
+        so_link = staged / "lib" / "libgglmock.so.1"
+        self.assertTrue(so_link.is_symlink())
+        self.assertEqual(os.readlink(so_link), "libgglmock.so.1.0.0")
+        self.assertEqual(
+            (staged / "licenses" / "LICENSE").read_text(encoding="utf-8"),
+            LICENSE_TEXT,
+        )
+        meta = json.loads((staged / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["mode"], "prebuilt")
+        self.assertEqual(meta["prebuilt"]["executable_sha256"], exe_sha)
+        self.assertEqual(meta["prebuilt"]["archive_format"], "tar.gz")
+        self.assertNotIn("upstream_license", meta["prebuilt"])
+        manifest = json.loads(
+            (staged / "manifest.unsigned.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["linkage"], "prebuilt-upstream")
+        self.assertEqual(manifest["executable_sha256"], exe_sha)
+        self.assertEqual(manifest["glibc_min"], "2.35")
+
+    def test_prebuilt_upstream_upstream_license_and_companion_pins(self) -> None:
+        asset, asset_sha, exe_sha = self.make_upstream_bundle()
+        # A pinned companion archive (split upstream runtime, e.g. the
+        # cudart bundle) is recorded in meta.json but NOT fetched at build
+        # time (companions install beside the executable later).
+        companion = self.tmp / "cudart-bundle.tar.gz"
+        pack = self.tmp / "cudart-pack"
+        pack.mkdir()
+        (pack / "libcudart.so.12").write_bytes(b"ELF-ish cudart\n")
+        with tarfile.open(companion, "w:gz") as tf:
+            tf.add(pack, arcname="cudart-llama-b13465-bin-ubuntu-cuda-12.8-x64")
+        variant_toml = self.make_upstream_recipe(
+            asset_sha,
+            exe_sha,
+            license_files=[],
+            upstream_license="MIT",
+            prebuilt_extra={
+                "companions": [
+                    {
+                        "urls": ["https://example.invalid/releases/cudart.tar.gz"],
+                        "sha256": sha256_file(companion),
+                        "archive_format": "tar.gz",
+                    }
+                ]
+            },
+        )
+        result = run_build(
+            variant_toml, self.out_dir, work_dir=self.work_dir, prebuilt_file=asset
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        staged = self.staged_dir(self.out_dir, variant="prebuilt-upstream")
+        meta = json.loads((staged / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["prebuilt"]["upstream_license"], "MIT")
+        self.assertEqual(len(meta["prebuilt"]["companions"]), 1)
+        self.assertEqual(
+            meta["prebuilt"]["companions"][0]["sha256"], sha256_file(companion)
+        )
+        manifest = json.loads(
+            (staged / "manifest.unsigned.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["license_files"], [])
+        # No in-archive license text was staged (the record lives in meta).
+        self.assertEqual(list((staged / "licenses").iterdir()), [])
+
+    def _assert_bundle_link_rejected(self, link_kind: str, pattern: str) -> None:
+        asset, asset_sha, exe_sha = self.make_upstream_bundle(link_kind=link_kind)
+        variant_toml = self.make_upstream_recipe(
+            asset_sha, exe_sha, license_files=["fake-upstream/LICENSE"]
+        )
+        result = run_build(
+            variant_toml, self.out_dir, work_dir=self.work_dir, prebuilt_file=asset
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, pattern)
+        self.assert_no_staged_output(self.out_dir)
+
+    def test_prebuilt_upstream_absolute_symlink_rejected(self) -> None:
+        self._assert_bundle_link_rejected("absolute", r"(?i)absolute link target")
+
+    def test_prebuilt_upstream_escaping_symlink_rejected(self) -> None:
+        self._assert_bundle_link_rejected("escaping", r"(?i)escapes the extraction root")
+
+    def test_prebuilt_upstream_hardlink_rejected(self) -> None:
+        # Hardlinks stay rejected even for prebuilt-upstream (extract.go
+        # parity): only in-root RELATIVE symlinks are the documented
+        # exception.
+        self._assert_bundle_link_rejected("hardlink", r"(?i)hardlink")
+
+    def test_prebuilt_upstream_verify_elf_gate_still_rejects_foreign_interp(
+        self,
+    ) -> None:
+        # The gate is real: a dynamic Nix-linked ELF (PT_INTERP and RUNPATH
+        # in /nix/store) fails class prebuilt-upstream even inside an
+        # otherwise legal bundle layout.
+        pack = self.tmp / "pack-rogue"
+        pack.mkdir()
+        rogue = self.tmp / "rogue-server"
+        shutil.copyfile(sys.executable, rogue)  # dynamic Nix-linked ELF
+        (pack / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
+        tar_path = self.tmp / "rogue.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            tf.add(rogue, arcname="fake-upstream/llama-server")
+            tf.add(pack / "LICENSE", arcname="fake-upstream/LICENSE")
+        variant_toml = self.make_upstream_recipe(
+            sha256_file(tar_path),
+            sha256_file(rogue),
+            license_files=["fake-upstream/LICENSE"],
+        )
+        result = run_build(
+            variant_toml, self.out_dir, work_dir=self.work_dir, prebuilt_file=tar_path
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, r"(?i)verify-elf|nix/store|interpreter")
         self.assert_no_staged_output(self.out_dir)
 
 

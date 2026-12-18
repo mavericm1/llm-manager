@@ -60,6 +60,33 @@ func TestWorkloadValidate_Valid(t *testing.T) {
 	}
 }
 
+// TestWorkloadValidate_PrebuiltUpstream covers the owner-approved Option 1
+// amendment (ARCHITECTURE.md §5): a workload whose engine was installed
+// directly from a verified official upstream release (origin AND linkage
+// "prebuilt-upstream") validates, for every backend.
+func TestWorkloadValidate_PrebuiltUpstream(t *testing.T) {
+	for _, backend := range []string{"cpu", "cuda", "vulkan"} {
+		t.Run(backend, func(t *testing.T) {
+			w := testWorkload()
+			w.Engine.Origin = OriginPrebuiltUpstream
+			w.Engine.Linkage = LinkagePrebuiltUpstream
+			w.Engine.Backend = backend
+			if err := w.Validate(); err != nil {
+				t.Fatalf("prebuilt-upstream workload (%s) rejected: %v", backend, err)
+			}
+		})
+	}
+	// A prebuilt-upstream origin still requires a real backend (it is not
+	// an external binary): an empty backend must be rejected.
+	w := testWorkload()
+	w.Engine.Origin = OriginPrebuiltUpstream
+	w.Engine.Linkage = LinkagePrebuiltUpstream
+	w.Engine.Backend = ""
+	if err := w.Validate(); err == nil {
+		t.Fatal("prebuilt-upstream engine with empty backend accepted, want error")
+	}
+}
+
 func TestWorkloadValidate_Invalid(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -12,8 +12,25 @@
 # [package].license_files entry out of the archive, and stages the
 # executable for the caller's mandatory verify-elf gate.
 #
-# Extraction is strict: absolute paths, '..' traversal, symlinks/hardlinks
-# and device/fifo/socket entries are rejected BEFORE anything is written.
+# Extraction is strict: absolute paths, '..' traversal, hardlinks and
+# device/fifo/socket entries are rejected BEFORE anything is written. The
+# single documented exception (owner-approved Option 1 amendment,
+# ARCHITECTURE.md §5/§6): linkage "prebuilt-upstream" recipes additionally
+# allow RELATIVE symlinks that resolve strictly inside the extraction root
+# (official upstream release tarballs carry versioned .so chains like
+# libggml.so -> libggml.so.1 -> libggml.so.1.3.0); the rules match
+# internal/engines/installer/extract.go (ExtractLimits.AllowInRootSymlinks)
+# entry for entry. Zip symlink entries stay rejected (upstream Linux
+# release assets are tar archives).
+#
+# For linkage "prebuilt-upstream" the ENTIRE extracted package tree is
+# copied into the staged root (a single top-level wrapper directory such
+# as llama-b13465/ is flattened; the executable must sit at the top level
+# of that tree so $ORIGIN-relative loading of the bundled .so files keeps
+# working), so the caller's verify-elf gate can validate every local .so
+# with --package-root <staged-root>. [package].license_files may be empty
+# when [package].upstream_license is set (the license record then lives in
+# meta.json's prebuilt fragment instead of licenses/).
 #
 # Usage:
 #   prebuilt.sh --recipe <merged-recipe.json> --out FILE --licenses-dir DIR
@@ -120,14 +137,23 @@ ARCHIVE_FORMAT=$(jq -r '.prebuilt.archive_format' "$RECIPE_JSON")
 EXECUTABLE_PATH=$(jq -r '.prebuilt.executable_path' "$RECIPE_JSON")
 PINNED_EXE_SHA=$(jq -r '.prebuilt.executable_sha256 // empty' "$RECIPE_JSON")
 PACKAGE_EXECUTABLE=$(jq -r '.package.executable' "$RECIPE_JSON")
+LINKAGE=$(jq -r '.compatibility.linkage // empty' "$RECIPE_JSON")
+UPSTREAM_LICENSE=$(jq -r '.package.upstream_license // empty' "$RECIPE_JSON")
 
 mapfile -d '' URLS < <(jq -j '.prebuilt.urls[] + "\u0000"' "$RECIPE_JSON")
-mapfile -d '' LICENSE_FILES < <(jq -j '.package.license_files[] + "\u0000"' "$RECIPE_JSON")
+mapfile -d '' LICENSE_FILES < <(jq -j '.package.license_files[]? + "\u0000"' "$RECIPE_JSON")
 
 [ -n "$ARCHIVE_SHA" ] && [ "$ARCHIVE_SHA" != "null" ] || die "recipe has no prebuilt.sha256"
 [ -n "$ARCHIVE_FORMAT" ] || die "recipe has no prebuilt.archive_format"
 [ -n "$EXECUTABLE_PATH" ] || die "recipe has no prebuilt.executable_path"
 [ "${#URLS[@]}" -gt 0 ] || die "recipe prebuilt.urls is empty"
+
+# License record: either in-archive license_files or an upstream_license
+# reference (the frozen validator enforces one of the two for every
+# prebuilt recipe; this is the driver's defensive re-check).
+if [ "${#LICENSE_FILES[@]}" -eq 0 ] && [ -z "$UPSTREAM_LICENSE" ]; then
+  die "recipe has neither package.license_files entries nor package.upstream_license"
+fi
 
 # ---------------------------------------------------------------------------
 # Acquire the asset (local file or download, mirrors tried in order)
@@ -163,24 +189,37 @@ actual_sha=$(sha256sum "$ASSET" | cut -d ' ' -f 1)
 echo "prebuilt driver: archive sha256 verified ($actual_sha)" >&2
 
 # ---------------------------------------------------------------------------
-# Safe extraction (strict: no absolute paths, no '..', no links, no
-# device/fifo/socket entries — rejected BEFORE anything is written)
+# Safe extraction (strict: no absolute paths, no '..', no hardlinks, no
+# device/fifo/socket entries — rejected BEFORE anything is written).
+# linkage "prebuilt-upstream" additionally honors RELATIVE symlinks whose
+# target resolves strictly inside the extraction root (rules match
+# internal/engines/installer/extract.go writeSymlink entry for entry).
 # ---------------------------------------------------------------------------
 
 EXTRACT_DIR="$WORK_DIR/prebuilt-extract"
 rm -rf "$EXTRACT_DIR"
 mkdir -p "$EXTRACT_DIR"
 
+# 1 when in-root relative symlinks are allowed (prebuilt-upstream only).
+if [ "$LINKAGE" = "prebuilt-upstream" ]; then
+  ALLOW_SYMLINKS=1
+else
+  ALLOW_SYMLINKS=0
+fi
+
 case "$ARCHIVE_FORMAT" in
   tar.zst)
     command -v zstd >/dev/null 2>&1 || die "zstd not found in PATH (needed for tar.zst)"
     zstd -d -q -f "$ASSET" -o "$WORK_DIR/prebuilt-asset.tar" ||
       die "zstd decompression failed"
-    python3 - "$WORK_DIR/prebuilt-asset.tar" "$EXTRACT_DIR" tar <<'PY'
+    python3 - "$WORK_DIR/prebuilt-asset.tar" "$EXTRACT_DIR" tar "$ALLOW_SYMLINKS" <<'PY'
+import posixpath
 import sys
 import tarfile
 
-asset, dest = sys.argv[1:3]
+asset, dest, fmt, allow_symlinks = sys.argv[1:5]
+allow_symlinks = allow_symlinks == "1"
+
 with tarfile.open(asset, "r:") as tf:
     for member in tf.getmembers():
         name = member.name
@@ -189,19 +228,39 @@ with tarfile.open(asset, "r:") as tf:
         parts = name.split("/")
         if any(part in ("", "..") for part in parts):
             sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (traversal/empty component): {name!r}")
-        if not (member.isreg() or member.isdir()):
-            kind = "symlink" if member.issym() else "hardlink" if member.islnk() else "device/fifo/socket"
-            sys.exit(f"prebuilt driver: ERROR: unexpected {kind} archive entry rejected: {name!r}")
+        if member.issym():
+            if not allow_symlinks:
+                sys.exit(f"prebuilt driver: ERROR: unexpected symlink archive entry rejected: {name!r}")
+            target = member.linkname
+            if not target:
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink with empty link target): {name!r}")
+            if "\x00" in target or "\\" in target:
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink link target with NUL/backslash): {name!r}")
+            if target.startswith("/"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink with absolute link target {target!r}): {name!r}")
+            # Lexical resolution exactly like extract.go writeSymlink:
+            # Clean(join(dirname(link), target)) must be a strict, in-root
+            # path (never the extraction root itself, never an escape).
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            if resolved in (".", "..") or resolved.startswith("../") or resolved.startswith("/"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink target {target!r} escapes the extraction root): {name!r}")
+        elif member.islnk():
+            sys.exit(f"prebuilt driver: ERROR: unexpected hardlink archive entry rejected: {name!r}")
+        elif not (member.isreg() or member.isdir()):
+            sys.exit(f"prebuilt driver: ERROR: unexpected device/fifo/socket archive entry rejected: {name!r}")
     tf.extractall(dest, filter="data")
 PY
     ;;
   tar.gz | tar.xz)
-    python3 - "$ASSET" "$EXTRACT_DIR" "$ARCHIVE_FORMAT" <<'PY'
+    python3 - "$ASSET" "$EXTRACT_DIR" "$ARCHIVE_FORMAT" "$ALLOW_SYMLINKS" <<'PY'
+import posixpath
 import sys
 import tarfile
 
-asset, dest, fmt = sys.argv[1:4]
+asset, dest, fmt, allow_symlinks = sys.argv[1:5]
+allow_symlinks = allow_symlinks == "1"
 mode = {"tar.gz": "r:gz", "tar.xz": "r:xz"}[fmt]
+
 with tarfile.open(asset, mode) as tf:
     for member in tf.getmembers():
         name = member.name
@@ -210,9 +269,23 @@ with tarfile.open(asset, mode) as tf:
         parts = name.split("/")
         if any(part in ("", "..") for part in parts):
             sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (traversal/empty component): {name!r}")
-        if not (member.isreg() or member.isdir()):
-            kind = "symlink" if member.issym() else "hardlink" if member.islnk() else "device/fifo/socket"
-            sys.exit(f"prebuilt driver: ERROR: unexpected {kind} archive entry rejected: {name!r}")
+        if member.issym():
+            if not allow_symlinks:
+                sys.exit(f"prebuilt driver: ERROR: unexpected symlink archive entry rejected: {name!r}")
+            target = member.linkname
+            if not target:
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink with empty link target): {name!r}")
+            if "\x00" in target or "\\" in target:
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink link target with NUL/backslash): {name!r}")
+            if target.startswith("/"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink with absolute link target {target!r}): {name!r}")
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            if resolved in (".", "..") or resolved.startswith("../") or resolved.startswith("/"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink target {target!r} escapes the extraction root): {name!r}")
+        elif member.islnk():
+            sys.exit(f"prebuilt driver: ERROR: unexpected hardlink archive entry rejected: {name!r}")
+        elif not (member.isreg() or member.isdir()):
+            sys.exit(f"prebuilt driver: ERROR: unexpected device/fifo/socket archive entry rejected: {name!r}")
     tf.extractall(dest, filter="data")
 PY
     ;;
@@ -272,9 +345,55 @@ if [ -n "$PINNED_EXE_SHA" ] && [ "$exe_sha" != "$PINNED_EXE_SHA" ]; then
   die "prebuilt executable sha256 mismatch: recipe pins $PINNED_EXE_SHA, asset contains $exe_sha"
 fi
 
-mkdir -p "$(dirname -- "$OUT_FILE")"
-cp "$EXE_SRC" "$OUT_FILE"
-chmod 0755 "$OUT_FILE"
+# ---------------------------------------------------------------------------
+# Stage the executable (+ the ENTIRE package tree for prebuilt-upstream)
+# and the license texts
+# ---------------------------------------------------------------------------
+
+if [ "$LINKAGE" = "prebuilt-upstream" ] && [ "$ARCHIVE_FORMAT" != "raw" ]; then
+  # Owner-approved Option 1 amendment (ARCHITECTURE.md §5/§6): official
+  # upstream release bundles carry ~30 shared objects beside the
+  # executable ($ORIGIN-relative loading). The staged root therefore
+  # receives the WHOLE package tree, so the caller's
+  #   verify-elf --class prebuilt-upstream ... --package-root <staged-root>
+  # gate can resolve and validate every local .so (including in-root
+  # relative symlink chains).
+  #
+  # Package root inside the extraction tree: the single top-level wrapper
+  # directory (llama-b13465/) when the archive has exactly one, else the
+  # extraction dir itself (mistral.rs ships ./mistralrs + ./lib/ at the
+  # top level). The wrapper is flattened into the staged root.
+  mapfile -d '' TOP_ENTRIES < <(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1 -print0)
+  if [ "${#TOP_ENTRIES[@]}" -eq 1 ] && [ -d "${TOP_ENTRIES[0]}" ] && [ ! -L "${TOP_ENTRIES[0]}" ]; then
+    PKG_ROOT="${TOP_ENTRIES[0]}"
+  else
+    PKG_ROOT="$EXTRACT_DIR"
+  fi
+  # The executable must sit at the TOP LEVEL of the package tree: after
+  # flattening, $ORIGIN (the staged root) is exactly the directory the
+  # upstream bundle expects for its .so files.
+  exe_in_pkg="${EXE_SRC#"$PKG_ROOT"/}"
+  [ "$(dirname -- "$exe_in_pkg")" = "." ] ||
+    die "prebuilt-upstream: executable '$EXECUTABLE_PATH' must sit at the top level of the package tree (found '$exe_in_pkg' below it)"
+  STAGED_ROOT=$(dirname -- "$OUT_FILE")
+  mkdir -p "$STAGED_ROOT"
+  # cp -a preserves symlinks (never follows them), modes and timestamps.
+  cp -a "$PKG_ROOT/." "$STAGED_ROOT/"
+  # The executable is now staged at $STAGED_ROOT/<basename(EXECUTABLE_PATH)>.
+  # When that is not the --out location (defensive; the top-level rule
+  # above makes this the normal case), place a copy there as well.
+  staged_exe="$STAGED_ROOT/$(basename -- "$exe_in_pkg")"
+  if [ "$staged_exe" != "$OUT_FILE" ]; then
+    [ -e "$staged_exe" ] ||
+      die "prebuilt-upstream: staged executable '$staged_exe' missing after tree copy"
+    cp -a "$staged_exe" "$OUT_FILE"
+  fi
+  chmod 0755 "$OUT_FILE"
+else
+  mkdir -p "$(dirname -- "$OUT_FILE")"
+  cp "$EXE_SRC" "$OUT_FILE"
+  chmod 0755 "$OUT_FILE"
+fi
 
 mkdir -p "$LICENSES_DIR"
 if [ "$ARCHIVE_FORMAT" != "raw" ]; then
@@ -302,18 +421,29 @@ import sys
 
 out_path, recipe_path, exe_sha, source_kind, asset_size = sys.argv[1:6]
 with open(recipe_path, encoding="utf-8") as fh:
-    prebuilt = json.load(fh)["prebuilt"]
-fragment = {
-    "prebuilt": {
-        "urls": prebuilt["urls"],
-        "sha256": prebuilt["sha256"],
-        "archive_format": prebuilt["archive_format"],
-        "executable_path": prebuilt["executable_path"],
-        "executable_sha256": exe_sha,
-        "asset_size": int(asset_size),
-        "source": source_kind,
-    }
+    recipe = json.load(fh)
+prebuilt = recipe["prebuilt"]
+fragment_prebuilt = {
+    "urls": prebuilt["urls"],
+    "sha256": prebuilt["sha256"],
+    "archive_format": prebuilt["archive_format"],
+    "executable_path": prebuilt["executable_path"],
+    "executable_sha256": exe_sha,
+    "asset_size": int(asset_size),
+    "source": source_kind,
 }
+# Owner-approved Option 1 amendment: a prebuilt-upstream recipe may record
+# the license as an SPDX expression / https:// URL instead of shipping
+# in-archive license texts; the record travels in meta.json. Companion
+# pins (split upstream runtime archives, installed beside the executable)
+# are recorded verbatim for downstream packaging provenance.
+upstream_license = recipe.get("package", {}).get("upstream_license")
+if upstream_license:
+    fragment_prebuilt["upstream_license"] = upstream_license
+companions = prebuilt.get("companions")
+if companions:
+    fragment_prebuilt["companions"] = companions
+fragment = {"prebuilt": fragment_prebuilt}
 with open(out_path, "w", encoding="utf-8") as fh:
     fh.write(json.dumps(fragment, indent=2, sort_keys=True) + "\n")
 PY

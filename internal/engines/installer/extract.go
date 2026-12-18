@@ -197,6 +197,18 @@ func extractTar(ctx context.Context, tr *tar.Reader, destDir string, limits Extr
 			return fmt.Errorf("%w: archive has more than %d entries", ErrLimitsExceeded, limits.MaxEntries)
 		}
 		if hdr.FileInfo().IsDir() {
+			// Owner-approved Option 1 amendment (2026-12-18): official
+			// upstream release tarballs (mistral.rs v0.9.5 CUDA) carry a
+			// bare "./" root-directory entry. It describes the extraction
+			// root itself: skip it as a no-op WITHOUT writing anything —
+			// the root's mode/ownership are NEVER taken from archive
+			// metadata. Every other entry keeps the full validation
+			// below; validateEntryPath still rejects any NON-directory
+			// entry that resolves to the root.
+			if isRootDirectoryEntry(hdr.Name) {
+				st.count++
+				continue
+			}
 			if err := st.makeDir(hdr.Name); err != nil {
 				return err
 			}
@@ -244,6 +256,14 @@ func extractZip(ctx context.Context, archivePath, destDir string, limits Extract
 			return fmt.Errorf("%w: archive has more than %d entries", ErrLimitsExceeded, limits.MaxEntries)
 		}
 		if zf.FileInfo().IsDir() {
+			// Owner-approved Option 1 amendment (2026-12-18): a zip
+			// directory entry describing the root itself ("./") is a
+			// benign no-op, skipped without writing (same rationale as
+			// the tar branch above).
+			if isRootDirectoryEntry(zf.Name) {
+				st.count++
+				continue
+			}
 			if err := st.makeDir(zf.Name); err != nil {
 				return err
 			}
@@ -360,6 +380,22 @@ func (s *extractState) validateTarget(name string) (string, error) {
 	}
 	s.seen[rel] = true
 	return target, nil
+}
+
+// isRootDirectoryEntry reports whether name describes the destination
+// root directory itself ("." or "./" and equivalent Clean spellings).
+// Owner-approved Option 1 amendment (2026-12-18): such a DIRECTORY entry
+// is a benign no-op carried by official upstream release tarballs
+// (mistral.rs v0.9.5 CUDA ships "./" and "./lib/"); callers skip it
+// without writing anything, so the root's mode/ownership are never taken
+// from archive metadata. The empty name is NOT a root entry (it stays a
+// hard rejection everywhere). Non-directory entries with this shape are
+// unaffected here and stay rejected by validateEntryPath.
+func isRootDirectoryEntry(name string) bool {
+	if name == "" {
+		return false
+	}
+	return filepath.Clean(name) == "."
 }
 
 // validateEntryPath is the path-shape half of the entry validation: the

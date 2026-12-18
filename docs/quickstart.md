@@ -45,6 +45,39 @@ musl shell automatically when needed:
 nix develop
 ```
 
+### Zero compilation: install an official upstream prebuilt engine (recommended)
+
+The fastest path needs **no toolchain and no compiler** — `install-prebuilt`
+verifies the pinned official upstream release asset against its recorded
+SHA-256, extracts it safely (in-root relative symlinks honored), applies the
+NixOS interpreter/RPATH compatibility patch on stub-ld hosts, and commits the
+install with origin `prebuilt-upstream`:
+
+```sh
+# CPU (any x86_64 Linux, glibc >= 2.35):
+./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml --activate
+./result/bin/llmmgr engine install-prebuilt recipes/mistral.rs/prebuilt-cpu.toml --activate
+
+# Offline / deterministic: point --asset at the exact release tarball you
+# already have (it must hash to the recipe's pinned sha256):
+./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml \
+  --asset ./llama-b13465-bin-ubuntu-x64.tar.gz --activate
+
+# GPU variants (need the host NVIDIA driver; no CUDA toolkit):
+./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cuda12.toml --activate
+#   the split cudart companion is fetched/pinned by the recipe; pass a local
+#   copy with a repeatable --companion <file> for an offline install.
+./result/bin/llmmgr engine install-prebuilt recipes/mistral.rs/prebuilt-cuda128-sm86.toml --activate
+```
+
+Useful flags: `--activate` (promote to the family's active pointer), `--force`
+(activate even when pinned to another digest), `--asset` / `--companion`
+(offline local files), `--no-nixos-patch` (skip the compatibility patch),
+`--json`. Provenance (recipe SHA-256, upstream pins, companion digests, the
+NixOS patch record) lands in `prebuilt-recipe.json` / `nixos-compat.json`
+inside the immutable install. Evidence:
+[`evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md).
+
 ### CPU engines (fully static, hermetic musl builds)
 
 ```sh
@@ -278,6 +311,13 @@ ssh user@target 'llmmgr --version'
 - `fully-static` CPU engines (llama.cpp `cpu-generic`/`cpu-avx2`,
   ik_llama.cpp `cpu-avx2`, mistral.rs `cpu-generic`) are static musl ELFs —
   they run on **any** x86_64 Linux distro as-is.
+- `prebuilt-upstream` engines (llama.cpp `prebuilt-cpu`/`prebuilt-vulkan`/
+  `prebuilt-cuda12`, mistral.rs `prebuilt-cpu`/`prebuilt-cuda128-sm86`) are
+  the official upstream release binaries: they need glibc ≥ 2.35 (Ubuntu
+  22.04-class or newer) and, for the GPU variants, the host NVIDIA driver /
+  Vulkan loader only — **zero CUDA toolkit / Vulkan SDK** on the target. On
+  bare **NixOS** the installer's compatibility patch (step 2) repoints the
+  interpreter and extends the RPATH automatically at install time.
 - The portable `cuda12` build needs glibc ≥ 2.35 (Ubuntu 22.04-class or
   newer) and the host NVIDIA driver only — **zero CUDA toolkit** on the
   target. On bare **NixOS** targets, use the `cuda12-nixos-local` re-staged

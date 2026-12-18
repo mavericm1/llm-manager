@@ -82,6 +82,12 @@ type InstallOptions struct {
 	SkipFreshnessCheck bool
 	// Force overrides a pin on a different digest during activation.
 	Force bool
+	// SkipNixOSPatch disables the NixOS interpreter/DT_RPATH compatibility
+	// patch for prebuilt-upstream artifacts (mirrors
+	// PrebuiltRecipeOptions.SkipNixOSPatch). The default false applies the
+	// patch on NixOS stub-ld hosts; it is a documented NO-OP everywhere
+	// else and for every other linkage.
+	SkipNixOSPatch bool
 }
 
 // channelOrDefault returns opts.Channel or the stable default.
@@ -283,8 +289,9 @@ func (in *Installer) installVerifiedArchiveWithCompanions(ctx context.Context, a
 
 	// Bounded safe extraction into a sibling staging directory under
 	// engines/ (same filesystem guarantees the atomic rename), then
-	// executable verification.
-	staged, err := in.stageAndVerify(ctx, artifact, archivePath, companionPaths)
+	// executable verification, then the NixOS compatibility patch for
+	// prebuilt-upstream artifacts.
+	staged, execSHA, err := in.stageAndVerify(ctx, artifact, archivePath, companionPaths, opts)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
@@ -316,8 +323,11 @@ func (in *Installer) installVerifiedArchiveWithCompanions(ctx context.Context, a
 	// Commit the immutable install BEFORE changing pointers
 	// (ARCHITECTURE.md §6 step 5). If the commit refuses (e.g. a pin
 	// conflict detected authoritatively), undo this call's promotion so no
-	// unrecorded install directory survives.
-	record, err := in.commitInstall(ctx, artifact, installDir, opts)
+	// unrecorded install directory survives. execSHA is the POST-patch
+	// executable digest when the NixOS compatibility patch was applied
+	// (the on-disk truth that verification re-checks), the signed digest
+	// otherwise.
+	record, err := in.commitInstall(ctx, artifact, installDir, execSHA, opts)
 	if err != nil {
 		if promoted {
 			_ = os.RemoveAll(installDir)
@@ -387,35 +397,39 @@ func (in *Installer) downloadArchive(ctx context.Context, artifact store.Registr
 // executable's directory (so $ORIGIN-relative loading finds the companion
 // runtime libraries beside the binary). Prebuilt-upstream artifacts allow
 // in-root relative symlinks (owner-approved Option 1 amendment: official
-// upstream release archives contain them). On ANY error the staging
-// directory is removed.
-func (in *Installer) stageAndVerify(ctx context.Context, artifact store.RegistryArtifact, archivePath string, companionPaths []string) (string, error) {
+// upstream release archives contain them) and additionally receive the
+// NixOS interpreter/DT_RPATH compatibility patch on NixOS hosts (see
+// applyNixOSCompat; NO-OP on every other host or linkage). It returns the
+// staging directory and the executable digest to RECORD: the post-patch
+// digest when the NixOS patch was applied (the on-disk truth), the signed
+// artifact digest otherwise. On ANY error the staging directory is removed.
+func (in *Installer) stageAndVerify(ctx context.Context, artifact store.RegistryArtifact, archivePath string, companionPaths []string, opts InstallOptions) (string, string, error) {
 	limits := in.extractionLimits(artifact)
 	enginesDir := in.Paths.EnginesDir()
 	if err := os.MkdirAll(enginesDir, 0o755); err != nil {
-		return "", fmt.Errorf("installer: create engines dir: %w", err)
+		return "", "", fmt.Errorf("installer: create engines dir: %w", err)
 	}
 	staged, err := os.MkdirTemp(enginesDir, ".staging-")
 	if err != nil {
-		return "", fmt.Errorf("installer: create staging dir: %w", err)
+		return "", "", fmt.Errorf("installer: create staging dir: %w", err)
 	}
 	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
 		_ = os.RemoveAll(staged)
-		return "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
+		return "", "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
 	execPath := filepath.Join(staged, filepath.FromSlash(artifact.ExecutablePath))
 	if err := os.Chmod(execPath, 0o755); err != nil {
 		_ = os.RemoveAll(staged)
-		return "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
+		return "", "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
 	}
 	got, err := hashFileSHA256(execPath)
 	if err != nil {
 		_ = os.RemoveAll(staged)
-		return "", fmt.Errorf("installer: hash extracted executable: %w", err)
+		return "", "", fmt.Errorf("installer: hash extracted executable: %w", err)
 	}
 	if got != artifact.ExecutableSHA256 {
 		_ = os.RemoveAll(staged)
-		return "", fmt.Errorf("%w: %s/%s: expected %s, got %s", ErrExecutableDigestMismatch, artifact.Name, artifact.Variant, artifact.ExecutableSHA256, got)
+		return "", "", fmt.Errorf("%w: %s/%s: expected %s, got %s", ErrExecutableDigestMismatch, artifact.Name, artifact.Variant, artifact.ExecutableSHA256, got)
 	}
 	// Companion archives (prebuilt-only) are extracted into the
 	// executable's directory: upstream splits e.g. the CUDA runtime into a
@@ -424,10 +438,35 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 	for i, companionPath := range companionPaths {
 		if err := in.extractCompanion(ctx, staged, execPath, i, artifact.Companions[i], companionPath, limits); err != nil {
 			_ = os.RemoveAll(staged)
-			return "", err
+			return "", "", err
 		}
 	}
-	return staged, nil
+	// NixOS interpreter/DT_RPATH compatibility patch (applied ONLY for
+	// prebuilt-upstream linkage on a stub-ld host; documented NO-OP
+	// everywhere else or with opts.SkipNixOSPatch).
+	execSHA := artifact.ExecutableSHA256
+	compatRec, applied, err := applyNixOSCompat(ctx, execPath, artifact.Linkage, artifact.Backend, opts.SkipNixOSPatch, in.nowUTC())
+	if err != nil {
+		_ = os.RemoveAll(staged)
+		return "", "", err
+	}
+	if applied {
+		if err := writeNixOSCompatRecord(staged, compatRec); err != nil {
+			_ = os.RemoveAll(staged)
+			return "", "", err
+		}
+		execSHA = compatRec.PatchedExecutableSHA256
+	}
+	return staged, execSHA, nil
+}
+
+// nowUTC returns the installer's clock reading in UTC (the injected Now
+// clock when present, else the system clock).
+func (in *Installer) nowUTC() time.Time {
+	if in.Now != nil {
+		return in.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // extractionLimits returns the extraction bounds for one artifact:
@@ -463,6 +502,24 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 	if err != nil {
 		return fmt.Errorf("installer: read companion staging dir: %w", err)
 	}
+	// Owner-approved Option 1 amendment (2026-12-18): upstream companion
+	// archives may wrap their payload in a SINGLE top-level directory
+	// (llama.cpp's cudart asset ships one wrapper dir holding
+	// libcudart/libcublas/libcublasLt). $ORIGIN-relative loading only
+	// resolves files beside the executable, so a lone wrapper directory
+	// is flattened here (same rule the build driver applies when it
+	// stages the main package tree); a flat multi-entry companion keeps
+	// its exact layout.
+	base := tmp
+	if len(entries) == 1 && entries[0].IsDir() {
+		wrapper := filepath.Join(tmp, entries[0].Name())
+		inner, rerr := os.ReadDir(wrapper)
+		if rerr != nil {
+			return fmt.Errorf("installer: read companion %d wrapper dir: %w", index, rerr)
+		}
+		entries = inner
+		base = wrapper
+	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return fmt.Errorf("installer: create companion destination %s: %w", destDir, err)
 	}
@@ -471,7 +528,7 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 		if _, serr := os.Lstat(dst); serr == nil {
 			return fmt.Errorf("%w: companion %d entry %q collides with an existing install file", ErrUnsafeEntry, index, entry.Name())
 		}
-		if err := os.Rename(filepath.Join(tmp, entry.Name()), dst); err != nil {
+		if err := os.Rename(filepath.Join(base, entry.Name()), dst); err != nil {
 			return fmt.Errorf("installer: move companion %d entry %q: %w", index, entry.Name(), err)
 		}
 	}
@@ -482,15 +539,15 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 // commitInstall records the immutable install in engineInventory.json and
 // applies the pointer rules: the first install for a family activates
 // automatically; later installs only activate with opts.Activate (and are
-// blocked by a pin on a different digest unless Force).
-func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryArtifact, installDir string, opts InstallOptions) (store.EngineInstall, error) {
-	now := time.Now().UTC()
-	if in.Now != nil {
-		now = in.Now().UTC()
-	}
+// blocked by a pin on a different digest unless Force). execSHA is the
+// executable digest to RECORD: the signed artifact digest, or the
+// post-patch digest when stageAndVerify applied the NixOS compatibility
+// patch (the on-disk truth that verification re-checks).
+func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryArtifact, installDir, execSHA string, opts InstallOptions) (store.EngineInstall, error) {
+	now := in.nowUTC()
 	record := store.EngineInstall{
 		Digest:           artifact.SHA256,
-		ExecutableSHA256: artifact.ExecutableSHA256,
+		ExecutableSHA256: execSHA,
 		Name:             artifact.Name,
 		Variant:          artifact.Variant,
 		Version:          VersionString(artifact),

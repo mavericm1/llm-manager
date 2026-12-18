@@ -30,20 +30,28 @@ import (
 
 // Engine origins (EngineRef.Origin). "external" identifies a user-managed
 // executable (--engine-bin, ARCHITECTURE.md §2/§5); it can never appear on
-// a registry artifact.
+// a registry artifact. "prebuilt-upstream" identifies an engine installed
+// directly from a verified official upstream release (mode = "prebuilt",
+// owner-approved Option 1 amendment, ARCHITECTURE.md §1/§4/§5).
 const (
-	OriginRegistry   = "registry"
-	OriginLocalBuild = "local-build"
-	OriginExternal   = "external"
+	OriginRegistry         = "registry"
+	OriginLocalBuild       = "local-build"
+	OriginExternal         = "external"
+	OriginPrebuiltUpstream = "prebuilt-upstream"
 )
 
 // Engine linkage classes (ARCHITECTURE.md §5). "external" is an
 // import-side classification with no static guarantee; registry artifacts
-// are only "fully-static" or "driver-dependent".
+// are only "fully-static" or "driver-dependent". "prebuilt-upstream"
+// (owner-approved Option 1 amendment) classifies verified official
+// upstream Linux release binaries consumed directly: host glibc/C/C++
+// runtime + the per-backend OS GPU driver + self-contained upstream .so
+// files strictly inside the immutable install directory.
 const (
-	LinkageFullyStatic     = "fully-static"
-	LinkageDriverDependent = "driver-dependent"
-	LinkageExternal        = "external"
+	LinkageFullyStatic      = "fully-static"
+	LinkageDriverDependent  = "driver-dependent"
+	LinkageExternal         = "external"
+	LinkagePrebuiltUpstream = "prebuilt-upstream"
 )
 
 // Member roles for resolved workload members. Workstream 1L maps the
@@ -93,12 +101,14 @@ type EngineRef struct {
 	Adapter string `json:"adapter"`
 	// AdapterVersion is the adapter contract version (1 in v1).
 	AdapterVersion int `json:"adapter_version"`
-	// Backend is "cpu", "cuda" or "vulkan" for registry/local-build
-	// engines; may be empty for external binaries with unknown backend.
+	// Backend is "cpu", "cuda" or "vulkan" for registry/local-build/
+	// prebuilt-upstream engines; may be empty for external binaries with
+	// unknown backend.
 	Backend string `json:"backend"`
 	// Linkage is one of the ARCHITECTURE.md §5 classes.
 	Linkage string `json:"linkage"`
-	// Origin is "registry", "local-build" or "external".
+	// Origin is "registry", "local-build", "prebuilt-upstream" or
+	// "external".
 	Origin string `json:"origin"`
 	// Features are the engine-advertised capability feature slugs
 	// (registry-schema.md §4.3, e.g. "chat", "embeddings").
@@ -299,14 +309,14 @@ func (e EngineRef) validate() error {
 		return fmt.Errorf("adapter version %d must be >= 1", e.AdapterVersion)
 	}
 	switch e.Origin {
-	case OriginRegistry, OriginLocalBuild, OriginExternal:
+	case OriginRegistry, OriginLocalBuild, OriginExternal, OriginPrebuiltUpstream:
 	default:
-		return fmt.Errorf("origin %q must be \"registry\", \"local-build\" or \"external\"", e.Origin)
+		return fmt.Errorf("origin %q must be \"registry\", \"local-build\", \"prebuilt-upstream\" or \"external\"", e.Origin)
 	}
 	switch e.Linkage {
-	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal:
+	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream:
 	default:
-		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\" or \"external\"", e.Linkage)
+		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\" or \"external\"", e.Linkage)
 	}
 	if e.Origin != OriginExternal {
 		switch e.Backend {

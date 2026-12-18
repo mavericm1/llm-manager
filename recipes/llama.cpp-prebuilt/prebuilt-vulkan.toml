@@ -1,0 +1,64 @@
+# recipes/llama.cpp-prebuilt/prebuilt-vulkan.toml — zero-compile Vulkan
+# variant from the official upstream llama.cpp b13465 GitHub Release.
+#
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
+# upstream Linux release binary is consumed directly under
+# linkage = "prebuilt-upstream". Verified 2026-12-18 (see
+# docs/evidence/option1-prebuilt-upstream-proof.md):
+#
+#   - asset llama-b13465-bin-ubuntu-vulkan-x64.tar.gz: same bundle layout
+#     as the CPU asset (wrapper directory, 29 distinct .so + 10 in-root
+#     symlink chain entries, LICENSE), with libggml-vulkan.so in place of
+#     the CPU-ISA backends;
+#   - libggml-vulkan.so DT_NEEDED includes libvulkan.so.1: the Vulkan
+#     loader is linked DIRECTLY (no volk, no dlopen) — the same fact the
+#     from-source vulkan.toml recipe records;
+#   - llama-server: standard /lib64 PT_INTERP, RUNPATH [$ORIGIN], max
+#     required GLIBC 2.34;
+#   - verify-elf --class prebuilt-upstream --backend vulkan --glibc-max
+#     2.35 --arch x86_64 --package-root <tree>: PASS.
+#
+# The host must provide the OS Vulkan driver + loader (libvulkan.so.1 via
+# /run/opengl-driver/lib on NixOS — the installer's NixOS compatibility
+# patch adds that directory to the executable's DT_RPATH).
+
+revision = 1
+variant = "prebuilt-vulkan"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13465/llama-b13465-bin-ubuntu-vulkan-x64.tar.gz",
+]
+# Measured 2026-12-18 (sha256sum of the downloaded asset).
+sha256 = "c47129c62dbf55a860acd0e4bb0414fbe557d4998f0a0b74b1f5ba70fd71bb53"
+archive_format = "tar.gz"
+executable_path = "llama-b13465/llama-server"
+executable_sha256 = "61b17fd28f91838b60e0893aa1cc33c8893825d771f1c2a5d4fc49352de12e24"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# Ubuntu 22.04 baseline; the binary's max required GLIBC is 2.34.
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.vulkan]
+# ggml-vulkan refuses instances below Vulkan 1.2 at runtime (same upstream
+# code as the from-source vulkan.toml recipe documents).
+min_api_version = "1.2.0"
+# Verified against the pinned release: libggml-vulkan.so carries DT_NEEDED
+# libvulkan.so.1 (direct loader link; no volk, no dlopen).
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-b13465/LICENSE",
+]

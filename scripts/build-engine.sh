@@ -25,7 +25,10 @@
 #                            build/drivers/prebuilt.sh (verified upstream
 #                            asset acquisition).
 #   3. Mandatory ELF linkage gate (IDENTICAL for both modes): verify-elf
-#      --class fully-static | driver-dependent on the staged executable.
+#      --class fully-static | driver-dependent | prebuilt-upstream on the
+#      staged executable. The prebuilt-upstream class verifies the whole
+#      staged package tree (bundled upstream .so files resolve through
+#      --package-root; owner-approved Option 1 amendment).
 #   4. Stage outputs atomically under
 #      <out-dir>/<name>/<variant>/<upstream_version>-r<revision>/:
 #      <executable>, licenses/<basename>, meta.json, manifest.unsigned.json.
@@ -462,18 +465,30 @@ STAGED_EXE="$STAGE/$EXECUTABLE"
 chmod 0755 "$STAGED_EXE"
 
 echo "build-engine: running verify-elf gate (class=$LINKAGE)" >&2
-if [ "$LINKAGE" = "fully-static" ]; then
-  verify-elf --class fully-static --arch "$ARCH" "$STAGED_EXE" ||
-    die "verify-elf gate FAILED for '$EXECUTABLE' (class fully-static); refusing to publish"
-else
-  [ -n "$GLIBC_MIN" ] || die "driver-dependent linkage requires compatibility.glibc_min"
-  case "$BACKEND" in
-    cuda | vulkan) ;;
-    *) die "driver-dependent verification requires backend cuda or vulkan, got '$BACKEND'" ;;
-  esac
-  verify-elf --class driver-dependent --backend "$BACKEND" --glibc-max "$GLIBC_MIN" --arch "$ARCH" "$STAGED_EXE" ||
-    die "verify-elf gate FAILED for '$EXECUTABLE' (class driver-dependent); refusing to publish"
-fi
+case "$LINKAGE" in
+  fully-static)
+    verify-elf --class fully-static --arch "$ARCH" "$STAGED_EXE" ||
+      die "verify-elf gate FAILED for '$EXECUTABLE' (class fully-static); refusing to publish"
+    ;;
+  prebuilt-upstream)
+    # Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the whole
+    # staged package tree (executable + bundled upstream .so files, with
+    # in-root relative symlinks) is the verification root, so every local
+    # DT_NEEDED resolves through --package-root.
+    [ -n "$GLIBC_MIN" ] || die "prebuilt-upstream linkage requires compatibility.glibc_min"
+    verify-elf --class prebuilt-upstream --backend "$BACKEND" --glibc-max "$GLIBC_MIN" --arch "$ARCH" --package-root "$STAGE" "$STAGED_EXE" ||
+      die "verify-elf gate FAILED for '$EXECUTABLE' (class prebuilt-upstream); refusing to publish"
+    ;;
+  *)
+    [ -n "$GLIBC_MIN" ] || die "driver-dependent linkage requires compatibility.glibc_min"
+    case "$BACKEND" in
+      cuda | vulkan) ;;
+      *) die "driver-dependent verification requires backend cuda or vulkan, got '$BACKEND'" ;;
+    esac
+    verify-elf --class driver-dependent --backend "$BACKEND" --glibc-max "$GLIBC_MIN" --arch "$ARCH" "$STAGED_EXE" ||
+      die "verify-elf gate FAILED for '$EXECUTABLE' (class driver-dependent); refusing to publish"
+    ;;
+esac
 
 # ---------------------------------------------------------------------------
 # Step 4 — meta.json + manifest.unsigned.json, then atomic publication
@@ -590,7 +605,10 @@ manifest = {
     "executable_size": int(exe_size),
     "license_files": package["license_files"],
 }
-if compat["linkage"] == "driver-dependent":
+if compat["linkage"] in ("driver-dependent", "prebuilt-upstream"):
+    # Both classes run against the host glibc runtime; the manifest
+    # records the declared minimum (0G/0H consume it as the artifact
+    # compatibility floor).
     manifest["glibc_min"] = compat["glibc_min"]
 if compat["backend"] == "cuda":
     manifest["cuda"] = compat["cuda"]

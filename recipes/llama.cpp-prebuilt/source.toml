@@ -1,0 +1,33 @@
+# recipes/llama.cpp-prebuilt/source.toml — shared source identity for the
+# prebuilt-upstream llama.cpp variant recipes (owner-approved Option 1
+# amendment, ARCHITECTURE.md §1/§4/§5; proof:
+# docs/evidence/option1-prebuilt-upstream-proof.md).
+#
+# This is a SEPARATE recipe family from recipes/llama.cpp (the from-source
+# builds): the prebuilt family consumes the official upstream GitHub
+# Release binary assets directly (mode = "prebuilt",
+# linkage = "prebuilt-upstream", zero compilation), while the source family
+# builds the same upstream tree from its pinned commits. Both families keep
+# name = "llama.cpp" — engine identity is name+variant and every variant
+# slug differs (prebuilt-cpu/prebuilt-vulkan/prebuilt-cuda12 vs
+# cpu-generic/cpu-avx2/cuda12/vulkan).
+
+schema = 1
+name = "llama.cpp"
+
+[source]
+repo = "https://github.com/ggml-org/llama.cpp.git"
+# Pinned release tag b13465 — the latest llama.cpp release with Linux
+# binary assets as of 2026-12-18 (verified via the GitHub releases API).
+# b13465 is a lightweight tag: the GitHub API
+# (repos/ggml-org/llama.cpp/git/ref/tags/b13465) resolves the tag directly
+# to this commit SHA with object type "commit" (no annotated-tag peeling
+# needed) — verified 2026-12-18. Per ARCHITECTURE.md §4 the full commit is
+# pinned even when tracking a tag.
+commit = "42d85ab2dbb15e92b62028d8a2857da30c64ce54"
+upstream_version = "b13465"
+# .gitmodules is empty at this commit: there are no git submodules to pin.
+submodules = []
+# No dependency pins: a mode = "prebuilt" recipe consumes the verified
+# release ASSETS, never the source tree.
+dep = []

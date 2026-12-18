@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"archive/tar"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -66,7 +67,7 @@ func TestInstallRegistryCompanionIntegration(t *testing.T) {
 	inst, paths := testInstaller(t)
 	seedStableChannel(ctx, t, inst.Stores, nil, artifact)
 
-	rec, err := inst.Install(ctx, artifact, InstallOptions{Channel: store.ChannelStable})
+	rec, err := inst.Install(ctx, artifact, InstallOptions{Channel: store.ChannelStable, SkipNixOSPatch: true})
 	if err != nil {
 		t.Fatalf("Install with companion: %v", err)
 	}
@@ -83,6 +84,56 @@ func TestInstallRegistryCompanionIntegration(t *testing.T) {
 	}
 	if left := stagingDirsLeft(t, paths); len(left) > 0 {
 		t.Fatalf("staging dirs left: %v", left)
+	}
+}
+
+// TestInstallRegistryCompanionWrapperDirFlattened covers the
+// owner-approved Option 1 amendment (2026-12-18): a companion archive
+// whose payload sits in a SINGLE top-level wrapper directory (the shape
+// of llama.cpp's cudart release asset) is flattened so every library
+// lands beside the executable — $ORIGIN-relative loading resolves flat
+// siblings only, never a nested wrapper dir.
+func TestInstallRegistryCompanionWrapperDirFlattened(t *testing.T) {
+	ctx := context.Background()
+	mainArchive := buildTarZst(t, []tarEntry{
+		{name: "llama-server", body: fakeExecutable, mode: 0o755},
+	})
+	compArchive := buildTarGz(t, []tarEntry{
+		{name: "cudart-wrapper/", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "cudart-wrapper/libcudart.so.12", body: []byte("ELF-ish cudart"), mode: 0o644},
+		{name: "cudart-wrapper/libcublas.so.12", body: []byte("ELF-ish cublas"), mode: 0o644},
+	})
+	srv := newCompanionServer(t, mainArchive, compArchive)
+
+	artifact := makeArtifact(mainArchive, sha256Hex(fakeExecutable), []string{srv.server.URL + "/main"}, "b13465", 1, FormatTarZst, "llama-server")
+	artifact.Linkage = store.LinkagePrebuiltUpstream
+	artifact.GlibcMin = "2.35"
+	artifact.Companions = []store.CompanionArchive{{
+		URLs:          []string{srv.server.URL + "/companion"},
+		SHA256:        sha256Hex(compArchive),
+		Size:          int64(len(compArchive)),
+		ArchiveFormat: FormatTarGz,
+	}}
+
+	inst, _ := testInstaller(t)
+	seedStableChannel(ctx, t, inst.Stores, nil, artifact)
+
+	rec, err := inst.Install(ctx, artifact, InstallOptions{Channel: store.ChannelStable, SkipNixOSPatch: true})
+	if err != nil {
+		t.Fatalf("Install with wrapped companion: %v", err)
+	}
+	for name, want := range map[string]string{
+		"libcudart.so.12": "ELF-ish cudart",
+		"libcublas.so.12": "ELF-ish cublas",
+	} {
+		got, rerr := os.ReadFile(filepath.Join(rec.InstallDir, name))
+		if rerr != nil || string(got) != want {
+			t.Fatalf("flattened companion %s: %q, %v", name, got, rerr)
+		}
+	}
+	// The wrapper directory itself must NOT survive beside the exe.
+	if _, err := os.Lstat(filepath.Join(rec.InstallDir, "cudart-wrapper")); err == nil {
+		t.Fatalf("wrapper dir survived the flattening")
 	}
 }
 

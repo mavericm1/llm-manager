@@ -63,7 +63,7 @@ anything.
 | `llmmgr rm <model-ref>` | Remove a model set (`--yes`) |
 | `llmmgr ps` | Managed instances, workload, engine digest, PID, state (`--json`) |
 | `llmmgr logs` | Engine logs, including the last failed start (`--tail`) |
-| `llmmgr engine …` | Engine packages: `list`, `install`, `update`, `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import` |
+| `llmmgr engine …` | Engine packages: `list`, `install`, `install-prebuilt`, `update`, `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import` |
 | `llmmgr catalog …` | Router-allowed downloadable-model catalog: `add`, `list`, `rm` |
 | `llmmgr profile …` | Named runtime profiles (`profiles.toml`): `list`, `show`, `set`, `rm` |
 | `llmmgr bench …` | Benchmark a model (server API or llama-bench), `list` records, `import-community` signed bundles |
@@ -82,24 +82,46 @@ Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 | `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
 | `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
 | `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |
+| `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official b13465 release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
+| `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official b13465 release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
+| `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13465 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
+| `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
 
 Every engine is built from a pinned, commit-verified source recipe
 (Recipe Schema v1, [`docs/contracts/recipe-schema.md`](docs/contracts/recipe-schema.md))
 and must pass the mandatory `verify-elf` linkage gate
-(`nix run .#verify-elf -- --help`) before publication.
+(`nix run .#verify-elf -- --help`) before publication. The gate enforces one
+of three linkage classes — `fully-static`, `driver-dependent` and
+`prebuilt-upstream` (the official-upstream-release class added by the
+Option-1 amendment: a bundled `.so` tree resolved inside the immutable
+package root plus an allowlisted host base).
 
-### Honest status: prebuilt-first policy
+### Prebuilt-first policy: upstream release recipes now ship
 
 The project policy is **prebuilt-first**: when upstream ships release binaries
 that pass our exact linkage/runtime gates, we verify and use them directly
-(`mode = "prebuilt"`) instead of recompiling. The empirical audit
+(`mode = "prebuilt"`) instead of recompiling. The original empirical audit
 ([`docs/evidence/upstream-prebuilt-audit.md`](docs/evidence/upstream-prebuilt-audit.md))
-found that **zero** upstream binaries (mistral.rs, llama.cpp, koboldcpp,
-llamafile, ollama) pass the frozen `verify-elf` gates today — so every
-shipped engine currently resolves to `mode = "build"` from pinned sources
-(llama.cpp `b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
-`llama.cpp/cuda12` publication remains **HOLD** pending NVIDIA EULA
-Attachment A review ([`docs/licensing/publish-status.json`](docs/licensing/publish-status.json)).
+found that **zero** upstream binaries passed the then-frozen `fully-static` /
+`driver-dependent` gates, so it authored nothing. The Option-1 amendment added
+the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
+**five** real upstream recipes now ship and pass it with zero compilation:
+
+- `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12` (release
+  `b13465`) and `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
+  `v0.9.5`) — install with `llmmgr engine install-prebuilt <recipe.toml>`.
+
+Each is proven end-to-end (build-stage pipeline, live install + inference on
+NixOS, clean Ubuntu 22.04 runtime, NixOS RPATH hardening) in
+[`docs/evidence/option1-prebuilt-upstream-proof.md`](docs/evidence/option1-prebuilt-upstream-proof.md).
+The from-source recipes remain the fallback and stay pinned (llama.cpp
+`b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
+`llama.cpp/cuda12` **from-source** publication remains **HOLD** pending NVIDIA
+EULA Attachment A review
+([`docs/licensing/publish-status.json`](docs/licensing/publish-status.json));
+the `prebuilt-cuda12` recipe consumes the official upstream asset under the
+same licensing review.
 
 ## Local state & layout (XDG)
 
@@ -130,7 +152,8 @@ in `state/logs/`.
 - **Evidence reports** — [`docs/evidence/`](docs/evidence/): CPU build (0D),
   CUDA 12 spike (0E), CPU gates (0G), clean-host proof (0J), Phase-1
   acceptance (1O), ik_llama conformance (2E), mistral.rs audit (3B),
-  Phase-3 contention (3G), local NixOS RTX 3090 proof, upstream prebuilt audit
+  Phase-3 contention (3G), local NixOS RTX 3090 proof, upstream prebuilt audit,
+  Option-1 prebuilt-upstream proof
 - **Licensing** — [`docs/licensing/redistribution-review.md`](docs/licensing/redistribution-review.md),
   [`docs/licensing/publish-status.json`](docs/licensing/publish-status.json),
   [`docs/licensing/notices/`](docs/licensing/notices/)

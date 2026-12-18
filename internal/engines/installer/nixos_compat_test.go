@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,18 @@ func TestCombineRunPath(t *testing.T) {
 	}
 	if got := combineRunPath("/opt/libs:/usr/lib"); got != "$ORIGIN:$ORIGIN/lib:/opt/libs:/usr/lib" {
 		t.Errorf("combineRunPath with existing = %q", got)
+	}
+	// Extras are appended behind the original path; empty entries are
+	// dropped and duplicates (including against $ORIGIN and earlier
+	// extras) are removed while preserving order.
+	got := combineRunPath("/opt/libs:/nix/store/glibc/lib", "/nix/store/glibc/lib", "/nix/store/gcc-lib/lib", "", "/run/opengl-driver/lib")
+	want := "$ORIGIN:$ORIGIN/lib:/opt/libs:/nix/store/glibc/lib:/nix/store/gcc-lib/lib:/run/opengl-driver/lib"
+	if got != want {
+		t.Errorf("combineRunPath with extras = %q, want %q", got, want)
+	}
+	// An extra duplicating $ORIGIN is dropped.
+	if got := combineRunPath("", "$ORIGIN", "$ORIGIN/lib"); got != "$ORIGIN:$ORIGIN/lib" {
+		t.Errorf("combineRunPath dedup vs $ORIGIN = %q", got)
 	}
 }
 
@@ -59,7 +72,7 @@ func TestNixOSCompatRecordRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadNixOSCompatRecord: %v", err)
 	}
-	if got != rec {
+	if !reflect.DeepEqual(got, rec) {
 		t.Errorf("round trip = %+v, want %+v", got, rec)
 	}
 	if _, err := ReadNixOSCompatRecord(t.TempDir()); err == nil {
@@ -76,13 +89,13 @@ func TestApplyNixOSCompatNoops(t *testing.T) {
 	}
 
 	// --no-nixos-patch is always a no-op (even on a NixOS host).
-	rec, applied, err := applyNixOSCompat(ctx, execPath, store.LinkagePrebuiltUpstream, true, now)
+	rec, applied, err := applyNixOSCompat(ctx, execPath, store.LinkagePrebuiltUpstream, "cpu", true, now)
 	if err != nil || applied || rec.Schema != 0 {
 		t.Errorf("skip: rec = %+v, applied = %v, err = %v", rec, applied, err)
 	}
 	// Only prebuilt-upstream linkage is patched.
 	for _, linkage := range []string{store.LinkageFullyStatic, store.LinkageDriverDependent, store.LinkageExternal, ""} {
-		_, applied, err := applyNixOSCompat(ctx, execPath, linkage, false, now)
+		_, applied, err := applyNixOSCompat(ctx, execPath, linkage, "cpu", false, now)
 		if err != nil || applied {
 			t.Errorf("linkage %q: applied = %v, err = %v, want no-op", linkage, applied, err)
 		}
@@ -130,6 +143,81 @@ func TestDiscoverNixGLibcLinkerFromEnv(t *testing.T) {
 	}
 }
 
+func TestDirContainsAny(t *testing.T) {
+	dir := t.TempDir()
+	if dirContainsAny(dir, "libstdc++.so.6") {
+		t.Error("empty dir contains libstdc++.so.6")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libgcc_s.so.1"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !dirContainsAny(dir, "libstdc++.so.6", "libgcc_s.so.1") {
+		t.Error("dir with libgcc_s.so.1 does not contain it")
+	}
+	// A directory named like a library never counts.
+	if err := os.Mkdir(filepath.Join(dir, "libvulkan.so.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if dirContainsAny(dir, "libvulkan.so.1") {
+		t.Error("directory entry counts as a library")
+	}
+}
+
+func TestNixStoreLibraryDirs(t *testing.T) {
+	got := nixStoreLibraryDirs("/nix/store/abc-glibc/lib:/opt/libs:/nix/store/def-gcc-lib/lib:")
+	want := []string{"/nix/store/abc-glibc/lib", "/nix/store/def-gcc-lib/lib"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("nixStoreLibraryDirs = %v, want %v", got, want)
+	}
+	if dirs := nixStoreLibraryDirs(""); len(dirs) != 0 {
+		t.Errorf("nixStoreLibraryDirs(\"\") = %v, want empty", dirs)
+	}
+}
+
+func TestDiscoverNixGCCLibFromEnv(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("NIX_GCC_LIB", "")
+
+	// NIX_GCC_LIB naming a dir with libstdc++.so.6 wins verbatim.
+	libDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(libDir, "libstdc++.so.6"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NIX_GCC_LIB", libDir)
+	if got := discoverNixGCCLib(ctx); got != libDir {
+		t.Errorf("NIX_GCC_LIB discovery = %q, want %q", got, libDir)
+	}
+
+	// NIX_GCC_LIB without a C++ runtime is rejected: discovery falls
+	// through to the PATH probes (which may or may not succeed depending
+	// on the host, so only "not the invalid dir" is asserted here).
+	empty := t.TempDir()
+	t.Setenv("NIX_GCC_LIB", empty)
+	if got := discoverNixGCCLib(ctx); got == empty {
+		t.Error("NIX_GCC_LIB pointing at a dir without libstdc++/libgcc_s was accepted")
+	}
+}
+
+func TestDiscoverNixVulkanLibFromEnv(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("NIX_VULKAN_LIB", "")
+
+	libDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(libDir, "libvulkan.so.1"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NIX_VULKAN_LIB", libDir)
+	if got := discoverNixVulkanLib(ctx); got != libDir {
+		t.Errorf("NIX_VULKAN_LIB discovery = %q, want %q", got, libDir)
+	}
+
+	empty := t.TempDir()
+	t.Setenv("NIX_VULKAN_LIB", empty)
+	if got := discoverNixVulkanLib(ctx); got == empty {
+		t.Error("NIX_VULKAN_LIB pointing at a dir without libvulkan.so.1 was accepted")
+	}
+}
+
 // TestApplyNixOSCompatFullPatchOnNixOS runs the REAL patch against a copy
 // of a live system ELF, but only on hosts that run the NixOS stub-ld (the
 // only hosts where the patch triggers). Elsewhere it skips: the no-op
@@ -165,8 +253,17 @@ func TestApplyNixOSCompatFullPatchOnNixOS(t *testing.T) {
 	if err := os.WriteFile(execPath, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A bundled shared object beside the executable: a copy of the same
+	// system ELF under a ".so" name. Its DT_NEEDED (libc.so.6 & co.) are
+	// non-local, so the patch must extend ITS OWN rpath with the host
+	// dirs (an executable's rpath does not cover a dependency's own
+	// dependencies — the per-object rule this amendment fixes).
+	soPath := filepath.Join(filepath.Dir(execPath), "libhostdep.so")
+	if err := os.WriteFile(soPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	rec, applied, err := applyNixOSCompat(context.Background(), execPath, store.LinkagePrebuiltUpstream, false, time.Now().UTC())
+	rec, applied, err := applyNixOSCompat(context.Background(), execPath, store.LinkagePrebuiltUpstream, "cpu", false, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("applyNixOSCompat: %v", err)
 	}
@@ -185,18 +282,163 @@ func TestApplyNixOSCompatFullPatchOnNixOS(t *testing.T) {
 	if !strings.HasPrefix(rec.RunPath, "$ORIGIN:$ORIGIN/lib") {
 		t.Errorf("runpath = %q, want $ORIGIN first", rec.RunPath)
 	}
+	// The glibc lib dir holding the discovered interpreter is part of the
+	// patched search path (its libc.so.6 & co. resolve through it).
+	glibcLib := filepath.Dir(rec.Interpreter)
+	if !strings.Contains(rec.RunPath, glibcLib) {
+		t.Errorf("runpath = %q, want it to contain the glibc lib dir %q", rec.RunPath, glibcLib)
+	}
+	// --force-rpath: the executable carries DT_RPATH (which takes
+	// precedence over LD_LIBRARY_PATH for its own direct dependencies),
+	// NOT DT_RUNPATH. The transitive host dependencies of bundled .so
+	// files are covered by patching each .so's own rpath (below).
+	dyn, derr := exec.CommandContext(context.Background(), "readelf", "-d", execPath).Output()
+	if derr != nil {
+		t.Fatalf("readelf -d: %v", derr)
+	}
+	if !strings.Contains(string(dyn), "(RPATH)") {
+		t.Error("patched binary has no DT_RPATH tag: --force-rpath was not applied")
+	}
+	if strings.Contains(string(dyn), "(RUNPATH)") {
+		t.Error("patched binary carries DT_RUNPATH: the design writes DT_RPATH")
+	}
 	// The record is readable back from the directory.
 	if err := writeNixOSCompatRecord(filepath.Dir(execPath), rec); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ReadNixOSCompatRecord(filepath.Dir(execPath))
-	if err != nil || got != rec {
-		t.Fatalf("record round trip = %+v, %v", got, err)
+	if err != nil || !reflect.DeepEqual(got, rec) {
+		t.Fatalf("record round trip = %+v, want %+v (%v)", got, rec, err)
+	}
+	// The bundled .so beside the executable had its OWN rpath extended
+	// with the host dirs (the per-object rule this amendment fixes): it
+	// is recorded, and its DT_RPATH now carries the glibc lib dir.
+	foundSO := false
+	for _, p := range rec.PatchedSharedObjects {
+		if p == "libhostdep.so" {
+			foundSO = true
+		}
+	}
+	if !foundSO {
+		t.Errorf("PatchedSharedObjects = %v, want it to include libhostdep.so", rec.PatchedSharedObjects)
+	}
+	soDyn, serr := exec.CommandContext(context.Background(), "readelf", "-d", soPath).Output()
+	if serr != nil {
+		t.Fatalf("readelf -d %s: %v", soPath, serr)
+	}
+	if !strings.Contains(string(soDyn), "(RPATH)") || !strings.Contains(string(soDyn), glibcLib) {
+		t.Errorf("patched .so rpath missing DT_RPATH or the glibc lib dir %q", glibcLib)
 	}
 	// The patched binary still RUNS (the whole point of the patch: the
 	// stub-ld cannot load a foreign glibc binary, the real linker can).
 	out, err := exec.CommandContext(context.Background(), execPath, "--version").CombinedOutput()
 	if err != nil {
 		t.Fatalf("patched binary does not run (%v): %s", err, out)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Generic transitive host-dependency resolution (owner-approved Option 1
+// amendment, 2026-12-18): the package DT_NEEDED closure is scanned and
+// anything the discovered directories do not cover is probed against
+// /nix/store (the upstream llama.cpp b13465 bundles need OpenSSL's
+// libssl.so.3 / libcrypto.so.3 transitively through libllama-common.so).
+// ---------------------------------------------------------------------------
+
+func TestUnresolvedDependencyNames(t *testing.T) {
+	covered := t.TempDir()
+	if err := os.WriteFile(filepath.Join(covered, "libstdc++.so.6"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	local := map[string]bool{"libggml.so.1": true}
+	got := unresolvedDependencyNames(
+		[]string{"ld-linux-x86-64.so.2", "libggml.so.1", "libssl.so.3", "libstdc++.so.6"},
+		local,
+		[]string{"", covered},
+	)
+	// libggml.so.1 is local, libstdc++.so.6 is covered by the discovered
+	// dir, empty dirs are ignored: only libssl.so.3 and the loader stay.
+	want := []string{"ld-linux-x86-64.so.2", "libssl.so.3"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unresolved = %v, want %v", got, want)
+	}
+}
+
+func TestScanPackageELFs(t *testing.T) {
+	if _, err := exec.LookPath("readelf"); err != nil {
+		t.Skip("readelf unavailable")
+	}
+	const systemBinary = "/run/current-system/sw/bin/env"
+	data, err := os.ReadFile(systemBinary)
+	if err != nil {
+		t.Skipf("%s unavailable: %v", systemBinary, err)
+	}
+	root := t.TempDir()
+	execPath := filepath.Join(root, "env")
+	if err := os.WriteFile(execPath, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A bundled .so stand-in (plain text: readelf fails on it, the scan
+	// skips it as an ELF but still records it as a local name) and a
+	// subdirectory .so (the mistral.rs lib/ layout).
+	if err := os.WriteFile(filepath.Join(root, "libfake.so"), []byte("not an elf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "lib", "libnested.so.1"), []byte("not an elf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	elfs, local, err := scanPackageELFs(context.Background(), execPath)
+	if err != nil {
+		t.Fatalf("scanPackageELFs: %v", err)
+	}
+	// The real ELF (env) is scanned; its dependencies (libc.so.6 at
+	// minimum) land in the union. The plain-text .so files are local
+	// names but contribute no parseable ELF.
+	needed := unionNeededLibraries(elfs)
+	found := false
+	for _, n := range needed {
+		if n == "libc.so.6" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("needed = %v, want it to include libc.so.6", needed)
+	}
+	for _, name := range []string{"env", "libfake.so", "libnested.so.1"} {
+		if !local[name] {
+			t.Errorf("local set missing %q (have %v)", name, local)
+		}
+	}
+	// Only the real ELF is listed (the two plain-text .so files are not).
+	if len(elfs) != 1 {
+		t.Errorf("elfs = %d, want 1 (only the real ELF parses)", len(elfs))
+	}
+}
+
+func TestDiscoverNixStoreLibraries(t *testing.T) {
+	if _, err := os.Stat("/nix/store"); err != nil {
+		t.Skip("/nix/store unavailable on this host")
+	}
+	// glibc is present in every Nix store: its lib dir must be found.
+	found := discoverNixStoreLibraries([]string{"libc.so.6"})
+	dirs := found["libc.so.6"]
+	if len(dirs) == 0 {
+		t.Fatal("discoverNixStoreLibraries(libc.so.6) = empty on a Nix store host")
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(filepath.Join(dir, "libc.so.6")); err != nil {
+			t.Fatalf("returned dir %q does not hold libc.so.6: %v", dir, err)
+		}
+	}
+	if len(dirs) > maxStoreLibMatches {
+		t.Fatalf("returned %d dirs, want at most %d", len(dirs), maxStoreLibMatches)
+	}
+	// No names in, no work done.
+	if got := discoverNixStoreLibraries(nil); len(got) != 0 {
+		t.Fatalf("empty input = %v, want empty", got)
 	}
 }

@@ -13,6 +13,14 @@
 > §3.3) and the registry artifact identity by the frozen 0B contract
 > (`docs/contracts/registry-schema.md`); this contract consumes them, never
 > redefines them.
+>
+> **Amendment 2026-12-18 (owner-approved, Option 1 `prebuilt-upstream`):**
+> `EngineRef.Origin` and `EngineRef.Linkage` gained the value
+> `prebuilt-upstream` — the classification of an engine installed directly
+> from a verified official upstream Linux release (`mode = "prebuilt"`,
+> `llmmgr engine install-prebuilt`). No existing value changed meaning and
+> no fixture changed; implements the owner-approved `ARCHITECTURE.md`
+> §1/§4/§5/§6 amendment. See §2.1.
 
 Related frozen docs: `ARCHITECTURE.md` §3 (model file sets), §5 (linkage
 policy), §7 (runtime adapters & supervision), §9 (router, residency), §11
@@ -64,9 +72,9 @@ type Workload struct {
 | `ExecutablePath` | string | REQUIRED. Validated absolute, canonical path of the engine executable (no control characters). |
 | `Name`, `Variant`, `Version` | string | Engine family, variant slug, upstream+recipe version (e.g. `b13449-r1`). No control characters. |
 | `Adapter`, `AdapterVersion` | string, int | Adapter identifier (e.g. `llama-server`) and contract version (`>= 1`; `1` in v1). |
-| `Backend` | string | `cpu` \| `cuda` \| `vulkan` for `registry`/`local-build` origins; may be empty for `external` binaries with unknown backend. |
-| `Linkage` | string | `fully-static` \| `driver-dependent` \| `external` (ARCHITECTURE.md §5). `external` never appears on a registry artifact. |
-| `Origin` | string | `registry` \| `local-build` \| `external`. |
+| `Backend` | string | `cpu` \| `cuda` \| `vulkan` for `registry`/`local-build`/`prebuilt-upstream` origins; may be empty for `external` binaries with unknown backend. |
+| `Linkage` | string | `fully-static` \| `driver-dependent` \| `external` \| `prebuilt-upstream` (ARCHITECTURE.md §5; `prebuilt-upstream` added by the owner-approved 2026-12-18 Option 1 amendment). `external` never appears on a registry artifact; `prebuilt-upstream` only on engines installed directly from verified official upstream releases (`llmmgr engine install-prebuilt`). |
+| `Origin` | string | `registry` \| `local-build` \| `external` \| `prebuilt-upstream` (same amendment: the install origin recorded by `engine install-prebuilt`). |
 | `Features` | []string | Engine-advertised capability feature slugs (registry-schema.md §4.3). |
 | `SupportedArchitectures` | []string \| nil | **Frozen 0B/1A distinction: `nil` = compatibility UNKNOWN** (no tested model architectures reported — never assume compatibility), **empty non-nil slice = tested, no model architectures verified as supported** (negative evidence). The two must never be conflated. |
 
