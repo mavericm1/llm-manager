@@ -1,0 +1,293 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
+	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/llm-manager/llm-manager/internal/download"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
+	"github.com/llm-manager/llm-manager/internal/engines/index"
+	"github.com/llm-manager/llm-manager/internal/engines/installer"
+	"github.com/llm-manager/llm-manager/internal/engines/supervisor"
+	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// App is the shared wiring of every llmmgr subcommand (workstream 1L):
+// the XDG paths, the loaded configuration and aliases, the I/O streams
+// (swapped in tests), the build information and the lazy component
+// factories (store manager, registry index client, verified installer,
+// model manager, adapter registry, supervisor).
+//
+// The CLI owns composition only: every behavior lives in the frozen
+// internal packages (ARCHITECTURE.md §10); this package adds flags,
+// printing and process lifecycle.
+type App struct {
+	// Paths is the resolved XDG layout.
+	Paths config.Paths
+	// Config is the loaded config.toml (defaults applied).
+	Config *config.Config
+	// Aliases is the loaded aliases.toml (empty document when absent).
+	Aliases *config.Aliases
+
+	// Stdout, Stderr and Stdin are the process streams; tests redirect
+	// them. Never print secrets (API keys, tokens) to any of them.
+	Stdout io.Writer
+	Stderr io.Writer
+	Stdin  io.Reader
+
+	// Version, Commit and Date are injected via -X ldflags by the Nix
+	// build (flake.nix packages.llmmgr).
+	Version string
+	Commit  string
+	Date    string
+
+	// RegistryURL overrides config.Engine.RegistryURL (--registry-url).
+	RegistryURL string
+	// Channel overrides config.Engine.Channel (--channel).
+	Channel string
+	// Pubkeys are trusted Minisign public keys supplied via --pubkey
+	// (repeatable). Each value is either a path to a 2-line public key
+	// file or the inline key content itself.
+	Pubkeys []string
+
+	// AllowInsecureLoopback permits plaintext HTTP to loopback hosts for
+	// the registry index and archive downloads. It is set ONLY by tests
+	// that run local fixture servers; production never sets it.
+	AllowInsecureLoopback bool
+
+	// ctxOverride, when non-nil, replaces the signal-derived context that
+	// long-running commands (run, serve) block on. Tests inject a
+	// cancellable context here to drive clean shutdown deterministically;
+	// production leaves it nil and relies on SIGINT/SIGTERM.
+	ctxOverride context.Context
+
+	// stores is the lazily built 1A store manager (shared by all
+	// components so every command sees one consistent state view).
+	stores *store.Manager
+}
+
+// newApp builds the App from the process environment: default XDG paths,
+// loaded config.toml and aliases.toml, and the standard streams.
+func newApp() (*App, error) {
+	a := &App{
+		Paths:   config.DefaultPaths(),
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+		Stdin:   os.Stdin,
+		Version: version,
+		Commit:  commit,
+		Date:    date,
+	}
+	if err := a.loadConfig(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// loadConfig (re)loads config.toml and aliases.toml from the current
+// paths. A missing file yields the documented defaults; invalid files are
+// rejected loudly.
+func (a *App) loadConfig() error {
+	cfg, err := config.LoadConfig(a.Paths.ConfigFile())
+	if err != nil {
+		return err
+	}
+	a.Config = cfg
+	al, err := config.LoadAliases(a.Paths.AliasesFile())
+	if err != nil {
+		return err
+	}
+	a.Aliases = al
+	return nil
+}
+
+// Stores returns the shared store manager, building it on first use.
+func (a *App) Stores() *store.Manager {
+	if a.stores == nil {
+		a.stores = store.NewManager(a.Paths)
+	}
+	return a.stores
+}
+
+// Secrets resolves the HF token and router API key from the configured
+// environment variables (config.ResolveSecrets). Secrets are never
+// printed or logged.
+func (a *App) Secrets() config.Secrets {
+	return config.ResolveSecrets(a.Config.Download.TokenEnv, a.Config.Router.APIKeyEnv)
+}
+
+// ResolvedRegistryURL returns the effective registry base URL: the
+// --registry-url override, else the configured value.
+func (a *App) ResolvedRegistryURL() string {
+	if strings.TrimSpace(a.RegistryURL) != "" {
+		return strings.TrimSpace(a.RegistryURL)
+	}
+	return a.Config.Engine.RegistryURL
+}
+
+// ChannelOrDefault returns the effective registry channel: the --channel
+// override, else the configured value, else "stable".
+func (a *App) ChannelOrDefault() string {
+	if c := strings.TrimSpace(a.Channel); c != "" {
+		return c
+	}
+	if c := strings.TrimSpace(a.Config.Engine.Channel); c != "" {
+		return c
+	}
+	return store.ChannelStable
+}
+
+// embeddedTrustedKeys returns the production trusted Minisign public keys
+// embedded in the binary (ARCHITECTURE.md §6 step 1: "Embed trusted
+// Ed25519 public keys in llmmgr").
+//
+// PLACEHOLDER HOOK (v1): the production signing keys are owned by
+// workstreams 0H/0I (isolated release signing); until those keys are
+// generated and embedded here, this hook returns nil and operators must
+// supply trusted keys explicitly via --pubkey or LLMMGR_TRUSTED_PUBKEY.
+// An empty embedded set fails closed: an unkeyed index authenticates
+// nothing, so registry commands report a clear "no trusted keys" error
+// instead of accepting unsigned state.
+func embeddedTrustedKeys() []index.PublicKey {
+	return nil
+}
+
+// TrustedKeys resolves the trusted Minisign public key set, in precedence
+// order: --pubkey flags, then the LLMMGR_TRUSTED_PUBKEY environment
+// variable (a key file path or inline key content), then the embedded
+// production keys (placeholder hook above). Every value is parsed with
+// index.ParsePublicKey; malformed keys are rejected loudly.
+func (a *App) TrustedKeys() ([]index.PublicKey, error) {
+	var keys []index.PublicKey
+	appendKey := func(raw string) error {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil
+		}
+		data := []byte(raw)
+		// A value that names an existing readable file is the key file;
+		// anything else is interpreted as inline key content.
+		if st, err := os.Stat(raw); err == nil && !st.IsDir() {
+			b, rerr := os.ReadFile(raw)
+			if rerr != nil {
+				return fmt.Errorf("llmmgr: read public key file %s: %w", raw, rerr)
+			}
+			data = b
+		}
+		k, err := index.ParsePublicKey(data)
+		if err != nil {
+			return fmt.Errorf("llmmgr: parse public key: %w", err)
+		}
+		keys = append(keys, k)
+		return nil
+	}
+	for _, p := range a.Pubkeys {
+		if err := appendKey(p); err != nil {
+			return nil, err
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("LLMMGR_TRUSTED_PUBKEY")); env != "" {
+		if err := appendKey(env); err != nil {
+			return nil, err
+		}
+	}
+	return append(keys, embeddedTrustedKeys()...), nil
+}
+
+// IndexClient builds the signed registry index client over the shared
+// store manager with the resolved trusted keys.
+func (a *App) IndexClient() (*index.Client, error) {
+	keys, err := a.TrustedKeys()
+	if err != nil {
+		return nil, err
+	}
+	c := index.NewClient(a.Paths, a.Stores(), a.ResolvedRegistryURL(), keys)
+	c.AllowInsecureLoopback = a.AllowInsecureLoopback
+	return c, nil
+}
+
+// DownloadClient builds the verified transfer client with the configured
+// HF token (sent only to the trusted Hub origin).
+func (a *App) DownloadClient() *download.Client {
+	return &download.Client{
+		Token:                 a.Secrets().HFToken,
+		AllowInsecureLoopback: a.AllowInsecureLoopback,
+	}
+}
+
+// ModelManager builds the 1C/1D-backed model manager: alias expansion,
+// Hub pinning and the verified downloader.
+func (a *App) ModelManager() (*modelstore.Manager, error) {
+	secrets := a.Secrets()
+	hub, err := aliases.NewHubClient(a.Config.Download.HFEndpoint, secrets.HFToken)
+	if err != nil {
+		return nil, fmt.Errorf("llmmgr: hub client: %w", err)
+	}
+	return modelstore.NewManager(a.Paths, a.Stores(), aliases.NewResolver(a.Aliases, hub), a.DownloadClient()), nil
+}
+
+// Installer builds the verified engine installer over the index client
+// and the transfer client.
+func (a *App) Installer() (*installer.Installer, error) {
+	idx, err := a.IndexClient()
+	if err != nil {
+		return nil, err
+	}
+	return &installer.Installer{
+		Paths:     a.Paths,
+		Stores:    a.Stores(),
+		Index:     idx,
+		Downloads: a.DownloadClient(),
+	}, nil
+}
+
+// AdapterRegistry builds the adapter registry with the v1 llama-server
+// adapter registered (ARCHITECTURE.md §7).
+func (a *App) AdapterRegistry() *adapters.Registry {
+	reg := adapters.NewRegistry()
+	// The llama adapter takes no HTTP client at construction; the
+	// supervisor owns process lifecycle. Registration cannot fail for
+	// the frozen v1 adapter, but the error is surfaced regardless.
+	if err := llama.NewAdapter(nil).Register(reg); err != nil {
+		// Unreachable for the built-in adapter; panic loudly rather
+		// than serve a broken registry.
+		panic(fmt.Sprintf("llmmgr: register llama adapter: %v", err))
+	}
+	return reg
+}
+
+// Supervisor builds the engine process supervisor (ARCHITECTURE.md §7).
+func (a *App) Supervisor() (*supervisor.Supervisor, error) {
+	return supervisor.NewSupervisor(supervisor.Config{
+		Paths:    a.Paths,
+		Store:    a.Stores(),
+		Registry: a.AdapterRegistry(),
+	})
+}
+
+// SignalContext returns a context canceled on SIGINT or SIGTERM plus its
+// cancel function. Long-running commands (run, serve) block on it for
+// clean shutdown (ARCHITECTURE.md §7: graceful shutdown on signals).
+func SignalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// commandContext returns the context commands block on. When a test has
+// injected a context (App.ctxOverride) it is returned as-is; otherwise a
+// fresh signal-derived context is used. The returned cancel is a no-op for
+// an injected context (the test owns its lifecycle).
+func (a *App) commandContext() (context.Context, context.CancelFunc) {
+	if a.ctxOverride != nil {
+		return a.ctxOverride, func() {}
+	}
+	return SignalContext()
+}

@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
+	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/llm-manager/llm-manager/internal/router"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// serveCommand implements `llmmgr serve` (ARCHITECTURE.md §9): the
+// OpenAI-compatible router over the downloadableModels.json catalog with
+// strict no-download resolution. Entries whose model set or engine is not
+// provisioned stay registered (visible on GET /v1/models as missing) and
+// answer inference with an actionable 503 — the router never downloads.
+//
+// The API key is resolved from --api-key, then LLMMGR_API_KEY, then the
+// configured router API-key environment variable; the bind policy is
+// validated BEFORE binding and the key is never printed. SIGINT/SIGTERM
+// shut the HTTP server, the router and every supervised engine down
+// cleanly.
+func serveCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	host := fs.String("host", "", "bind host (default: config router.bind host)")
+	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
+	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
+	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr serve [options]\n\noptions:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+
+	// Bind address: explicit flags win, then the configured bind, then
+	// the documented default.
+	bindHost, bindPort := splitBind(app.Config.Router.Bind)
+	if h := strings.TrimSpace(*host); h != "" {
+		bindHost = h
+	}
+	if *port >= 0 {
+		bindPort = *port
+	}
+	if bindPort < 0 || bindPort > 65535 {
+		return fail(app, fmt.Errorf("invalid bind port %d", bindPort))
+	}
+	addr := net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
+
+	// API key: flag → LLMMGR_API_KEY → the configured key env var.
+	key := *apiKey
+	if strings.TrimSpace(key) == "" {
+		key = strings.TrimSpace(os.Getenv("LLMMGR_API_KEY"))
+	}
+	if strings.TrimSpace(key) == "" {
+		key = app.Secrets().RouterAPIKey
+	}
+
+	// Bind policy BEFORE binding (ARCHITECTURE.md §9: non-loopback binds
+	// require authentication). router.NewRouter enforces it again.
+	if err := router.ValidateBindPolicy(bindHost, key); err != nil {
+		return fail(app, err)
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+
+	// Catalog: strict, no-download resolution of every configured entry.
+	entries, provisioned, err := app.buildServeCatalog(ctx)
+	if err != nil {
+		return fail(app, err)
+	}
+	catalog, err := router.NewCatalog(entries...)
+	if err != nil {
+		return fail(app, err)
+	}
+
+	sup, err := app.Supervisor()
+	if err != nil {
+		return fail(app, err)
+	}
+
+	idleTTL := time.Duration(app.Config.Router.IdleTTLSeconds) * time.Second
+	rt, err := router.NewRouter(router.Config{
+		MaxLoaded: app.Config.Router.MaxLoaded,
+		IdleTTL:   idleTTL,
+		APIKey:    key,
+		Host:      bindHost,
+	}, catalog, sup)
+	if err != nil {
+		return fail(app, err)
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fail(app, fmt.Errorf("listen %s: %w", addr, err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
+		len(entries), provisioned, ln.Addr().String())
+	if key != "" {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: bearer API key enabled (never printed)")
+	} else {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no API key configured; loopback-only bind policy applies")
+	}
+
+	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fail(app, fmt.Errorf("serve: %w", err))
+		}
+	case <-ctx.Done():
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: shutting down")
+	}
+
+	// Clean shutdown: stop accepting, drain in-flight requests, close the
+	// router (which stops the resident engine) and shut every supervised
+	// engine down.
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: HTTP shutdown: %v\n", err)
+	}
+	if err := rt.Close(shutdownCtx); err != nil {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: router close: %v\n", err)
+	}
+	if err := sup.ShutdownAll(shutdownCtx); err != nil {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: engine shutdown: %v\n", err)
+	}
+	_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
+	return 0
+}
+
+// buildServeCatalog resolves every downloadableModels.json entry into a
+// router catalog entry with strict no-download resolution: a missing model
+// set or engine keeps the entry registered but unprovisioned (GET
+// /v1/models shows it; inference answers 503 with the operator-facing
+// reason).
+func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int, error) {
+	doc, err := a.Stores().DownloadableModels().Read(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("llmmgr: read downloadableModels: %w", err)
+	}
+	ids := make([]string, 0, len(doc.Models))
+	for id := range doc.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	models, err := a.ModelManager()
+	if err != nil {
+		return nil, 0, err
+	}
+	adapter := llama.NewAdapter(nil)
+
+	entries := make([]router.CatalogEntry, 0, len(ids))
+	provisioned := 0
+	for _, id := range ids {
+		m := doc.Models[id]
+		entry := a.resolveCatalogEntry(ctx, models, adapter, m)
+		if entry.Provisioned {
+			provisioned++
+		}
+		entries = append(entries, entry)
+		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", id, catalogEntryStatus(entry))
+	}
+	return entries, provisioned, nil
+}
+
+// resolveCatalogEntry resolves one catalog entry without ever downloading:
+// the model set must already be local and the engine must already be
+// installed.
+func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manager, adapter *llama.Adapter, m store.DownloadableModel) router.CatalogEntry {
+	unprovisioned := func(reason string) router.CatalogEntry {
+		return router.CatalogEntry{
+			PublicID: m.ID,
+			// The stub workload only needs an identity: the router never
+			// loads unprovisioned entries.
+			Workload:       adapters.Workload{ID: "catalog-" + m.ID, PublicModelID: m.ID},
+			Provisioned:    false,
+			ProvisionError: reason,
+			Adapter:        adapter,
+		}
+	}
+
+	ref := m.HFRef
+	if m.Quant != "" {
+		ref += ":" + m.Quant
+	}
+	if m.Revision != "" {
+		ref += "@" + m.Revision
+	}
+	set, err := models.Lookup(ctx, ref)
+	if err != nil {
+		if errors.Is(err, modelstore.ErrModelNotFound) {
+			return unprovisioned(fmt.Sprintf("model %s is not available locally; run 'llmmgr pull %s'", m.ID, ref))
+		}
+		return unprovisioned(fmt.Sprintf("model %s: %v", m.ID, err))
+	}
+
+	family := resolverFamily(m.EnginePolicy)
+	w, err := a.ResolveWorkload(ctx, workloadRequest{
+		Set:           set,
+		EngineFamily:  family,
+		AllowAcquire:  false, // the router never downloads
+		PublicModelID: m.ID,
+	})
+	if err != nil {
+		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, err))
+	}
+	return router.CatalogEntry{
+		PublicID:     m.ID,
+		Workload:     w,
+		Capabilities: adapter.Capabilities(w.Engine),
+		Provisioned:  true,
+		Adapter:      adapter,
+	}
+}
+
+// catalogEntryStatus renders the operator-facing provisioning status of
+// one catalog entry for the serve startup log.
+func catalogEntryStatus(e router.CatalogEntry) string {
+	if e.Provisioned {
+		return "provisioned"
+	}
+	if e.ProvisionError != "" {
+		return "missing: " + e.ProvisionError
+	}
+	return "missing"
+}
+
+// resolverFamily maps a catalog engine_policy onto the resolver family
+// filter: "" or "auto" selects among all candidates, any other value
+// restricts strictly to that family.
+func resolverFamily(policy string) string {
+	p := strings.TrimSpace(policy)
+	if p == "" || p == "auto" {
+		return "auto"
+	}
+	return p
+}
+
+// splitBind splits a "host:port" bind string into its parts, applying the
+// documented default ("127.0.0.1:8080") for empty or malformed values.
+func splitBind(bind string) (string, int) {
+	bind = strings.TrimSpace(bind)
+	if bind == "" {
+		return "127.0.0.1", 8080
+	}
+	h, p, err := net.SplitHostPort(bind)
+	if err != nil {
+		return "127.0.0.1", 8080
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil || port < 0 || port > 65535 {
+		return "127.0.0.1", 8080
+	}
+	return h, port
+}

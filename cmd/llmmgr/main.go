@@ -6,8 +6,11 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 )
 
 // Build information, injected via -X ldflags by the Nix build
@@ -25,30 +28,35 @@ Usage:
 
 Commands:
   version              Print version, commit and build date
-  run                  Resolve a model reference, ensure an engine, run and supervise it (1L)
-  serve                Start the OpenAI-compatible router (1L)
-  pull                 Download a model without starting it (1L)
-  import               Register a local GGUF by copy or symlink (1L)
-  list                 List local model sets (1L)
-  inspect              Show a resolved model set: members, hashes, metadata, aliases (1L)
-  rm                   Remove a model set (1L)
-  ps                   Show managed instances, workload, engine digest, PID and state (1L)
-  logs                 Read engine logs, including the last failed start (1L)
-  engine               Manage engine packages: list, install, update, pin, rollback, prune (1L)
+  run                  Resolve a model reference, ensure an engine, run and supervise it
+  serve                Start the OpenAI-compatible router
+  pull                 Download a model without starting it
+  import               Register a local GGUF by copy or symlink
+  list                 List local model sets
+  inspect              Show a resolved model set: members, hashes, metadata, aliases
+  rm                   Remove a model set
+  ps                   Show managed instances, workload, engine digest, PID and state
+  logs                 Read engine logs, including the last failed start
+  engine               Manage engine packages: list, install, update, pin, unpin, rollback, prune
+  catalog              Manage the downloadable-model catalog: add, list, rm
   help                 Print this help
 
 Options:
   -h, --help           Print this help
   --version            Print version information
+
+Run "llmmgr <command> --help" for command-specific options.
 `
 
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
+// run dispatches one argv; it returns the process exit code. Every
+// subcommand receives the shared App wiring (paths, config, streams).
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, usageText)
+		_, _ = fmt.Fprint(os.Stderr, usageText)
 		return 2
 	}
 	switch args[0] {
@@ -61,13 +69,116 @@ func run(args []string) int {
 	case "help", "--help", "-h":
 		fmt.Print(usageText)
 		return 0
+	}
+
+	app, err := newApp()
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "llmmgr: %v\n", err)
+		return 1
+	}
+	return dispatch(app, args)
+}
+
+// dispatch routes a parsed argv to the subcommand implementation. It is
+// the single entry point shared by main and the CLI tests.
+func dispatch(app *App, args []string) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprint(app.Stderr, usageText)
+		return 2
+	}
+	switch args[0] {
+	case "run":
+		return runCommand(app, args[1:])
+	case "serve":
+		return serveCommand(app, args[1:])
+	case "pull":
+		return pullCommand(app, args[1:])
+	case "import":
+		return importCommand(app, args[1:])
+	case "list":
+		return listCommand(app, args[1:])
+	case "inspect":
+		return inspectCommand(app, args[1:])
+	case "rm":
+		return rmCommand(app, args[1:])
+	case "ps":
+		return psCommand(app, args[1:])
+	case "logs":
+		return logsCommand(app, args[1:])
+	case "engine":
+		return engineCommand(app, args[1:])
+	case "catalog":
+		return catalogCommand(app, args[1:])
 	default:
-		fmt.Fprintf(os.Stderr, "llmmgr: unknown command %q\n\n", args[0])
-		fmt.Fprint(os.Stderr, usageText)
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: unknown command %q\n\n", args[0])
+		_, _ = fmt.Fprint(app.Stderr, usageText)
 		return 2
 	}
 }
 
 func printVersion() {
 	fmt.Printf("llmmgr %s (commit %s, built %s)\n", version, commit, date)
+}
+
+// stringListFlag collects a repeatable string flag (e.g. --pubkey).
+type stringListFlag []string
+
+func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *stringListFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// optInt is an optional integer flag: when the flag is never set, Get
+// returns nil ("unset"), which maps onto the pointer-typed runtime
+// options (nil = engine default).
+type optInt struct{ value *int }
+
+func (o *optInt) String() string {
+	if o.value == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d", *o.value)
+}
+
+func (o *optInt) Set(s string) error {
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return fmt.Errorf("invalid integer %q", s)
+	}
+	o.value = &v
+	return nil
+}
+
+// Get returns the pointer stored in the workload runtime options: nil
+// when the flag was not set.
+func (o *optInt) Get() *int { return o.value }
+
+// applyCommonFlags registers the registry-related flags shared by the
+// commands that consult the signed registry index, and applies their
+// values to the App.
+func applyCommonFlags(fs *flag.FlagSet, app *App, withChannel bool) (registryURL *string, channel *string, pubkeys *stringListFlag) {
+	registryURL = fs.String("registry-url", "", "registry base URL (overrides config engine.registry_url)")
+	pubkeys = &stringListFlag{}
+	fs.Var(pubkeys, "pubkey", "trusted Minisign public key file or inline key (repeatable)")
+	if withChannel {
+		channel = fs.String("channel", "", "registry channel: stable (default) or experimental")
+	}
+	return registryURL, channel, pubkeys
+}
+
+// applyCommonFlagValues copies the parsed common flags onto the App. Empty
+// flag values never clobber a pre-set App field (tests and future embedders
+// may set the App before dispatch).
+func applyCommonFlagValues(app *App, registryURL, channel *string, pubkeys *stringListFlag) {
+	if registryURL != nil && strings.TrimSpace(*registryURL) != "" {
+		app.RegistryURL = *registryURL
+	}
+	if channel != nil && strings.TrimSpace(*channel) != "" {
+		app.Channel = *channel
+	}
+	if pubkeys != nil && len(*pubkeys) > 0 {
+		app.Pubkeys = *pubkeys
+	}
 }

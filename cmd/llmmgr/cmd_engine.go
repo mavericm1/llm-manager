@@ -1,0 +1,441 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/llm-manager/llm-manager/internal/engines/installer"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// engineCommand implements `llmmgr engine <subcommand>` (ARCHITECTURE.md
+// §2/§6): engine package management separate from models — list, install,
+// update, pin, unpin, rollback and prune. Every operation goes through the
+// verified installer, which enforces revocations, index expiry, pins and
+// the active/last-known-good pointer semantics.
+func engineCommand(app *App, args []string) int {
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, update, pin, unpin, rollback, prune)")
+		return 2
+	}
+	switch args[0] {
+	case "list":
+		return engineListCommand(app, args[1:])
+	case "install":
+		return engineInstallCommand(app, args[1:])
+	case "update":
+		return engineUpdateCommand(app, args[1:])
+	case "pin":
+		return enginePinCommand(app, args[1:])
+	case "unpin":
+		return engineUnpinCommand(app, args[1:])
+	case "rollback":
+		return engineRollbackCommand(app, args[1:])
+	case "prune":
+		return enginePruneCommand(app, args[1:])
+	default:
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr engine: unknown subcommand %q\n", args[0])
+		return 2
+	}
+}
+
+// engineListCommand lists installed engines with their pointer status.
+func engineListCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine list", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	views, err := inst.List(ctx)
+	if err != nil {
+		return fail(app, err)
+	}
+	if len(views) == 0 {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no engines installed (use 'llmmgr engine install <name>/<variant>')")
+		return 0
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "%-12s %-14s %-12s %-12s %-7s %-6s %-5s %-8s %-16s %s\n",
+		"NAME", "VARIANT", "VERSION", "DIGEST", "ACTIVE", "PINNED", "LKG", "REVOKED", "BACKEND", "LINKAGE")
+	for _, v := range views {
+		in := v.Install
+		_, _ = fmt.Fprintf(app.Stdout, "%-12s %-14s %-12s %-12s %-7s %-6s %-5s %-8s %-16s %s\n",
+			in.Name, in.Variant, in.Version, shortDigest(in.Digest),
+			yesNo(v.Active), yesNo(v.Pinned), yesNo(v.LastKnownGood), yesNo(v.Revoked),
+			orDash(in.Backend), orDash(in.Linkage))
+	}
+	return 0
+}
+
+// engineInstallCommand implements `llmmgr engine install <name>/<variant>`:
+// install the channel's artifact for one family. Multiple artifacts for the
+// same family require an explicit --digest.
+func engineInstallCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine install", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	digest := fs.String("digest", "", "install this exact artifact digest (required when the channel lists several)")
+	force := fs.Bool("force", false, "activate even when the family is pinned to another digest")
+	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr engine install [options] <name>/<variant>\n\noptions:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine install: exactly one <name>/<variant> family is required")
+		fs.Usage()
+		return 2
+	}
+	name, variant, err := splitFamily(fs.Arg(0))
+	if err != nil {
+		return fail(app, err)
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	artifact, err := pickFamilyArtifact(ctx, app, name, variant, *digest)
+	if err != nil {
+		return fail(app, err)
+	}
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	install, err := inst.Install(ctx, artifact, installer.InstallOptions{
+		Channel:  app.ChannelOrDefault(),
+		Activate: true,
+		Force:    *force,
+	})
+	if err != nil {
+		return fail(app, fmt.Errorf("install %s/%s: %w", name, variant, err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: installed %s %s %s (digest %s, %s)\n",
+		install.Name, install.Variant, install.Version, shortDigest(install.Digest), install.InstallDir)
+	return 0
+}
+
+// engineUpdateCommand implements `llmmgr engine update` (ARCHITECTURE.md
+// §6: "An index refresh never silently replaces a working engine. Use
+// explicit updates"): refresh the channel index, then install newer
+// artifacts for the installed families. Pinned families are skipped unless
+// --force. Last-known-good installs are retained for rollback.
+func engineUpdateCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine update", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	onlyEngine := fs.String("engine", "", "restrict the update to one engine family")
+	onlyVariant := fs.String("variant", "", "restrict the update to one variant")
+	force := fs.Bool("force", false, "update pinned families too (overrides the pin during activation)")
+	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr engine update [options]\n\noptions:\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+	ch := app.ChannelOrDefault()
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	idx, err := app.IndexClient()
+	if err != nil {
+		return fail(app, err)
+	}
+	// An explicit update is exactly when the index is refreshed.
+	verified, err := idx.Refresh(ctx, ch)
+	if err != nil {
+		return fail(app, fmt.Errorf("refresh index (%s): %w", ch, err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: refreshed %s index: snapshot %d, expires %s\n",
+		ch, verified.Snapshot, verified.Expires)
+
+	view, err := idx.Candidates(ctx, ch)
+	if err != nil {
+		return fail(app, err)
+	}
+	if !view.AuthorizesNewInstalls {
+		return fail(app, errors.New("the refreshed index is expired; it cannot authorize new installations"))
+	}
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	installed, err := inst.List(ctx)
+	if err != nil {
+		return fail(app, err)
+	}
+	if len(installed) == 0 {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no engines installed; nothing to update")
+		return 0
+	}
+
+	// Group installed families deterministically.
+	type family struct {
+		name, variant string
+		pinnedDigest  string
+		installedSet  map[string]bool
+	}
+	families := map[string]*family{}
+	var order []string
+	for _, v := range installed {
+		in := v.Install
+		if *onlyEngine != "" && in.Name != *onlyEngine {
+			continue
+		}
+		if *onlyVariant != "" && in.Variant != *onlyVariant {
+			continue
+		}
+		key := in.Name + "/" + in.Variant
+		f, ok := families[key]
+		if !ok {
+			f = &family{name: in.Name, variant: in.Variant, installedSet: map[string]bool{}}
+			families[key] = f
+			order = append(order, key)
+		}
+		f.installedSet[in.Digest] = true
+		if v.Pinned {
+			f.pinnedDigest = in.Digest
+		}
+	}
+
+	exit := 0
+	for _, key := range order {
+		f := families[key]
+		// Candidate artifacts of this family from the fresh index,
+		// excluding already-installed digests, sorted deterministically;
+		// the newest (version, recipe revision, digest) wins.
+		var candidates []store.RegistryArtifact
+		for _, a := range view.Artifacts {
+			if a.Name != f.name || a.Variant != f.variant || f.installedSet[a.SHA256] {
+				continue
+			}
+			candidates = append(candidates, a)
+		}
+		if len(candidates) == 0 {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %s: already up to date\n", key)
+			continue
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			if a.UpstreamVersion != b.UpstreamVersion {
+				return a.UpstreamVersion < b.UpstreamVersion
+			}
+			if a.RecipeRevision != b.RecipeRevision {
+				return a.RecipeRevision < b.RecipeRevision
+			}
+			return a.SHA256 < b.SHA256
+		})
+		best := candidates[len(candidates)-1]
+
+		if f.pinnedDigest != "" && f.pinnedDigest != best.SHA256 && !*force {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %s: pinned to %s; skipping (use --force to override)\n",
+				key, shortDigest(f.pinnedDigest))
+			continue
+		}
+		install, err := inst.Install(ctx, best, installer.InstallOptions{
+			Channel:  ch,
+			Activate: true,
+			Force:    *force,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: %s: update failed: %v\n", key, err)
+			exit = 1
+			continue
+		}
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %s: updated to %s %s (digest %s)\n",
+			key, install.UpstreamVersion, versionString(install.UpstreamVersion, install.RecipeRevision), shortDigest(install.Digest))
+	}
+	return exit
+}
+
+// enginePinCommand implements `llmmgr engine pin <name> <variant> <digest>`.
+func enginePinCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine pin", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 3 {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine pin <name> <variant> <digest>")
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	if err := inst.Pin(ctx, fs.Arg(0), fs.Arg(1), fs.Arg(2)); err != nil {
+		return fail(app, fmt.Errorf("pin: %w", err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: pinned %s/%s to %s\n", fs.Arg(0), fs.Arg(1), shortDigest(fs.Arg(2)))
+	return 0
+}
+
+// engineUnpinCommand implements `llmmgr engine unpin <name> <variant>`.
+func engineUnpinCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine unpin", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 2 {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine unpin <name> <variant>")
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	if err := inst.Unpin(ctx, fs.Arg(0), fs.Arg(1)); err != nil {
+		return fail(app, fmt.Errorf("unpin: %w", err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: unpinned %s/%s\n", fs.Arg(0), fs.Arg(1))
+	return 0
+}
+
+// engineRollbackCommand implements `llmmgr engine rollback <name> <variant>`:
+// promote the family's last-known-good digest back to active.
+func engineRollbackCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine rollback", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 2 {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine rollback <name> <variant>")
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	digest, err := inst.Rollback(ctx, fs.Arg(0), fs.Arg(1))
+	if err != nil {
+		return fail(app, fmt.Errorf("rollback: %w", err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: rolled back %s/%s to %s\n", fs.Arg(0), fs.Arg(1), shortDigest(digest))
+	return 0
+}
+
+// enginePruneCommand implements `llmmgr engine prune`: remove installs no
+// pointer, pin or live lease references (ARCHITECTURE.md §6).
+func enginePruneCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine prune", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	result, err := inst.Prune(ctx)
+	if err != nil {
+		return fail(app, fmt.Errorf("prune: %w", err))
+	}
+	if len(result.Removed) == 0 {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: nothing to prune")
+		return 0
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: pruned %d install(s), reconciled %d stale lease(s)\n",
+		len(result.Removed), result.LeasesReconciled)
+	for _, d := range result.Removed {
+		_, _ = fmt.Fprintf(app.Stdout, "  removed %s\n", shortDigest(d))
+	}
+	return 0
+}
+
+// pickFamilyArtifact resolves the channel artifact to install for one
+// family: an explicit --digest wins; otherwise the family must have exactly
+// one candidate (several require an explicit choice, never a guess).
+func pickFamilyArtifact(ctx context.Context, app *App, name, variant, digest string) (store.RegistryArtifact, error) {
+	ch := app.ChannelOrDefault()
+	idx, err := app.IndexClient()
+	if err != nil {
+		return store.RegistryArtifact{}, err
+	}
+	view, err := idx.Candidates(ctx, ch)
+	if err != nil {
+		return store.RegistryArtifact{}, err
+	}
+	if len(view.Artifacts) == 0 && view.AuthorizesNewInstalls {
+		// Cold cache: bootstrap from the registry once.
+		if _, rerr := idx.Refresh(ctx, ch); rerr == nil {
+			if view, err = idx.Candidates(ctx, ch); err != nil {
+				return store.RegistryArtifact{}, err
+			}
+		}
+	}
+	var matches []store.RegistryArtifact
+	var available []string
+	for _, a := range view.Artifacts {
+		available = append(available, a.Name+"/"+a.Variant+"@"+shortDigest(a.SHA256))
+		if a.Name == name && a.Variant == variant {
+			matches = append(matches, a)
+		}
+	}
+	if digest != "" {
+		for _, a := range matches {
+			if a.SHA256 == digest {
+				return a, nil
+			}
+		}
+		return store.RegistryArtifact{}, fmt.Errorf("digest %s does not match any %s/%s artifact in channel %s",
+			shortDigest(digest), name, variant, ch)
+	}
+	switch len(matches) {
+	case 0:
+		if len(available) == 0 {
+			return store.RegistryArtifact{}, fmt.Errorf("channel %s lists no artifacts (is the index bootstrapped? use --registry-url/--pubkey or 'llmmgr engine update')", ch)
+		}
+		return store.RegistryArtifact{}, fmt.Errorf("no %s/%s artifact in channel %s; available: %s",
+			name, variant, ch, strings.Join(available, ", "))
+	case 1:
+		return matches[0], nil
+	default:
+		digests := make([]string, 0, len(matches))
+		for _, a := range matches {
+			digests = append(digests, a.UpstreamVersion+"@"+shortDigest(a.SHA256))
+		}
+		return store.RegistryArtifact{}, fmt.Errorf("channel %s lists %d %s artifacts (%s); pass --digest <sha256> to choose one",
+			ch, len(matches), name+"/"+variant, strings.Join(digests, ", "))
+	}
+}
+
+// splitFamily splits "<name>/<variant>" (the name may contain dots, the
+// separator is the FIRST slash).
+func splitFamily(s string) (string, string, error) {
+	name, variant, ok := strings.Cut(s, "/")
+	if !ok || name == "" || variant == "" || strings.Contains(variant, "/") {
+		return "", "", fmt.Errorf("invalid family %q: expected <name>/<variant> (e.g. llama.cpp/cpu-avx2)", s)
+	}
+	return name, variant, nil
+}
+
+// versionString renders the immutable install version identifier.
+func versionString(upstream string, recipeRevision int) string {
+	return installer.VersionString(store.RegistryArtifact{
+		UpstreamVersion: upstream,
+		RecipeRevision:  recipeRevision,
+	})
+}
