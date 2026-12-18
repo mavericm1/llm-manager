@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "description": "Canonical valid workload fixture for the frozen runtime adapter contract (1B). The contract test recomputes ResidencyKey from this workload and compares it to expected_residency_key, pinning the canonical key encoding: any change to the encoding or to the fixture requires a contract version bump and owner approval.",
+  "workload": {
+    "id": "fixture-qwen3-8b",
+    "model_set": {
+      "set_digest": "a3d5f1c9e7b20486a1c3e5f7091b2d4f6a8c0e2f4a6b8d0e2f4a6b8c0e2f4a6b",
+      "source": "hf:Qwen/Qwen3-8B-GGUF:Q4_K_M",
+      "org": "Qwen",
+      "repo": "Qwen3-8B-GGUF",
+      "revision": "0123456789abcdef0123456789abcdef01234567",
+      "quant": "q4_k_m",
+      "format": "gguf",
+      "origin": "hub",
+      "base_dir": "models/Qwen/Qwen3-8B-GGUF/0123456789abcdef0123456789abcdef01234567",
+      "members": [
+        {
+          "role": "model",
+          "relative_path": "Qwen3-8B-Q4_K_M-00001-of-00002.gguf",
+          "size": 2500000000,
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "role": "model",
+          "relative_path": "Qwen3-8B-Q4_K_M-00002-of-00002.gguf",
+          "size": 2400000000,
+          "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+        },
+        {
+          "role": "mmproj",
+          "relative_path": "mmproj-Qwen3-8B-f16.gguf",
+          "size": 1000000,
+          "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+        }
+      ],
+      "metadata": {
+        "architecture": "qwen3",
+        "context_length": 40960,
+        "quant_type": "Q4_K_M",
+        "layer_count": 36,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "file_type": "1"
+      },
+      "aliases": ["qwen3:8b"],
+      "verified_origin": "hf-api-lfs-metadata",
+      "created_at": "2026-01-01T00:00:00Z",
+      "last_used_at": ""
+    },
+    "members": [
+      {
+        "role": "weights-shard",
+        "relative_path": "Qwen3-8B-Q4_K_M-00001-of-00002.gguf",
+        "abs_path": "/var/lib/llm-manager/models/Qwen/Qwen3-8B-GGUF/0123456789abcdef0123456789abcdef01234567/Qwen3-8B-Q4_K_M-00001-of-00002.gguf",
+        "size": 2500000000,
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "role": "weights-shard",
+        "relative_path": "Qwen3-8B-Q4_K_M-00002-of-00002.gguf",
+        "abs_path": "/var/lib/llm-manager/models/Qwen/Qwen3-8B-GGUF/0123456789abcdef0123456789abcdef01234567/Qwen3-8B-Q4_K_M-00002-of-00002.gguf",
+        "size": 2400000000,
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      {
+        "role": "mmproj",
+        "relative_path": "mmproj-Qwen3-8B-f16.gguf",
+        "abs_path": "/var/lib/llm-manager/models/Qwen/Qwen3-8B-GGUF/0123456789abcdef0123456789abcdef01234567/mmproj-Qwen3-8B-f16.gguf",
+        "size": 1000000,
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    ],
+    "engine": {
+      "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+      "executable_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "executable_path": "/var/lib/llm-manager/engines/llama.cpp/cpu-generic/b13449-r1/6666666666666666666666666666666666666666666666666666666666666666/llama-server",
+      "name": "llama.cpp",
+      "variant": "cpu-generic",
+      "version": "b13449-r1",
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "backend": "cpu",
+      "linkage": "fully-static",
+      "origin": "registry",
+      "features": ["chat", "completions", "embeddings"],
+      "supported_architectures": ["llama", "qwen2", "qwen3"]
+    },
+    "options": {
+      "context_size": 8192,
+      "threads": 8,
+      "gpu_layers": null,
+      "parallel_slots": 4,
+      "batch_size": 512,
+      "flash_attention": true,
+      "kv_cache_type_k": "q8_0",
+      "kv_cache_type_v": "q8_0",
+      "embeddings": true,
+      "vision": true,
+      "extra_args": ["--no-mmproj-offload"]
+    },
+    "public_model_id": "qwen3:8b"
+  },
+  "expected_residency_key": "04fc5e7044bf91f9fd775f4b15d63152cf29d4989dd49d7bfd8d6bc0a7c6226a"
+}
