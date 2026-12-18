@@ -3,6 +3,8 @@ package store
 import (
 	"fmt"
 	"strings"
+
+	"github.com/llm-manager/llm-manager/internal/config"
 )
 
 // This file defines the exact five typed documents persisted under
@@ -53,22 +55,22 @@ var (
 // KnownRecipesDoc is the knownRecipes.json document. Recipes are keyed by
 // "<name>/<variant>".
 type KnownRecipesDoc struct {
-	Schema  int                      `json:"schema"`
-	Recipes map[string]KnownRecipe   `json:"recipes"`
+	Schema  int                    `json:"schema"`
+	Recipes map[string]KnownRecipe `json:"recipes"`
 }
 
 // KnownRecipe is one known engine build recipe (the recipe-schema.md v1
 // merged projection relevant to selection and installation).
 type KnownRecipe struct {
-	Name             string                 `json:"name"`
-	Variant          string                 `json:"variant"`
-	Mode             string                 `json:"mode"`
-	Revision         int                    `json:"revision"`
-	UpstreamVersion  string                 `json:"upstream_version"`
-	Commit           string                 `json:"commit"`
-	RecipeSHA256     string                 `json:"recipe_sha256"`
-	Compatibility    CompatibilitySummary   `json:"compatibility"`
-	UpdatedAt        string                 `json:"updated_at"`
+	Name            string               `json:"name"`
+	Variant         string               `json:"variant"`
+	Mode            string               `json:"mode"`
+	Revision        int                  `json:"revision"`
+	UpstreamVersion string               `json:"upstream_version"`
+	Commit          string               `json:"commit"`
+	RecipeSHA256    string               `json:"recipe_sha256"`
+	Compatibility   CompatibilitySummary `json:"compatibility"`
+	UpdatedAt       string               `json:"updated_at"`
 }
 
 // CompatibilitySummary is the shared compatibility vocabulary, frozen
@@ -186,13 +188,32 @@ func (c *CompatibilitySummary) Validate() error {
 
 // ---------------------------------------------------------------------------
 // 2. downloadableModels.json — known/configured downloadable-model catalog:
-// canonical HF refs, quants and router-allowed model definitions.
+// canonical refs, quants and router-allowed model definitions.
 // ---------------------------------------------------------------------------
+
+// Catalog reference prefixes accepted in a DownloadableModel.HFRef
+// (docs/contracts/store-layout.md §3.2). The "local:" and "sha256:" forms
+// are an additive schema-v1 relaxation so locally imported model sets can
+// be registered in the router catalog without any Hugging Face reference;
+// every document that was valid under the "hf:"-only rule stays valid.
+const (
+	// RefPrefixHub is the canonical Hub reference form
+	// "hf:<org>/<repo>[:<quant>][@<rev>]".
+	RefPrefixHub = "hf:"
+	// RefPrefixLocal marks a locally imported model set:
+	// "local:<repo>[:<quant>][@<rev>]", matching the reserved local
+	// namespace and the "local:<repo>@<rev>" source recorded for imports.
+	RefPrefixLocal = "local:"
+	// RefPrefixSetDigest marks an exact set-digest reference
+	// "sha256:<64-hex>" (the lowercase hex set digest from
+	// modelInventory.json).
+	RefPrefixSetDigest = "sha256:"
+)
 
 // DownloadableModelsDoc is the downloadableModels.json document. Models are
 // keyed by their catalog id.
 type DownloadableModelsDoc struct {
-	Schema int                 `json:"schema"`
+	Schema int                          `json:"schema"`
 	Models map[string]DownloadableModel `json:"models"`
 }
 
@@ -229,14 +250,103 @@ func (d *DownloadableModelsDoc) Validate() error {
 		if key != m.ID {
 			return fmt.Errorf("downloadableModels: model key %q does not match id %q", key, m.ID)
 		}
-		if !strings.HasPrefix(m.HFRef, "hf:") {
-			return fmt.Errorf("downloadableModels: model %q: hf_ref %q must start with \"hf:\"", key, m.HFRef)
+		if err := validateCatalogRef(m.HFRef); err != nil {
+			return fmt.Errorf("downloadableModels: model %q: %w", key, err)
 		}
 		if m.Quant != "" && strings.ToLower(m.Quant) != m.Quant {
 			return fmt.Errorf("downloadableModels: model %q: quant %q must be lowercase", key, m.Quant)
 		}
 	}
 	return nil
+}
+
+// validateCatalogRef checks one catalog hf_ref against the three valid
+// reference forms (docs/contracts/store-layout.md §3.2):
+//
+//   - "hf:<org>/<repo>[:<quant>][@<rev>]" — the canonical Hub reference
+//     (the pre-existing rule, preserved unchanged),
+//   - "local:<repo>[:<quant>][@<rev>]" — a locally imported model set
+//     (reserved local namespace; the repo is a single safe path segment),
+//   - "sha256:<64-hex>" — an exact set-digest reference.
+//
+// Empty refs, bare unprefixed strings, malformed "sha256:" digests and
+// refs with empty components, whitespace or traversal are rejected.
+func validateCatalogRef(ref string) error {
+	switch {
+	case strings.HasPrefix(ref, RefPrefixHub):
+		return nil // canonical Hub ref: existing behavior, unchanged
+	case strings.HasPrefix(ref, RefPrefixLocal):
+		return validateLocalCatalogRef(ref)
+	case strings.HasPrefix(ref, RefPrefixSetDigest):
+		digest := strings.TrimPrefix(ref, RefPrefixSetDigest)
+		if !isLowerHexN(digest, 64) {
+			return fmt.Errorf("hf_ref %q: \"sha256:\" must be followed by a 64-character lowercase hex set digest", ref)
+		}
+		return nil
+	default:
+		return fmt.Errorf("hf_ref %q must start with \"hf:\", \"local:\" or \"sha256:\"", ref)
+	}
+}
+
+// validateLocalCatalogRef validates the "local:<repo>[:<quant>][@<rev>]"
+// form: at most one ":" and one "@" (the ":" precedes the "@"), a
+// non-empty single-segment repo free of separators, traversal, whitespace
+// and control characters, and non-empty quant / revision components.
+func validateLocalCatalogRef(ref string) error {
+	rest := strings.TrimPrefix(ref, RefPrefixLocal)
+	if i := strings.Index(rest, "@"); i >= 0 {
+		rev := rest[i+1:]
+		if !validLocalRev(rev) {
+			return fmt.Errorf("hf_ref %q: local ref has an empty or malformed revision after \"@\"", ref)
+		}
+		rest = rest[:i]
+	}
+	if i := strings.Index(rest, ":"); i >= 0 {
+		quant := rest[i+1:]
+		if quant == "" || strings.ContainsAny(quant, ":@/\\") || hasSpaceOrControl(quant) {
+			return fmt.Errorf("hf_ref %q: local ref has an empty or malformed quant after \":\"", ref)
+		}
+		rest = rest[:i]
+	}
+	if err := config.ValidateSegment(rest); err != nil {
+		return fmt.Errorf("hf_ref %q: local ref repo %w", ref, err)
+	}
+	return nil
+}
+
+// validLocalRev checks a "local:" ref revision: non-empty, free of
+// ":", "@", "\", whitespace and control characters, with no empty, "." or
+// ".." path segments (git-style refs with internal slashes are allowed).
+func validLocalRev(rev string) bool {
+	if rev == "" || strings.ContainsAny(rev, ":@\\") || hasSpaceOrControl(rev) {
+		return false
+	}
+	for _, seg := range strings.Split(rev, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// hasSpaceOrControl reports whether s contains whitespace or control
+// characters (runes <= 0x20 or 0x7f).
+func hasSpaceOrControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == 0x7f })
+}
+
+// isLowerHexN reports whether s is exactly n lowercase hex characters.
+func isLowerHexN(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -246,7 +356,7 @@ func (d *DownloadableModelsDoc) Validate() error {
 // ModelInventoryDoc is the modelInventory.json document. Sets are keyed by
 // their deterministic set digest.
 type ModelInventoryDoc struct {
-	Schema int               `json:"schema"`
+	Schema int                 `json:"schema"`
 	Sets   map[string]ModelSet `json:"sets"`
 }
 
@@ -356,8 +466,8 @@ func (d *ModelInventoryDoc) SharedMemberRefCounts() map[string]int {
 // embedded verbatim so 1G/1H can persist next_state atomically) plus the
 // currently listed artifacts per channel.
 type EngineListDoc struct {
-	Schema   int                      `json:"schema"`
-	Channels map[string]ChannelState  `json:"channels"`
+	Schema   int                     `json:"schema"`
+	Channels map[string]ChannelState `json:"channels"`
 }
 
 // ChannelState is the persisted state of one registry channel. The first
@@ -378,45 +488,45 @@ type ChannelState struct {
 // with registry/schema/v1/schema.json (frozen 0B contract).
 type RegistryArtifact struct {
 	// Identity (registry-schema.md §4.1).
-	Name           string `json:"name"`
-	Variant        string `json:"variant"`
+	Name            string `json:"name"`
+	Variant         string `json:"variant"`
 	UpstreamVersion string `json:"upstream_version"`
-	Commit         string `json:"commit"`
-	RecipeRevision int    `json:"recipe_revision"`
-	Mode           string `json:"mode"`
-	Adapter        string `json:"adapter"`
-	AdapterVersion int    `json:"adapter_version"`
-	Executable     string `json:"executable"`
+	Commit          string `json:"commit"`
+	RecipeRevision  int    `json:"recipe_revision"`
+	Mode            string `json:"mode"`
+	Adapter         string `json:"adapter"`
+	AdapterVersion  int    `json:"adapter_version"`
+	Executable      string `json:"executable"`
 	// Compatibility (frozen-identical to recipe schema v1 §8).
-	OS          string             `json:"os"`
-	Arch        string             `json:"arch"`
-	Backend     string             `json:"backend"`
-	Linkage     string             `json:"linkage"`
-	CPUFeatures []string           `json:"cpu_features"`
-	Formats     []string           `json:"formats"`
+	OS          string   `json:"os"`
+	Arch        string   `json:"arch"`
+	Backend     string   `json:"backend"`
+	Linkage     string   `json:"linkage"`
+	CPUFeatures []string `json:"cpu_features"`
+	Formats     []string `json:"formats"`
 	// Capability metadata (§4.3). nil SupportedArchitectures marshals as
 	// null = compatibility UNKNOWN; [] marshals as [] = tested, none.
-	SupportedArchitectures []string `json:"supported_architectures"`
-	Features               []string `json:"features"`
-	GlibcMin               string   `json:"glibc_min,omitempty"`
-	CUDA                   *CudaInfo `json:"cuda,omitempty"`
+	SupportedArchitectures []string    `json:"supported_architectures"`
+	Features               []string    `json:"features"`
+	GlibcMin               string      `json:"glibc_min,omitempty"`
+	CUDA                   *CudaInfo   `json:"cuda,omitempty"`
 	Vulkan                 *VulkanInfo `json:"vulkan,omitempty"`
 	// Transport & verification (§4.4).
-	ArchiveFormat   string   `json:"archive_format"`
-	ExecutablePath  string   `json:"executable_path"`
-	SHA256          string   `json:"sha256"`
-	Size            int64    `json:"size"`
-	ExecutableSHA256 string  `json:"executable_sha256"`
-	URLs            []string `json:"urls"`
-	Provenance      ArtifactProvenance `json:"provenance"`
+	ArchiveFormat    string             `json:"archive_format"`
+	ExecutablePath   string             `json:"executable_path"`
+	SHA256           string             `json:"sha256"`
+	Size             int64              `json:"size"`
+	ExecutableSHA256 string             `json:"executable_sha256"`
+	URLs             []string           `json:"urls"`
+	Provenance       ArtifactProvenance `json:"provenance"`
 }
 
 // ArtifactProvenance mirrors registry-schema.md §5.
 type ArtifactProvenance struct {
-	RecipeSHA256     string `json:"recipe_sha256"`
-	FlakeLockSHA256  string `json:"flake_lock_sha256,omitempty"`
-	SBOMSHA256       string `json:"sbom_sha256"`
-	AttestationURL   string `json:"attestation_url,omitempty"`
+	RecipeSHA256    string `json:"recipe_sha256"`
+	FlakeLockSHA256 string `json:"flake_lock_sha256,omitempty"`
+	SBOMSHA256      string `json:"sbom_sha256"`
+	AttestationURL  string `json:"attestation_url,omitempty"`
 }
 
 // NewEngineListDoc returns the clean initialized schema-1 default.
@@ -467,22 +577,22 @@ type EngineInventoryDoc struct {
 
 // EngineInstall is one immutable installed engine package.
 type EngineInstall struct {
-	Digest          string `json:"digest"`
+	Digest           string `json:"digest"`
 	ExecutableSHA256 string `json:"executable_sha256"`
-	Name            string `json:"name"`
-	Variant         string `json:"variant"`
-	Version         string `json:"version"`
-	UpstreamVersion string `json:"upstream_version"`
-	Commit          string `json:"commit"`
-	RecipeRevision  int    `json:"recipe_revision"`
-	Adapter         string `json:"adapter"`
-	AdapterVersion  int    `json:"adapter_version"`
-	Executable      string `json:"executable"`
-	InstallDir      string `json:"install_dir"`
-	Origin          string `json:"origin"` // "registry" | "local-build"
-	Linkage         string `json:"linkage"`
-	Backend         string `json:"backend"`
-	InstalledAt     string `json:"installed_at"`
+	Name             string `json:"name"`
+	Variant          string `json:"variant"`
+	Version          string `json:"version"`
+	UpstreamVersion  string `json:"upstream_version"`
+	Commit           string `json:"commit"`
+	RecipeRevision   int    `json:"recipe_revision"`
+	Adapter          string `json:"adapter"`
+	AdapterVersion   int    `json:"adapter_version"`
+	Executable       string `json:"executable"`
+	InstallDir       string `json:"install_dir"`
+	Origin           string `json:"origin"` // "registry" | "local-build"
+	Linkage          string `json:"linkage"`
+	Backend          string `json:"backend"`
+	InstalledAt      string `json:"installed_at"`
 }
 
 // EnginePointer tracks the active / last-known-good / pinned digest for one

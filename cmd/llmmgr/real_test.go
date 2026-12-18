@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/llm-manager/llm-manager/internal/store"
 )
 
 // This file is the workstream 1L real-binary gate: it drives the REAL
@@ -35,6 +38,66 @@ func TestCLIRealLlamaRunAndServe(t *testing.T) {
 
 	t.Run("run", func(t *testing.T) { testRealRun(t, bin, modelPath) })
 	t.Run("serve", func(t *testing.T) { testRealServe(t, bin, modelPath) })
+}
+
+// TestCLIRealLocalCatalogServe is the real-binary gate for the local
+// catalog journey: import the real GGUF under an alias, ingest the REAL
+// engine binary via 'engine build --staged-dir', register the catalog
+// entry through the alias (resolved to its canonical local: ref), then
+// serve and drive a REAL cold chat completion on the catalog id.
+func TestCLIRealLocalCatalogServe(t *testing.T) {
+	bin := findRealLlamaServerTest()
+	if bin == "" {
+		t.Skip("real llama-server binary not found under build/out/ (gitignored; skips inside the Nix check sandbox)")
+	}
+	app := newTestApp(t)
+	t.Setenv("LLMMGR_API_KEY", "")
+	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+
+	// Ingest the real binary as a local engine build via the staged dir.
+	binData, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("read real engine binary: %v", err)
+	}
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "staged"), binData)
+	if code := dispatchCLI(app, "engine", "build", "--staged-dir", staged, "--activate"); code != 0 {
+		t.Fatalf("engine build --staged-dir = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+
+	// Import the real model under the alias "tiny".
+	if code := dispatchCLI(app, "import", realModelFixture(t), "--copy", "--alias", "tiny"); code != 0 {
+		t.Fatalf("import = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+
+	// Register the catalog entry through the alias: it must resolve to
+	// the set's canonical local: ref.
+	if code := dispatchCLI(app, "catalog", "add", "tiny-api", "tiny"); code != 0 {
+		t.Fatalf("catalog add tiny-api = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	doc, err := app.Stores().DownloadableModels().Read(context.Background())
+	if err != nil {
+		t.Fatalf("read catalog: %v", err)
+	}
+	m, ok := doc.Models["tiny-api"]
+	if !ok {
+		t.Fatalf("catalog entry tiny-api not persisted")
+	}
+	if !strings.HasPrefix(m.HFRef, store.RefPrefixLocal) {
+		t.Fatalf("tiny-api hf_ref = %q, want a canonical local: ref", m.HFRef)
+	}
+
+	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
+	client := &http.Client{Timeout: 180 * time.Second}
+
+	if !routerListsModel(t, client, baseURL, "tiny-api") {
+		t.Fatal("catalog model 'tiny-api' not listed on /v1/models")
+	}
+
+	// A cold chat completion through the router loads the real engine on
+	// demand and proxies the response for the local catalog id.
+	assertCompletion(t, client, baseURL+"/v1/chat/completions", "tiny-api")
+
+	// startServe's cleanup cancels the context and asserts clean shutdown.
 }
 
 // testRealRun exercises `llmmgr run` with the real engine binary.

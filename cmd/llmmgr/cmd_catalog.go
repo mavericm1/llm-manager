@@ -32,9 +32,13 @@ func catalogCommand(app *App, args []string) int {
 	}
 }
 
-// catalogAddCommand implements `llmmgr catalog add <id> <hf-ref>`: register
-// one router-allowed downloadable model. The store enforces the frozen
-// invariants (key == id, hf_ref "hf:" prefix, lowercase quant).
+// catalogAddCommand implements `llmmgr catalog add <id> <ref>`: register
+// one router-allowed downloadable model. <ref> is an explicit
+// "hf:<org>/<repo>[:<quant>][@<rev>]", "local:<repo>[:<quant>][@<rev>]" or
+// "sha256:<64-hex>" reference, OR the alias / digest prefix of an already
+// imported local model (resolved to its canonical source reference). The
+// store enforces the frozen invariants (key == id, hf_ref prefix, lowercase
+// quant; store-layout.md §3.2).
 func catalogAddCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog add", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
@@ -47,27 +51,61 @@ func catalogAddCommand(app *App, args []string) int {
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml persisted with the entry (explicit flags override it)")
 	rt := registerRuntimeFlags(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr catalog add [options] <id> <hf-ref>\n\noptions:\n")
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr catalog add [options] <id> <ref>\n\n"+
+			"<ref> is one of:\n"+
+			"  hf:<org>/<repo>[:<quant>][@<rev>]     canonical Hub reference\n"+
+			"  local:<repo>[:<quant>][@<rev>]        locally imported model set\n"+
+			"  sha256:<64-hex>                       exact model set digest\n"+
+			"  <alias|digest-prefix>                 an imported local model (resolved to its canonical ref)\n\noptions:\n")
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 2 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr catalog add: an <id> and an <hf-ref> are required")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr catalog add: an <id> and a <ref> are required")
 		fs.Usage()
 		return 2
 	}
-	id, ref := fs.Arg(0), fs.Arg(1)
+	id, ref := fs.Arg(0), strings.TrimSpace(fs.Arg(1))
 	if strings.TrimSpace(id) == "" {
 		return fail(app, fmt.Errorf("catalog id must not be empty"))
-	}
-	if !strings.HasPrefix(ref, "hf:") {
-		return fail(app, fmt.Errorf("catalog hf_ref %q must start with \"hf:\" (canonical form hf:<org>/<repo>[:<quant>][@<rev>])", ref))
 	}
 
 	ctx, cancel := app.commandContext()
 	defer cancel()
+
+	// Reference resolution: explicit "hf:", "local:" and "sha256:" refs
+	// pass through (the store validates their exact shape on write). Any
+	// other argument must resolve to an already-imported local model by
+	// alias or digest prefix; the entry then records the set's canonical
+	// source reference (or its "sha256:" set digest).
+	quantValue := strings.ToLower(strings.TrimSpace(*quant))
+	if !strings.HasPrefix(ref, store.RefPrefixHub) &&
+		!strings.HasPrefix(ref, store.RefPrefixLocal) &&
+		!strings.HasPrefix(ref, store.RefPrefixSetDigest) {
+		models, merr := app.ModelManager()
+		if merr != nil {
+			return fail(app, merr)
+		}
+		set, lerr := models.Lookup(ctx, ref)
+		if lerr != nil {
+			return fail(app, fmt.Errorf("catalog ref %q does not resolve to a local model: %w; "+
+				"use \"hf:<org>/<repo>[:<quant>][@<rev>]\", \"local:<repo>[:<quant>][@<rev>]\", "+
+				"\"sha256:<64-hex set digest>\", or the alias/digest prefix of an imported local model", ref, lerr))
+		}
+		if strings.HasPrefix(set.Source, store.RefPrefixHub) || strings.HasPrefix(set.Source, store.RefPrefixLocal) {
+			ref = set.Source
+		} else {
+			ref = store.RefPrefixSetDigest + set.SetDigest
+		}
+		// Default the quant to the resolved set's quant (lowercased) when
+		// --quant was not passed and the ref does not already carry one.
+		if quantValue == "" && set.Quant != "" && !refCarriesQuantSuffix(ref) {
+			quantValue = strings.ToLower(set.Quant)
+		}
+	}
+
 	var caps []string
 	for _, c := range strings.Split(*capabilities, ",") {
 		if c = strings.TrimSpace(c); c != "" {
@@ -92,7 +130,7 @@ func catalogAddCommand(app *App, args []string) int {
 		d.Models[id] = store.DownloadableModel{
 			ID:             id,
 			HFRef:          ref,
-			Quant:          strings.ToLower(strings.TrimSpace(*quant)),
+			Quant:          quantValue,
 			Revision:       strings.TrimSpace(*revision),
 			Description:    strings.TrimSpace(*description),
 			EnginePolicy:   strings.TrimSpace(*enginePolicy),

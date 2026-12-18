@@ -91,6 +91,102 @@ func TestCatalogAddRejectsBadRef(t *testing.T) {
 	}
 }
 
+// TestCatalogAddImportedLocalAlias verifies that an already-imported local
+// model's alias resolves to the set's canonical "local:" source ref, with
+// the quant defaulted to the set's quant (lowercased) when --quant is not
+// passed and the ref carries none.
+func TestCatalogAddImportedLocalAlias(t *testing.T) {
+	app := newTestApp(t)
+	if code := dispatchCLI(app, "import", realModelFixture(t), "--copy",
+		"--name", "stories260K-f32", "--quant", "f32", "--alias", "local-tiny"); code != 0 {
+		t.Fatalf("import = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	set, err := mustModelManager(t, app).Lookup(t.Context(), "local-tiny")
+	if err != nil {
+		t.Fatalf("lookup imported alias: %v", err)
+	}
+
+	code := dispatchCLI(app, "catalog", "add", "my-local-api", "local-tiny")
+	if code != 0 {
+		t.Fatalf("catalog add = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	doc, err := app.Stores().DownloadableModels().Read(t.Context())
+	if err != nil {
+		t.Fatalf("read catalog: %v", err)
+	}
+	m, ok := doc.Models["my-local-api"]
+	if !ok {
+		t.Fatalf("catalog entry my-local-api not persisted; models: %v", doc.Models)
+	}
+	if !strings.HasPrefix(m.HFRef, "local:") {
+		t.Errorf("hf_ref = %q, want a canonical local: ref", m.HFRef)
+	}
+	if m.HFRef != set.Source {
+		t.Errorf("hf_ref = %q, want the set's canonical source %q", m.HFRef, set.Source)
+	}
+	if m.Quant != "f32" {
+		t.Errorf("quant = %q, want the defaulted lowercase f32", m.Quant)
+	}
+}
+
+// TestCatalogAddExplicitLocalAndDigestRefs verifies that explicit
+// "local:<repo>[@<rev>]" and "sha256:<64-hex>" refs are accepted and
+// persisted verbatim, and that malformed refs of either family are
+// rejected by the store.
+func TestCatalogAddExplicitLocalAndDigestRefs(t *testing.T) {
+	app := newTestApp(t)
+	if code := dispatchCLI(app, "import", realModelFixture(t), "--copy", "--name", "tiny", "--quant", "f32", "--alias", "tiny"); code != 0 {
+		t.Fatalf("import = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	set, err := mustModelManager(t, app).Lookup(t.Context(), "tiny")
+	if err != nil {
+		t.Fatalf("lookup imported model: %v", err)
+	}
+
+	localRef := "local:tiny@" + set.Revision
+	if code := dispatchCLI(app, "catalog", "add", "local-api", localRef); code != 0 {
+		t.Fatalf("catalog add local ref = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	digestRef := "sha256:" + set.SetDigest
+	if code := dispatchCLI(app, "catalog", "add", "digest-api", digestRef); code != 0 {
+		t.Fatalf("catalog add digest ref = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	doc, err := app.Stores().DownloadableModels().Read(t.Context())
+	if err != nil {
+		t.Fatalf("read catalog: %v", err)
+	}
+	if m := doc.Models["local-api"]; m.HFRef != localRef {
+		t.Errorf("local-api hf_ref = %q, want %q", m.HFRef, localRef)
+	}
+	if m := doc.Models["digest-api"]; m.HFRef != digestRef {
+		t.Errorf("digest-api hf_ref = %q, want %q", m.HFRef, digestRef)
+	}
+
+	// Malformed refs of the new families are rejected loudly.
+	for _, bad := range []string{"sha256:not-a-digest", "sha256:xyz", "local:"} {
+		if code := dispatchCLI(app, "catalog", "add", "bad-entry", bad); code == 0 {
+			t.Errorf("catalog add with malformed ref %q = 0, want non-zero", bad)
+		}
+	}
+}
+
+// TestCatalogAddUnresolvableRef verifies that an unprefixed argument that
+// resolves to no local model fails with an actionable error listing every
+// valid reference form.
+func TestCatalogAddUnresolvableRef(t *testing.T) {
+	app := newTestApp(t)
+	code := dispatchCLI(app, "catalog", "add", "x-api", "no-such-model")
+	if code == 0 {
+		t.Fatal("catalog add with an unresolvable ref = 0, want non-zero")
+	}
+	errOut := app.Stderr.(*safeBuffer).String()
+	for _, want := range []string{"hf:", "local:", "sha256:"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("error output missing %q: %s", want, errOut)
+		}
+	}
+}
+
 // TestCatalogAddNoRouter registers a model without router exposure.
 func TestCatalogAddNoRouter(t *testing.T) {
 	app := newTestApp(t)

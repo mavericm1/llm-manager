@@ -45,15 +45,31 @@ func (m *Manager) List(ctx context.Context) ([]store.ModelSet, error) {
 	return sets, nil
 }
 
+// Reference prefixes understood by Lookup besides bare digests, aliases
+// and the "hf:" canonical form (store-layout.md §3.2).
+const (
+	// SHA256RefPrefix marks an explicit set-digest reference
+	// "sha256:<64-hex>".
+	SHA256RefPrefix = store.RefPrefixSetDigest
+	// LocalRefPrefix marks a locally imported model set reference
+	// "local:<repo>[:<quant>][@<rev>]".
+	LocalRefPrefix = store.RefPrefixLocal
+)
+
 // Lookup resolves a query to exactly one published model set. Resolution
 // order (first match wins):
 //
 //  1. exact set_digest (64-hex);
-//  2. unique set-digest prefix of at least 8 hex characters — an ambiguous
+//  2. an explicit set-digest reference "sha256:<64-hex>";
+//  3. unique set-digest prefix of at least 8 hex characters — an ambiguous
 //     prefix fails with ErrAmbiguousModel (never guess);
-//  3. a recorded alias (set identity separately from user input spelling);
-//  4. the canonical reference form "hf:<org>/<repo>[:<quant>][@<rev>]" —
+//  4. a recorded alias (set identity separately from user input spelling);
+//  5. the canonical reference form "hf:<org>/<repo>[:<quant>][@<rev>]" —
 //     a missing @<rev> matches any revision; multiple matches fail with
+//     ErrAmbiguousModel;
+//  6. the local import reference form "local:<repo>[:<quant>][@<rev>]" —
+//     matches locally imported sets only (Hub sets never match, imports
+//     never match the hf: form); multiple matches fail with
 //     ErrAmbiguousModel.
 //
 // A query that matches nothing fails with ErrModelNotFound.
@@ -72,6 +88,19 @@ func (m *Manager) Lookup(ctx context.Context, query string) (store.ModelSet, err
 		if set, ok := doc.Sets[query]; ok {
 			return set, nil
 		}
+	}
+
+	// 2. Explicit set-digest reference "sha256:<64-hex>".
+	if strings.HasPrefix(query, SHA256RefPrefix) {
+		digest := strings.TrimPrefix(query, SHA256RefPrefix)
+		if isSHA256Hex(digest) {
+			if set, ok := doc.Sets[digest]; ok {
+				return set, nil
+			}
+			return store.ModelSet{}, fmt.Errorf("%w: %q", ErrModelNotFound, query)
+		}
+		// A malformed digest falls through to the other forms (and
+		// ultimately to ErrModelNotFound).
 	}
 
 	// 2. Unique digest prefix (>= 8 hex characters).
@@ -106,7 +135,7 @@ func (m *Manager) Lookup(ctx context.Context, query string) (store.ModelSet, err
 		return store.ModelSet{}, fmt.Errorf("%w: alias %q matches %d sets", ErrAmbiguousModel, query, len(aliasMatches))
 	}
 
-	// 4. Canonical reference form.
+	// 5. Canonical reference form.
 	if strings.HasPrefix(query, aliases.RefPrefix) {
 		matches := matchCanonicalRef(doc.Sets, query)
 		switch len(matches) {
@@ -116,6 +145,19 @@ func (m *Manager) Lookup(ctx context.Context, query string) (store.ModelSet, err
 			// Fall through to not-found.
 		default:
 			return store.ModelSet{}, fmt.Errorf("%w: reference %q matches %d sets", ErrAmbiguousModel, query, len(matches))
+		}
+	}
+
+	// 6. Local import reference form "local:<repo>[:<quant>][@<rev>]".
+	if strings.HasPrefix(query, LocalRefPrefix) {
+		matches := matchLocalRef(doc.Sets, query)
+		switch len(matches) {
+		case 1:
+			return matches[0], nil
+		case 0:
+			// Fall through to not-found.
+		default:
+			return store.ModelSet{}, fmt.Errorf("%w: local reference %q matches %d sets", ErrAmbiguousModel, query, len(matches))
 		}
 	}
 
@@ -156,6 +198,58 @@ func matchCanonicalRef(sets map[string]store.ModelSet, query string) []store.Mod
 			continue
 		}
 		if hasRev && !strings.EqualFold(s.Revision, ref.Rev) {
+			continue
+		}
+		matches = append(matches, s)
+	}
+	return matches
+}
+
+// matchLocalRef matches locally imported sets against the local reference
+// query "local:<repo>[:<quant>][@<rev>]". Only sets in the reserved local
+// namespace (Org == LocalOrg, non-Hub origin) ever match — Hub sets and
+// the hf: namespace stay strictly separate. A missing "@<rev>" matches any
+// revision; the quant compares case-insensitively. An unparseable query
+// matches nothing.
+func matchLocalRef(sets map[string]store.ModelSet, query string) []store.ModelSet {
+	rest := strings.TrimPrefix(query, LocalRefPrefix)
+	hasRev := strings.Contains(rest, "@")
+
+	// Split off the optional "@<rev>" at the first "@", then the optional
+	// ":<quant>" at the first ":"; what remains is the repo.
+	rev := ""
+	if i := strings.Index(rest, "@"); i >= 0 {
+		rev = rest[i+1:]
+		if rev == "" || strings.ContainsAny(rev, ":@\\") {
+			return nil
+		}
+		rest = rest[:i]
+	}
+	var quant string
+	if i := strings.Index(rest, ":"); i >= 0 {
+		quant = rest[i+1:]
+		if quant == "" || strings.ContainsAny(quant, ":@/\\") {
+			return nil
+		}
+		rest = rest[:i]
+	}
+	repo := rest
+	if repo == "" || strings.ContainsAny(repo, "/\\") {
+		return nil
+	}
+
+	var matches []store.ModelSet
+	for _, s := range sets {
+		if s.Org != LocalOrg || s.Origin == store.OriginHub {
+			continue // the local: namespace never reaches Hub sets
+		}
+		if s.Repo != repo {
+			continue
+		}
+		if quant != "" && !strings.EqualFold(s.Quant, quant) {
+			continue
+		}
+		if hasRev && !strings.EqualFold(s.Revision, rev) {
 			continue
 		}
 		matches = append(matches, s)

@@ -245,28 +245,42 @@ func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int
 }
 
 // catalogModelRef builds the canonical modelstore query for one catalog
-// entry. The quant and revision suffixes are appended ONLY when the
-// recorded hf_ref does not already carry them, so a ref like
-// "hf:org/repo:f32" with Quant "f32" never degenerates into a double
-// ":f32:f32" (which would miss the local set), and a pinned
-// "hf:org/repo@rev" is not overwritten with another revision.
+// entry. A "sha256:<64-hex>" set-digest ref passes through verbatim (a
+// digest never carries quant or revision suffixes). For "hf:" and "local:"
+// refs the quant and revision suffixes are appended ONLY when the recorded
+// ref does not already carry them, so a ref like "hf:org/repo:f32" with
+// Quant "f32" never degenerates into a double ":f32:f32" (which would miss
+// the local set), and a pinned "hf:org/repo@rev" is not overwritten with
+// another revision.
 func catalogModelRef(m store.DownloadableModel) string {
 	ref := m.HFRef
+	if strings.HasPrefix(ref, store.RefPrefixSetDigest) {
+		return ref
+	}
 	// Split off any "@<rev>" suffix: the quant suffix (if present) lives
-	// between "hf:<org>/<repo>" and the revision.
+	// between the "<prefix><org>/<repo>" body and the revision.
 	body, rev := ref, ""
 	if i := strings.Index(ref, "@"); i >= 0 {
 		body, rev = ref[:i], ref[i:]
 	}
 	// The quant suffix is present exactly when a ":" follows the
-	// "hf:<org>/<repo>" prefix in the ref body.
-	if m.Quant != "" && !strings.Contains(strings.TrimPrefix(body, "hf:"), ":") {
+	// "hf:"/"local:" prefix in the ref body.
+	if m.Quant != "" && !refCarriesQuantSuffix(body) {
 		body += ":" + m.Quant
 	}
 	if m.Revision != "" && rev == "" {
 		rev = "@" + m.Revision
 	}
 	return body + rev
+}
+
+// refCarriesQuantSuffix reports whether a catalog ref (with any "@<rev>"
+// already split off) carries a ":<quant>" suffix beyond its "hf:" or
+// "local:" prefix.
+func refCarriesQuantSuffix(ref string) bool {
+	trimmed := strings.TrimPrefix(ref, store.RefPrefixHub)
+	trimmed = strings.TrimPrefix(trimmed, store.RefPrefixLocal)
+	return strings.Contains(trimmed, ":")
 }
 
 // resolveCatalogEntry resolves one catalog entry without ever downloading:
@@ -289,7 +303,13 @@ func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manage
 	set, err := models.Lookup(ctx, ref)
 	if err != nil {
 		if errors.Is(err, modelstore.ErrModelNotFound) {
-			return unprovisioned(fmt.Sprintf("model %s is not available locally; run 'llmmgr pull %s'", m.ID, ref))
+			// Local imports are never "pulled": point at 'llmmgr import'
+			// for local:/sha256: entries instead of the Hub pull flow.
+			hint := fmt.Sprintf("run 'llmmgr pull %s'", ref)
+			if strings.HasPrefix(m.HFRef, store.RefPrefixLocal) || strings.HasPrefix(m.HFRef, store.RefPrefixSetDigest) {
+				hint = "run 'llmmgr import <path>' to provision this local model set"
+			}
+			return unprovisioned(fmt.Sprintf("model %s is not available locally; %s", m.ID, hint))
 		}
 		return unprovisioned(fmt.Sprintf("model %s: %v", m.ID, err))
 	}

@@ -180,11 +180,26 @@ required. Field names below are the exact JSON keys.
 }
 ```
 
-- Map key MUST equal `id`. `hf_ref` starts with `hf:`. `quant` is
-  lowercase when present.
+- Map key MUST equal `id`. `hf_ref` MUST start with exactly one of three
+  reference prefixes (`Validate()` enforces this):
+  - `hf:<org>/<repo>[:<quant>][@<rev>]` — the canonical Hub reference
+    (the original schema-v1 rule, preserved unchanged),
+  - `local:<repo>[:<quant>][@<rev>]` — a locally imported model set in
+    the reserved local namespace (ARCHITECTURE.md §3); `<repo>` is a
+    single safe path segment and the form matches the `local:<repo>@<rev>`
+    source recorded for imports,
+  - `sha256:<64-hex>` — an exact model set digest (the lowercase hex
+    `set_digest` of `modelInventory.json` §3.3).
+  Empty refs, bare unprefixed strings, malformed `sha256:` digests and
+  refs with empty components, whitespace or traversal are rejected. This
+  is an **additive schema-v1 relaxation**: every `downloadableModels.json`
+  document that was valid under the `hf:`-only rule stays 100% valid, and
+  no schema bump or migration is required.
+- `quant` is lowercase when present.
 - This is the router catalog (ARCHITECTURE.md §9): resolved by exact
   lookup only; **no request can trigger an arbitrary download**. It is
-  distinct from CLI aliases.
+  distinct from CLI aliases. `local:` and `sha256:` entries reference
+  locally imported model sets and never imply a Hugging Face download.
 
 ### 3.3 `modelInventory.json` — `ModelInventoryDoc`
 

@@ -293,6 +293,96 @@ func TestServeMultiEngineAdapterAndRouterExposed(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Local-imported models in the router catalog (local: / sha256: refs).
+// ---------------------------------------------------------------------------
+
+// TestServeLocalImportedCatalog proves the fully local journey:
+//
+//   - 'llmmgr import stories260K-f32.gguf --copy --alias local-tiny' then
+//     'llmmgr catalog add my-local-api local-tiny' records the set's
+//     canonical "local:" ref in downloadableModels.json,
+//   - explicit "local:<repo>@<rev>" and "sha256:<64-hex>" refs register
+//     too,
+//   - buildServeCatalog provisions ALL entries with ZERO Hugging Face
+//     refs and ZERO network (the unreachable default registry is never
+//     contacted), and serve lists every entry on /v1/models.
+func TestServeLocalImportedCatalog(t *testing.T) {
+	app := newTestApp(t)
+	t.Setenv("LLMMGR_API_KEY", "")
+	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+
+	// Ingest a local engine build (no registry involved).
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "staged"), []byte("#!/bin/sh\n# local build\nexit 0\n"))
+	if code := dispatchCLI(app, "engine", "build", "--staged-dir", staged, "--activate"); code != 0 {
+		t.Fatalf("engine build --staged-dir = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+
+	// Import the real GGUF under an alias.
+	if code := dispatchCLI(app, "import", realModelFixture(t), "--copy", "--alias", "local-tiny"); code != 0 {
+		t.Fatalf("import = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	set, err := mustModelManager(t, app).Lookup(context.Background(), "local-tiny")
+	if err != nil {
+		t.Fatalf("lookup imported alias: %v", err)
+	}
+
+	// Register via the alias, an explicit local: ref and a sha256: ref.
+	if code := dispatchCLI(app, "catalog", "add", "my-local-api", "local-tiny"); code != 0 {
+		t.Fatalf("catalog add (alias) = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	if code := dispatchCLI(app, "catalog", "add", "explicit-local-api", "local:"+set.Repo+"@"+set.Revision); code != 0 {
+		t.Fatalf("catalog add (local ref) = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	if code := dispatchCLI(app, "catalog", "add", "digest-api", "sha256:"+set.SetDigest); code != 0 {
+		t.Fatalf("catalog add (digest ref) = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+
+	// downloadableModels.json stores the canonical local: ref.
+	doc, err := app.Stores().DownloadableModels().Read(context.Background())
+	if err != nil {
+		t.Fatalf("read catalog: %v", err)
+	}
+	m := doc.Models["my-local-api"]
+	if !strings.HasPrefix(m.HFRef, "local:") {
+		t.Fatalf("my-local-api hf_ref = %q, want a canonical local: ref", m.HFRef)
+	}
+	if m.HFRef != set.Source {
+		t.Errorf("my-local-api hf_ref = %q, want the set source %q", m.HFRef, set.Source)
+	}
+
+	// buildServeCatalog provisions every entry — no HF refs anywhere.
+	entries, provisioned, err := app.buildServeCatalog(context.Background())
+	if err != nil {
+		t.Fatalf("buildServeCatalog: %v", err)
+	}
+	if len(entries) != 3 || provisioned != 3 {
+		t.Fatalf("buildServeCatalog = %d entries / %d provisioned, want 3/3", len(entries), provisioned)
+	}
+	for _, e := range entries {
+		if !e.Provisioned {
+			t.Errorf("entry %s not provisioned: %s", e.PublicID, e.ProvisionError)
+		}
+	}
+
+	// serve lists every entry on /v1/models.
+	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
+	resp, err := http.Get(baseURL + "/v1/models")
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/models = %d, want 200: %s", resp.StatusCode, body)
+	}
+	for _, id := range []string{"my-local-api", "explicit-local-api", "digest-api"} {
+		if !strings.Contains(string(body), id) {
+			t.Errorf("/v1/models missing %s: %s", id, body)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Bug C: canonical ref construction.
 // ---------------------------------------------------------------------------
 
@@ -326,6 +416,21 @@ func TestCatalogModelRef(t *testing.T) {
 		{"no quant or revision",
 			store.DownloadableModel{HFRef: "hf:org/repo"},
 			"hf:org/repo"},
+		{"local ref gains quant and revision",
+			store.DownloadableModel{HFRef: "local:tiny", Quant: "f32", Revision: "sha256-abc"},
+			"local:tiny:f32@sha256-abc"},
+		{"local ref quant is not doubled",
+			store.DownloadableModel{HFRef: "local:tiny:f32", Quant: "f32"},
+			"local:tiny:f32"},
+		{"local ref revision is not overwritten",
+			store.DownloadableModel{HFRef: "local:tiny@sha256-aaa", Revision: "sha256-bbb"},
+			"local:tiny@sha256-aaa"},
+		{"local quant inserted before an existing revision",
+			store.DownloadableModel{HFRef: "local:tiny@sha256-aaa", Quant: "q8_0"},
+			"local:tiny:q8_0@sha256-aaa"},
+		{"sha256 digest ref passes through verbatim",
+			store.DownloadableModel{HFRef: "sha256:" + strings.Repeat("ab", 32), Quant: "f32", Revision: "main"},
+			"sha256:" + strings.Repeat("ab", 32)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
