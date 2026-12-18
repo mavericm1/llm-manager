@@ -19,7 +19,13 @@
 #                         standard /lib64/ld-linux-x86-64.so.2 interpreter —
 #                         asserting PASS on --class prebuilt-upstream and
 #                         FAIL for missing local .so, absolute RUNPATH,
-#                         /nix/store PT_INTERP and libpython* DT_NEEDED.
+#                         /nix/store PT_INTERP and libpython* DT_NEEDED, and
+#                     (d) a transitive bundled-.so GLIBC-ceiling fixture: a
+#                         libgglhigh.so.1 requiring GLIBC_2.38 (via
+#                         __isoc23_strtol) next to an executable that itself
+#                         requires less — asserting FAIL (naming the bundled
+#                         .so) when --glibc-max covers only the executable
+#                         and PASS when it covers both.
 { pkgs }:
 
 let
@@ -85,6 +91,10 @@ let
     cc -shared -fPIC -Wl,-soname,libgglmock.so.1 \
       -o "$out/lib/libgglmock.so.1.0.0" gglmock.c
     ln -s libgglmock.so.1.0.0 "$out/lib/libgglmock.so.1"
+    # The Nix cc wrapper bakes /nix/store RUNPATHs into shared libraries;
+    # the transitive bundled-.so check rejects those, and a genuine upstream
+    # bundle would never carry them.
+    patchelf --remove-rpath "$out/lib/libgglmock.so.1.0.0"
 
     cat > mock-engine.c <<'EOF'
     #include <stdio.h>
@@ -104,10 +114,49 @@ let
     patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 "$out/mock-engine"
   '';
 
+  # Fixture (d): transitive bundled-.so GLIBC-ceiling regression fixture.
+  # libgglhigh.so.1 references __isoc23_strtol (a GLIBC_2.38 symbol), so
+  # the bundled .so verneed requires GLIBC_2.38 while the mock-engine
+  # executable itself requires clearly less — exactly the llama.cpp b13467
+  # CUDA-bundle situation (executable GLIBC_2.34, bundled .so GLIBC_2.38).
+  # The verifier must reject the tree when --glibc-max covers only the
+  # executable and name the offending bundled .so in the error.
+  prebuiltUpstreamGlibcCeilingFixture = pkgs.runCommand "prebuilt-upstream-glibc-ceiling-fixture" {
+    nativeBuildInputs = [ pkgs.stdenv.cc pkgs.patchelf ];
+  } ''
+    mkdir -p "$out/lib"
+    cat > gglhigh.c <<'EOF'
+    /* __isoc23_strtol is versioned GLIBC_2.38 in glibc: referencing it
+       forces the .so verneed to require GLIBC_2.38. */
+    extern long __isoc23_strtol(const char *nptr, char **endptr, int base);
+    int gglhigh_parse(const char *s) {
+      return (int)__isoc23_strtol(s, (char **)0, 10);
+    }
+    EOF
+    cc -shared -fPIC -Wl,-soname,libgglhigh.so.1 \
+      -o "$out/lib/libgglhigh.so.1.0.0" gglhigh.c
+    ln -s libgglhigh.so.1.0.0 "$out/lib/libgglhigh.so.1"
+    patchelf --remove-rpath "$out/lib/libgglhigh.so.1.0.0"
+
+    cat > mock-engine.c <<'EOF'
+    #include <stdio.h>
+    extern int gglhigh_parse(const char *);
+    int main(void) {
+      printf("mock-engine high ok %d\n", gglhigh_parse("42"));
+      return 0;
+    }
+    EOF
+    cc -O2 -o "$out/mock-engine" mock-engine.c \
+      "$out/lib/libgglhigh.so.1" -Wl,-rpath,'$ORIGIN/lib'
+    patchelf --set-rpath '$ORIGIN/lib' "$out/mock-engine"
+    patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 "$out/mock-engine"
+  '';
+
   verifyElfUnit = pkgs.runCommand "verify-elf-unit" {
     nativeBuildInputs = [
       verifyElf
-      pkgs.binutils # readelf (compute the fixture glibc ceiling)
+      prebuiltUpstreamGlibcCeilingFixture
+      pkgs.binutils # readelf (compute the fixture glibc ceilings)
       pkgs.patchelf # craft the absolute-RPATH and libpython failure cases
       pkgs.coreutils
       pkgs.gnugrep
@@ -121,6 +170,9 @@ let
     DYNAMIC="${dynamicNixBin}/bin/dynamic-nix-fixture"
     PU_ROOT="${prebuiltUpstreamFixture}"
     PU_BIN="$PU_ROOT/mock-engine"
+    HIGH_ROOT="${prebuiltUpstreamGlibcCeilingFixture}"
+    HIGH_BIN="$HIGH_ROOT/mock-engine"
+    HIGH_SO_REL="lib/libgglhigh.so.1.0.0"
 
     # The fixture is compiled against this Nix glibc; derive the --glibc-max
     # ceiling dynamically from its own required symbol versions so the PASS
@@ -224,6 +276,46 @@ let
     expect_fail "prebuilt-upstream: libpython* DT_NEEDED FAIL" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$PU_GLIBC_MAX" \
       "$out/py-engine"
+
+    # (d) Transitive bundled-.so GLIBC ceiling (regression from the
+    #     upstream llama.cpp b13467 CUDA bundle: the executable fit the
+    #     ceiling while a bundled .so overran it). Derive both ceilings
+    #     from the fixture itself and assert the fixture invariant that
+    #     the bundled .so ceiling exceeds the executable ceiling.
+    HIGH_SO_MAX="$(readelf -V "$HIGH_ROOT/$HIGH_SO_REL" \
+      | grep -oE 'GLIBC_[0-9][0-9.]*' \
+      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
+    HIGH_EXE_MAX="$(readelf -V "$HIGH_BIN" \
+      | grep -oE 'GLIBC_[0-9][0-9.]*' \
+      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
+    if [ -z "$HIGH_SO_MAX" ] || [ -z "$HIGH_EXE_MAX" ]; then
+      echo "FAIL - could not derive glibc ceilings from the high-glibc fixture" >&2
+      exit 1
+    fi
+    if [ "$(printf '%s\n%s\n' "$HIGH_EXE_MAX" "$HIGH_SO_MAX" | sort -V | tail -n 1)" = "$HIGH_EXE_MAX" ]; then
+      echo "FAIL - fixture invariant broken: bundled .so ceiling ($HIGH_SO_MAX) must exceed the executable ceiling ($HIGH_EXE_MAX)" >&2
+      exit 1
+    fi
+
+    # Ceiling covering only the executable: the bundled .so overrun must
+    # be rejected and the error must name the offending .so.
+    if verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$HIGH_EXE_MAX" \
+      "$HIGH_BIN" > "$out/so-ceiling.log" 2>&1; then
+      echo "FAIL - bundled .so GLIBC overrun must be rejected at --glibc-max $HIGH_EXE_MAX" >&2
+      cat "$out/so-ceiling.log" >&2
+      exit 1
+    fi
+    if ! grep -q "$HIGH_SO_REL" "$out/so-ceiling.log"; then
+      echo "FAIL - the rejection must name the bundled .so '$HIGH_SO_REL'" >&2
+      cat "$out/so-ceiling.log" >&2
+      exit 1
+    fi
+    pass_count=$((pass_count + 1))
+    echo "ok   - prebuilt-upstream: bundled .so GLIBC overrun FAIL (names the .so)"
+
+    # Ceiling covering BOTH the executable and the bundled .so: PASS.
+    expect_pass "prebuilt-upstream: bundled .so covered by --glibc-max PASS" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$HIGH_SO_MAX" "$HIGH_BIN"
 
     # Usage errors must fail with an ERROR: line as well.
     expect_fail "missing --class fails" verify-elf "$STATIC"

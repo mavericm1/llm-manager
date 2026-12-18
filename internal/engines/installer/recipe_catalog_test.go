@@ -488,6 +488,57 @@ func TestEvaluateRecipeCompatibilityGlibc(t *testing.T) {
 	}
 }
 
+// TestEvaluateRecipeCompatibilityCudaGlibcFloor verifies the truthful
+// glibc floor of the CUDA prebuilt families: llama.cpp/prebuilt-cuda12
+// bundles Ubuntu-24.04-built .so libraries requiring GLIBC_2.38, so its
+// glibc_min is 2.38 — an Ubuntu 22.04 host (glibc 2.35, e.g. an RTX 3090
+// SM 86 box) must be REJECTED, while llamAmpere/prebuilt-cuda12-sm86
+// (glibc_min 2.35) must still be ACCEPTED there. An Ubuntu 24.04 host
+// (glibc 2.39) must accept BOTH.
+func TestEvaluateRecipeCompatibilityCudaGlibcFloor(t *testing.T) {
+	cuda := lookupEmbedded(t, "llama.cpp/prebuilt-cuda12")
+	amp := lookupEmbedded(t, "llamAmpere/prebuilt-cuda12-sm86")
+
+	// The recipe metadata must carry the truthful floor and its bumped
+	// revision (recipe-schema.md §12: compatibility metadata changes
+	// require a revision bump).
+	if cuda.Compatibility.GlibcMin != "2.38" {
+		t.Errorf("llama.cpp/prebuilt-cuda12 glibc_min = %q, want 2.38", cuda.Compatibility.GlibcMin)
+	}
+	if cuda.Revision != 2 {
+		t.Errorf("llama.cpp/prebuilt-cuda12 revision = %d, want 2", cuda.Revision)
+	}
+	if amp.Compatibility.GlibcMin != "2.35" {
+		t.Errorf("llamAmpere/prebuilt-cuda12-sm86 glibc_min = %q, want 2.35", amp.Compatibility.GlibcMin)
+	}
+
+	// Synthetic Ubuntu 22.04 host: RTX 3090 (SM 86), driver 570, glibc 2.35.
+	host2204 := withCUDA(syntheticHost(), "570.124.04", rtx3090())
+	host2204.Glibc.Version = "2.35"
+
+	if ok, reason := EvaluateRecipeCompatibility(cuda, host2204); ok {
+		t.Error("glibc 2.35 (Ubuntu 22.04) host must reject llama.cpp/prebuilt-cuda12 (bundled .so need GLIBC_2.38)")
+	} else if !strings.Contains(reason, "glibc") || !strings.Contains(reason, "2.38") {
+		t.Errorf("rejection reason must cite the glibc 2.38 floor: %s", reason)
+	}
+
+	if ok, reason := EvaluateRecipeCompatibility(amp, host2204); !ok {
+		t.Errorf("glibc 2.35 (Ubuntu 22.04) host must accept llamAmpere/prebuilt-cuda12-sm86: %s", reason)
+	}
+
+	// Synthetic Ubuntu 24.04 host: same GPU/driver, glibc 2.39 — both fit.
+	host2404 := withCUDA(syntheticHost(), "570.124.04", rtx3090()) // syntheticHost glibc = 2.39
+	if host2404.Glibc.Version != "2.39" {
+		t.Fatalf("test host glibc = %q, want 2.39", host2404.Glibc.Version)
+	}
+	if ok, reason := EvaluateRecipeCompatibility(cuda, host2404); !ok {
+		t.Errorf("glibc 2.39 (Ubuntu 24.04) host must accept llama.cpp/prebuilt-cuda12: %s", reason)
+	}
+	if ok, reason := EvaluateRecipeCompatibility(amp, host2404); !ok {
+		t.Errorf("glibc 2.39 (Ubuntu 24.04) host must accept llamAmpere/prebuilt-cuda12-sm86: %s", reason)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // InstallFromPrebuiltRecipeFS.
 // ---------------------------------------------------------------------------

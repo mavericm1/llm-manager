@@ -29,7 +29,16 @@
 #                     that actually exists strictly inside the immutable
 #                     package root (--package-root, default: dirname
 #                     <binary>); libpython* is always rejected; and every
-#                     required GLIBC_<ver> must be <= --glibc-max.
+#                     required GLIBC_<ver> must be <= --glibc-max. The
+#                     GLIBC ceiling and the /nix-store + libpython* hygiene
+#                     rules are checked TRANSITIVELY: every regular
+#                     .so / .so.* file under --package-root is verified like
+#                     the main executable. (Bundled .so GLIBC overruns were
+#                     discovered in the upstream llama.cpp b13467 CUDA
+#                     bundle: the llama-server executable itself required
+#                     only GLIBC_2.34 while bundled libggml-cuda.so,
+#                     libggml-cpu-*.so and libllama-server-impl.so required
+#                     GLIBC_2.38 — an executable-only check missed it.)
 #
 # All classes reject ANY /nix/store occurrence in PT_INTERP, DT_RPATH or
 # DT_RUNPATH so Nix store paths can never leak into portable artifacts.
@@ -61,12 +70,17 @@ Options:
                                            allowlist or local .so files inside
                                            --package-root (never libpython*),
                                            and every required GLIBC_<ver> <=
-                                           --glibc-max.
+                                           --glibc-max — checked on the
+                                           executable AND on every bundled
+                                           .so / .so.* under --package-root.
   --backend <name>     cpu | cuda | vulkan (default: cpu). driver-dependent
                        requires cuda or vulkan.
   --glibc-max <ver>    Maximum allowed required GLIBC_<ver> symbol version,
                        e.g. 2.35 (Ubuntu 22.04) or 2.28 (AlmaLinux 8).
                        Required for driver-dependent and prebuilt-upstream.
+                       For prebuilt-upstream the ceiling is enforced on the
+                       executable AND on every bundled .so / .so.* under
+                       --package-root.
   --package-root <dir> Install/package root used to resolve local .so files
                        for --class prebuilt-upstream (default: dirname
                        <binary>). Every resolved library must stay strictly
@@ -283,26 +297,47 @@ fi
 MAX_REQUIRED=""
 
 # Symbol version ceiling: every required GLIBC_<ver> must be <= --glibc-max,
-# compared numerically via sort -V (never string compare). The GLIBC_ prefix
-# is stripped before comparison: sort -V orders letter-initial strings after
+# compared numerically via sort -V (never string compare). Requirements are
+# extracted STRICTLY from the "Version needs section '.gnu.version_r'"
+# (verneed) of readelf -V with section-scoped awk, so verdef entries and
+# symbol-table noise never count as requirements. The GLIBC_ prefix is
+# stripped before comparison: sort -V orders letter-initial strings after
 # digit-initial ones, so comparing "GLIBC_2.32" against "2.35" would always
 # report an overrun (0E finding — fixed 2026-12-18). Non-numeric GLIBC tags
 # (e.g. GLIBC_ABI_DT_RELR) are not version requirements.
+#
+# Arguments: <file> [label] — label names the checked file in the error
+# message (the bundled .so path relative to the package root); empty for the
+# main binary. MAX_REQUIRED accumulates the highest requirement across every
+# checked file for the summary output.
 check_glibc_ceiling() {
-  local version_info ver biggest
-  version_info="$(readelf -V "$BINARY" 2>&1 || true)"
+  local target="$1" label="${2:-}" version_info ver biggest file_max
+  version_info="$(readelf -V "$target" 2>&1 || true)"
   REQUIRED_VERSIONS=()
   while IFS= read -r ver; do
     [ -n "$ver" ] || continue
     REQUIRED_VERSIONS+=("$ver")
-  done < <(printf '%s\n' "$version_info" | grep -oE 'GLIBC_[0-9][0-9.]*' | sed -e 's/^GLIBC_//' | sort -u || true)
+  done < <(printf '%s\n' "$version_info" | awk '
+    /^Version needs section/ { verneed = 1; next }
+    verneed && $0 !~ /^[[:space:]]/ { verneed = 0 }
+    verneed && match($0, /GLIBC_[0-9][0-9.]*[0-9]/) { print substr($0, RSTART, RLENGTH) }
+  ' | sed -e 's/^GLIBC_//' | sort -u)
 
   if [ "${#REQUIRED_VERSIONS[@]}" -gt 0 ]; then
-    MAX_REQUIRED="$(printf '%s\n' "${REQUIRED_VERSIONS[@]}" | sort -V | tail -n 1)"
+    file_max="$(printf '%s\n' "${REQUIRED_VERSIONS[@]}" | sort -V | tail -n 1)"
+    if [ -z "$MAX_REQUIRED" ]; then
+      MAX_REQUIRED="$file_max"
+    else
+      MAX_REQUIRED="$(printf '%s\n%s\n' "$MAX_REQUIRED" "$file_max" | sort -V | tail -n 1)"
+    fi
     for ver in "${REQUIRED_VERSIONS[@]}"; do
       biggest="$(printf '%s\n%s\n' "$GLIBC_MAX" "$ver" | sort -V | tail -n 1)"
       if [ "$biggest" != "$GLIBC_MAX" ]; then
-        err "required symbol version $ver exceeds --glibc-max $GLIBC_MAX"
+        if [ -n "$label" ]; then
+          err "bundled library '$label' requires symbol version $ver which exceeds --glibc-max $GLIBC_MAX"
+        else
+          err "required symbol version $ver exceeds --glibc-max $GLIBC_MAX"
+        fi
       fi
     done
   fi
@@ -355,8 +390,9 @@ if [ "$CLASS" = "driver-dependent" ]; then
     fi
   done
 
-  # Symbol version ceiling (shared logic, see check_glibc_ceiling above).
-  check_glibc_ceiling
+  # Symbol version ceiling on the executable (shared logic, see
+  # check_glibc_ceiling above).
+  check_glibc_ceiling "$BINARY"
 fi
 
 if [ "$CLASS" = "prebuilt-upstream" ]; then
@@ -485,8 +521,57 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
     fi
   done
 
-  # Symbol version ceiling (shared logic, see check_glibc_ceiling above).
-  check_glibc_ceiling
+  # Symbol version ceiling on the executable (shared logic, see
+  # check_glibc_ceiling above), then the SAME transitive sweep over every
+  # bundled library: the upstream llama.cpp b13467 CUDA bundle proved an
+  # executable can fit the ceiling while a bundled .so overruns it (the
+  # executable needed GLIBC_2.34, bundled .so files needed GLIBC_2.38).
+  check_glibc_ceiling "$BINARY"
+
+  # Every regular .so / .so.* file under the package root must obey the
+  # same rules as the main executable: no /nix/store in DT_RPATH/DT_RUNPATH,
+  # no libpython* DT_NEEDED, and every required GLIBC_<ver> <= --glibc-max.
+  # The error names the offending .so by its package-root-relative path.
+  while IFS= read -r so_file; do
+    so_rel="${so_file#"$PACKAGE_ROOT_REAL"/}"
+    # Only real ELF objects: a non-ELF file merely carrying a .so name is
+    # not a linkage artifact and is skipped.
+    if ! readelf -h "$so_file" >/dev/null 2>&1; then
+      continue
+    fi
+    so_dynamic="$(readelf -d "$so_file" 2>&1)" || {
+      err "readelf -d failed for bundled library '$so_rel'"
+      continue
+    }
+    while IFS= read -r line; do
+      case "$line" in
+        *"(RPATH)"*)
+          so_rpath="${line#*Library rpath: }"
+          so_rpath="${so_rpath%%\]*}"
+          so_rpath="${so_rpath#\[}"
+          if printf '%s' "$so_rpath" | grep -q '/nix/store'; then
+            err "bundled library '$so_rel' has DT_RPATH containing /nix/store: $so_rpath"
+          fi
+          ;;
+        *"(RUNPATH)"*)
+          so_runpath="${line#*Library runpath: }"
+          so_runpath="${so_runpath%%\]*}"
+          so_runpath="${so_runpath#\[}"
+          if printf '%s' "$so_runpath" | grep -q '/nix/store'; then
+            err "bundled library '$so_rel' has DT_RUNPATH containing /nix/store: $so_runpath"
+          fi
+          ;;
+      esac
+    done < <(printf '%s\n' "$so_dynamic" | grep -E '\((RPATH|RUNPATH)\)' || true)
+    while IFS= read -r line; do
+      so_needed="${line#*\[}"
+      so_needed="${so_needed%%\]*}"
+      if [[ "$so_needed" == libpython* ]]; then
+        err "bundled library '$so_rel' has a libpython* DT_NEEDED: $so_needed (engine bundles must not depend on a Python interpreter)"
+      fi
+    done < <(printf '%s\n' "$so_dynamic" | grep '(NEEDED)' || true)
+    check_glibc_ceiling "$so_file" "$so_rel"
+  done < <(find "$PACKAGE_ROOT_REAL" -type f \( -name '*.so' -o -name '*.so.*' \) | sort)
 fi
 
 # --- result -------------------------------------------------------------------

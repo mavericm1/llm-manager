@@ -26,11 +26,15 @@
 #     CUDA build additionally makes libggml-cuda.so, every libggml-cpu-*.so
 #     and libllama-server-impl.so (inside llama-server's DT_NEEDED closure)
 #     require GLIBC_2.38 symbols, so the CUDA variant effectively needs a
-#     host with glibc >= 2.38. Pre-existing upstream property, NOT
-#     introduced by this bump: the b13465 cuda bundle verneed GLIBC_2.38 in
-#     the same 28 files (verified 2026-12-18);
-#   - verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35
-#     --arch x86_64 --package-root <tree>: PASS.
+#     host with glibc >= 2.38; compatibility.glibc_min below declares this
+#     floor truthfully. Pre-existing upstream property, NOT introduced by
+#     this bump: the b13465 cuda bundle verneed GLIBC_2.38 in the same 28
+#     files (verified 2026-12-18);
+#   - verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.38
+#     --arch x86_64 --package-root <tree>: PASS. The transitive bundled-.so
+#     GLIBC ceiling check rejects the same tree at --glibc-max 2.35 (the
+#     executable alone would pass — the overrun lives in the bundled .so
+#     files, which is exactly why the executable-only gate was insufficient).
 #
 # SM/PTX coverage (truthful record of the upstream binary): the release
 # workflow builds WITHOUT CMAKE_CUDA_ARCHITECTURES, so ggml-cuda's default
@@ -38,7 +42,7 @@
 # CUDA 12.8 branch): SASS for 86-real, 89-real, 120a-real; PTX (virtual)
 # for 50, 61, 70, 75, 80, 90.
 
-revision = 1
+revision = 2
 variant = "prebuilt-cuda12"
 mode = "prebuilt"
 patches = []
@@ -68,10 +72,13 @@ arch = "x86_64"
 backend = "cuda"
 cpu_features = []
 linkage = "prebuilt-upstream"
-# Ubuntu 22.04 baseline (the family-wide floor; the executable itself
-# requires at most GLIBC 2.34). NOTE: the bundled CUDA-backend libraries
-# effectively require glibc >= 2.38 — see the header evidence above.
-glibc_min = "2.35"
+# Truthful floor: the llama-server executable itself requires at most
+# GLIBC 2.34, but the bundled CUDA-backend libraries (libggml-cuda.so,
+# libggml-cpu-*.so, libllama-server-impl.so) require GLIBC_2.38 — see the
+# header evidence above. The transitive bundled-.so ceiling check in
+# verify-elf enforces this floor at verification time; declaring 2.35
+# would falsely match Ubuntu 22.04 / Debian 12 hosts and fail at runtime.
+glibc_min = "2.38"
 formats = ["gguf"]
 
 [compatibility.cuda]
