@@ -360,6 +360,95 @@ func TestScanDirectoryProjectorHeaderSkip(t *testing.T) {
 	}
 }
 
+// TestScanDirectoryOrgPrefixDisambiguation verifies the Hugging Face
+// "<org>/<repo>-GGUF/<repo>.gguf" collision shape: when the immediate
+// parent folder merely repeats the repo name, the colliding alias walks up
+// one more segment to the distinct org prefix instead of repeating the
+// repo name twice.
+func TestScanDirectoryOrgPrefixDisambiguation(t *testing.T) {
+	root := t.TempDir()
+
+	// Real-world shape: jakeatx/Qwen4-...-GGUF/Qwen4-....gguf vs
+	// qwen4/Qwen4-....gguf (plus a bare-stem pair in the same orgs).
+	writeFile(t, filepath.Join(root, "jakeatx", "Qwen4-35B-A3B-ATX-24GB-4.6bpw-GGUF", "Qwen4-35B-A3B-ATX-24GB-4.6bpw.gguf"), buildLLaMaGGUF(t, 15))
+	writeFile(t, filepath.Join(root, "jakeatx", "foo-GGUF", "foo.gguf"), buildLLaMaGGUF(t, 1))
+	writeFile(t, filepath.Join(root, "qwen4", "Qwen4-35B-A3B-ATX-24GB-4.6bpw.gguf"), buildLLaMaGGUF(t, 15))
+	writeFile(t, filepath.Join(root, "qwen4", "foo.gguf"), buildLLaMaGGUF(t, 1))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 4 {
+		t.Fatalf("candidates = %d (%v), want 4", len(res.Candidates), candidateAliases(res))
+	}
+	byAlias := map[string]ScannedCandidate{}
+	for _, c := range res.Candidates {
+		byAlias[c.Alias] = c
+	}
+
+	// The "<repo>-GGUF" wrapper folder walks up to the org segment.
+	wantJakeatxQwen4 := "jakeatx-qwen4-35b-a3b-atx-24gb-4.6bpw"
+	if _, ok := byAlias[wantJakeatxQwen4]; !ok {
+		t.Errorf("missing org-prefixed alias %q (aliases: %v)", wantJakeatxQwen4, candidateAliases(res))
+	}
+	if _, ok := byAlias["jakeatx-foo"]; !ok {
+		t.Errorf("missing alias jakeatx-foo (aliases: %v)", candidateAliases(res))
+	}
+	// The org-folder copies keep their plain "<org>-<alias>" form.
+	if _, ok := byAlias["qwen4-qwen4-35b-a3b-atx-24gb-4.6bpw"]; !ok {
+		t.Errorf("missing alias qwen4-qwen4-35b-a3b-atx-24gb-4.6bpw (aliases: %v)", candidateAliases(res))
+	}
+	if _, ok := byAlias["qwen4-foo"]; !ok {
+		t.Errorf("missing alias qwen4-foo (aliases: %v)", candidateAliases(res))
+	}
+	// No bare or repo-name-doubled aliases survive.
+	for _, bad := range []string{"foo", "qwen4-35b-a3b-atx-24gb-4.6bpw", "qwen4-35b-a3b-atx-24gb-4.6bpw-gguf-qwen4-35b-a3b-atx-24gb-4.6bpw"} {
+		if _, ok := byAlias[bad]; ok {
+			t.Errorf("alias %q should not survive disambiguation", bad)
+		}
+	}
+	// Every alias is globally unique.
+	seen := map[string]bool{}
+	for _, c := range res.Candidates {
+		if seen[c.Alias] {
+			t.Errorf("duplicate alias %q", c.Alias)
+		}
+		seen[c.Alias] = true
+	}
+}
+
+// TestScanDirectoryOrgWalkStopsBelowRoot verifies the org-prefix walk-up
+// never crosses above the scan root: a "<repo>-GGUF" folder directly in
+// the root falls back to the plain "<parent>-<alias>" form.
+func TestScanDirectoryOrgWalkStopsBelowRoot(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "models")
+
+	writeFile(t, filepath.Join(root, "foo-GGUF", "foo.gguf"), buildLLaMaGGUF(t, 1))
+	writeFile(t, filepath.Join(root, "foo.gguf"), buildLLaMaGGUF(t, 1))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 2 {
+		t.Fatalf("candidates = %d (%v), want 2", len(res.Candidates), candidateAliases(res))
+	}
+	byAlias := map[string]ScannedCandidate{}
+	for _, c := range res.Candidates {
+		byAlias[c.Alias] = c
+	}
+	// The wrapper folder's alias keeps the parent form (the walk-up would
+	// escape the root); the bare file gets the root directory's name.
+	if _, ok := byAlias["foo-gguf-foo"]; !ok {
+		t.Errorf("missing alias foo-gguf-foo (aliases: %v)", candidateAliases(res))
+	}
+	if _, ok := byAlias["models-foo"]; !ok {
+		t.Errorf("missing alias models-foo (aliases: %v)", candidateAliases(res))
+	}
+}
+
 // TestImportSplitShardsWithMMProj verifies a split shard set imports
 // together with its companion mmproj (roles model+mmproj, ResolveMembers
 // maps shards to weights-shard and mmproj to mmproj).

@@ -254,20 +254,20 @@ func (p *parser) readValue(key []byte, st *parseState) error {
 		}
 		st.info.LayerCount = v
 	case keyHeadCount:
-		v, err := p.readUintMeta("attention.head_count", vt)
+		v, err := p.readUintOrArrayMaxMeta("attention.head_count", vt)
 		if err != nil {
 			return err
 		}
 		st.info.AttentionHeads = v
 	case keyHeadCountKV:
-		v, err := p.readUintMeta("attention.head_count_kv", vt)
+		v, err := p.readUintOrArrayMaxMeta("attention.head_count_kv", vt)
 		if err != nil {
 			return err
 		}
 		st.info.KVHeads = v
 		st.haveExplicitKVHeads = true
 	case keyKeyLength:
-		v, err := p.readUintMeta("attention.key_length", vt)
+		v, err := p.readUintOrArrayMaxMeta("attention.key_length", vt)
 		if err != nil {
 			return err
 		}
@@ -372,6 +372,62 @@ func (p *parser) readUintMeta(key string, vt uint32) (uint64, error) {
 
 func (p *parser) negativeMeta(key string, v int64) error {
 	return fmt.Errorf("%w: %s has negative value %d", ErrMalformedHeader, key, v)
+}
+
+// readUintOrArrayMaxMeta reads an integer-typed metadata value for keys that
+// per-layer hybrid architectures (Gemma 4, Nemotron H / Nemotron H MoE)
+// store either as a scalar or as one integer per layer in a GGUF array
+// (e.g. attention.head_count_kv = [4, 4, 0, 4, ...] with 0 marking the
+// non-attention Mamba layers). Scalar values take the exact readUintMeta
+// path; array values are streamed element-wise with zero slice allocation
+// and yield the maximum across layers — a conservative upper bound for
+// KV-cache estimation (0 for an empty array). The element count is bounded
+// by MaxArrayLen and every element read by the MaxHeaderBytes budget;
+// non-integer element types (strings, nested arrays, floats, bools) and
+// negative signed elements are rejected with ErrMalformedHeader.
+func (p *parser) readUintOrArrayMaxMeta(key string, vt uint32) (uint64, error) {
+	if vt != TypeArray {
+		return p.readUintMeta(key, vt)
+	}
+	elemType, err := p.u32()
+	if err != nil {
+		return 0, err
+	}
+	if !isIntElemType(elemType) {
+		return 0, fmt.Errorf("%w: %s array element type %d is not an integer type", ErrMalformedHeader, key, elemType)
+	}
+	count, err := p.u64()
+	if err != nil {
+		return 0, err
+	}
+	if count > p.lim.MaxArrayLen {
+		return 0, fmt.Errorf("%w: %s array length %d exceeds MaxArrayLen %d", ErrHeaderLimitExceeded, key, count, p.lim.MaxArrayLen)
+	}
+	var max uint64
+	for i := uint64(0); i < count; i++ {
+		// readUintMeta covers all eight integer element types and
+		// rejects negative signed elements; elemType is validated
+		// integer-only above, so its default branch is unreachable.
+		v, err := p.readUintMeta(key, elemType)
+		if err != nil {
+			return 0, err
+		}
+		if v > max {
+			max = v
+		}
+	}
+	return max, nil
+}
+
+// isIntElemType reports whether vt is one of the eight GGUF integer scalar
+// types (bool, floats, strings and arrays are not).
+func isIntElemType(vt uint32) bool {
+	switch vt {
+	case TypeUInt8, TypeInt8, TypeUInt16, TypeInt16, TypeUInt32, TypeInt32, TypeUInt64, TypeInt64:
+		return true
+	default:
+		return false
+	}
 }
 
 // readSplitUint16 reads a split.no / split.count value and range-checks it.

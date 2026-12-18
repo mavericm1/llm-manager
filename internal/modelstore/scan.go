@@ -110,7 +110,7 @@ func ScanDirectory(rootDir string) (ScanResult, error) {
 	sort.Slice(res.Candidates, func(i, j int) bool {
 		return res.Candidates[i].PrimaryPath < res.Candidates[j].PrimaryPath
 	})
-	disambiguateAliases(res.Candidates)
+	disambiguateAliases(root, res.Candidates)
 	sort.Slice(res.Candidates, func(i, j int) bool {
 		return res.Candidates[i].Alias < res.Candidates[j].Alias
 	})
@@ -504,10 +504,16 @@ func detectQuant(fileName string, info gguf.Info) string {
 }
 
 // disambiguateAliases guarantees globally unique aliases: a colliding alias
-// is re-derived as "<parent-dir>-<alias>"; a still-colliding alias gets a
-// numeric suffix. Processing order is the (already sorted) candidate order,
-// so the result is deterministic.
-func disambiguateAliases(candidates []ScannedCandidate) {
+// is re-derived with the directory segment(s) above the file prefixed. The
+// immediate parent directory is the normal choice ("<parent>-<alias>");
+// when the parent directory name already contains the alias stem — the
+// Hugging Face "<org>/<repo>-GGUF/<repo>.gguf" layout, where the folder
+// just repeats the repo name — one more segment up (stopping strictly
+// below root) yields the distinct org prefix ("<org>-<alias>") instead of
+// repeating the repo name twice. A still-colliding alias gets a numeric
+// suffix. Processing order is the (already sorted) candidate order, so the
+// result is deterministic.
+func disambiguateAliases(root string, candidates []ScannedCandidate) {
 	counts := map[string]int{}
 	for _, c := range candidates {
 		counts[c.Alias]++
@@ -517,10 +523,7 @@ func disambiguateAliases(candidates []ScannedCandidate) {
 		c := &candidates[i]
 		desired := c.Alias
 		if counts[desired] > 1 {
-			parent := sanitizeRepoName(filepath.Base(filepath.Dir(c.PrimaryPath)))
-			if parent != "" && parent != desired {
-				desired = parent + "-" + desired
-			}
+			desired = prefixedAlias(root, c.PrimaryPath, desired)
 		}
 		for used[desired] {
 			desired += "-2"
@@ -528,4 +531,37 @@ func disambiguateAliases(candidates []ScannedCandidate) {
 		used[desired] = true
 		c.Alias = desired
 	}
+}
+
+// prefixedAlias derives the directory-prefixed alias of one colliding
+// candidate: "<parent>-<alias>" normally, or "<org>-<alias>" when the
+// parent directory name already contains the alias stem (a "<repo>-GGUF"
+// folder around "<repo>.gguf") and a distinct org segment exists strictly
+// below root.
+func prefixedAlias(root, primaryPath, alias string) string {
+	dir := filepath.Dir(primaryPath)
+	parent := sanitizeRepoName(filepath.Base(dir))
+	if parent != alias && strings.Contains(parent, alias) {
+		// The parent folder just repeats the repo name; prefer the org
+		// segment above it when there is one below root.
+		if orgDir := filepath.Dir(dir); belowRoot(root, orgDir) {
+			if org := sanitizeRepoName(filepath.Base(orgDir)); org != "" && org != parent {
+				return org + "-" + alias
+			}
+		}
+	}
+	if parent == alias {
+		return alias
+	}
+	return parent + "-" + alias
+}
+
+// belowRoot reports whether path is strictly inside root (root itself and
+// anything above it are excluded).
+func belowRoot(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }

@@ -453,6 +453,217 @@ func TestParseSplitKeys(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Per-layer attention integer arrays (Gemma 4 / Nemotron H hybrid layers
+// store e.g. attention.head_count_kv as one int per layer; 0 marks the
+// non-attention Mamba layers). The reader must take the per-layer maximum
+// as a conservative upper bound instead of rejecting value type 9.
+// ---------------------------------------------------------------------------
+
+// encodeInt32Slice returns an element encoder writing values[i].
+func encodeInt32Slice(values []int32) func(*ggufBuilder, uint64) {
+	return func(nb *ggufBuilder, i uint64) { putU32(nb, uint32(values[i])) }
+}
+
+// encodeInt16Slice returns an element encoder writing values[i].
+func encodeInt16Slice(values []int16) func(*ggufBuilder, uint64) {
+	return func(nb *ggufBuilder, i uint64) { putU16(nb, uint16(values[i])) }
+}
+
+func TestParsePerLayerAttentionArrays(t *testing.T) {
+	t.Run("head_count_kv int32 array yields the per-layer maximum", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 3)
+		b.kvString("general.architecture", "gemma4")
+		b.kvUint("gemma4.attention.head_count", TypeUInt32, 8)
+		b.kvArray("gemma4.attention.head_count_kv", TypeInt32, 5, encodeInt32Slice([]int32{0, 4, 0, 8, 4}))
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.KVHeads != 8 {
+			t.Errorf("KVHeads = %d, want 8 (max across layers)", info.KVHeads)
+		}
+		if info.AttentionHeads != 8 {
+			t.Errorf("AttentionHeads = %d, want 8 (scalar)", info.AttentionHeads)
+		}
+	})
+	t.Run("head_count uint16 array and KVHeads default", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 2)
+		b.kvString("general.architecture", "nemotron_h")
+		b.kvArray("nemotron_h.attention.head_count", TypeUInt16, 3, func(nb *ggufBuilder, i uint64) {
+			putU16(nb, []uint16{4, 16, 4}[i])
+		})
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.AttentionHeads != 16 {
+			t.Errorf("AttentionHeads = %d, want 16 (max across layers)", info.AttentionHeads)
+		}
+		if info.KVHeads != 16 {
+			t.Errorf("KVHeads = %d, want 16 (defaulted to AttentionHeads)", info.KVHeads)
+		}
+	})
+	t.Run("key_length array wins over derivation", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 4)
+		b.kvString("general.architecture", "gemma4")
+		b.kvUint("gemma4.attention.head_count", TypeUInt32, 16)
+		b.kvUint("gemma4.embedding_length", TypeUInt32, 512) // would derive 32
+		b.kvArray("gemma4.attention.key_length", TypeUInt32, 3, func(nb *ggufBuilder, i uint64) {
+			putU32(nb, []uint32{128, 128, 0}[i])
+		})
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.HeadDim != 128 {
+			t.Errorf("HeadDim = %d, want explicit array max 128 (not derived 32)", info.HeadDim)
+		}
+	})
+	t.Run("zero-only array yields 0", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 3)
+		b.kvString("general.architecture", "gemma4")
+		b.kvUint("gemma4.attention.head_count", TypeUInt32, 8)
+		b.kvArray("gemma4.attention.head_count_kv", TypeInt32, 3, encodeInt32Slice([]int32{0, 0, 0}))
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.KVHeads != 0 {
+			t.Errorf("KVHeads = %d, want 0 (explicit zero-only array)", info.KVHeads)
+		}
+	})
+	t.Run("empty array yields 0", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 2)
+		b.kvString("general.architecture", "gemma4")
+		b.kvArray("gemma4.attention.head_count_kv", TypeInt32, 0, encodeInt32Slice(nil))
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.KVHeads != 0 {
+			t.Errorf("KVHeads = %d, want 0 (empty array)", info.KVHeads)
+		}
+	})
+	t.Run("uint8 elements are unsigned, not sign-extended", func(t *testing.T) {
+		vals := []byte{200, 250, 3}
+		b := newBuilder(Version3, 1, 2)
+		b.kvString("general.architecture", "gemma4")
+		b.kvArray("gemma4.attention.head_count_kv", TypeUInt8, 3, func(nb *ggufBuilder, i uint64) {
+			nb.write(vals[i : i+1])
+		})
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.KVHeads != 250 {
+			t.Errorf("KVHeads = %d, want 250 (unsigned max)", info.KVHeads)
+		}
+	})
+	t.Run("negative signed element rejected", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 2)
+		b.kvString("general.architecture", "gemma4")
+		b.kvArray("gemma4.attention.head_count_kv", TypeInt16, 2, encodeInt16Slice([]int16{-1, 4}))
+
+		_, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if !errors.Is(err, ErrMalformedHeader) {
+			t.Fatalf("Parse error = %v, want ErrMalformedHeader", err)
+		}
+	})
+	t.Run("scalar path unchanged for these keys", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 2)
+		b.kvString("general.architecture", "llama")
+		b.kvUint("llama.attention.head_count_kv", TypeUInt32, 4)
+
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if info.KVHeads != 4 {
+			t.Errorf("KVHeads = %d, want scalar 4", info.KVHeads)
+		}
+	})
+}
+
+func TestParsePerLayerArrayMalformed(t *testing.T) {
+	// perLayerKV builds a one-KV file whose head_count_kv is an array with
+	// the given element type and a single encoded element payload.
+	perLayerKV := func(elemType uint32, encodeElem func(*ggufBuilder, uint64)) []byte {
+		b := newBuilder(Version3, 1, 1)
+		b.kvArray("gemma4.attention.head_count_kv", elemType, 1, encodeElem)
+		return b.bytes()
+	}
+
+	tests := []struct {
+		name    string
+		input   []byte
+		limits  Limits
+		wantErr error
+	}{
+		{
+			name:    "string element type rejected",
+			input:   perLayerKV(TypeString, encodeStringElem),
+			wantErr: ErrMalformedHeader,
+		},
+		{
+			name:    "nested array element type rejected",
+			input:   perLayerKV(TypeArray, encodeUint32Elem),
+			wantErr: ErrMalformedHeader,
+		},
+		{
+			name:    "float32 element type rejected",
+			input:   perLayerKV(TypeFloat32, encodeFloat32Elem),
+			wantErr: ErrMalformedHeader,
+		},
+		{
+			name:    "bool element type rejected",
+			input:   perLayerKV(TypeBool, encodeBoolElem),
+			wantErr: ErrMalformedHeader,
+		},
+		{
+			name: "oversized array rejected",
+			input: func() []byte {
+				b := newBuilder(Version3, 1, 1)
+				b.kvArray("gemma4.attention.head_count_kv", TypeInt32, 5, encodeInt32Slice([]int32{1, 2, 3, 4, 5}))
+				return b.bytes()
+			}(),
+			limits:  Limits{MaxArrayLen: 2},
+			wantErr: ErrHeaderLimitExceeded,
+		},
+		{
+			// 24 (fixed header) + 8 (key len) + 30 (key) + 4 (value
+			// type) + 4 (elem type) + 8 (count) = 78 bytes: the budget
+			// covers everything except the first element.
+			name: "array elements bounded by MaxHeaderBytes",
+			input: func() []byte {
+				b := newBuilder(Version3, 1, 1)
+				b.kvArray("gemma4.attention.head_count_kv", TypeInt32, 4, encodeInt32Slice([]int32{1, 2, 3, 4}))
+				return b.bytes()
+			}(),
+			limits:  Limits{MaxHeaderBytes: 78},
+			wantErr: ErrHeaderLimitExceeded,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(bytes.NewReader(tc.input), tc.limits)
+			if err == nil {
+				t.Fatalf("Parse succeeded, want error %v", tc.wantErr)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Parse error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Malformed / adversarial inputs: zero panics, exact typed errors.
 // ---------------------------------------------------------------------------
 
