@@ -43,11 +43,27 @@ func engineCommand(app *App, args []string) int {
 	}
 }
 
+// engineListJSON is the machine-readable row of `engine list --json`.
+type engineListJSON struct {
+	Name          string `json:"name"`
+	Variant       string `json:"variant"`
+	Version       string `json:"version"`
+	Digest        string `json:"digest"`
+	Active        bool   `json:"active"`
+	Pinned        bool   `json:"pinned"`
+	LastKnownGood bool   `json:"last_known_good"`
+	Revoked       bool   `json:"revoked"`
+	Backend       string `json:"backend,omitempty"`
+	Linkage       string `json:"linkage,omitempty"`
+	InstallDir    string `json:"install_dir,omitempty"`
+}
+
 // engineListCommand lists installed engines with their pointer status.
 func engineListCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine list", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	asJSON := fs.Bool("json", false, "print the installed engines as a JSON array")
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()
@@ -59,6 +75,29 @@ func engineListCommand(app *App, args []string) int {
 	views, err := inst.List(ctx)
 	if err != nil {
 		return fail(app, err)
+	}
+	if *asJSON {
+		rows := make([]engineListJSON, 0, len(views))
+		for _, v := range views {
+			in := v.Install
+			rows = append(rows, engineListJSON{
+				Name:          in.Name,
+				Variant:       in.Variant,
+				Version:       in.Version,
+				Digest:        in.Digest,
+				Active:        v.Active,
+				Pinned:        v.Pinned,
+				LastKnownGood: v.LastKnownGood,
+				Revoked:       v.Revoked,
+				Backend:       in.Backend,
+				Linkage:       in.Linkage,
+				InstallDir:    in.InstallDir,
+			})
+		}
+		if err := writeJSON(app.Stdout, rows); err != nil {
+			return fail(app, err)
+		}
+		return 0
 	}
 	if len(views) == 0 {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no engines installed (use 'llmmgr engine install <name>/<variant>')")
@@ -76,20 +115,22 @@ func engineListCommand(app *App, args []string) int {
 	return 0
 }
 
-// engineInstallCommand implements `llmmgr engine install <name>/<variant>`:
-// install the channel's artifact for one family. Multiple artifacts for the
-// same family require an explicit --digest.
+// engineInstallCommand implements `llmmgr engine install <name>/<variant>`
+// (also `llmmgr engine install <name> --variant <variant>`): install the
+// channel's artifact for one family. Multiple artifacts for the same family
+// require an explicit --digest.
 func engineInstallCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine install", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	digest := fs.String("digest", "", "install this exact artifact digest (required when the channel lists several)")
+	variantFlag := fs.String("variant", "", "explicit variant (e.g. cpu-avx2); alternative to the <name>/<variant> form")
 	force := fs.Bool("force", false, "activate even when the family is pinned to another digest")
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr engine install [options] <name>/<variant>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
@@ -100,7 +141,18 @@ func engineInstallCommand(app *App, args []string) int {
 	}
 	name, variant, err := splitFamily(fs.Arg(0))
 	if err != nil {
-		return fail(app, err)
+		// A bare family name is accepted when --variant supplies the
+		// variant: "llmmgr engine install llama.cpp --variant cpu-avx2".
+		if slash := strings.IndexByte(fs.Arg(0), '/'); slash < 0 && fs.Arg(0) != "" && strings.TrimSpace(*variantFlag) != "" {
+			name, variant = fs.Arg(0), strings.TrimSpace(*variantFlag)
+		} else {
+			return fail(app, err)
+		}
+	} else if v := strings.TrimSpace(*variantFlag); v != "" && v != variant {
+		return fail(app, fmt.Errorf("variant conflict: family %q says %q but --variant says %q", fs.Arg(0), variant, v))
+	}
+	if variant == "" {
+		return fail(app, fmt.Errorf("variant is required: pass <name>/<variant> or --variant <variant>"))
 	}
 
 	ctx, cancel := app.commandContext()
@@ -142,7 +194,7 @@ func engineUpdateCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr engine update [options]\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
@@ -265,7 +317,7 @@ func engineUpdateCommand(app *App, args []string) int {
 func enginePinCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine pin", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 3 {
@@ -289,7 +341,7 @@ func enginePinCommand(app *App, args []string) int {
 func engineUnpinCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine unpin", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 2 {
@@ -314,7 +366,7 @@ func engineUnpinCommand(app *App, args []string) int {
 func engineRollbackCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine rollback", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 2 {
@@ -340,7 +392,7 @@ func engineRollbackCommand(app *App, args []string) int {
 func enginePruneCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine prune", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()

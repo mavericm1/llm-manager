@@ -47,7 +47,7 @@ func catalogAddCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr catalog add [options] <id> <hf-ref>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 2 {
@@ -96,7 +96,8 @@ func catalogAddCommand(app *App, args []string) int {
 func catalogListCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog list", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	asJSON := fs.Bool("json", false, "print the catalog entries as a JSON array")
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()
@@ -105,15 +106,25 @@ func catalogListCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
-	if len(doc.Models) == 0 {
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: catalog is empty (use 'llmmgr catalog add <id> <hf-ref>')")
-		return 0
-	}
 	ids := make([]string, 0, len(doc.Models))
 	for id := range doc.Models {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	if *asJSON {
+		rows := make([]store.DownloadableModel, 0, len(ids))
+		for _, id := range ids {
+			rows = append(rows, doc.Models[id])
+		}
+		if err := writeJSON(app.Stdout, rows); err != nil {
+			return fail(app, err)
+		}
+		return 0
+	}
+	if len(doc.Models) == 0 {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: catalog is empty (use 'llmmgr catalog add <id> <hf-ref>')")
+		return 0
+	}
 	_, _ = fmt.Fprintf(app.Stdout, "%-20s %-36s %-10s %-12s %-8s %-12s %s\n",
 		"ID", "HF_REF", "QUANT", "REVISION", "ROUTER", "ENGINE", "CAPABILITIES")
 	for _, id := range ids {
@@ -132,7 +143,7 @@ func catalogListCommand(app *App, args []string) int {
 func catalogRmCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {

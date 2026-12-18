@@ -37,12 +37,17 @@ func serveCommand(app *App, args []string) int {
 	host := fs.String("host", "", "bind host (default: config router.bind host)")
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
+	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
+	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default 60s)")
+	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default 10s)")
+	maxQueue := fs.Int("max-queue", 0, "maximum queued waiters; 429 beyond (default 32)")
+	maxBodyMB := fs.Int("max-body-mb", 0, "per-request body limit in MiB; 413 beyond (default 16)")
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr serve [options]\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
@@ -95,12 +100,25 @@ func serveCommand(app *App, args []string) int {
 	}
 
 	idleTTL := time.Duration(app.Config.Router.IdleTTLSeconds) * time.Second
-	rt, err := router.NewRouter(router.Config{
-		MaxLoaded: app.Config.Router.MaxLoaded,
-		IdleTTL:   idleTTL,
-		APIKey:    key,
-		Host:      bindHost,
-	}, catalog, sup)
+	if *idleTTLFlag > 0 {
+		idleTTL = *idleTTLFlag
+	}
+	routerCfg := router.Config{
+		MaxLoaded:       app.Config.Router.MaxLoaded,
+		MaxQueueDepth:   *maxQueue,
+		LoadTimeout:     *loadTimeout,
+		MinResidency:    *minResidency,
+		IdleTTL:         idleTTL,
+		APIKey:          key,
+		Host:            bindHost,
+	}
+	// --max-body-mb scales both body bounds at the documented 4:1
+	// concurrent:request ratio (router defaults 64 MiB / 16 MiB).
+	if *maxBodyMB > 0 {
+		routerCfg.MaxRequestBodyBytes = int64(*maxBodyMB) << 20
+		routerCfg.MaxConcurrentBodyBytes = (4 * int64(*maxBodyMB)) << 20
+	}
+	rt, err := router.NewRouter(routerCfg, catalog, sup)
 	if err != nil {
 		return fail(app, err)
 	}

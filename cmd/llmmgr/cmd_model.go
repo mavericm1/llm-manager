@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/llm-manager/llm-manager/internal/store"
 )
 
 // pullCommand implements `llmmgr pull <model-ref>` (ARCHITECTURE.md §2):
@@ -24,7 +25,7 @@ func pullCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr pull [options] <model-ref>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
@@ -65,13 +66,15 @@ func importCommand(app *App, args []string) int {
 	name := fs.String("name", "", "display repo name (default: sanitized filename stem)")
 	quant := fs.String("quant", "", "quantization label")
 	mmproj := fs.String("mmproj", "", "companion vision projector file to import alongside")
+	alias := &stringListFlag{}
+	fs.Var(alias, "alias", "record a user-chosen lookup alias on the set (repeatable)")
 	copyMode := fs.Bool("copy", false, "copy the content into the model directory (default: symlink)")
 	symlink := fs.Bool("symlink", false, "create a managed symlink to the file (default)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if *copyMode && *symlink {
@@ -94,6 +97,7 @@ func importCommand(app *App, args []string) int {
 		Quant:      *quant,
 		MMProjPath: *mmproj,
 		Copy:       *copyMode,
+		Aliases:    *alias,
 	})
 	if err != nil {
 		return fail(app, fmt.Errorf("import %s: %w", fs.Arg(0), err))
@@ -112,7 +116,8 @@ func importCommand(app *App, args []string) int {
 func listCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	asJSON := fs.Bool("json", false, "print the model sets as a JSON array")
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()
@@ -124,6 +129,25 @@ func listCommand(app *App, args []string) int {
 	sets, err := models.List(ctx)
 	if err != nil {
 		return fail(app, err)
+	}
+	if *asJSON {
+		if sets == nil {
+			sets = []store.ModelSet{}
+		}
+		sort.Slice(sets, func(i, j int) bool {
+			a, b := sets[i], sets[j]
+			if a.Org != b.Org {
+				return a.Org < b.Org
+			}
+			if a.Repo != b.Repo {
+				return a.Repo < b.Repo
+			}
+			return a.Quant < b.Quant
+		})
+		if err := writeJSON(app.Stdout, sets); err != nil {
+			return fail(app, err)
+		}
+		return 0
 	}
 	if len(sets) == 0 {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no local model sets (use 'llmmgr pull' or 'llmmgr import')")
@@ -154,7 +178,8 @@ func listCommand(app *App, args []string) int {
 func inspectCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	asJSON := fs.Bool("json", false, "print the full inspection report as JSON")
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
@@ -171,6 +196,12 @@ func inspectCommand(app *App, args []string) int {
 	report, err := models.Inspect(ctx, fs.Arg(0))
 	if err != nil {
 		return fail(app, err)
+	}
+	if *asJSON {
+		if err := writeJSON(app.Stdout, report); err != nil {
+			return fail(app, err)
+		}
+		return 0
 	}
 	s := report.Set
 	_, _ = fmt.Fprintf(app.Stdout, "set:        %s\n", shortDigest(s.SetDigest))
@@ -212,7 +243,7 @@ func rmCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {

@@ -6,6 +6,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"github.com/llm-manager/llm-manager/internal/store"
 )
 
 // psCommand implements `llmmgr ps` (ARCHITECTURE.md §2: "shows managed
@@ -15,7 +17,8 @@ import (
 func psCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("ps", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	if err := fs.Parse(args); err != nil {
+	asJSON := fs.Bool("json", false, "print the process leases as a JSON array")
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()
@@ -27,6 +30,16 @@ func psCommand(app *App, args []string) int {
 	leases, err := sup.ListLeases(ctx)
 	if err != nil {
 		return fail(app, err)
+	}
+	if *asJSON {
+		if leases == nil {
+			leases = []store.ProcessLease{}
+		}
+		sort.Slice(leases, func(i, j int) bool { return leases[i].CreatedAt < leases[j].CreatedAt })
+		if err := writeJSON(app.Stdout, leases); err != nil {
+			return fail(app, err)
+		}
+		return 0
 	}
 	if len(leases) == 0 {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no managed instances (use 'llmmgr run' or 'llmmgr serve')")
@@ -50,7 +63,7 @@ func logsCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	tail := fs.Int("tail", 64*1024, "maximum bytes of log to print")
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if *tail <= 0 {

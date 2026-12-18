@@ -36,7 +36,7 @@ func runCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr run [options] <model-ref>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
