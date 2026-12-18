@@ -187,7 +187,7 @@
           "description": "Companion archive size in bytes."
         },
         "archive_format": {
-          "enum": ["tar.gz", "tar.zst", "tar.xz", "zip"],
+          "enum": ["tar.gz", "tar.zst", "tar.xz", "tar", "zip"],
           "description": "A companion is never 'raw'."
         }
       }
@@ -281,7 +281,7 @@
         "cuda": { "$ref": "#/$defs/cuda" },
         "vulkan": { "$ref": "#/$defs/vulkan" },
         "archive_format": {
-          "enum": ["tar.zst", "tar.gz", "tar.xz", "zip", "raw"],
+          "enum": ["tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw"],
           "description": "'raw' means the asset is the bare executable (no archive); executable_path must then equal 'executable' (enforced by the validator)."
         },
         "executable_path": {

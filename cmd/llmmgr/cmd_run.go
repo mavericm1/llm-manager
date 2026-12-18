@@ -28,6 +28,7 @@ func runCommand(app *App, args []string) int {
 	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda or vulkan")
 	explain := fs.Bool("explain", false, "print the deterministic engine selection report")
 	quant := fs.String("quant", "", "quantization override for the pull fallback")
+	alias := fs.String("alias", "", "router-facing public model ID served under GET /v1/models (default: derived from the model reference)")
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml (explicit flags override it)")
 	rt := registerRuntimeFlags(fs)
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
@@ -72,6 +73,19 @@ func runCommand(app *App, args []string) int {
 		return fail(app, fmt.Errorf("resolve model %s: %w", ref, err))
 	}
 
+	// The router-facing public model ID: an explicit --alias is validated
+	// against the adapters' single-value rules up front; otherwise it is
+	// derived cleanly from the query, so GET /v1/models serves the alias
+	// instead of a local .gguf filepath (llama-server --alias).
+	publicID := strings.TrimSpace(*alias)
+	if publicID != "" {
+		if err := validateRunAlias(publicID); err != nil {
+			return fail(app, err)
+		}
+	} else {
+		publicID = defaultRunAlias(ref, set)
+	}
+
 	// Runtime options: the named profile (when requested) is the lower
 	// layer; explicit CLI flags always override it (ARCHITECTURE.md §3:
 	// "Configuration precedence is explicit CLI options, per-workload
@@ -85,14 +99,15 @@ func runCommand(app *App, args []string) int {
 	}
 
 	w, err := app.ResolveWorkload(ctx, workloadRequest{
-		Set:          set,
-		EngineBin:    *engineBin,
-		EngineFamily: *engine,
-		Variant:      *variant,
-		Backend:      *backend,
-		Options:      options,
-		Explain:      *explain,
-		AllowAcquire: true,
+		Set:           set,
+		EngineBin:     *engineBin,
+		EngineFamily:  *engine,
+		Variant:       *variant,
+		Backend:       *backend,
+		Options:       options,
+		Explain:       *explain,
+		AllowAcquire:  true,
+		PublicModelID: publicID,
 	})
 	if err != nil {
 		return fail(app, err)
@@ -185,6 +200,53 @@ func modelDisplayID(set store.ModelSet) string {
 		id += ":" + set.Quant
 	}
 	return id
+}
+
+// defaultRunAlias derives the router-facing public model ID for a run
+// workload from the user query: a leading "hf:" / "local:" namespace is
+// stripped ("hf:org/repo:Q4_K_M" → "org/repo:Q4_K_M"), a query left
+// without any usable identity falls back to set.Repo, and the result is
+// sanitized out of commas and control characters (bytes <= 0x20 or 0x7f)
+// so the engine adapters' validatePublicModelID never rejects it
+// (llama-server --alias is comma-separated and cannot carry control
+// characters).
+func defaultRunAlias(query string, set store.ModelSet) string {
+	id := strings.TrimPrefix(query, "hf:")
+	id = strings.TrimPrefix(id, "local:")
+	id = sanitizeRunAlias(id)
+	if id == "" {
+		id = sanitizeRunAlias(set.Repo)
+	}
+	return id
+}
+
+// sanitizeRunAlias drops every comma and control character (bytes <= 0x20
+// or 0x7f) from id — exactly the characters the engine adapters'
+// validatePublicModelID rejects in a public model ID.
+func sanitizeRunAlias(id string) string {
+	var b strings.Builder
+	b.Grow(len(id))
+	for i := 0; i < len(id); i++ {
+		if c := id[i]; c > 0x20 && c != 0x7f && c != ',' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// validateRunAlias rejects an explicit --alias the engine adapters would
+// refuse as a public model ID, so the failure surfaces at flag-validation
+// time instead of at engine spawn.
+func validateRunAlias(alias string) error {
+	for i := 0; i < len(alias); i++ {
+		if alias[i] <= 0x20 || alias[i] == 0x7f {
+			return fmt.Errorf("llmmgr: --alias %q contains whitespace or control characters", alias)
+		}
+	}
+	if strings.Contains(alias, ",") {
+		return fmt.Errorf("llmmgr: --alias %q contains a comma (llama-server --alias is comma-separated)", alias)
+	}
+	return nil
 }
 
 // fail prints one error to stderr and returns exit code 1.

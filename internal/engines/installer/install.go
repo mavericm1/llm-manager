@@ -715,7 +715,7 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 		return errors.New("installer: artifact size must be >= 1")
 	}
 	switch artifact.ArchiveFormat {
-	case FormatTarZst, FormatTarGz, FormatZip, FormatRaw:
+	case FormatTar, FormatTarZst, FormatTarGz, FormatZip, FormatRaw:
 	default:
 		return fmt.Errorf("installer: unsupported archive format %q", artifact.ArchiveFormat)
 	}
@@ -750,7 +750,7 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 			return fmt.Errorf("installer: artifact %s/%s companion %d: size must be >= 1", artifact.Name, artifact.Variant, i)
 		}
 		switch comp.ArchiveFormat {
-		case FormatTarZst, FormatTarGz, FormatZip:
+		case FormatTar, FormatTarZst, FormatTarGz, FormatZip:
 		default:
 			return fmt.Errorf("installer: artifact %s/%s companion %d: unsupported archive format %q (a companion is never raw)", artifact.Name, artifact.Variant, i, comp.ArchiveFormat)
 		}

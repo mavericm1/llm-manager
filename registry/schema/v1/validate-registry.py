@@ -88,10 +88,10 @@ MODE_VALUES = ("build", "prebuilt")
 LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
 GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
 BACKEND_VALUES = ("cpu", "cuda", "vulkan")
-ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "zip", "raw")
+ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw")
 # Companion archives (split upstream runtime bundles, e.g. llama.cpp's
 # cudart-*.tar.gz) are always real archives — never "raw".
-COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip")
+COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 
 TOP_KEYS = {"schema", "channel", "snapshot", "published_at", "expires",

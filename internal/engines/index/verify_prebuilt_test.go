@@ -129,6 +129,32 @@ func TestCompanionsValidOnPrebuilt(t *testing.T) {
 	}
 }
 
+// TestUncompressedTarArchiveFormatAccepted verifies the uncompressed "tar"
+// archive format (Step A) is accepted for both the primary asset and a
+// companion archive.
+func TestUncompressedTarArchiveFormatAccepted(t *testing.T) {
+	artifacts, err := validateOne(t, prebuiltArtifactJSON(t, func(m map[string]any) {
+		m["archive_format"] = "tar"
+		m["companions"] = []any{
+			map[string]any{
+				"urls":           []string{"https://example.invalid/cudart.tar"},
+				"sha256":         strings.Repeat("d", 64),
+				"size":           456,
+				"archive_format": "tar",
+			},
+		}
+	}))
+	if err != nil {
+		t.Fatalf("validateArtifacts: %v", err)
+	}
+	if len(artifacts) != 1 || artifacts[0].ArchiveFormat != "tar" {
+		t.Fatalf("artifacts = %+v, want archive_format tar", artifacts)
+	}
+	if len(artifacts[0].Companions) != 1 || artifacts[0].Companions[0].ArchiveFormat != "tar" {
+		t.Fatalf("companions = %+v, want one tar companion", artifacts[0].Companions)
+	}
+}
+
 func TestCompanionsRejectedShapes(t *testing.T) {
 	cases := []struct {
 		name    string

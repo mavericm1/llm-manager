@@ -450,11 +450,11 @@ func validateRecipeVariant(v *recipeVariantDoc, md toml.MetaData, path string) (
 	// packaging/installation does not (extract.go: tar.xz is not an
 	// installable format here).
 	switch pb.ArchiveFormat {
-	case FormatTarGz, FormatTarZst, FormatZip, FormatRaw:
+	case FormatTar, FormatTarGz, FormatTarZst, FormatZip, FormatRaw:
 	case FormatTarXzRecipe:
-		return nil, fmt.Errorf("installer: %s: archive_format %q is in the recipe vocabulary but is not an installable format in v1 (use tar.zst, tar.gz, zip or raw)", path, pb.ArchiveFormat)
+		return nil, fmt.Errorf("installer: %s: archive_format %q is in the recipe vocabulary but is not an installable format in v1 (use tar, tar.zst, tar.gz, zip or raw)", path, pb.ArchiveFormat)
 	default:
-		return nil, fmt.Errorf("installer: %s: prebuilt.archive_format must be one of \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\", \"raw\", got %q", path, pb.ArchiveFormat)
+		return nil, fmt.Errorf("installer: %s: prebuilt.archive_format must be one of \"tar\", \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\", \"raw\", got %q", path, pb.ArchiveFormat)
 	}
 	if err := validateSafeRelPath(pb.ExecutablePath); err != nil {
 		return nil, fmt.Errorf("installer: %s: prebuilt.executable_path: %w", path, err)
@@ -554,13 +554,13 @@ func validateCompanionTOML(comp *recipeCompanionTF, index int, path string) erro
 		return fmt.Errorf("%s: sha256 %q must be a 64-character lowercase hex SHA-256 digest", where, comp.SHA256)
 	}
 	switch comp.ArchiveFormat {
-	case FormatTarGz, FormatTarZst, FormatZip:
+	case FormatTar, FormatTarGz, FormatTarZst, FormatZip:
 	case FormatTarXzRecipe:
 		return fmt.Errorf("%s: archive_format %q is in the recipe vocabulary but is not an installable format in v1", where, comp.ArchiveFormat)
 	case FormatRaw:
 		return fmt.Errorf("%s: archive_format must not be \"raw\" (a companion is always a real archive)", where)
 	default:
-		return fmt.Errorf("%s: archive_format must be one of \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\", got %q", where, comp.ArchiveFormat)
+		return fmt.Errorf("%s: archive_format must be one of \"tar\", \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\", got %q", where, comp.ArchiveFormat)
 	}
 	return nil
 }

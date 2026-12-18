@@ -549,9 +549,9 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 
 	// Transport & verification (§4.4).
 	switch a.ArchiveFormat {
-	case "tar.zst", "tar.gz", "tar.xz", "zip", "raw":
+	case "tar", "tar.zst", "tar.gz", "tar.xz", "zip", "raw":
 	default:
-		return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar.zst\", \"tar.gz\", \"tar.xz\", \"zip\", \"raw\", got %q", ErrSchemaInvalid, where, a.ArchiveFormat)
+		return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar\", \"tar.zst\", \"tar.gz\", \"tar.xz\", \"zip\", \"raw\", got %q", ErrSchemaInvalid, where, a.ArchiveFormat)
 	}
 	if err := validateRelativePath(a.ExecutablePath, where); err != nil {
 		return err
@@ -633,9 +633,9 @@ func validateCompanions(companions []store.CompanionArchive, where string) error
 			return fmt.Errorf("%w: %s: 'size' must be an integer >= 1, got %d", ErrSchemaInvalid, cWhere, comp.Size)
 		}
 		switch comp.ArchiveFormat {
-		case "tar.gz", "tar.zst", "tar.xz", "zip":
+		case "tar", "tar.gz", "tar.zst", "tar.xz", "zip":
 		default:
-			return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\" (a companion is never a raw executable), got %q", ErrSchemaInvalid, cWhere, comp.ArchiveFormat)
+			return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar\", \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\" (a companion is never a raw executable), got %q", ErrSchemaInvalid, cWhere, comp.ArchiveFormat)
 		}
 	}
 	return nil

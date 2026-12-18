@@ -452,6 +452,24 @@ class TestPrebuiltUpstream(unittest.TestCase):
         summary = parse_summary(result.stdout)
         self.assertEqual(summary["artifact_count"], 1)
 
+    def test_valid_uncompressed_tar_format(self):
+        """archive_format "tar" (uncompressed tar) is valid for the primary
+        asset and for companions (Step A: uncompressed tar support)."""
+        artifact = self._base_artifact("vulkan")
+        artifact["archive_format"] = "tar"
+        artifact["companions"] = [
+            {
+                "urls": ["https://example.org/cudart.tar"],
+                "sha256": self._digest("0b-test:pu:cudart"),
+                "size": 1024,
+                "archive_format": "tar",
+            }
+        ]
+        result = self._run_snapshot(self._snapshot(artifact))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = parse_summary(result.stdout)
+        self.assertEqual(summary["artifact_count"], 1)
+
     # -- invalid cases -------------------------------------------------------
 
     def _expect_schema_invalid(self, doc: dict) -> None:

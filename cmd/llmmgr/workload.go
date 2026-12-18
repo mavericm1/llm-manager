@@ -50,7 +50,8 @@ type workloadRequest struct {
 	// engine. run sets it true; serve sets it false (the router never
 	// downloads: unprovisioned entries answer 503).
 	AllowAcquire bool
-	// PublicModelID is the router-facing model ID for serve workloads.
+	// PublicModelID is the router-facing model ID for serve catalog
+	// entries and run workloads (--alias / derived from the query).
 	PublicModelID string
 }
 

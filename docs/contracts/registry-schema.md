@@ -147,13 +147,13 @@ asset. Exact key set (unknown keys rejected):
 
 | Key | Type | Rule |
 | --- | --- | --- |
-| `archive_format` | string | REQUIRED. `"tar.zst"` \| `"tar.gz"` \| `"tar.xz"` \| `"zip"` \| `"raw"`. `"raw"` means the asset is the bare executable (no archive). |
+| `archive_format` | string | REQUIRED. `"tar.zst"` \| `"tar.gz"` \| `"tar.xz"` \| `"tar"` \| `"zip"` \| `"raw"`. `"raw"` means the asset is the bare executable (no archive). |
 | `executable_path` | string | REQUIRED. Safe relative path of the executable inside the archive: no leading `/`, no `..` components, no empty components, no trailing `/`, no whitespace/NUL, no backslashes. When `archive_format == "raw"`, it **MUST equal** `executable`. |
 | `sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the archive/asset (or of the raw executable when `archive_format == "raw"`). |
 | `size` | integer | REQUIRED, `>= 1`. Archive/asset size in bytes. |
 | `executable_sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the executable binary. **Required here even though recipe schema v1 `[prebuilt].executable_sha256` is optional**: the index is published only after 0C/0G staging, when the digest is always known (recipe schema v1 §5.5). |
 | `urls` | array of strings | REQUIRED, non-empty. Unique `https://` URLs without whitespace, serving **identical bytes** (mirrors allowed). `mode == "prebuilt"`: points directly at the verified **upstream release asset** URL(s) (optional mirror allowed) — no self-hosting. `mode == "build"`: **project-hosted** release archives/mirrors (ARCHITECTURE.md §6). |
-| `companions` | array of objects | OPTIONAL, **only valid when `mode == "prebuilt"`** (owner-approved Option 1 amendment; default: absent). Split upstream runtime archives — e.g. `llama.cpp`'s `cudart-*.tar.gz` bundles — that `llmmgr` extracts into the **same immutable install directory** as the main asset. Each entry requires exactly `{ urls, sha256, size, archive_format }` (unknown keys rejected): `urls` non-empty array of unique `https://` URLs without whitespace serving identical bytes (optional mirror allowed); `sha256` 64-character lowercase hex digest; `size` integer `>= 1` (bytes); `archive_format` `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"zip"` (a companion is never `"raw"`). |
+| `companions` | array of objects | OPTIONAL, **only valid when `mode == "prebuilt"`** (owner-approved Option 1 amendment; default: absent). Split upstream runtime archives — e.g. `llama.cpp`'s `cudart-*.tar.gz` bundles — that `llmmgr` extracts into the **same immutable install directory** as the main asset. Each entry requires exactly `{ urls, sha256, size, archive_format }` (unknown keys rejected): `urls` non-empty array of unique `https://` URLs without whitespace serving identical bytes (optional mirror allowed); `sha256` 64-character lowercase hex digest; `size` integer `>= 1` (bytes); `archive_format` `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"tar"` \| `"zip"` (a companion is never `"raw"`). |
 | `provenance` | object | REQUIRED. See §5. |
 
 ## 5. `provenance` object

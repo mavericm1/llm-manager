@@ -572,12 +572,13 @@ class TestPrebuiltMode(EngineBuildTestCase):
         return asset, exe, sha256_file(asset)
 
     def make_prebuilt_recipe(self, asset_sha: str, *, exe_sha: str | None = None,
-                             bad_archive_sha: bool = False) -> Path:
+                             bad_archive_sha: bool = False,
+                             archive_format: str = "tar.zst") -> Path:
         recipe_dir = self.tmp / "recipes-prebuilt" / "fake-engine"
         prebuilt = {
-            "urls": ["https://example.invalid/releases/fake-engine.tar.zst"],
+            "urls": [f"https://example.invalid/releases/fake-engine.{archive_format}"],
             "sha256": "0" * 64 if bad_archive_sha else asset_sha,
-            "archive_format": "tar.zst",
+            "archive_format": archive_format,
             "executable_path": "llama-server",
         }
         if exe_sha is not None:
@@ -676,6 +677,36 @@ class TestPrebuiltMode(EngineBuildTestCase):
         escaped = [p for p in self.work_dir.rglob("*") if p.name == "evil"]
         self.assertEqual(escaped, [])
         self.assertFalse((self.tmp / "evil").exists())
+
+    def test_prebuilt_uncompressed_tar_happy_path(self) -> None:
+        # archive_format "tar" (uncompressed tar, Step A): the driver
+        # extracts the plain tar stream with the identical security rules.
+        _asset_zst, exe, _archive_sha = self.make_static_asset()
+        pack = self.tmp / "pack-tar"
+        pack.mkdir()
+        shutil.copyfile(exe, pack / "llama-server")
+        (pack / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
+        asset = self.tmp / "asset.tar"
+        with tarfile.open(asset, "w") as tf:
+            tf.add(pack / "llama-server", arcname="llama-server")
+            tf.add(pack / "LICENSE", arcname="LICENSE")
+        exe_sha = sha256_file(exe)
+        variant_toml = self.make_prebuilt_recipe(
+            sha256_file(asset), exe_sha=exe_sha, archive_format="tar"
+        )
+        result = run_build(
+            variant_toml, self.out_dir, work_dir=self.work_dir, prebuilt_file=asset
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        staged = self.staged_dir(self.out_dir, variant="prebuilt-static")
+        staged_exe = staged / "llama-server"
+        self.assertTrue(staged_exe.is_file())
+        self.assertEqual(sha256_file(staged_exe), exe_sha)
+        run = subprocess.run([str(staged_exe)], capture_output=True, text=True)
+        self.assertEqual(run.stdout, EXPECTED_STDOUT)
+        meta = json.loads((staged / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["prebuilt"]["archive_format"], "tar")
+        self.assertEqual(meta["prebuilt"]["sha256"], sha256_file(asset))
 
     def test_prebuilt_nonstatic_binary_rejected_by_verify_elf(self) -> None:
         # Package a dynamically-linked ELF (the running Python interpreter is

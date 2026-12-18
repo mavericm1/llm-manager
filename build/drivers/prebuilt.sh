@@ -251,6 +251,49 @@ with tarfile.open(asset, "r:") as tf:
     tf.extractall(dest, filter="data")
 PY
     ;;
+  tar)
+    # Uncompressed tar: the asset IS the tar stream (no decompression
+    # step); the security checks below are identical to the tar.zst case
+    # (and to internal/engines/installer/extract.go).
+    python3 - "$ASSET" "$EXTRACT_DIR" tar "$ALLOW_SYMLINKS" <<'PY'
+import posixpath
+import sys
+import tarfile
+
+asset, dest, fmt, allow_symlinks = sys.argv[1:5]
+allow_symlinks = allow_symlinks == "1"
+
+with tarfile.open(asset, "r:") as tf:
+    for member in tf.getmembers():
+        name = member.name
+        if not name or name.startswith("/") or "\\" in name:
+            sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (absolute/backslash path): {name!r}")
+        parts = name.split("/")
+        if any(part in ("", "..") for part in parts):
+            sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (traversal/empty component): {name!r}")
+        if member.issym():
+            if not allow_symlinks:
+                sys.exit(f"prebuilt driver: ERROR: unexpected symlink archive entry rejected: {name!r}")
+            target = member.linkname
+            if not target:
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink with empty link target): {name!r}")
+            if "\x00" in target or "\\" in target:
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink link target with NUL/backslash): {name!r}")
+            if target.startswith("/"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink with absolute link target {target!r}): {name!r}")
+            # Lexical resolution exactly like extract.go writeSymlink:
+            # Clean(join(dirname(link), target)) must be a strict, in-root
+            # path (never the extraction root itself, never an escape).
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            if resolved in (".", "..") or resolved.startswith("../") or resolved.startswith("/"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe archive entry (symlink target {target!r} escapes the extraction root): {name!r}")
+        elif member.islnk():
+            sys.exit(f"prebuilt driver: ERROR: unexpected hardlink archive entry rejected: {name!r}")
+        elif not (member.isreg() or member.isdir()):
+            sys.exit(f"prebuilt driver: ERROR: unexpected device/fifo/socket archive entry rejected: {name!r}")
+    tf.extractall(dest, filter="data")
+PY
+    ;;
   tar.gz | tar.xz)
     python3 - "$ASSET" "$EXTRACT_DIR" "$ARCHIVE_FORMAT" "$ALLOW_SYMLINKS" <<'PY'
 import posixpath

@@ -44,8 +44,10 @@ import (
 
 // Archive formats supported by the registry (registry-schema.md §4.4).
 // "tar.xz" is in the registry vocabulary but is NOT an installable format
-// here: v1 packaging uses tar.zst (ARCHITECTURE.md §6).
+// here: v1 packaging uses tar.zst or the uncompressed "tar"
+// (ARCHITECTURE.md §6).
 const (
+	FormatTar    = "tar"
 	FormatTarZst = "tar.zst"
 	FormatTarGz  = "tar.gz"
 	FormatZip    = "zip"
@@ -122,9 +124,9 @@ var (
 
 // Extract safely extracts a verified registry archive into destDir.
 //
-// format is one of FormatTarZst, FormatTarGz, FormatZip or FormatRaw. For
-// FormatRaw, rawTargetName is the safe relative file name the bare
-// executable is copied to inside destDir (registry-schema.md §4.4: for
+// format is one of FormatTar, FormatTarZst, FormatTarGz, FormatZip or
+// FormatRaw. For FormatRaw, rawTargetName is the safe relative file name
+// the bare executable is copied to inside destDir (registry-schema.md §4.4: for
 // "raw" it equals the executable name); the copy is made executable with
 // mode 0755. For archives, only regular files and directories are written;
 // every entry is validated BEFORE anything is written, and expansion is
@@ -146,6 +148,13 @@ func Extract(ctx context.Context, format, archivePath, destDir, rawTargetName st
 	}
 
 	switch format {
+	case FormatTar:
+		f, err := os.Open(archivePath)
+		if err != nil {
+			return fmt.Errorf("installer: open %s: %w", archivePath, err)
+		}
+		defer func() { _ = f.Close() }()
+		return extractTar(ctx, tar.NewReader(f), destDir, limits)
 	case FormatTarZst:
 		f, err := os.Open(archivePath)
 		if err != nil {

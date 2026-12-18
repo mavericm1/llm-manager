@@ -102,11 +102,11 @@ TOOLCHAIN_VALUE = "nix:pkgsStatic"
 # verifies and consumes an upstream release asset directly.
 MODE_VALUES = ("build", "prebuilt")
 # Accepted archive formats for a pinned upstream release asset.
-ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip", "raw")
+ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip", "raw")
 # Companion archives (e.g. llama.cpp's split cudart-*.tar.gz runtime
 # bundles extracted into the same immutable install directory) are always
 # real archives — never a raw ELF.
-COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip")
+COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
 
 SOURCE_TOP_KEYS = {"schema", "name", "source"}
 VARIANT_TOP_KEYS = {

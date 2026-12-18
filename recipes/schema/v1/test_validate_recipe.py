@@ -21,6 +21,7 @@ The suite verifies:
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -256,6 +257,34 @@ class TestInvalidFixtures(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1, "validator must reject fixture")
                 self.assertEqual(proc.stdout, "")
                 self.assertIn(expected_fragment, proc.stderr)
+
+
+class TestUncompressedTarFormat(unittest.TestCase):
+    """archive_format "tar" (uncompressed tar) is accepted for prebuilt
+    assets and companions (Step A: uncompressed tar support)."""
+
+    def test_tar_archive_format_accepted(self):
+        src = VALID_DIR / "prebuilt-upstream-llama-cuda-companion"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / src.name
+            shutil.copytree(src, fixture)
+            variant = variant_file(fixture)
+            # Store fixtures are read-only (0444) inside the Nix sandbox.
+            variant.chmod(0o644)
+            text = variant.read_text(encoding="utf-8")
+            self.assertIn('archive_format = "tar.gz"', text)
+            variant.write_text(
+                text.replace('archive_format = "tar.gz"', 'archive_format = "tar"'),
+                encoding="utf-8",
+            )
+            proc = run_validator(str(variant))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            merged = json.loads(proc.stdout)
+            self.assertEqual(merged["prebuilt"]["archive_format"], "tar")
+            self.assertEqual(len(merged["prebuilt"]["companions"]), 1)
+            self.assertEqual(
+                merged["prebuilt"]["companions"][0]["archive_format"], "tar"
+            )
 
 
 class TestShippedLlamaCppRecipes(unittest.TestCase):

@@ -14,6 +14,12 @@ import (
 // instances, workload, engine digest, PID and state"). It reads the
 // persisted process leases (PID + process start identity), reconciling
 // stale entries, so it works from any process.
+//
+// The INSTANCE column prints the lease ID — the exact supervisor instance
+// ID (`<workload>-N`), which is also the stem of the per-instance log
+// file (<LogsDir>/<instance>.log). Copy-pasting it into `llmmgr logs
+// <instance>` therefore always works (the former WorkloadID rendering
+// dropped the per-process "-N" suffix and did not name any log file).
 func psCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("ps", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
@@ -50,7 +56,7 @@ func psCommand(app *App, args []string) int {
 		"INSTANCE", "STATE", "PID", "ENDPOINT", "ENGINE", "MODEL", "CREATED")
 	for _, l := range leases {
 		_, _ = fmt.Fprintf(app.Stdout, "%-28s %-10s %-8d %-22s %-14s %-14s %s\n",
-			l.WorkloadID, l.State, l.PID, l.Endpoint,
+			l.LeaseID, l.State, l.PID, l.Endpoint,
 			shortDigest(l.EngineDigest), shortDigest(l.ModelSetDigest), l.CreatedAt)
 	}
 	return 0
