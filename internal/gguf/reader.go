@@ -1,0 +1,736 @@
+package gguf
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"strings"
+)
+
+// Default Limits (ARCHITECTURE.md §3 pull transaction step 5: bounded
+// header reads). Every field is a hard ceiling; a zero or negative field
+// falls back to its safe default via withDefaults.
+const (
+	// DefaultMaxHeaderBytes bounds the whole parsed header region: 32 MiB
+	// is plenty for large vocabularies while strictly bounded.
+	DefaultMaxHeaderBytes = 32 << 20 // 32 MiB
+	// DefaultMaxKVCount bounds the number of key/value metadata pairs.
+	DefaultMaxKVCount = 16384
+	// DefaultMaxKeyLen bounds a single metadata key length.
+	DefaultMaxKeyLen = 4096
+	// DefaultMaxStringLen bounds any retained or skipped string value.
+	DefaultMaxStringLen = 1 << 20 // 1 MiB
+	// DefaultMaxArrayLen bounds array element counts when skipping.
+	DefaultMaxArrayLen = 2_000_000
+	// DefaultMaxArrayDepth bounds array-of-array nesting while skipping.
+	DefaultMaxArrayDepth = 4
+)
+
+// Limits are the hard ceilings enforced by Parse. Values that would exceed
+// any limit are rejected with ErrHeaderLimitExceeded before allocation.
+type Limits struct {
+	// MaxHeaderBytes bounds every byte consumed while parsing the header
+	// (including skipped values).
+	MaxHeaderBytes int64
+	// MaxKVCount bounds the header kv_count.
+	MaxKVCount uint64
+	// MaxKeyLen bounds a single key length.
+	MaxKeyLen uint64
+	// MaxStringLen bounds string values (retained or skipped, element-wise).
+	MaxStringLen uint64
+	// MaxArrayLen bounds array element counts.
+	MaxArrayLen uint64
+	// MaxArrayDepth bounds array-of-array nesting depth.
+	MaxArrayDepth int
+}
+
+// DefaultLimits returns the safe default limits.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxHeaderBytes: DefaultMaxHeaderBytes,
+		MaxKVCount:     DefaultMaxKVCount,
+		MaxKeyLen:      DefaultMaxKeyLen,
+		MaxStringLen:   DefaultMaxStringLen,
+		MaxArrayLen:    DefaultMaxArrayLen,
+		MaxArrayDepth:  DefaultMaxArrayDepth,
+	}
+}
+
+// withDefaults replaces zero or negative fields with their safe defaults.
+func (l Limits) withDefaults() Limits {
+	d := DefaultLimits()
+	if l.MaxHeaderBytes <= 0 {
+		l.MaxHeaderBytes = d.MaxHeaderBytes
+	}
+	if l.MaxKVCount <= 0 {
+		l.MaxKVCount = d.MaxKVCount
+	}
+	if l.MaxKeyLen <= 0 {
+		l.MaxKeyLen = d.MaxKeyLen
+	}
+	if l.MaxStringLen <= 0 {
+		l.MaxStringLen = d.MaxStringLen
+	}
+	if l.MaxArrayLen <= 0 {
+		l.MaxArrayLen = d.MaxArrayLen
+	}
+	if l.MaxArrayDepth <= 0 {
+		l.MaxArrayDepth = d.MaxArrayDepth
+	}
+	return l
+}
+
+// ParseFile parses the GGUF header of the file at path with default limits.
+func ParseFile(path string) (Info, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Info{}, fmt.Errorf("gguf: open %q: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := Parse(f, DefaultLimits())
+	if err != nil {
+		return Info{}, fmt.Errorf("gguf: %s: %w", path, err)
+	}
+	return info, nil
+}
+
+// Parse reads and validates a GGUF header from r under the given limits.
+// Zero or negative Limits fields fall back to DefaultLimits. Only the
+// metadata the Info struct needs is retained; every other value (huge
+// tokenizer arrays and the like) is skipped with bounded, zero-allocation
+// copies. The reader never panics on malformed input.
+func Parse(r io.Reader, limits Limits) (Info, error) {
+	lim := limits.withDefaults()
+	p := &parser{
+		r:   &limitReader{r: r, remaining: lim.MaxHeaderBytes},
+		lim: lim,
+	}
+	return p.parse()
+}
+
+// limitReader bounds the total bytes consumed from the underlying reader;
+// reads past the budget fail with ErrHeaderLimitExceeded.
+type limitReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		return 0, fmt.Errorf("%w: consumed the MaxHeaderBytes budget", ErrHeaderLimitExceeded)
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
+// parser holds the bounded reader plus the accumulated parse state.
+type parser struct {
+	r   io.Reader
+	lim Limits
+}
+
+type parseState struct {
+	info                  Info
+	haveExplicitHeadDim   bool
+	haveExplicitKVHeads   bool
+	sawClipKey            bool
+}
+
+func (p *parser) parse() (Info, error) {
+	st := &parseState{}
+
+	var magic [4]byte
+	if err := p.readFull(magic[:]); err != nil {
+		return Info{}, err
+	}
+	if string(magic[:]) != Magic {
+		return Info{}, fmt.Errorf("%w: got %q, want %q", ErrInvalidMagic, magic[:], Magic)
+	}
+
+	version, err := p.u32()
+	if err != nil {
+		return Info{}, err
+	}
+	if version != Version2 && version != Version3 {
+		return Info{}, fmt.Errorf("%w: %d (supported: %d, %d)", ErrUnsupportedVersion, version, Version2, Version3)
+	}
+	st.info.Version = version
+
+	tensorCount, err := p.u64()
+	if err != nil {
+		return Info{}, err
+	}
+	st.info.TensorCount = tensorCount
+
+	kvCount, err := p.u64()
+	if err != nil {
+		return Info{}, err
+	}
+	if kvCount > p.lim.MaxKVCount {
+		return Info{}, fmt.Errorf("%w: kv_count %d exceeds MaxKVCount %d", ErrHeaderLimitExceeded, kvCount, p.lim.MaxKVCount)
+	}
+	st.info.KVCount = kvCount
+
+	// Key buffer is reused across KVs (bounded by MaxKeyLen) so parsing a
+	// header with thousands of keys does not allocate per key.
+	key := make([]byte, 0, 256)
+	for i := uint64(0); i < kvCount; i++ {
+		keyLen, err := p.u64()
+		if err != nil {
+			return Info{}, err
+		}
+		if keyLen > p.lim.MaxKeyLen {
+			return Info{}, fmt.Errorf("%w: key length %d at KV %d exceeds MaxKeyLen %d", ErrHeaderLimitExceeded, keyLen, i, p.lim.MaxKeyLen)
+		}
+		if uint64(cap(key)) < keyLen {
+			key = make([]byte, keyLen)
+		}
+		key = key[:keyLen]
+		if err := p.readFull(key); err != nil {
+			return Info{}, err
+		}
+		if err := p.readValue(key, st); err != nil {
+			return Info{}, err
+		}
+	}
+
+	st.finalize()
+	return st.info, nil
+}
+
+// readValue reads one KV value, retaining only the metadata Info needs and
+// skipping everything else with bounded zero-allocation copies.
+func (p *parser) readValue(key []byte, st *parseState) error {
+	vt, err := p.u32()
+	if err != nil {
+		return err
+	}
+	switch classifyKey(key) {
+	case keyArchitecture:
+		if vt != TypeString {
+			return p.wrongType("general.architecture", vt, TypeString)
+		}
+		s, err := p.readString()
+		if err != nil {
+			return err
+		}
+		st.info.Architecture = s
+	case keyName:
+		if vt != TypeString {
+			return p.wrongType("general.name", vt, TypeString)
+		}
+		s, err := p.readString()
+		if err != nil {
+			return err
+		}
+		st.info.Name = s
+	case keyFileType:
+		v, err := p.readUintMeta("general.file_type", vt)
+		if err != nil {
+			return err
+		}
+		if v > math.MaxUint32 {
+			return fmt.Errorf("%w: general.file_type %d overflows uint32", ErrMalformedHeader, v)
+		}
+		st.info.FileType = uint32(v)
+		st.info.HasFileType = true
+	case keyContextLength:
+		v, err := p.readUintMeta("context_length", vt)
+		if err != nil {
+			return err
+		}
+		st.info.ContextLength = v
+	case keyBlockCount:
+		v, err := p.readUintMeta("block_count", vt)
+		if err != nil {
+			return err
+		}
+		st.info.LayerCount = v
+	case keyHeadCount:
+		v, err := p.readUintMeta("attention.head_count", vt)
+		if err != nil {
+			return err
+		}
+		st.info.AttentionHeads = v
+	case keyHeadCountKV:
+		v, err := p.readUintMeta("attention.head_count_kv", vt)
+		if err != nil {
+			return err
+		}
+		st.info.KVHeads = v
+		st.haveExplicitKVHeads = true
+	case keyKeyLength:
+		v, err := p.readUintMeta("attention.key_length", vt)
+		if err != nil {
+			return err
+		}
+		st.info.HeadDim = v
+		st.haveExplicitHeadDim = true
+	case keyEmbeddingLength:
+		v, err := p.readUintMeta("embedding_length", vt)
+		if err != nil {
+			return err
+		}
+		st.info.EmbeddingLength = v
+	case keySplitNo:
+		v, err := p.readSplitUint16("split.no", vt)
+		if err != nil {
+			return err
+		}
+		st.info.SplitNo = v
+		st.info.HasSplit = true
+	case keySplitCount:
+		v, err := p.readSplitUint16("split.count", vt)
+		if err != nil {
+			return err
+		}
+		st.info.SplitCount = v
+		st.info.HasSplit = true
+	case keySplitTensorsCount:
+		v, err := p.readUintMeta("split.tensors.count", vt)
+		if err != nil {
+			return err
+		}
+		st.info.SplitTensorCount = v
+		st.info.HasSplit = true
+	default:
+		if hasKeyPrefix(key, "clip.") {
+			st.sawClipKey = true
+		}
+		return p.skipValue(vt, 1)
+	}
+	return nil
+}
+
+func (p *parser) wrongType(key string, got, want uint32) error {
+	return fmt.Errorf("%w: %s has value type %d, want %d", ErrMalformedHeader, key, got, want)
+}
+
+// readUintMeta reads an integer-typed metadata value for a key whose value
+// type vt was already consumed by the caller (counts and lengths are never
+// bool, string, array or float).
+func (p *parser) readUintMeta(key string, vt uint32) (uint64, error) {
+	switch vt {
+	case TypeUInt8:
+		v, err := p.u8()
+		return uint64(v), err
+	case TypeInt8:
+		v, err := p.i8()
+		if err != nil {
+			return 0, err
+		}
+		if v < 0 {
+			return 0, p.negativeMeta(key, int64(v))
+		}
+		return uint64(v), nil
+	case TypeUInt16:
+		v, err := p.u16()
+		return uint64(v), err
+	case TypeInt16:
+		v, err := p.i16()
+		if err != nil {
+			return 0, err
+		}
+		if v < 0 {
+			return 0, p.negativeMeta(key, int64(v))
+		}
+		return uint64(v), nil
+	case TypeUInt32:
+		v, err := p.u32()
+		return uint64(v), err
+	case TypeInt32:
+		v, err := p.i32()
+		if err != nil {
+			return 0, err
+		}
+		if v < 0 {
+			return 0, p.negativeMeta(key, int64(v))
+		}
+		return uint64(v), nil
+	case TypeUInt64:
+		return p.u64()
+	case TypeInt64:
+		v, err := p.i64()
+		if err != nil {
+			return 0, err
+		}
+		if v < 0 {
+			return 0, p.negativeMeta(key, v)
+		}
+		return uint64(v), nil
+	default:
+		return 0, p.wrongType(key, vt, TypeUInt32)
+	}
+}
+
+func (p *parser) negativeMeta(key string, v int64) error {
+	return fmt.Errorf("%w: %s has negative value %d", ErrMalformedHeader, key, v)
+}
+
+// readSplitUint16 reads a split.no / split.count value and range-checks it.
+func (p *parser) readSplitUint16(key string, vt uint32) (uint16, error) {
+	v, err := p.readUintMeta(key, vt)
+	if err != nil {
+		return 0, err
+	}
+	if v > math.MaxUint16 {
+		return 0, fmt.Errorf("%w: %s value %d overflows uint16", ErrMalformedHeader, key, v)
+	}
+	return uint16(v), nil
+}
+
+// readString reads a length-prefixed UTF-8 string under MaxStringLen.
+func (p *parser) readString() (string, error) {
+	n, err := p.u64()
+	if err != nil {
+		return "", err
+	}
+	if n > p.lim.MaxStringLen {
+		return "", fmt.Errorf("%w: string length %d exceeds MaxStringLen %d", ErrHeaderLimitExceeded, n, p.lim.MaxStringLen)
+	}
+	if n == 0 {
+		return "", nil
+	}
+	buf := make([]byte, n)
+	if err := p.readFull(buf); err != nil {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+// skipValue discards one value of type vt without allocating. depth is the
+// array nesting depth of this value (top-level values are depth 1).
+func (p *parser) skipValue(vt uint32, depth int) error {
+	switch vt {
+	case TypeUInt8, TypeInt8:
+		_, err := p.u8()
+		return err
+	case TypeBool:
+		b, err := p.u8()
+		if err != nil {
+			return err
+		}
+		if b > 1 {
+			return fmt.Errorf("%w: invalid bool value %d", ErrMalformedHeader, b)
+		}
+		return nil
+	case TypeUInt16, TypeInt16:
+		_, err := p.u16()
+		return err
+	case TypeUInt32, TypeInt32, TypeFloat32:
+		_, err := p.u32()
+		return err
+	case TypeUInt64, TypeInt64, TypeFloat64:
+		_, err := p.u64()
+		return err
+	case TypeString:
+		return p.skipString()
+	case TypeArray:
+		return p.skipArray(depth)
+	default:
+		return fmt.Errorf("%w: unknown value type %d", ErrMalformedHeader, vt)
+	}
+}
+
+// skipString discards one length-prefixed string with a bounded copy.
+func (p *parser) skipString() error {
+	n, err := p.u64()
+	if err != nil {
+		return err
+	}
+	if n > p.lim.MaxStringLen {
+		return fmt.Errorf("%w: string length %d exceeds MaxStringLen %d", ErrHeaderLimitExceeded, n, p.lim.MaxStringLen)
+	}
+	if n > uint64(math.MaxInt64) {
+		return fmt.Errorf("%w: string length %d overflows int64", ErrHeaderLimitExceeded, n)
+	}
+	if n == 0 {
+		return nil
+	}
+	if _, err := io.CopyN(io.Discard, p.r, int64(n)); err != nil {
+		return wrapSkipErr(err)
+	}
+	return nil
+}
+
+// wrapSkipErr classifies a failed bounded skip copy: truncation is a
+// malformed header; limit errors from limitReader pass through typed.
+func wrapSkipErr(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: unexpected end of header: %w", ErrMalformedHeader, err)
+	}
+	return fmt.Errorf("gguf: skip: %w", err)
+}
+
+// elemSize returns the fixed byte size of a scalar array element type.
+// Array and string elements are variable-size and never reach this.
+func elemSize(vt uint32) uint64 {
+	switch vt {
+	case TypeUInt8, TypeInt8, TypeBool:
+		return 1
+	case TypeUInt16, TypeInt16:
+		return 2
+	case TypeUInt32, TypeInt32, TypeFloat32:
+		return 4
+	case TypeUInt64, TypeInt64, TypeFloat64:
+		return 8
+	default:
+		return 0
+	}
+}
+
+// skipArray discards an array value (including nested arrays) without
+// allocating element slices.
+func (p *parser) skipArray(depth int) error {
+	if depth > p.lim.MaxArrayDepth {
+		return fmt.Errorf("%w: array nesting depth %d exceeds MaxArrayDepth %d", ErrHeaderLimitExceeded, depth, p.lim.MaxArrayDepth)
+	}
+	elemType, err := p.u32()
+	if err != nil {
+		return err
+	}
+	if elemType > TypeFloat64 {
+		return fmt.Errorf("%w: unknown array element type %d", ErrMalformedHeader, elemType)
+	}
+	count, err := p.u64()
+	if err != nil {
+		return err
+	}
+	if count > p.lim.MaxArrayLen {
+		return fmt.Errorf("%w: array length %d exceeds MaxArrayLen %d", ErrHeaderLimitExceeded, count, p.lim.MaxArrayLen)
+	}
+	if count == 0 {
+		return nil
+	}
+	switch elemType {
+	case TypeString:
+		// String arrays (tokenizer.ggml.tokens, merges, ...) are skipped
+		// element-wise: each element is a bounded length-prefixed copy.
+		for i := uint64(0); i < count; i++ {
+			if err := p.skipString(); err != nil {
+				return err
+			}
+		}
+		return nil
+	case TypeBool:
+		for i := uint64(0); i < count; i++ {
+			b, err := p.u8()
+			if err != nil {
+				return err
+			}
+			if b > 1 {
+				return fmt.Errorf("%w: invalid bool value %d in array", ErrMalformedHeader, b)
+			}
+		}
+		return nil
+	case TypeArray:
+		// Nested arrays recurse with a bounded depth.
+		if depth+1 > p.lim.MaxArrayDepth {
+			return fmt.Errorf("%w: array nesting depth %d exceeds MaxArrayDepth %d", ErrHeaderLimitExceeded, depth+1, p.lim.MaxArrayDepth)
+		}
+		for i := uint64(0); i < count; i++ {
+			if err := p.skipArray(depth + 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		// Fixed-size scalar arrays (scores, token_type, ...) are skipped
+		// with one bounded zero-allocation copy.
+		size := elemSize(elemType)
+		if count > uint64(math.MaxInt64)/size {
+			return fmt.Errorf("%w: array length %d overflows skip size", ErrHeaderLimitExceeded, count)
+		}
+		if _, err := io.CopyN(io.Discard, p.r, int64(count)*int64(size)); err != nil {
+			return wrapSkipErr(err)
+		}
+		return nil
+	}
+}
+
+// finalize derives the dependent fields once every KV has been seen, so
+// general.architecture may appear in any order relative to <arch>.* keys.
+func (st *parseState) finalize() {
+	info := &st.info
+	// HeadDim: prefer explicit <arch>.attention.key_length; else derive
+	// EmbeddingLength / AttentionHeads when both > 0 and divisible.
+	if !st.haveExplicitHeadDim && info.EmbeddingLength > 0 && info.AttentionHeads > 0 && info.EmbeddingLength%info.AttentionHeads == 0 {
+		info.HeadDim = info.EmbeddingLength / info.AttentionHeads
+	}
+	// KVHeads: prefer explicit <arch>.attention.head_count_kv; else default
+	// to AttentionHeads (ARCHITECTURE.md §8 grouped-query attention).
+	if !st.haveExplicitKVHeads && info.AttentionHeads > 0 {
+		info.KVHeads = info.AttentionHeads
+	}
+	// Files without general.file_type default to F32 (GGUF default).
+	info.QuantType = FileTypeName(info.FileType)
+	if st.sawClipKey || info.Architecture == "clip" || strings.HasPrefix(info.Architecture, "clip.") {
+		info.IsProjector = true
+	}
+}
+
+func (p *parser) readFull(buf []byte) error {
+	if _, err := io.ReadFull(p.r, buf); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("%w: unexpected end of header: %w", ErrMalformedHeader, err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (p *parser) u8() (uint8, error) {
+	var b [1]byte
+	if err := p.readFull(b[:]); err != nil {
+		return 0, err
+	}
+	return b[0], nil
+}
+
+func (p *parser) i8() (int8, error) {
+	v, err := p.u8()
+	return int8(v), err
+}
+
+func (p *parser) u16() (uint16, error) {
+	var b [2]byte
+	if err := p.readFull(b[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint16(b[:]), nil
+}
+
+func (p *parser) i16() (int16, error) {
+	v, err := p.u16()
+	return int16(v), err
+}
+
+func (p *parser) u32() (uint32, error) {
+	var b [4]byte
+	if err := p.readFull(b[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint32(b[:]), nil
+}
+
+func (p *parser) i32() (int32, error) {
+	v, err := p.u32()
+	return int32(v), err
+}
+
+func (p *parser) u64() (uint64, error) {
+	var b [8]byte
+	if err := p.readFull(b[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(b[:]), nil
+}
+
+func (p *parser) i64() (int64, error) {
+	v, err := p.u64()
+	return int64(v), err
+}
+
+// ---------------------------------------------------------------------------
+// Key classification. general.architecture can appear in ANY KV order, so
+// <arch>.* metadata keys are matched by suffix and split.* keys by exact
+// name; nothing depends on seeing the architecture first.
+// ---------------------------------------------------------------------------
+
+type keyKind int
+
+const (
+	keyOther keyKind = iota
+	keyArchitecture
+	keyName
+	keyFileType
+	keyContextLength
+	keyBlockCount
+	keyHeadCount
+	keyHeadCountKV
+	keyKeyLength
+	keyEmbeddingLength
+	keySplitNo
+	keySplitCount
+	keySplitTensorsCount
+)
+
+func classifyKey(key []byte) keyKind {
+	switch {
+	case equal(key, "general.architecture"):
+		return keyArchitecture
+	case equal(key, "general.name"):
+		return keyName
+	case equal(key, "general.file_type"):
+		return keyFileType
+	case hasSuffix(key, ".context_length"):
+		return keyContextLength
+	case hasSuffix(key, ".block_count"):
+		return keyBlockCount
+	case hasSuffix(key, ".attention.head_count_kv"):
+		return keyHeadCountKV
+	case hasSuffix(key, ".attention.head_count"):
+		return keyHeadCount
+	case hasSuffix(key, ".attention.key_length"):
+		return keyKeyLength
+	case hasSuffix(key, ".embedding_length"):
+		return keyEmbeddingLength
+	case equal(key, "split.no"):
+		return keySplitNo
+	case equal(key, "split.count"):
+		return keySplitCount
+	case equal(key, "split.tensors.count"):
+		return keySplitTensorsCount
+	default:
+		return keyOther
+	}
+}
+
+// equal compares key against s without allocating a string conversion.
+func equal(key []byte, s string) bool {
+	if len(key) != len(s) {
+		return false
+	}
+	for i := range key {
+		if key[i] != s[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// hasSuffix reports whether key ends with s without allocating.
+func hasSuffix(key []byte, s string) bool {
+	n := len(s)
+	if len(key) < n {
+		return false
+	}
+	tail := key[len(key)-n:]
+	for i := range tail {
+		if tail[i] != s[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// hasKeyPrefix reports whether key starts with prefix without allocating.
+func hasKeyPrefix(key []byte, prefix string) bool {
+	n := len(prefix)
+	if len(key) < n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if key[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
