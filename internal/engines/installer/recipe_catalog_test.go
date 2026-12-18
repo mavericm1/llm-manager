@@ -85,10 +85,10 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 		byKey[e.Key()] = e
 	}
 	cpu := byKey["llama.cpp/prebuilt-cpu"]
-	if cpu.Mode != store.ModePrebuilt || cpu.UpstreamVersion != "b13465" || cpu.Revision != 1 {
+	if cpu.Mode != store.ModePrebuilt || cpu.UpstreamVersion != "b13467" || cpu.Revision != 1 {
 		t.Errorf("llama.cpp/prebuilt-cpu identity = %+v", cpu)
 	}
-	if cpu.Commit != "42d85ab2dbb15e92b62028d8a2857da30c64ce54" {
+	if cpu.Commit != "ef5421c58de4dc8a16d43b920701f5e83589621c" {
 		t.Errorf("llama.cpp/prebuilt-cpu commit = %q", cpu.Commit)
 	}
 	if cpu.Adapter != "llama-server" || cpu.AdapterVersion != 1 {

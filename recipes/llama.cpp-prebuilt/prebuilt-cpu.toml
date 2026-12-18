@@ -1,20 +1,22 @@
 # recipes/llama.cpp-prebuilt/prebuilt-cpu.toml — zero-compile CPU variant
-# from the official upstream llama.cpp b13465 GitHub Release.
+# from the official upstream llama.cpp b13467 GitHub Release.
 #
 # Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
 # upstream Linux release binary is consumed directly under
-# linkage = "prebuilt-upstream". Verified 2026-12-18 (see
+# linkage = "prebuilt-upstream". Re-verified 2026-12-18 against b13467 (the
+# amendment proof doc records b13465:
 # docs/evidence/option1-prebuilt-upstream-proof.md):
 #
-#   - asset llama-b13465-bin-ubuntu-x64.tar.gz: 63 entries, one wrapper
-#     directory llama-b13465/ holding llama-server + 29 distinct bundled
+#   - asset llama-b13467-bin-ubuntu-x64.tar.gz: 62 entries, one wrapper
+#     directory llama-b13467/ holding llama-server + 28 distinct bundled
 #     .so files + 10 in-root relative symlink version-chain entries
 #     (libggml.so -> libggml.so.1 -> libggml.so.1.3.0) + LICENSE;
 #   - llama-server: ELF64 x86-64 PIE, standard /lib64/ld-linux-x86-64.so.2
 #     PT_INTERP, RUNPATH [$ORIGIN], DT_NEEDED = libllama-server-impl.so
 #     (bundled) + libstdc++.so.6 / libgcc_s.so.1 / libc.so.6 (host base);
-#   - max required GLIBC symbol version 2.34 (<= the 2.35 Ubuntu 22.04
-#     baseline declared as glibc_min);
+#   - max REQUIRED GLIBC symbol version 2.34 across every bundled ELF
+#     (llama-server itself included; <= the 2.35 Ubuntu 22.04 baseline
+#     declared as glibc_min);
 #   - verify-elf --class prebuilt-upstream --backend cpu --glibc-max 2.35
 #     --arch x86_64 --package-root <tree>: PASS.
 #
@@ -32,16 +34,16 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13465/llama-b13465-bin-ubuntu-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13467/llama-b13467-bin-ubuntu-x64.tar.gz",
 ]
 # Measured 2026-12-18: sha256sum of the downloaded asset (curl, GitHub
 # release CDN), verified against the release API asset listing.
-sha256 = "9e3aa2bfe94f6c991dda3ad4b1f5b4b73cec563123eb9b0a67d2bd0e5012d096"
+sha256 = "05dcac78261de3e4fc38cd64f09fe748534924a3e639e4e59f24023ae5642253"
 archive_format = "tar.gz"
-executable_path = "llama-b13465/llama-server"
+executable_path = "llama-b13467/llama-server"
 # Pinned executable digest: the exact llama-server inside the verified
 # archive (re-checked at install time against the extracted file).
-executable_sha256 = "61b17fd28f91838b60e0893aa1cc33c8893825d771f1c2a5d4fc49352de12e24"
+executable_sha256 = "9c1cf15dd5c9ac7b85657f7573233d039244c7dd7d9af1642f5bb96c77ce356d"
 
 [compatibility]
 os = "linux"
@@ -49,9 +51,9 @@ arch = "x86_64"
 backend = "cpu"
 cpu_features = []
 linkage = "prebuilt-upstream"
-# Ubuntu 22.04 baseline (the oldest supported distro): the binary's max
-# required GLIBC symbol version is 2.34, so any host with glibc >= 2.35
-# runs it (verify-elf --glibc-max 2.35 PASS).
+# Ubuntu 22.04 baseline (the oldest supported distro): the executable and
+# every bundled library require at most GLIBC 2.34, so any host with
+# glibc >= 2.35 runs it (verify-elf --glibc-max 2.35 PASS).
 glibc_min = "2.35"
 formats = ["gguf"]
 
@@ -62,5 +64,5 @@ adapter_version = 1
 # The verified upstream archive ships its LICENSE inside the bundle; the
 # license text is staged verbatim (no upstream_license reference needed).
 license_files = [
-  "llama-b13465/LICENSE",
+  "llama-b13467/LICENSE",
 ]
