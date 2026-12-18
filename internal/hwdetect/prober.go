@@ -1,0 +1,251 @@
+package hwdetect
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Prober defaults (ARCHITECTURE.md §8: probes are cached briefly because
+// they can cost 150–300 ms or more).
+const (
+	// DefaultCacheTTL is how long a snapshot is reused by Detect.
+	DefaultCacheTTL = 10 * time.Second
+)
+
+// Prober produces bounded hardware snapshots with short-lived caching and
+// safe coalescing of concurrent probes.
+//
+// All zero fields are valid; NewProber returns the documented defaults:
+//
+//   - CacheTTL: DefaultCacheTTL (10s). A negative CacheTTL disables cache
+//     reads (every Detect re-probes).
+//   - ProbeTimeout: DefaultProbeTimeout (1500 ms), applied by the default
+//     ExecRunner to every external probe.
+//   - Clock: time.Now.
+//   - ReadFile: os.ReadFile.
+//   - Runner: ExecRunner{Timeout: ProbeTimeout}.
+//   - Stat: os.Stat.
+//
+// Concurrency: the mutex serializes probe runs; concurrent Detect callers
+// coalesce onto one probe because the first result is cached before the
+// lock is released. Returned snapshots are deep copies: callers may mutate
+// them without corrupting the cache.
+type Prober struct {
+	// CacheTTL is the cache lifetime of a snapshot (default 10s;
+	// negative disables caching).
+	CacheTTL time.Duration
+	// ProbeTimeout is the strict per-probe deadline of the default
+	// command runner (default 1500 ms).
+	ProbeTimeout time.Duration
+	// Clock supplies the current time (default time.Now); tests inject a
+	// fake clock to exercise TTL expiry deterministically.
+	Clock func() time.Time
+	// ReadFile reads a snapshot input file (default os.ReadFile).
+	ReadFile func(path string) ([]byte, error)
+	// Runner runs external probe commands (default
+	// ExecRunner{Timeout: ProbeTimeout}).
+	Runner CommandRunner
+	// Stat stats loader-library paths (default os.Stat).
+	Stat StatFunc
+
+	mu       sync.Mutex
+	cached   *Snapshot
+	cachedAt time.Time
+}
+
+// NewProber returns a Prober with the documented defaults.
+func NewProber() *Prober { return &Prober{} }
+
+// Detect returns the current hardware snapshot, reusing a cached snapshot
+// while it is within CacheTTL and re-probing otherwise. Concurrent callers
+// coalesce: the mutex serializes probes and the first completed probe is
+// cached for everyone else.
+func (p *Prober) Detect(ctx context.Context) (Snapshot, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ttl := p.cacheTTL()
+	if ttl > 0 && p.cached != nil {
+		age := p.now().Sub(p.cachedAt)
+		if age >= 0 && age < ttl {
+			return p.cached.clone(), nil
+		}
+	}
+	snap, err := p.probe(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	p.cached = &snap
+	p.cachedAt = p.now()
+	return snap.clone(), nil
+}
+
+// DetectFresh bypasses the cache, re-probes and refreshes the cached
+// snapshot with the result.
+func (p *Prober) DetectFresh(ctx context.Context) (Snapshot, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	snap, err := p.probe(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	p.cached = &snap
+	p.cachedAt = p.now()
+	return snap.clone(), nil
+}
+
+// probe builds one fresh snapshot. File-read failures degrade to notes on
+// the affected section (unknown confidence) instead of aborting the whole
+// snapshot; only context cancellation aborts.
+func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
+	}
+	snap := Snapshot{
+		OS:         OSName,
+		Arch:       normalizeArch(runtime.GOARCH),
+		CapturedAt: p.now(),
+	}
+
+	cpuData, err := p.readFile("/proc/cpuinfo")
+	snap.CPU = ParseCPUInfo(bytes.NewReader(cpuData))
+	if err != nil {
+		snap.CPU.Notes = append(snap.CPU.Notes, fmt.Sprintf("read /proc/cpuinfo: %v", err))
+	}
+
+	memData, err := p.readFile("/proc/meminfo")
+	snap.Memory = ParseMemInfo(bytes.NewReader(memData))
+	if err != nil {
+		snap.Memory.Notes = append(snap.Memory.Notes, fmt.Sprintf("read /proc/meminfo: %v", err))
+	}
+
+	runner := p.commandRunner()
+	snap.Glibc = ProbeGlibc(ctx, runner)
+	snap.CUDA = ProbeCUDA(ctx, runner)
+	snap.Vulkan = ProbeVulkan(ctx, runner, p.stat())
+	return snap, nil
+}
+
+func (p *Prober) now() time.Time {
+	if p.Clock != nil {
+		return p.Clock()
+	}
+	return time.Now()
+}
+
+func (p *Prober) readFile(path string) ([]byte, error) {
+	if p.ReadFile != nil {
+		return p.ReadFile(path)
+	}
+	return os.ReadFile(path)
+}
+
+func (p *Prober) stat() StatFunc {
+	if p.Stat != nil {
+		return p.Stat
+	}
+	return os.Stat
+}
+
+func (p *Prober) commandRunner() CommandRunner {
+	if p.Runner != nil {
+		return p.Runner
+	}
+	return ExecRunner{Timeout: p.probeTimeout()}
+}
+
+func (p *Prober) cacheTTL() time.Duration {
+	switch {
+	case p.CacheTTL > 0:
+		return p.CacheTTL
+	case p.CacheTTL < 0:
+		return 0 // caching disabled: every Detect re-probes
+	default:
+		return DefaultCacheTTL
+	}
+}
+
+func (p *Prober) probeTimeout() time.Duration {
+	if p.ProbeTimeout > 0 {
+		return p.ProbeTimeout
+	}
+	return DefaultProbeTimeout
+}
+
+// normalizeArch maps Go architecture names onto the normalized snapshot
+// vocabulary (ARCHITECTURE.md §8 / store compatibility vocabulary):
+// amd64 → "x86_64", arm64 → "aarch64". Other values pass through.
+func normalizeArch(goarch string) string {
+	switch goarch {
+	case "amd64":
+		return "x86_64"
+	case "arm64":
+		return "aarch64"
+	default:
+		return goarch
+	}
+}
+
+// CompareVersion compares two dot-separated numeric versions component by
+// component (numerically, never lexically: "2.9" < "2.10"). Shorter
+// versions are zero-padded on the right, so "2.35" == "2.35.0". It returns
+// -1 when have < need, 0 when equal, +1 when have > need. It is the shared
+// comparison for glibc minimums ("2.35" vs "2.28") and NVIDIA driver
+// minimums ("570.124" vs "550.54"), reused by the 1J selection resolver.
+// Empty or non-numeric components are errors: versions are never guessed.
+func CompareVersion(have, need string) (int, error) {
+	haveParts, err := parseVersionParts(have, "have")
+	if err != nil {
+		return 0, err
+	}
+	needParts, err := parseVersionParts(need, "need")
+	if err != nil {
+		return 0, err
+	}
+	n := len(haveParts)
+	if len(needParts) > n {
+		n = len(needParts)
+	}
+	for i := 0; i < n; i++ {
+		var h, nd uint64
+		if i < len(haveParts) {
+			h = haveParts[i]
+		}
+		if i < len(needParts) {
+			nd = needParts[i]
+		}
+		if h < nd {
+			return -1, nil
+		}
+		if h > nd {
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
+// parseVersionParts splits a dot-separated version into numeric components.
+func parseVersionParts(v, which string) ([]uint64, error) {
+	if v == "" {
+		return nil, fmt.Errorf("hwdetect: %s version is empty", which)
+	}
+	parts := strings.Split(v, ".")
+	out := make([]uint64, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return nil, fmt.Errorf("hwdetect: %s version %q has an empty component", which, v)
+		}
+		n, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("hwdetect: %s version %q has non-numeric component %q", which, v, part)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}

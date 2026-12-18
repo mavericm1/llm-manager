@@ -1,0 +1,257 @@
+// Package hwdetect implements the bounded host capability snapshot of
+// ARCHITECTURE.md §8 (workstream 1I): CPU topology and ISA features, system
+// memory, glibc version, CUDA and Vulkan capability — each with an explicit
+// confidence level — plus the advisory memory / KV-cache estimator consumed
+// by the 1J engine-selection resolver.
+//
+// Core rule (ARCHITECTURE.md §8): missing probe tools mean UNKNOWN
+// capability, never fabricated absence and never fabricated support. Every
+// probe records what it actually observed, how confident it is, and why.
+// Probes run under strict deadlines and their results are cached briefly.
+//
+// The package is stdlib-only plus the frozen internal/store and
+// internal/engines/adapters contracts: zero new dependencies.
+package hwdetect
+
+import (
+	"strings"
+	"time"
+)
+
+// OSName is the only operating system supported in v1 (ARCHITECTURE.md §8).
+const OSName = "linux"
+
+// Confidence expresses how a snapshot section was established. Producers
+// must never report fabricated absence or fabricated support: a missing,
+// failing or timed-out probe tool yields ConfidenceUnknown, not evidence
+// that the hardware or capability is absent.
+type Confidence string
+
+const (
+	// ConfidenceVerified means the section was probed directly and the
+	// result is positive evidence (e.g. /proc parsed, nvidia-smi exited 0
+	// with parsable rows, vulkaninfo enumerated devices).
+	ConfidenceVerified Confidence = "verified"
+	// ConfidenceInferred means the section was derived from indirect
+	// evidence rather than a direct probe.
+	ConfidenceInferred Confidence = "inferred"
+	// ConfidenceUnknown means the probe tool was missing, timed out or
+	// failed, or the input was unparsable: the capability is unknown and
+	// must not be treated as absent.
+	ConfidenceUnknown Confidence = "unknown"
+)
+
+// Snapshot is one bounded, timestamped host capability snapshot.
+type Snapshot struct {
+	// OS is the operating system name ("linux" in v1).
+	OS string `json:"os"`
+	// Arch is the normalized architecture: "x86_64" or "aarch64".
+	Arch string `json:"arch"`
+	// CapturedAt is when the snapshot was captured.
+	CapturedAt time.Time `json:"captured_at"`
+	// CPU is the processor model, topology and ISA feature set.
+	CPU CPUInfo `json:"cpu"`
+	// Memory is the system memory overview.
+	Memory MemoryInfo `json:"memory"`
+	// Glibc is the host glibc version relevant to driver-dependent
+	// linkage (ARCHITECTURE.md §5).
+	Glibc GlibcInfo `json:"glibc"`
+	// CUDA is the NVIDIA GPU / driver capability.
+	CUDA CUDAInfo `json:"cuda"`
+	// Vulkan is the Vulkan loader / device capability.
+	Vulkan VulkanInfo `json:"vulkan"`
+}
+
+// clone returns a deep copy so a cached snapshot can be handed to callers
+// without aliasing mutable maps and slices.
+func (s Snapshot) clone() Snapshot {
+	out := s
+	out.CPU = s.CPU.clone()
+	out.Memory = s.Memory.clone()
+	out.Glibc.Notes = cloneStrings(s.Glibc.Notes)
+	out.CUDA = s.CUDA.clone()
+	out.Vulkan = s.Vulkan.clone()
+	return out
+}
+
+// CPUInfo is the processor model, topology and usable ISA feature set.
+type CPUInfo struct {
+	// ModelName is the CPU model name from /proc/cpuinfo ("model name");
+	// empty when the platform does not report one (common on ARM).
+	ModelName string `json:"model_name"`
+	// LogicalCores is the number of logical processors ("processor"
+	// entries in /proc/cpuinfo).
+	LogicalCores int `json:"logical_cores"`
+	// PhysicalCores is the number of unique (physical id, core id) pairs;
+	// it falls back to LogicalCores when the platform reports neither
+	// field, with an explicit note.
+	PhysicalCores int `json:"physical_cores"`
+	// Features is the exact lowercase feature-flag set from the "flags"
+	// (x86) or "Features" (ARM) line of /proc/cpuinfo.
+	Features map[string]bool `json:"features"`
+	// Confidence reports how the CPU section was established.
+	Confidence Confidence `json:"confidence"`
+	// Notes records parse caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+// HasFeatures reports which of required are absent from Features. The
+// returned missing list preserves the order of required; ok is true exactly
+// when every required feature is present. A nil or empty Features map never
+// claims support (ARCHITECTURE.md §8: avoid assuming compatibility when a
+// mandatory ISA constraint is unverified).
+func (c CPUInfo) HasFeatures(required []string) (missing []string, ok bool) {
+	for _, f := range required {
+		if !c.Features[strings.ToLower(strings.TrimSpace(f))] {
+			missing = append(missing, f)
+		}
+	}
+	return missing, len(missing) == 0
+}
+
+func (c CPUInfo) clone() CPUInfo {
+	out := c
+	if c.Features != nil {
+		out.Features = make(map[string]bool, len(c.Features))
+		for k, v := range c.Features {
+			out.Features[k] = v
+		}
+	}
+	out.Notes = cloneStrings(c.Notes)
+	return out
+}
+
+// MemoryInfo is the system memory overview from /proc/meminfo.
+type MemoryInfo struct {
+	// TotalBytes is MemTotal in exact bytes.
+	TotalBytes uint64 `json:"total_bytes"`
+	// AvailableBytes is MemAvailable in exact bytes; 0 when the kernel
+	// does not report MemAvailable (see Notes — 0 does not mean "no
+	// memory available").
+	AvailableBytes uint64 `json:"available_bytes"`
+	// FreeBytes is MemFree in exact bytes.
+	FreeBytes uint64 `json:"free_bytes"`
+	// Confidence reports how the memory section was established.
+	Confidence Confidence `json:"confidence"`
+	// Notes records parse caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (m MemoryInfo) clone() MemoryInfo {
+	out := m
+	out.Notes = cloneStrings(m.Notes)
+	return out
+}
+
+// GlibcInfo is the host glibc version, relevant to driver-dependent engine
+// linkage (ARCHITECTURE.md §5).
+type GlibcInfo struct {
+	// Version is the glibc version in "major.minor" form (e.g. "2.39"),
+	// empty when it could not be determined.
+	Version string `json:"version"`
+	// Confidence reports how the version was established.
+	Confidence Confidence `json:"confidence"`
+	// Notes records probe caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+// CUDAGPU is one NVIDIA GPU reported by nvidia-smi.
+type CUDAGPU struct {
+	// Index is the nvidia-smi GPU index.
+	Index int `json:"index"`
+	// Name is the marketing name (e.g. "NVIDIA GeForce RTX 3090").
+	Name string `json:"name"`
+	// ComputeCap is the raw compute capability (e.g. "8.6").
+	ComputeCap string `json:"compute_cap"`
+	// SM is the normalized SM target without the dot (e.g. "86", "89",
+	// "90", "100"); empty when compute capability was not reported.
+	SM string `json:"sm"`
+	// TotalVRAMBytes is total device memory in exact bytes.
+	TotalVRAMBytes uint64 `json:"total_vram_bytes"`
+	// FreeVRAMBytes is free device memory in exact bytes; meaningful only
+	// when FreeVRAMKnown is true (it is a changing snapshot,
+	// ARCHITECTURE.md §8).
+	FreeVRAMBytes uint64 `json:"free_vram_bytes"`
+	// FreeVRAMKnown reports whether memory.free was actually reported
+	// ("[N/A]" leaves it false).
+	FreeVRAMKnown bool `json:"free_vram_known"`
+	// UUID is the GPU UUID.
+	UUID string `json:"uuid"`
+}
+
+// CUDAInfo is the NVIDIA GPU / driver capability section.
+type CUDAInfo struct {
+	// Available reports verified CUDA device availability. It is false
+	// both for verified absence and for unknown capability — check
+	// Confidence to distinguish the two.
+	Available bool `json:"available"`
+	// Confidence reports how the CUDA section was established.
+	Confidence Confidence `json:"confidence"`
+	// DriverVersion is the NVIDIA driver version (e.g. "570.124.04"),
+	// taken from the first GPU row.
+	DriverVersion string `json:"driver_version"`
+	// GPUs are the parsed GPU records, bounded in count.
+	GPUs []CUDAGPU `json:"gpus"`
+	// Notes records probe caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (c CUDAInfo) clone() CUDAInfo {
+	out := c
+	if c.GPUs != nil {
+		out.GPUs = make([]CUDAGPU, len(c.GPUs))
+		copy(out.GPUs, c.GPUs)
+	}
+	out.Notes = cloneStrings(c.Notes)
+	return out
+}
+
+// VulkanDevice is one Vulkan physical device reported by vulkaninfo.
+type VulkanDevice struct {
+	// Name is the device name (deviceName).
+	Name string `json:"name"`
+	// DeviceType is the device type (deviceType), e.g. "DISCRETE_GPU" or
+	// "INTEGRATED_GPU" (llvmpipe reports a CPU device type).
+	DeviceType string `json:"device_type"`
+	// APIVersion is the Vulkan API version (apiVersion).
+	APIVersion string `json:"api_version"`
+	// DriverInfo is the driver information string (driverInfo).
+	DriverInfo string `json:"driver_info"`
+}
+
+// VulkanInfo is the Vulkan loader / device capability section.
+type VulkanInfo struct {
+	// Available reports verified Vulkan device availability. It is false
+	// both for verified absence (vulkaninfo ran cleanly, no devices) and
+	// for unknown capability — check Confidence to distinguish.
+	Available bool `json:"available"`
+	// LoaderPresent reports whether a Vulkan loader library was found at
+	// one of the standard paths (including the NixOS driver path).
+	LoaderPresent bool `json:"loader_present"`
+	// Confidence reports how the Vulkan section was established.
+	Confidence Confidence `json:"confidence"`
+	// Devices are the parsed Vulkan devices, bounded in count.
+	Devices []VulkanDevice `json:"devices"`
+	// Notes records probe caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (v VulkanInfo) clone() VulkanInfo {
+	out := v
+	if v.Devices != nil {
+		out.Devices = make([]VulkanDevice, len(v.Devices))
+		copy(out.Devices, v.Devices)
+	}
+	out.Notes = cloneStrings(v.Notes)
+	return out
+}
+
+// cloneStrings returns a defensive copy of a string slice; nil stays nil.
+func cloneStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
