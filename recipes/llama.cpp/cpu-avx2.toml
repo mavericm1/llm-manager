@@ -6,6 +6,20 @@
 # explicitly so the effective compile flags never depend on build-host
 # defaults (ggml's SSE42/AVX/AVX2/BMI2/FMA/F16C defaults follow INS_ENB,
 # which varies with SOURCE_DATE_EPOCH / cross-compiling state).
+#
+# Flags proven by workstream 0D against upstream b13449
+# (0e66caddc718cfabf35b7c04c4097a8cfa26eb4e) with the Nix pkgsStatic musl
+# toolchain (GCC 16.2 / musl, nixpkgs from flake.lock); see
+# docs/evidence/0D-cpu-build-report.md. OpenMP is kept ON: the musl toolchain
+# ships libgomp.a, and static linking (libgomp.a + -static) produces a fully
+# static llama-server with zero DT_NEEDED that runs natively (verified by 0D).
+# ggml uses its own pthreads threadpool for graph scheduling regardless;
+# OpenMP only parallelizes a few ggml-cpu internals.
+#
+# The vendored wuffs image decoder (mtmd) keeps its runtime-dispatched
+# SSE4.2/AVX2 kernels here (AVX2 is a declared runtime requirement of this
+# variant); wuffs has no AVX-512 code paths, so the variant stays AVX2-only
+# (verified by 0D objdump audit: ymm present, zmm/evex absent).
 
 revision = 1
 variant = "cpu-avx2"
@@ -21,6 +35,10 @@ toolchain = "nix:pkgsStatic"
 args = [
   "-DBUILD_SHARED_LIBS=OFF",
   "-DGGML_NATIVE=OFF",
+  "-DGGML_STATIC=ON",
+  "-DGGML_BACKEND_DL=OFF",
+  "-DGGML_CPU_ALL_VARIANTS=OFF",
+  "-DGGML_OPENMP=ON",
   "-DGGML_SSE42=ON",
   "-DGGML_AVX=ON",
   "-DGGML_AVX2=ON",
@@ -28,6 +46,11 @@ args = [
   "-DGGML_FMA=ON",
   "-DGGML_F16C=ON",
   "-DGGML_AVX512=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=OFF",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_OPENSSL=OFF",
+  "-DLLAMA_USE_PREBUILT_UI=OFF",
   "-DCMAKE_EXE_LINKER_FLAGS=-static",
 ]
 targets = ["llama-server"]
