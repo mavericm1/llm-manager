@@ -39,6 +39,7 @@ Commands:
   logs                 Read engine logs, including the last failed start
   engine               Manage engine packages: list, install, update, pin, unpin, rollback, prune
   catalog              Manage the downloadable-model catalog: add, list, rm
+  profile              Manage named runtime profiles: list, show, set, rm
   help                 Print this help
 
 Options:
@@ -109,6 +110,8 @@ func dispatch(app *App, args []string) int {
 		return engineCommand(app, args[1:])
 	case "catalog":
 		return catalogCommand(app, args[1:])
+	case "profile":
+		return profileCommand(app, args[1:])
 	default:
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: unknown command %q\n\n", args[0])
 		_, _ = fmt.Fprint(app.Stderr, usageText)
@@ -154,6 +157,36 @@ func (o *optInt) Set(s string) error {
 // Get returns the pointer stored in the workload runtime options: nil
 // when the flag was not set.
 func (o *optInt) Get() *int { return o.value }
+
+// optBool is an optional boolean flag: when the flag is never set, Get
+// returns nil ("engine default"), which maps onto the pointer-typed flash
+// attention option. It implements IsBoolFlag, so "--flash-attention" alone
+// means true and "--flash-attention=false" explicitly disables it (the
+// flag package never consumes the following token).
+type optBool struct{ value *bool }
+
+func (o *optBool) String() string {
+	if o.value == nil {
+		return ""
+	}
+	return fmt.Sprintf("%t", *o.value)
+}
+
+func (o *optBool) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return fmt.Errorf("invalid boolean %q", s)
+	}
+	o.value = &v
+	return nil
+}
+
+// IsBoolFlag marks the flag as a boolean flag for the flag package.
+func (o *optBool) IsBoolFlag() bool { return true }
+
+// Get returns the pointer stored in the workload runtime options: nil
+// when the flag was not set.
+func (o *optBool) Get() *bool { return o.value }
 
 // applyCommonFlags registers the registry-related flags shared by the
 // commands that consult the signed registry index, and applies their

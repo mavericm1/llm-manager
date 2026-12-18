@@ -16,6 +16,7 @@ import (
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
 	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/llm-manager/llm-manager/internal/profiles"
 	"github.com/llm-manager/llm-manager/internal/router"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
@@ -234,9 +235,22 @@ func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manage
 	}
 
 	family := resolverFamily(m.EnginePolicy)
+	// Persisted runtime profile (2A): downloadableModels.json carries the
+	// normalized options (plus the fingerprint metadata key). A malformed
+	// record keeps the entry registered but unprovisioned with an
+	// actionable reason — serve never crashes on one bad entry.
+	var opts adapters.RuntimeOptions
+	if m.RuntimeOptions != nil {
+		parsed, perr := profiles.FromMap(m.RuntimeOptions)
+		if perr != nil {
+			return unprovisioned(fmt.Sprintf("runtime_options for %s: %v", m.ID, perr))
+		}
+		opts = parsed
+	}
 	w, err := a.ResolveWorkload(ctx, workloadRequest{
 		Set:           set,
 		EngineFamily:  family,
+		Options:       opts,
 		AllowAcquire:  false, // the router never downloads
 		PublicModelID: m.ID,
 	})

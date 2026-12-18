@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/llm-manager/llm-manager/internal/profiles"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
 
@@ -43,6 +44,8 @@ func catalogAddCommand(app *App, args []string) int {
 	enginePolicy := fs.String("engine-policy", "auto", "engine selection policy: auto or an explicit family")
 	capabilities := fs.String("capabilities", "", "comma-separated capability slugs (e.g. chat,completions)")
 	noRouter := fs.Bool("no-router", false, "register the model without exposing it on the router")
+	profileName := fs.String("profile", "", "named runtime profile from profiles.toml persisted with the entry (explicit flags override it)")
+	rt := registerRuntimeFlags(fs)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr catalog add [options] <id> <hf-ref>\n\noptions:\n")
 		fs.PrintDefaults()
@@ -71,17 +74,32 @@ func catalogAddCommand(app *App, args []string) int {
 			caps = append(caps, c)
 		}
 	}
+	// Runtime profile persistence (2A): when the user expressed runtime
+	// intent (--profile or any runtime flag), persist the merged,
+	// normalized options (plus the fingerprint metadata key) so serve
+	// provisions the entry with them. Otherwise runtime_options stays nil
+	// (the historical behavior).
+	runtimeOpts, oerr := resolveRuntimeOptions(app, *profileName, rt)
+	if oerr != nil {
+		return fail(app, oerr)
+	}
+	var runtimeMap map[string]any
+	if strings.TrimSpace(*profileName) != "" || runtimeIntentPresent(fs) {
+		runtimeMap = profiles.ToMap(runtimeOpts)
+		runtimeMap[profiles.FingerprintKey] = profiles.Fingerprint(runtimeOpts)
+	}
 	err := app.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
 		d.Models[id] = store.DownloadableModel{
-			ID:            id,
-			HFRef:         ref,
-			Quant:         strings.ToLower(strings.TrimSpace(*quant)),
-			Revision:      strings.TrimSpace(*revision),
-			Description:   strings.TrimSpace(*description),
-			EnginePolicy:  strings.TrimSpace(*enginePolicy),
-			Capabilities:  caps,
-			RouterExposed: !*noRouter,
-			UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+			ID:             id,
+			HFRef:          ref,
+			Quant:          strings.ToLower(strings.TrimSpace(*quant)),
+			Revision:       strings.TrimSpace(*revision),
+			Description:    strings.TrimSpace(*description),
+			EnginePolicy:   strings.TrimSpace(*enginePolicy),
+			RuntimeOptions: runtimeMap,
+			Capabilities:   caps,
+			RouterExposed:  !*noRouter,
+			UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 		}
 		return nil
 	})

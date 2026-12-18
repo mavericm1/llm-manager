@@ -430,8 +430,15 @@ func pickFamilyArtifact(ctx context.Context, app *App, name, variant, digest str
 	if err != nil {
 		return store.RegistryArtifact{}, err
 	}
-	if len(view.Artifacts) == 0 && view.AuthorizesNewInstalls {
-		// Cold cache: bootstrap from the registry once.
+	// Cold or stale cache: bootstrap from the registry once, exactly like
+	// run does (workload.go resolveEngineRef). A truly cold store reports
+	// an empty STALE view (AuthorizesNewInstalls false), so the refresh
+	// must also fire on cold state when trusted keys and a registry URL
+	// are configured; a failed refresh degrades silently to the existing
+	// "channel lists no artifacts" error below.
+	cold := view.LastSnapshot == 0 && view.LastSHA256 == ""
+	canRefresh := len(idx.TrustedKeys) > 0 && strings.TrimSpace(idx.RegistryURL) != ""
+	if len(view.Artifacts) == 0 && (view.AuthorizesNewInstalls || (cold && canRefresh)) {
 		if _, rerr := idx.Refresh(ctx, ch); rerr == nil {
 			if view, err = idx.Candidates(ctx, ch); err != nil {
 				return store.RegistryArtifact{}, err

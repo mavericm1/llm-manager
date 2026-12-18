@@ -5,10 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
 	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/llm-manager/llm-manager/internal/profiles"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
 
@@ -26,11 +28,8 @@ func runCommand(app *App, args []string) int {
 	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda or vulkan")
 	explain := fs.Bool("explain", false, "print the deterministic engine selection report")
 	quant := fs.String("quant", "", "quantization override for the pull fallback")
-	ctxSize := fs.Int("ctx", 0, "context window in tokens (0 = engine default)")
-	threads := fs.Int("threads", 0, "CPU thread count (0 = engine default)")
-	gpuLayers := &optInt{}
-	fs.Var(gpuLayers, "gpu-layers", "GPU layer offload count (-1 = all, 0 = CPU only)")
-	flashAttention := fs.Bool("flash-attention", false, "enable flash attention when supported")
+	profileName := fs.String("profile", "", "named runtime profile from profiles.toml (explicit flags override it)")
+	rt := registerRuntimeFlags(fs)
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr run [options] <model-ref>\n\noptions:\n")
@@ -73,14 +72,16 @@ func runCommand(app *App, args []string) int {
 		return fail(app, fmt.Errorf("resolve model %s: %w", ref, err))
 	}
 
-	options := adapters.RuntimeOptions{
-		ContextSize: *ctxSize,
-		Threads:     *threads,
-		GPULayers:   gpuLayers.Get(),
+	// Runtime options: the named profile (when requested) is the lower
+	// layer; explicit CLI flags always override it (ARCHITECTURE.md §3:
+	// "Configuration precedence is explicit CLI options, per-workload
+	// configuration, global configuration, then conservative defaults").
+	options, oerr := resolveRuntimeOptions(app, *profileName, rt)
+	if oerr != nil {
+		return fail(app, oerr)
 	}
-	if *flashAttention {
-		on := true
-		options.FlashAttention = &on
+	if name := strings.TrimSpace(*profileName); name != "" && *explain {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: profile %s (fingerprint %s)\n", name, profiles.Fingerprint(options))
 	}
 
 	w, err := app.ResolveWorkload(ctx, workloadRequest{

@@ -14,6 +14,7 @@ import (
 	"github.com/llm-manager/llm-manager/internal/engines/installer"
 	"github.com/llm-manager/llm-manager/internal/engines/resolver"
 	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/llm-manager/llm-manager/internal/profiles"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
 
@@ -88,7 +89,41 @@ func (a *App) ResolveWorkload(ctx context.Context, req workloadRequest) (adapter
 	if err := w.Validate(); err != nil {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: invalid workload: %w", err)
 	}
+	// Pre-spawn capability check (ARCHITECTURE.md §7: "Reject unsupported
+	// requested features before spawn"): run and serve share it, so a
+	// profile that requests an unsupported feature fails here with an
+	// actionable message instead of an opaque engine crash.
+	if err := a.validateWorkloadCapabilities(w); err != nil {
+		return adapters.Workload{}, err
+	}
 	return w, nil
+}
+
+// validateWorkloadCapabilities runs the 2A capability check for one
+// validated workload against its engine adapter's capabilities and the
+// model metadata, failing the resolution on a fatal mismatch and printing
+// non-blocking warnings (e.g. context size above the trained length).
+func (a *App) validateWorkloadCapabilities(w adapters.Workload) error {
+	adapter, err := a.AdapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	if err != nil {
+		return fmt.Errorf("llmmgr: %w", err)
+	}
+	caps := adapter.Capabilities(w.Engine)
+	hasMMProj := false
+	for _, m := range w.Members {
+		if m.Role == adapters.RoleMMProj {
+			hasMMProj = true
+			break
+		}
+	}
+	check := profiles.ValidateForWorkload(w.Engine.Name, w.Options, caps, w.ModelSet.Metadata, hasMMProj)
+	for _, warning := range check.Warnings {
+		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: warning: %s\n", warning)
+	}
+	if check.Err != nil {
+		return fmt.Errorf("llmmgr: %w", check.Err)
+	}
+	return nil
 }
 
 // resolveEngineRef produces the engine reference for one workload request:
