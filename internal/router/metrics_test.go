@@ -17,6 +17,30 @@ import (
 // GET /metrics — exposition format, JSON mode, bearer auth.
 // ---------------------------------------------------------------------------
 
+// waitMetrics polls rt.MetricsSnapshot until pred is satisfied or a bounded
+// deadline (2s) expires, returning the first satisfying snapshot.
+//
+// Why this exists: net/http flushes the complete response body to the client
+// BEFORE the handler goroutine runs its deferred telemetry increments
+// (e.g. requestsSucceeded/requestsFailed in makeInferenceHandler). Reading
+// rt.MetricsSnapshot() immediately after io.ReadAll(resp.Body) therefore
+// races with those defers. Every HTTP-driven test that inspects deferred
+// counters must wait for them with this helper instead of sleeping.
+func waitMetrics(t *testing.T, rt *Router, desc string, pred func(MetricsSnapshot) bool) MetricsSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		snap := rt.MetricsSnapshot()
+		if pred(snap) {
+			return snap
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after 2s waiting for %s; last snapshot: %+v", desc, snap)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestMetricsPrometheusExpositionFormat(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	prov := CatalogEntry{
@@ -285,7 +309,12 @@ func TestMetricsRequestAndColdLoadCounters(t *testing.T) {
 		t.Fatalf("chat = %d, want 200: %s", resp2.StatusCode, body2)
 	}
 
-	snap := rt.MetricsSnapshot()
+	// The deferred succeeded/failed increments run after the response body
+	// reaches the client; wait for them before asserting.
+	snap := waitMetrics(t, rt, "2 inference requests counted", func(s MetricsSnapshot) bool {
+		return s.RequestsTotal == 2 && s.RequestsSucceeded == 1 &&
+			s.RequestsFailed == 1 && s.InFlightRequests == 0
+	})
 	if snap.RequestsTotal != 2 {
 		t.Errorf("RequestsTotal = %d, want 2", snap.RequestsTotal)
 	}
@@ -335,7 +364,10 @@ func TestMetricsLoadFailureCounter(t *testing.T) {
 		t.Fatalf("failing load = %d, want 503: %s", resp.StatusCode, body)
 	}
 
-	snap := rt.MetricsSnapshot()
+	snap := waitMetrics(t, rt, "failed request counters settled", func(s MetricsSnapshot) bool {
+		return s.RequestsFailed == 1 && s.RequestsSucceeded == 0 &&
+			s.LoadFailuresTotal == 1 && s.InFlightRequests == 0
+	})
 	if snap.RequestsTotal != 1 || snap.RequestsFailed != 1 || snap.RequestsSucceeded != 0 {
 		t.Errorf("request counters = %+v, want 1 total / 1 failed / 0 succeeded", snap)
 	}
@@ -380,11 +412,13 @@ func TestMetricsQueueRejectCounter(t *testing.T) {
 	if resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("request 2 = %d, want 429: %s", resp2.StatusCode, body2)
 	}
-	if got := rt.MetricsSnapshot().QueueRejectsTotal; got != 1 {
-		t.Errorf("QueueRejectsTotal = %d, want 1", got)
-	}
-	if got := rt.MetricsSnapshot().QueuedWaiters; got != 1 {
-		t.Errorf("QueuedWaiters = %d, want 1 while the gate is closed", got)
+	// The 429 handler's deferred telemetry runs after the body reaches the
+	// client; wait for the reject counter to settle.
+	snap := waitMetrics(t, rt, "queue rejection counted", func(s MetricsSnapshot) bool {
+		return s.QueueRejectsTotal == 1
+	})
+	if snap.QueuedWaiters != 1 {
+		t.Errorf("QueuedWaiters = %d, want 1 while the gate is closed", snap.QueuedWaiters)
 	}
 
 	gate.open()
@@ -428,7 +462,11 @@ func TestMetricsEvictionCounter(t *testing.T) {
 		t.Fatalf("request B = %d, want 200: %s", respB.StatusCode, bodyB)
 	}
 
-	snap := rt.MetricsSnapshot()
+	// The deferred succeeded/failed increments for A and B run after their
+	// response bodies reach the client; wait for them to settle.
+	snap := waitMetrics(t, rt, "eviction and request counters settled", func(s MetricsSnapshot) bool {
+		return s.EvictionsTotal == 1 && s.RequestsSucceeded == 2 && s.InFlightRequests == 0
+	})
 	if snap.EvictionsTotal != 1 {
 		t.Errorf("EvictionsTotal = %d, want 1 (A evicted for B)", snap.EvictionsTotal)
 	}
