@@ -1,0 +1,27 @@
+# Nix build results
+result
+result-*
+
+# Build output
+bin/
+dist/
+build/out/
+coverage.out
+*.test
+
+# Downloads and temporary files
+*.tar.zst
+*.partial
+*.tmp
+
+# Secrets and local environment
+.direnv/
+.env
+.env.local
+
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store
+
+# NOTE: intentionally NOT ignored: flake.lock, go.sum, *.json

@@ -19,14 +19,24 @@ upstream engine source stays upstream.
 
 ### Process boundary
 
-- **Control plane:** one statically built Go binary (`CGO_ENABLED=0`). It owns
-  the CLI, configuration, metadata, downloads, process lifecycle and HTTP routing.
+- **Control plane:** one statically built Go binary (`CGO_ENABLED=0`), built via
+  Nix (`buildGoModule`). It owns the CLI, configuration, the five JSON state
+  stores, downloads, process lifecycle and HTTP routing.
 - **Inference:** one compiled engine executable per resident workload. It serves
   HTTP on an ephemeral loopback port. No engine is linked into the manager,
   loaded via `dlopen`, or called through an FFI.
-- **Build plane:** containerized recipes produce release artifacts independently
-  of the Go build. A normal installation consumes signed metadata and packages,
-  without executing recipes.
+- **Build plane:** Nix is the authoritative, hermetic build, verification and
+  tooling environment (`flake.nix` + `flake.lock`); Go, CMake, Ninja, the musl
+  static toolchain, binutils, zstd, minisign and linters all come from Nix.
+  CPU engine variants build hermetically via `pkgs.pkgsStatic`. GPU variants
+  distinguish Nix-native local builds from distro-portable release artifacts
+  produced with pinned container definitions orchestrated by Nix-managed
+  tooling. A normal installation consumes signed metadata and packages, without
+  executing recipes.
+
+All build, test and verification tooling runs inside the Nix flake
+(`flake.nix`, `flake.lock`, `nix/`); `AGENTGUIDE.md` is the mandatory entry
+point for contributors and subagents.
 
 An engine crash fails its requests without taking down the router. Process exit
 lets the OS and driver reclaim RAM and VRAM, including allocations the engine
@@ -106,7 +116,14 @@ Honor XDG environment variables; the following are the default paths:
   engines/<name>/<variant>/<version>/<sha>/
     llama-server, LICENSE*, meta.json, SBOM
 ~/.cache/llm-manager/        downloads/, indexes/
-~/.local/state/llm-manager/  logs/, state.db
+~/.local/state/llm-manager/
+  logs/
+  locks/                     per-file flock lock files (<name>.lock)
+  knownRecipes.json          engine build recipes, source pins, variants, revisions
+  downloadableModels.json    known/configured downloadable-model catalog
+  modelInventory.json        local model file sets, members, metadata, usage
+  engineList.json            verified registry engines, high-water marks, revocations
+  engineInventory.json       installed engines, pointers, pins, process leases
 ```
 
 Configuration precedence is explicit CLI options, per-workload configuration,
@@ -114,14 +131,43 @@ global configuration, then conservative defaults. Resolve credentials separately
 from environment or explicit secret options; omit them from logs and metadata.
 Cache deletion must not remove installed packages, models or trust history.
 
-### Store contract
+### Store contract: five schema-versioned JSON files
 
-Use **SQLite through a pure-Go driver** for `state.db`. Concurrent CLI and daemon
-operations need atomic updates across sets, members, usage and installed engine
-generations. A single JSON index would require custom interprocess locking and
-whole-file rewrites. Gate the driver on a static Go build and concurrent access
-tests. Keep migrations versioned, transactions short, and network I/O outside
-database transactions.
+Local state lives in five dedicated, schema-versioned (`"schema": 1`) JSON files
+under `~/.local/state/llm-manager/`, honoring `XDG_STATE_HOME`. There is no
+embedded database and no database driver; each file is an independent typed
+document owned by one store module:
+
+- `knownRecipes.json` — known engine build recipes, source pins, variant
+  metadata and recipe revisions.
+- `downloadableModels.json` — known/configured downloadable-model catalog:
+  canonical HF refs, quants, aliases and router-allowed model definitions.
+- `modelInventory.json` — locally downloaded/imported model file sets: member
+  records (`role`, `relative_path`, `size`, `sha256`), set digest, parsed GGUF
+  metadata, shared file references and last-used timestamps.
+- `engineList.json` — verified available engines and variants from signed
+  registry snapshots, channel monotonic snapshot high-water marks, expiry and
+  revocations.
+- `engineInventory.json` — locally installed/built engine packages, active and
+  last-known-good pointers, pins and active process leases (PID + process start
+  identity).
+
+Every document carries an explicit `"schema": 1` field. Each store owns versioned
+migration rules; a binary that encounters an unknown schema version fails loudly
+rather than guessing or silently dropping fields.
+
+#### Concurrency and atomicity
+
+- Per-file `flock` under `~/.local/state/llm-manager/locks/<name>.lock`.
+- Every mutation runs read-modify-write under lock: write to a sibling temporary
+  file in the same directory, `fsync` the temp file, atomically `rename` over the
+  target, then `fsync` the directory.
+- Multi-file updates MUST acquire locks in a fixed deterministic order to prevent
+  deadlocks: `knownRecipes` → `downloadableModels` → `modelInventory` →
+  `engineList` → `engineInventory`.
+- Never hold file locks during network I/O, downloads or engine startup.
+
+#### Model file-set semantics
 
 - A model is an immutable **file set**: source, resolved revision, selected
   quant, format and an ordered list of `(role, relative path, size, SHA-256)`.
@@ -141,8 +187,10 @@ database transactions.
   target, revalidate changes before use, and unlink only the managed link on
   removal. Imported hashes describe local content, not Hub authentication.
 - Track engine installations, pins, last-known-good pointers and process leases
-  separately. Validate PID plus process start identity when reconciling stale
-  leases. Persist registry high-water marks outside the disposable index cache.
+  in `engineInventory.json`; registry snapshot state in `engineList.json`.
+  Validate PID plus process start identity when reconciling stale leases.
+  Persist registry high-water marks in `engineList.json`, outside the disposable
+  index cache.
 
 ### Pull transaction
 
@@ -169,15 +217,20 @@ database transactions.
    atomically rename it. Discard corrupt partials. Parse GGUF headers with
    bounded reads for architecture, trained context length, quant type and
    available attention dimensions. Check shard consistency before publication.
-6. Commit the complete set and metadata together in SQLite. Readers see only
-   complete sets. After interruption, revalidate already renamed members and
-   resume missing ones under the lock. Release the lock on every exit path.
+6. Commit the complete set and metadata together by atomically rewriting
+   `modelInventory.json` under its lock (sibling temp file, `fsync`, `rename`,
+   directory `fsync`). Readers see only complete sets. After interruption,
+   revalidate already renamed members and resume missing ones under the lock.
+   Release the lock on every exit path.
 
 ## 4. Engine recipes and build provenance
 
-The core repository asset is a collection of reviewed recipes. Each build
-clones the pinned upstream revision in a clean container. Source checkouts,
-generated trees and upstream histories are never vendored here.
+The core repository asset is a collection of reviewed recipes. Static CPU
+variants build hermetically through Nix (`pkgs.pkgsStatic`, musl static
+toolchain) with no container; driver-dependent GPU variants clone the pinned
+upstream revision in a pinned container. All tooling is provided by the Nix
+flake. Source checkouts, generated trees and upstream histories are never
+vendored here.
 
 ### Three independent documents
 
@@ -229,8 +282,11 @@ adapter = "llama-server"
 
 `arch` is required from v1. Generic CPU builds must also explicitly disable
 upstream ISA defaults above the baseline; the short example is not a complete
-flag list. Pin a full commit even when following a release tag. Pin submodules,
-dependency revisions, source archives and toolchain images by immutable identity.
+flag list. For CPU variants, `image` names the Nix-provided musl static
+toolchain identity from `nix/`; for driver-dependent GPU variants it names the
+pinned container image. Pin a full commit even when following a release tag.
+Pin submodules, dependency revisions, source archives and toolchain identities
+by immutable identity.
 
 Ordered patch entries name a file, digest, purpose, upstream issue and removal
 condition. Apply strictly in order against the pinned tree; fail on mismatch or
@@ -239,15 +295,18 @@ a fork and requires reconsidering the engine choice.
 
 ### One build path
 
-`scripts/build-engine.sh <recipe>` is the identical local and CI entrypoint.
-It resolves the merged recipe, prepares verified inputs, invokes a shared driver
-inside the pinned container, verifies outputs and stages a package plus an
-unsigned manifest for release review. `build/drivers/cmake.sh` serves the initial
+`scripts/build-engine.sh <recipe>` is the identical local and CI entrypoint, run
+inside the Nix dev shell. It resolves the merged recipe, prepares verified
+inputs, then invokes a shared driver: CPU variants build hermetically with the
+Nix musl static toolchain; GPU variants invoke the driver inside the pinned
+container. Outputs are verified and staged as a package plus an unsigned
+manifest for release review. `build/drivers/cmake.sh` serves the initial
 variants; `cargo.sh` follows for Rust engines. Avoid per-variant shell scripts.
 
 Require **rebuildable** releases in v1. Record upstream commit, dependency pins,
-recipe and patch digests, container digest, compiler, CMake and CUDA versions
-where applicable, effective compile/link flags, output hashes and byte sizes.
+recipe and patch digests, Nix flake input digests (`flake.lock`), container
+digest, compiler, CMake and CUDA versions where applicable, effective
+compile/link flags, output hashes and byte sizes.
 Use `SOURCE_DATE_EPOCH` and path remapping where supported. Emit GitHub build
 attestations with SLSA-style provenance linking inputs to output digests.
 
@@ -274,13 +333,22 @@ driver libraries. An external binary cannot be relabeled as an official package.
 
 ### Backend rules
 
-- **CPU:** musl and true `-static`. Static glibc is fragile around NSS and DNS.
-  Set `GGML_NATIVE=false` for published variants and audit effective compiler
-  commands for `-march=native` and unintended ISA extensions.
-- **GPU:** use an old-glibc build baseline, such as AlmaLinux 8 or Ubuntu 22.04,
-  and record the actual minimum glibc symbol version requirement. Avoid accidental
-  `GLIBC_2.38+` requirements. Prefer volk-style dynamic discovery of the Vulkan
-  loader so its absence gives a useful backend-unavailable result.
+- **CPU:** build hermetically with Nix `pkgs.pkgsStatic` (musl static
+  toolchain), producing fully-static ELF executables with zero `DT_NEEDED` and
+  no `PT_INTERP`, portable across NixOS and all x86_64 Linux distros. Static
+  glibc is fragile around NSS and DNS. Set `GGML_NATIVE=false` for published
+  variants and audit effective compiler commands for `-march=native` and
+  unintended ISA extensions.
+- **GPU:** explicitly distinguish Nix-native local builds from distro-portable
+  release artifacts. Distro-portable GPU release binaries MUST NOT embed a
+  `/nix/store/...` ELF interpreter: `PT_INTERP` must be the standard
+  `/lib64/ld-linux-x86-64.so.2` against an old-glibc baseline such as AlmaLinux
+  8 or Ubuntu 22.04, and no `/nix/store` path may leak into `RPATH` or
+  `RUNPATH`. Record the actual minimum glibc symbol version requirement and
+  avoid accidental `GLIBC_2.38+` requirements. Orchestrate these builds with
+  Nix-managed tooling and pinned container definitions. Prefer volk-style
+  dynamic discovery of the Vulkan loader so its absence gives a useful
+  backend-unavailable result.
 - **CUDA:** link `libcudart_static`, `libcublas_static` and `libcublasLt_static`
   where permitted. If required static linkage or redistribution is infeasible,
   withhold the package. Do not silently require a locally installed toolkit.
@@ -292,13 +360,17 @@ driver libraries. An external binary cannot be relabeled as an official package.
 
 ### Release verification
 
-`BUILD_SHARED_LIBS=OFF` does not prove a static executable. Run `readelf -d` on
-every executable and compare `DT_NEEDED` with a reviewed per-backend allowlist
-(empty for CPU). Check ELF architecture, versioned symbols and effective ISA.
-`DT_NEEDED` cannot reveal `dlopen`: inspect runtime library loads in a clean
-environment and exercise real inference with the intended backend. Reject
-application `.so` files, hidden plugin dependencies and silent GPU-to-CPU fallback.
-Test baseline CPU compatibility on restricted hardware or a constrained VM.
+`BUILD_SHARED_LIBS=OFF` does not prove a static executable. Run `readelf -d` and
+`readelf -l` on every executable and compare `DT_NEEDED` with a reviewed
+per-backend allowlist (empty for CPU); CPU builds must additionally show no
+`PT_INTERP`. GPU release binaries must show the standard
+`/lib64/ld-linux-x86-64.so.2` interpreter and no `/nix/store` paths in
+`PT_INTERP`, `RPATH` or `RUNPATH`. Check ELF architecture, versioned symbols and
+effective ISA. `DT_NEEDED` cannot reveal `dlopen`: inspect runtime library loads
+in a clean environment and exercise real inference with the intended backend.
+Reject application `.so` files, hidden plugin dependencies and silent
+GPU-to-CPU fallback. Test baseline CPU compatibility on restricted hardware or a
+constrained VM.
 
 ### Target priorities
 
@@ -526,8 +598,9 @@ model and inference routes and avoid logging credentials or prompt bodies.
   Add `/metrics` later.
 
 The catalog maps allowed client IDs to provisioned model sets, engine policy and
-runtime options. It is distinct from the user's CLI aliases. Resolve incoming
-`model` values by exact catalog lookup only. **No request can trigger an arbitrary
+runtime options. It is distinct from the user's CLI aliases and is persisted in
+`downloadableModels.json`. Resolve incoming `model` values by exact catalog
+lookup only. **No request can trigger an arbitrary
 download.** Pre-provision models and engines before serving; missing configured
 assets return an actionable unavailable error. Unknown IDs return OpenAI-shaped
 HTTP 404 errors. Use the same `error` envelope with message, type, param and code
@@ -572,9 +645,15 @@ scheduling extends this admission policy with explicit resource reservations.
 ## 10. Proposed repository layout
 
 ```text
+flake.nix                    authoritative Nix flake: dev shell, checks, tooling
+flake.lock                   pinned flake inputs (always commit this file)
+nix/                         Nix library code: static toolchains, build helpers
+AGENTGUIDE.md                mandatory onboarding guide for agents and contributors
 cmd/llmmgr/                  CLI composition and command entrypoint
 internal/
   config/                    XDG paths, TOML and normalized options
+  store/                     typed JSON stores: the five schema-versioned files,
+                             migrations, atomic writes, flock locking
   modelstore/                file sets, transactions, locks and imports
   download/                  HTTP transfers, resume and integrity
   gguf/                      bounded metadata reader
@@ -627,19 +706,24 @@ fixtures before parallel consumers implement them. Version changes explicitly.
   invocation, target compatibility and staged outputs. Producer: 0A.
 - **Index schema:** signed bytes, snapshot rules, artifact identity, hashes,
   URL list, linkage, exact requirements, adapter contract and revocations. Producer: 0B.
-- **Store layout:** XDG paths, file-set identity, locks, publication transactions,
-  leases and immutable engine paths. Producer: 1A, using phase 0 package fixtures.
+- **Store layout:** XDG paths, the five JSON store schemas (`knownRecipes`,
+  `downloadableModels`, `modelInventory`, `engineList`, `engineInventory`) with
+  explicit `"schema": 1` versioning, per-file locks and the deterministic lock
+  order, atomic publication transactions, leases and immutable engine paths.
+  Producer: 1A, using phase 0 package fixtures.
 - **Adapter interface:** normalized workload, capability record, argv, health,
   error classes, handle lifecycle and cancellation. Producer: 1B, using 0B types.
 
 ### Phase 0 — Engine build and distribution spike
 
 **Goal:** prove the static package promise before investing in orchestration.
-The build critical path is 0A → 0C → 0D → 0G → 0I → 0J. Registry design and
-release tooling proceed alongside builds. CUDA has an additional independent gate.
+All tasks build and verify through the Nix flake (task 0N). The build critical
+path is 0A → 0C → 0D → 0G → 0I → 0J. Registry design and release tooling proceed
+alongside builds. CUDA has an additional independent gate.
 
 | Task / type | Scope and output contract | Inputs and parallelism |
 | --- | --- | --- |
+| **0N** Nix build environment · I | `flake.nix`/`flake.lock` dev shell, `pkgsStatic` CPU toolchains in `nix/`, GPU pinned container definitions, flake checks → `nix develop`, `nix build` and `nix flake check` green; every other task builds through it | Start immediately; unblocks all phase 0 tasks |
 | **0A** Recipe contract · I | Schema v1, merge validator and llama.cpp source pin → validated recipe fixtures | Start immediately alongside 0B |
 | **0B** Registry contract · I | Index schema, signature format, trust rules → valid and rejected snapshot fixtures | Start alongside 0A; align target fields before freeze |
 | **0C** Build harness · I | Container entrypoint, shared CMake driver, dependency locking → staged archive inputs and provenance | 0A; parallel with release tooling |
@@ -660,12 +744,14 @@ counted as GPU support.
 ### Phase 1 — MVP manager
 
 **Goal:** turn verified packages and file sets into a foreground runner and router.
-The store, registry and supervisor paths converge at 1L. Freeze 1A and 1B first;
-the router can develop against a fake supervisor during integration.
+All tasks build and verify through the Nix flake (`nix develop`, `nix build`,
+`nix flake check`). The store, registry and supervisor paths converge at 1L.
+Freeze 1A and 1B first; the router can develop against a fake supervisor during
+integration.
 
 | Task / type | Scope and output contract | Inputs and parallelism |
 | --- | --- | --- |
-| **1A** Foundation · I | Static Go skeleton, config, XDG, SQLite migrations and store types → paths, transactions and lease interfaces | Phase 0 fixtures; parallel with 1B |
+| **1A** Foundation · I | Static Go skeleton via Nix (`buildGoModule`, `CGO_ENABLED=0`), config, XDG layout, typed JSON stores for the five state files with schema versioning, atomic writes and flock locking → paths, transactions and lease interfaces; `nix flake check` green | Phase 0 fixtures; parallel with 1B |
 | **1B** Runtime contract · I | Define workload, adapter, process handle and cancellation semantics → interface fixtures and fake engine | 0B and 0J; align set identity with 1A |
 | 1C Reference resolution · I | Alias expansion and pinned HF tree matching → member plan with roles and expected metadata | 1A; parallel with 1D/1E |
 | 1D Transfer client · I | Auth-safe redirects, retries, Range, integrity and progress → verified staged file API | 1A; test against HTTP fixtures independently |
@@ -733,9 +819,15 @@ measurements outrank comparable trusted community results.
 
 ## 12. Open questions and risks
 
-- **Metadata driver:** prefer pure-Go SQLite, initially evaluate `modernc.org/sqlite`.
-  Confirm static builds, binary size, migration behavior and competing writers.
-  Revisit JSON only if driver costs outweigh transactional and concurrency benefits.
+- **JSON schema migrations:** the five state files are schema-versioned
+  (`"schema": 1`). Define forward-migration rules before a second writer exists;
+  newer binaries must migrate older files, and older binaries must fail loudly
+  on unknown schema versions rather than silently dropping fields.
+- **Lock contention and large inventories:** whole-file atomic rewrites are fine
+  at v1 scale. Measure `modelInventory.json` and `engineInventory.json` rewrite
+  and lock-hold times as inventories grow; only then consider sharding,
+  compaction or an index sidecar. Keep the deterministic lock order and the
+  no-locks-during-network-I/O rule invariant under any future change.
 - **Signing ownership:** name the release custodians, key storage and recovery
   owner before public distribution. Rehearse overlap, retirement and compromise
   recovery with test keys before trusting production keys.
