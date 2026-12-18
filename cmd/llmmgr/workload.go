@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/llm-manager/llm-manager/internal/bench"
 	"github.com/llm-manager/llm-manager/internal/engines/adapters"
 	"github.com/llm-manager/llm-manager/internal/engines/installer"
 	"github.com/llm-manager/llm-manager/internal/engines/resolver"
@@ -177,6 +178,18 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 	if family == "" {
 		family = resolver.EngineFamilyAuto
 	}
+
+	// 2D local preference ranking inputs: the host and profile
+	// fingerprints plus the cached comparable benchmark records. The
+	// resolver only ranks eligible candidates by matching evidence —
+	// compatibility, feasibility, pins and revocations always win.
+	hwFingerprint := bench.HardwareFingerprint(host)
+	profileFingerprint := ""
+	if opts, nerr := profiles.NormalizeOptions(req.Options); nerr == nil {
+		profileFingerprint = profiles.Fingerprint(opts)
+	}
+	evidence := a.localBenchmarkEvidence(ctx, req.Set.SetDigest, hwFingerprint)
+
 	decision, resolveErr := resolver.Resolve(resolver.Request{
 		EngineFamily:          family,
 		Variant:               req.Variant,
@@ -190,6 +203,10 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 		Revoked:               revoked,
 		Inventory:             *inventory,
 		AllowUpdate:           false, // an index refresh never silently replaces a working engine
+		HostFingerprint:       hwFingerprint,
+		ProfileFingerprint:    profileFingerprint,
+		OptimizeGoal:          resolver.OptimizeGoalBalanced,
+		LocalBenchmarks:       evidence,
 	})
 	if req.Explain {
 		_, _ = fmt.Fprintln(a.Stdout, resolver.FormatExplain(decision))
@@ -227,6 +244,43 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: resolve engine executable: %w", err)
 	}
 	return engineRef, nil
+}
+
+// localBenchmarkEvidence loads the cached 2C benchmark records for this
+// model set and host from the benchmark cache store and converts them into
+// resolver stage-3 evidence (workstream 2D). It is best-effort: a store
+// failure warns and yields no evidence, so the v1 static heuristic keeps
+// applying instead of failing the resolution.
+func (a *App) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hwFingerprint string) []resolver.BenchmarkEvidence {
+	st := bench.NewStore(a.Paths)
+	records, err := st.List(ctx, bench.QueryFilter{
+		ModelSetDigest:      modelSetDigest,
+		HardwareFingerprint: hwFingerprint,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(a.Stderr, "llmmgr: warning: read benchmark cache: %v\n", err)
+		return nil
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]resolver.BenchmarkEvidence, 0, len(records))
+	for _, rec := range records {
+		out = append(out, resolver.BenchmarkEvidence{
+			EngineDigest:        rec.Key.EngineDigest,
+			ExecutableSHA256:    rec.Key.ExecutableSHA256,
+			ModelSetDigest:      rec.Key.ModelSetDigest,
+			HardwareFingerprint: rec.Key.HardwareFingerprint,
+			ProfileFingerprint:  rec.Key.ProfileFingerprint,
+			GenTokensPerSec:     rec.Metrics.GenTokensPerSec,
+			PrefillTokensPerSec: rec.Metrics.PrefillTokensPerSec,
+			TTFTMs:              rec.Metrics.TTFTMs,
+			EndToEndMs:          rec.Metrics.EndToEndMs,
+			PeakRSSBytes:        rec.Metrics.PeakRSSBytes,
+			MeasuredAt:          rec.MeasuredAt,
+		})
+	}
+	return out
 }
 
 // installSelected installs the resolver-selected artifact and returns the

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/llm-manager/llm-manager/internal/store"
 )
@@ -28,6 +29,271 @@ func rankBest(list []feasible, req Request) []feasible {
 		return lessFeasible(sorted[i], sorted[j], req)
 	})
 	return sorted
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3 local benchmark preference ranking (workstream 2D).
+//
+// ARCHITECTURE.md §8 step 3: "rank by matching local benchmarks, then
+// trusted comparable measurements, then conservative backend order". The
+// local-benchmark pass runs ONLY over candidates that already survived
+// stage 1 (compatibility, revocations, pins, explicit overrides, expired
+// index) and stage 2 (hard feasibility) — a local benchmark NEVER
+// bypasses those hard invariants, and it only reorders eligible
+// candidates by their concrete measured evidence.
+// ---------------------------------------------------------------------------
+
+// measuredCandidate is a feasible candidate together with its matching
+// local benchmark evidence.
+type measuredCandidate struct {
+	f  feasible
+	ev BenchmarkEvidence
+}
+
+// matchEvidence reports whether ev is local benchmark evidence for the
+// candidate: the exact model set digest, the exact host hardware
+// fingerprint (both non-empty), the requested profile fingerprint (when
+// set) and the engine identity (archive digest OR executable digest).
+func matchEvidence(f feasible, req Request, ev BenchmarkEvidence) bool {
+	if req.HostFingerprint == "" || ev.HardwareFingerprint == "" {
+		return false
+	}
+	if ev.ModelSetDigest != req.Model.SetDigest {
+		return false
+	}
+	if ev.HardwareFingerprint != req.HostFingerprint {
+		return false
+	}
+	if req.ProfileFingerprint != "" && ev.ProfileFingerprint != req.ProfileFingerprint {
+		return false
+	}
+	if ev.EngineDigest == f.artifact.SHA256 {
+		return true
+	}
+	return ev.ExecutableSHA256 != "" && ev.ExecutableSHA256 == f.artifact.ExecutableSHA256
+}
+
+// bestEvidence returns the candidate's most relevant matching evidence:
+// the latest MeasuredAt wins (ties: higher generation throughput, then
+// earlier input order for determinism). ok is false when no evidence
+// matches.
+func bestEvidence(f feasible, req Request) (ev BenchmarkEvidence, ok bool) {
+	for _, cand := range req.LocalBenchmarks {
+		if !matchEvidence(f, req, cand) {
+			continue
+		}
+		if !ok {
+			ev = cand
+			ok = true
+			continue
+		}
+		if betterEvidence(cand, ev) {
+			ev = cand
+		}
+	}
+	return ev, ok
+}
+
+// betterEvidence reports whether a is the more relevant of two matching
+// evidence records: MeasuredAt descending, then generation throughput
+// descending.
+func betterEvidence(a, b BenchmarkEvidence) bool {
+	ta, okA := parseRFC3339(a.MeasuredAt)
+	tb, okB := parseRFC3339(b.MeasuredAt)
+	if okA && okB && !ta.Equal(tb) {
+		return ta.After(tb)
+	}
+	if okA != okB {
+		return okA
+	}
+	return a.GenTokensPerSec > b.GenTokensPerSec
+}
+
+// parseRFC3339 parses an RFC 3339 timestamp; ok reports success.
+func parseRFC3339(s string) (t time.Time, ok bool) {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(s))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// rankByLocalBenchmark orders the feasible list when at least one eligible
+// candidate carries matching local benchmark evidence (2D): measured
+// candidates come first, ranked by Request.OptimizeGoal with the stable
+// tie-breakers engine digest asc → profile fingerprint asc; the remaining
+// candidates follow in the v1 static order. ok is false when no candidate
+// has evidence — the exact existing static heuristic then applies
+// unchanged.
+func rankByLocalBenchmark(list []feasible, req Request) (ordered []feasible, ok bool) {
+	var measured []measuredCandidate
+	var static []feasible
+	for _, f := range list {
+		if ev, found := bestEvidence(f, req); found {
+			measured = append(measured, measuredCandidate{f: f, ev: ev})
+		} else {
+			static = append(static, f)
+		}
+	}
+	if len(measured) == 0 {
+		return nil, false
+	}
+	ctx := newEvidenceRankContext(measured, req.OptimizeGoal)
+	sort.SliceStable(measured, func(i, j int) bool {
+		return ctx.lessMeasured(measured[i], measured[j])
+	})
+	out := make([]feasible, 0, len(list))
+	for _, m := range measured {
+		out = append(out, m.f)
+	}
+	out = append(out, rankBest(static, req)...)
+	return out, true
+}
+
+// evidenceRankContext normalizes the measured evidence set so every goal's
+// comparison is deterministic and scale-free.
+type evidenceRankContext struct {
+	goal    string
+	maxGen  float64
+	minTTFT float64 // smallest positive TTFT
+	minRSS  uint64  // smallest positive peak RSS among positive-throughput candidates
+}
+
+// newEvidenceRankContext computes the normalization extremes over the
+// measured candidate set for the request's optimize goal.
+func newEvidenceRankContext(measured []measuredCandidate, goal string) evidenceRankContext {
+	c := evidenceRankContext{goal: goal}
+	for _, m := range measured {
+		if m.ev.GenTokensPerSec > c.maxGen {
+			c.maxGen = m.ev.GenTokensPerSec
+		}
+		if m.ev.TTFTMs > 0 && (c.minTTFT == 0 || m.ev.TTFTMs < c.minTTFT) {
+			c.minTTFT = m.ev.TTFTMs
+		}
+		if evidenceHasThroughput(m) && m.ev.PeakRSSBytes > 0 &&
+			(c.minRSS == 0 || m.ev.PeakRSSBytes < c.minRSS) {
+			c.minRSS = m.ev.PeakRSSBytes
+		}
+	}
+	return c
+}
+
+// lessMeasured is the deterministic measured-candidate comparator for the
+// request's optimize goal, ending in the stable tie-breakers engine digest
+// asc → profile fingerprint asc.
+func (c evidenceRankContext) lessMeasured(a, b measuredCandidate) bool {
+	goal := c.goal
+	if goal == "" {
+		goal = OptimizeGoalBalanced
+	}
+	switch goal {
+	case OptimizeGoalThroughput:
+		if a.ev.GenTokensPerSec != b.ev.GenTokensPerSec {
+			return a.ev.GenTokensPerSec > b.ev.GenTokensPerSec
+		}
+		if a.ev.PrefillTokensPerSec != b.ev.PrefillTokensPerSec {
+			return a.ev.PrefillTokensPerSec > b.ev.PrefillTokensPerSec
+		}
+	case OptimizeGoalLatency:
+		if cmpEvidenceLatency(a.ev.TTFTMs, b.ev.TTFTMs) != 0 {
+			return cmpEvidenceLatency(a.ev.TTFTMs, b.ev.TTFTMs) < 0
+		}
+		if cmpEvidenceLatency(a.ev.EndToEndMs, b.ev.EndToEndMs) != 0 {
+			return cmpEvidenceLatency(a.ev.EndToEndMs, b.ev.EndToEndMs) < 0
+		}
+	case OptimizeGoalMemory:
+		// Only records with positive throughput rank as memory
+		// candidates; stalled measurements rank last.
+		if liveA, liveB := evidenceHasThroughput(a), evidenceHasThroughput(b); liveA != liveB {
+			return liveA
+		}
+		if pa, pb := a.ev.PeakRSSBytes, b.ev.PeakRSSBytes; pa != pb {
+			return pa < pb
+		}
+	case OptimizeGoalBalanced:
+		sa, sb := c.balancedScore(a), c.balancedScore(b)
+		if sa != sb {
+			return sa > sb
+		}
+		if a.ev.GenTokensPerSec != b.ev.GenTokensPerSec {
+			return a.ev.GenTokensPerSec > b.ev.GenTokensPerSec
+		}
+		if a.ev.PrefillTokensPerSec != b.ev.PrefillTokensPerSec {
+			return a.ev.PrefillTokensPerSec > b.ev.PrefillTokensPerSec
+		}
+	}
+	// Stable deterministic tie-breakers.
+	if a.f.artifact.SHA256 != b.f.artifact.SHA256 {
+		return a.f.artifact.SHA256 < b.f.artifact.SHA256
+	}
+	return a.ev.ProfileFingerprint < b.ev.ProfileFingerprint
+}
+
+// evidenceHasThroughput reports whether the evidence actually measured
+// token throughput.
+func evidenceHasThroughput(m measuredCandidate) bool {
+	return m.ev.GenTokensPerSec > 0 || m.ev.PrefillTokensPerSec > 0
+}
+
+// balancedScore is the candidate's normalized [0,1] balanced composite:
+// throughput 0.5, latency 0.3, memory 0.2 (unknown metrics score 0).
+func (c evidenceRankContext) balancedScore(m measuredCandidate) float64 {
+	if !evidenceHasThroughput(m) {
+		return 0
+	}
+	var lat, mem float64
+	if c.minTTFT > 0 && m.ev.TTFTMs > 0 {
+		lat = c.minTTFT / m.ev.TTFTMs
+	}
+	if c.minRSS > 0 && m.ev.PeakRSSBytes > 0 {
+		mem = float64(c.minRSS) / float64(m.ev.PeakRSSBytes)
+	}
+	var gen float64
+	if c.maxGen > 0 && m.ev.GenTokensPerSec > 0 {
+		gen = m.ev.GenTokensPerSec / c.maxGen
+	}
+	return 0.5*gen + 0.3*lat + 0.2*mem
+}
+
+// cmpEvidenceLatency compares two lower-is-better latency measurements: a
+// known value (> 0) always beats an unknown one (<= 0).
+func cmpEvidenceLatency(a, b float64) int {
+	switch {
+	case a > 0 && b > 0:
+		switch {
+		case a < b:
+			return -1
+		case a > b:
+			return 1
+		default:
+			return 0
+		}
+	case a > 0:
+		return -1
+	case b > 0:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// benchmarkRankReason explains a locally-benchmark-ranked winner with its
+// concrete measured evidence (2D): the measured tok/s, TTFT ms, peak RSS
+// MiB and the hardware/profile fingerprints the measurement is valid for.
+// ok is false when the winner carries no matching evidence.
+func benchmarkRankReason(top feasible, req Request) (reason string, ok bool) {
+	ev, found := bestEvidence(top, req)
+	if !found {
+		return "", false
+	}
+	goal := req.OptimizeGoal
+	if goal == "" {
+		goal = OptimizeGoalBalanced
+	}
+	return fmt.Sprintf("ranked by matching local benchmark (goal=%s: %.1f gen tok/s, %.1f prefill tok/s, TTFT %.1f ms, e2e %.1f ms, RSS %.1f MiB, hw=%s, profile=%s; measured %s): measured candidates outrank the v1 static preference heuristic (ARCHITECTURE.md §8 step 3); compatibility, feasibility, pins and revocations still apply.",
+		goal, ev.GenTokensPerSec, ev.PrefillTokensPerSec, ev.TTFTMs, ev.EndToEndMs,
+		float64(ev.PeakRSSBytes)/(1024*1024),
+		shortDigest(req.HostFingerprint), shortDigest(ev.ProfileFingerprint), ev.MeasuredAt), true
 }
 
 // lessFeasible is the deterministic stage-3 comparator.

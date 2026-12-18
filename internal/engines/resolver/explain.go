@@ -32,6 +32,9 @@ func Resolve(req Request) (Decision, error) {
 	default:
 		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\" or \"vulkan\")", req.Backend)
 	}
+	if !validOptimizeGoal(req.OptimizeGoal) {
+		return Decision{}, fmt.Errorf("resolver: unknown optimize goal %q (want \"\", \"balanced\", \"throughput\", \"latency\" or \"memory\")", req.OptimizeGoal)
+	}
 
 	dec := Decision{HardwareEvidence: hardwareEvidence(req.Host)}
 
@@ -51,8 +54,14 @@ func Resolve(req Request) (Decision, error) {
 		return dec, err
 	}
 
-	// Stage 3: deterministic preference ranking.
-	sorted := rankBest(feasibleList, req)
+	// Stage 3: deterministic preference ranking. When at least one
+	// eligible candidate carries matching local benchmark evidence (2D),
+	// the measured candidates rank first by the optimize goal; otherwise
+	// the v1 static preference heuristic applies unchanged.
+	sorted, measuredRanked := rankByLocalBenchmark(feasibleList, req)
+	if !measuredRanked {
+		sorted = rankBest(feasibleList, req)
+	}
 	best := sorted[0]
 
 	sel := SelectedCandidate{
@@ -71,7 +80,11 @@ func Resolve(req Request) (Decision, error) {
 		sel.Notes = append(sel.Notes, "engine must be downloaded, verified and installed before first run")
 	}
 	dec.Selected = &sel
-	dec.RankReason = rankReason(sorted, req)
+	if reason, ok := benchmarkRankReason(best, req); ok {
+		dec.RankReason = reason
+	} else {
+		dec.RankReason = rankReason(sorted, req)
+	}
 	dec.Uncertainties = dedupeStrings(best.uncertainties)
 	return dec, nil
 }

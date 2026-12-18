@@ -40,6 +40,33 @@ import (
 // silently falls back to a different engine (ARCHITECTURE.md §2).
 const EngineFamilyAuto = "auto"
 
+// Optimize goals for stage-3 local-benchmark preference ranking
+// (Request.OptimizeGoal, workstream 2D). "" defaults to balanced.
+const (
+	// OptimizeGoalBalanced is the default: a throughput vs latency vs
+	// memory composite of the measured evidence.
+	OptimizeGoalBalanced = "balanced"
+	// OptimizeGoalThroughput ranks measured candidates by generation
+	// throughput (prefill secondary).
+	OptimizeGoalThroughput = "throughput"
+	// OptimizeGoalLatency ranks measured candidates by the lowest TTFT
+	// (end-to-end secondary).
+	OptimizeGoalLatency = "latency"
+	// OptimizeGoalMemory ranks measured candidates by the lowest peak
+	// RSS among candidates with positive throughput.
+	OptimizeGoalMemory = "memory"
+)
+
+// validOptimizeGoal reports whether goal is a valid Request.OptimizeGoal.
+func validOptimizeGoal(goal string) bool {
+	switch goal {
+	case "", OptimizeGoalBalanced, OptimizeGoalThroughput, OptimizeGoalLatency, OptimizeGoalMemory:
+		return true
+	default:
+		return false
+	}
+}
+
 // FitClass is the resource-feasibility verdict of one candidate (stage 2).
 type FitClass string
 
@@ -120,6 +147,61 @@ type Request struct {
 	// refresh never silently replaces a working engine (ARCHITECTURE.md
 	// §6).
 	AllowUpdate bool
+	// HostFingerprint is the 2C hardware fingerprint of the host the
+	// local benchmark evidence was measured on. Stage 3 matches evidence
+	// ONLY when ev.HardwareFingerprint == HostFingerprint (and both are
+	// non-empty): measurements from another host never rank candidates
+	// (ARCHITECTURE.md §8: "Compare only matching workloads"). ""
+	// disables local-benchmark ranking entirely.
+	HostFingerprint string
+	// ProfileFingerprint is the 2A fingerprint of the requested runtime
+	// profile. When non-empty, stage 3 only matches evidence measured
+	// under the same profile fingerprint; "" accepts any profile.
+	ProfileFingerprint string
+	// OptimizeGoal is the ranking objective for measured candidates:
+	// "", "balanced" (default), "throughput", "latency" or "memory".
+	// Unknown goals fail validation.
+	OptimizeGoal string
+	// LocalBenchmarks are the cached 2C benchmark measurements (2D
+	// stage-3 input). Evidence ranks ONLY eligible candidates that
+	// survived stage 1 compatibility, stage 2 feasibility, revocation,
+	// pin and explicit-override policy — a local benchmark never
+	// bypasses those hard invariants (ARCHITECTURE.md §8 step 3).
+	LocalBenchmarks []BenchmarkEvidence
+}
+
+// BenchmarkEvidence is one local benchmark measurement the resolver may
+// use for stage-3 preference ranking (workstream 2D). It is the
+// resolver-side projection of a bench.Record: identity fields match the
+// 2C comparability key, metric fields the median measurements.
+type BenchmarkEvidence struct {
+	// EngineDigest is the measured engine package/install digest
+	// (matched against the candidate artifact SHA256).
+	EngineDigest string
+	// ExecutableSHA256 is the measured engine executable digest
+	// (alternative match against the candidate executable SHA256).
+	ExecutableSHA256 string
+	// ModelSetDigest is the measured model set digest; evidence only
+	// ranks candidates for the identical model set.
+	ModelSetDigest string
+	// HardwareFingerprint is the measuring host's 2C hardware
+	// fingerprint; evidence only ranks on the identical host.
+	HardwareFingerprint string
+	// ProfileFingerprint is the 2A profile fingerprint the measurement
+	// ran under.
+	ProfileFingerprint string
+	// GenTokensPerSec is the measured generation throughput.
+	GenTokensPerSec float64
+	// PrefillTokensPerSec is the measured prompt throughput.
+	PrefillTokensPerSec float64
+	// TTFTMs is the measured time to first token.
+	TTFTMs float64
+	// EndToEndMs is the measured end-to-end completion latency.
+	EndToEndMs float64
+	// PeakRSSBytes is the measured engine process peak RSS.
+	PeakRSSBytes uint64
+	// MeasuredAt is the RFC 3339 UTC measurement timestamp.
+	MeasuredAt string
 }
 
 // Rejection is one structured, explainable candidate failure. Every

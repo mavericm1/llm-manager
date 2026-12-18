@@ -1,0 +1,322 @@
+package resolver
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// This file is the workstream 2D gate for the stage-3 local benchmark
+// preference ranking: matching evidence overrides the static heuristic
+// (and FormatExplain cites the concrete measurement), mismatched
+// evidence is ignored, and the hard invariants — installed pins,
+// revocations, compatibility and feasibility — are NEVER bypassed by a
+// faster local measurement (ARCHITECTURE.md §8).
+
+// evidenceFor builds benchmark evidence for an artifact on the test host.
+func evidenceFor(a store.RegistryArtifact, gen float64, measuredAt string) BenchmarkEvidence {
+	return BenchmarkEvidence{
+		EngineDigest:        a.SHA256,
+		ExecutableSHA256:    a.ExecutableSHA256,
+		ModelSetDigest:      "MODEL", // replaced by the caller's model digest
+		HardwareFingerprint: "HW",    // replaced by the caller's host fingerprint
+		ProfileFingerprint:  "PROF",
+		GenTokensPerSec:     gen,
+		PrefillTokensPerSec: gen * 2,
+		TTFTMs:              1.5,
+		EndToEndMs:          12.0,
+		PeakRSSBytes:        2 << 30,
+		MeasuredAt:          measuredAt,
+	}
+}
+
+// TestBenchmarkRanksMeasuredCandidateOverStatic verifies that a measured
+// candidate overrides the v1 static preference (the static order would
+// pick cpu-avx2; the measurement says cpu-generic is faster) and that the
+// explain report cites the concrete measurement.
+func TestBenchmarkRanksMeasuredCandidateOverStatic(t *testing.T) {
+	host := baseSnapshot()
+	model := smallModel()
+	req := baseRequest(host, model)
+	avx2, generic := cpuVariantArtifacts()
+	req.Candidates = []store.RegistryArtifact{avx2, generic}
+	req.HostFingerprint = dig("host-a")
+	req.OptimizeGoal = "throughput"
+	req.LocalBenchmarks = []BenchmarkEvidence{
+		withIdentity(evidenceFor(avx2, 100, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
+		withIdentity(evidenceFor(generic, 500, "2026-01-02T00:00:00Z"), model, req.HostFingerprint),
+	}
+
+	dec, err := Resolve(req)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected == nil || dec.Selected.Artifact.Variant != "cpu-generic" {
+		t.Fatalf("selected = %+v, want the measured cpu-generic candidate", dec.Selected)
+	}
+	for _, want := range []string{
+		"ranked by matching local benchmark",
+		"goal=throughput",
+		"500.0 gen tok/s",
+		"TTFT 1.5 ms",
+		"hw=" + shortDigest(req.HostFingerprint),
+		"profile=" + shortDigest("PROF"),
+	} {
+		if !strings.Contains(dec.RankReason, want) {
+			t.Errorf("RankReason lacks %q:\n%s", want, dec.RankReason)
+		}
+	}
+	// FormatExplain surfaces the cited measurement under the ranking
+	// reason section.
+	report := FormatExplain(dec)
+	if !strings.Contains(report, "ranking reason:") || !strings.Contains(report, "500.0 gen tok/s") {
+		t.Errorf("explain report lacks the measured evidence:\n%s", report)
+	}
+}
+
+// TestBenchmarkBalancedAndLatencyGoals verifies the balanced and latency
+// goals pick the measured winner accordingly.
+func TestBenchmarkBalancedAndLatencyGoals(t *testing.T) {
+	model := smallModel()
+	avx2, generic := cpuVariantArtifacts()
+
+	newReq := func(goal string) Request {
+		req := baseRequest(baseSnapshot(), model)
+		req.Candidates = []store.RegistryArtifact{avx2, generic}
+		req.HostFingerprint = dig("host-a")
+		req.OptimizeGoal = goal
+		req.LocalBenchmarks = []BenchmarkEvidence{
+			withIdentity(evidenceFor(avx2, 400, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
+			withIdentity(evidenceFor(generic, 100, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
+		}
+		return req
+	}
+
+	// Throughput: avx2 measured faster wins (consistent with static).
+	dec, err := Resolve(newReq("throughput"))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected.Artifact.Variant != "cpu-avx2" {
+		t.Errorf("throughput selected = %s, want cpu-avx2", dec.Selected.Artifact.Variant)
+	}
+
+	// Latency: the fastest TTFT wins. Give avx2 the better latency.
+	latReq := newReq("latency")
+	latReq.LocalBenchmarks[0].TTFTMs = 0.5
+	latReq.LocalBenchmarks[1].TTFTMs = 9.0
+	dec, err = Resolve(latReq)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected.Artifact.Variant != "cpu-avx2" {
+		t.Errorf("latency selected = %s, want cpu-avx2", dec.Selected.Artifact.Variant)
+	}
+	if !strings.Contains(dec.RankReason, "goal=latency") {
+		t.Errorf("RankReason = %q, want the latency goal", dec.RankReason)
+	}
+
+	// Memory: the lowest peak RSS among positive-throughput candidates
+	// wins — generic measured slimmer.
+	memReq := newReq("memory")
+	memReq.LocalBenchmarks[0].PeakRSSBytes = 8 << 30
+	memReq.LocalBenchmarks[1].PeakRSSBytes = 1 << 30
+	dec, err = Resolve(memReq)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected.Artifact.Variant != "cpu-generic" {
+		t.Errorf("memory selected = %s, want cpu-generic", dec.Selected.Artifact.Variant)
+	}
+}
+
+// withIdentity stamps the model set and host fingerprints onto evidence.
+func withIdentity(ev BenchmarkEvidence, model store.ModelSet, hostFP string) BenchmarkEvidence {
+	ev.ModelSetDigest = model.SetDigest
+	ev.HardwareFingerprint = hostFP
+	return ev
+}
+
+// TestBenchmarkMismatchedEvidenceIgnored verifies evidence from another
+// host, another model set or another profile is IGNORED: the exact v1
+// static heuristic and explanation apply unchanged.
+func TestBenchmarkMismatchedEvidenceIgnored(t *testing.T) {
+	model := smallModel()
+	avx2, generic := cpuVariantArtifacts()
+
+	cases := map[string]func(req *Request, avx2, generic store.RegistryArtifact){
+		"hardware fingerprint mismatch": func(req *Request, avx2, generic store.RegistryArtifact) {
+			req.HostFingerprint = dig("host-a")
+			req.LocalBenchmarks = []BenchmarkEvidence{
+				withIdentity(evidenceFor(generic, 500, "2026-01-01T00:00:00Z"), model, dig("host-b")),
+				withIdentity(evidenceFor(avx2, 100, "2026-01-01T00:00:00Z"), model, dig("host-a")),
+			}
+			// Only the avx2 evidence matches the host, but the generic
+			// evidence must NOT drag the ranking: with a single match
+			// the measured candidate is avx2 anyway — make BOTH
+			// mismatched instead to prove the static fallback.
+			req.LocalBenchmarks[1] = withIdentity(evidenceFor(avx2, 100, "2026-01-01T00:00:00Z"), model, dig("host-c"))
+		},
+		"model set digest mismatch": func(req *Request, avx2, generic store.RegistryArtifact) {
+			req.HostFingerprint = dig("host-a")
+			other := smallModel()
+			other.SetDigest = dig("other-model")
+			req.LocalBenchmarks = []BenchmarkEvidence{
+				withIdentity(evidenceFor(generic, 500, "2026-01-01T00:00:00Z"), other, req.HostFingerprint),
+				withIdentity(evidenceFor(avx2, 100, "2026-01-01T00:00:00Z"), other, req.HostFingerprint),
+			}
+		},
+		"profile fingerprint mismatch": func(req *Request, avx2, generic store.RegistryArtifact) {
+			req.HostFingerprint = dig("host-a")
+			req.ProfileFingerprint = dig("requested-profile")
+			req.LocalBenchmarks = []BenchmarkEvidence{
+				withIdentity(evidenceFor(generic, 500, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
+				withIdentity(evidenceFor(avx2, 100, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
+			}
+			// Evidence carries ProfileFingerprint "PROF" — nothing
+			// matches the requested profile fingerprint.
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := baseRequest(baseSnapshot(), model)
+			req.Candidates = []store.RegistryArtifact{avx2, generic}
+			setup(&req, avx2, generic)
+			dec, err := Resolve(req)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			// The static heuristic picks cpu-avx2 over cpu-generic.
+			if dec.Selected.Artifact.Variant != "cpu-avx2" {
+				t.Errorf("selected = %s, want the static cpu-avx2 pick", dec.Selected.Artifact.Variant)
+			}
+			if !strings.Contains(dec.RankReason, "static preference heuristic") {
+				t.Errorf("RankReason = %q, want the static heuristic explanation", dec.RankReason)
+			}
+			if strings.Contains(dec.RankReason, "local benchmark") {
+				t.Errorf("RankReason = %q, must not cite local benchmarks", dec.RankReason)
+			}
+		})
+	}
+}
+
+// TestBenchmarkNeverBypassesInstalledPin verifies an installed pin is
+// NEVER bypassed by a faster unpinned local benchmark: the unpinned
+// digest is rejected in stage 1, so its evidence can never rank.
+func TestBenchmarkNeverBypassesInstalledPin(t *testing.T) {
+	model := smallModel()
+	pinned, _ := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), model)
+
+	// A second cpu-avx2 artifact (unpinned, newer recipe revision) plus
+	// the pinned installed digest.
+	unpinned := pinned
+	unpinned.SHA256 = dig("avx2-unpinned")
+	unpinned.ExecutableSHA256 = dig("avx2-unpinned/exe")
+
+	inst := installRecord(pinned)
+	req.Inventory.Installs[pinned.SHA256] = inst
+	req.Inventory.Pointers["llama.cpp/cpu-avx2"] = store.EnginePointer{
+		ActiveDigest:        pinned.SHA256,
+		LastKnownGoodDigest: pinned.SHA256,
+		PinnedDigest:        pinned.SHA256,
+	}
+	req.Candidates = []store.RegistryArtifact{pinned, unpinned}
+	req.HostFingerprint = dig("host-a")
+	req.OptimizeGoal = "throughput"
+	req.LocalBenchmarks = []BenchmarkEvidence{
+		// The fastest measurement belongs to the UNPINNED digest.
+		withIdentity(evidenceFor(unpinned, 5000, "2026-01-03T00:00:00Z"), model, req.HostFingerprint),
+		withIdentity(evidenceFor(pinned, 100, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
+	}
+
+	dec, err := Resolve(req)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected.Artifact.SHA256 != pinned.SHA256 {
+		t.Errorf("selected = %s, want the pinned digest %s", dec.Selected.Artifact.SHA256[:12], pinned.SHA256[:12])
+	}
+	if rej := findRejection(dec.Rejections, "llama.cpp", "cpu-avx2"); rej == nil || !strings.Contains(rej.Reason, "pinned") {
+		t.Errorf("the unpinned digest must be rejected by the pin policy; rejections: %+v", dec.Rejections)
+	}
+	// The pinned candidate's own (slower) evidence is cited, never the
+	// unpinned one.
+	if !strings.Contains(dec.RankReason, "100.0 gen tok/s") {
+		t.Errorf("RankReason = %q, want the pinned candidate's measured evidence", dec.RankReason)
+	}
+	if strings.Contains(dec.RankReason, "5000.0 gen tok/s") {
+		t.Errorf("RankReason = %q, must never cite the unpinned benchmark", dec.RankReason)
+	}
+}
+
+// TestBenchmarkNeverSelectsRevoked verifies a revoked digest is NEVER
+// selected even with the fastest local benchmark.
+func TestBenchmarkNeverSelectsRevoked(t *testing.T) {
+	model := smallModel()
+	avx2, generic := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), model)
+	req.Candidates = []store.RegistryArtifact{avx2, generic}
+	req.Revoked = map[string]bool{avx2.SHA256: true}
+	req.HostFingerprint = dig("host-a")
+	req.OptimizeGoal = "throughput"
+	req.LocalBenchmarks = []BenchmarkEvidence{
+		// The fastest measurement belongs to the REVOKED digest.
+		withIdentity(evidenceFor(avx2, 5000, "2026-01-03T00:00:00Z"), model, req.HostFingerprint),
+	}
+
+	dec, err := Resolve(req)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected.Artifact.SHA256 == avx2.SHA256 {
+		t.Errorf("the revoked digest was selected despite revocation")
+	}
+	if dec.Selected.Artifact.Variant != "cpu-generic" {
+		t.Errorf("selected = %s, want the non-revoked cpu-generic", dec.Selected.Artifact.Variant)
+	}
+	rej := findRejection(dec.Rejections, "llama.cpp", "cpu-avx2")
+	if rej == nil || !strings.Contains(rej.Reason, "revoked") {
+		t.Errorf("rejection = %+v, want the revocation", rej)
+	}
+	// With no matching evidence left, the static heuristic explains.
+	if !strings.Contains(dec.RankReason, "static preference heuristic") {
+		t.Errorf("RankReason = %q, want the static heuristic", dec.RankReason)
+	}
+}
+
+// TestBenchmarkMatchesExecutableSHA verifies evidence also matches by the
+// executable digest (an engine measured through its binary identity).
+func TestBenchmarkMatchesExecutableSHA(t *testing.T) {
+	model := smallModel()
+	avx2, generic := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), model)
+	req.Candidates = []store.RegistryArtifact{avx2, generic}
+	req.HostFingerprint = dig("host-a")
+	req.OptimizeGoal = "throughput"
+	ev := withIdentity(evidenceFor(generic, 500, "2026-01-01T00:00:00Z"), model, req.HostFingerprint)
+	ev.EngineDigest = "" // match exclusively by executable digest
+	req.LocalBenchmarks = []BenchmarkEvidence{ev}
+
+	dec, err := Resolve(req)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if dec.Selected.Artifact.Variant != "cpu-generic" {
+		t.Errorf("selected = %s, want the executable-digest-matched cpu-generic", dec.Selected.Artifact.Variant)
+	}
+	if !strings.Contains(dec.RankReason, "local benchmark") {
+		t.Errorf("RankReason = %q, want the local benchmark citation", dec.RankReason)
+	}
+}
+
+// TestBenchmarkUnknownGoalRejected verifies an unknown OptimizeGoal fails
+// validation loudly.
+func TestBenchmarkUnknownGoalRejected(t *testing.T) {
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.OptimizeGoal = "fastest"
+	if _, err := Resolve(req); err == nil {
+		t.Error("Resolve must reject an unknown optimize goal")
+	}
+}

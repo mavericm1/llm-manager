@@ -38,6 +38,7 @@ Commands:
   ps                   Show managed instances, workload, engine digest, PID and state
   logs                 Read engine logs, including the last failed start
   bench                Benchmark a model: server-API or llama-bench measurements keyed by workload and hardware fingerprint
+  optimize             Measure and rank engine/profile candidates for a model: explainable recommendation from local benchmarks
   engine               Manage engine packages: list, install, update, pin, unpin, rollback, prune, build, export, import
   catalog              Manage the downloadable-model catalog: add, list, rm
   profile              Manage named runtime profiles: list, show, set, rm
@@ -109,6 +110,8 @@ func dispatch(app *App, args []string) int {
 		return logsCommand(app, args[1:])
 	case "bench":
 		return benchCommand(app, args[1:])
+	case "optimize":
+		return optimizeCommand(app, args[1:])
 	case "engine":
 		return engineCommand(app, args[1:])
 	case "catalog":
