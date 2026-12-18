@@ -1,0 +1,152 @@
+# llm-manager (`llmmgr`)
+
+Package manager and runtime orchestrator for LLM inference engines and models.
+You choose **what** to run; the manager determines **how** to run it well —
+while keeping every important decision inspectable and overridable.
+
+Run one model from a terminal (`llmmgr run`), or start an OpenAI-compatible
+multi-model router (`llmmgr serve`) and let clients select among configured
+models. Both paths share the same model store, engine resolver and process
+supervisor.
+
+## Overview
+
+- **Static Go control plane.** One `llmmgr` binary built with `CGO_ENABLED=0`
+  via Nix `buildGoModule`, verified fully static (zero `DT_NEEDED`, no
+  `PT_INTERP`). It owns the CLI, configuration, state stores, downloads,
+  process lifecycle and HTTP routing.
+- **Engines are subprocesses, never linked in.** Inference runs in compiled
+  engine executables (`llama.cpp` `llama-server`, `ik_llama.cpp`,
+  `mistral.rs`) serving HTTP on an ephemeral loopback port — no `dlopen`, no
+  FFI. An engine crash fails its requests without taking down the router.
+- **Model formats.** GGUF (llama.cpp, ik_llama.cpp) and safetensors + GGUF
+  (mistral.rs), acquired from Hugging Face (`llmmgr pull`) or fully locally
+  (`llmmgr import` of a GGUF file or safetensors snapshot dir).
+- **Five JSON state files, zero embedded database.** All local state lives in
+  five dedicated, schema-versioned (`"schema": 1`) JSON files under
+  `~/.local/state/llm-manager/` (honoring `XDG_STATE_HOME`), written
+  atomically under per-file `flock` — see
+  [`docs/contracts/store-layout.md`](docs/contracts/store-layout.md).
+- **Nix-first.** `flake.nix` + `flake.lock` are the authoritative build,
+  verification and tooling environment: Go, CMake, Ninja, the musl static
+  toolchain, binutils, zstd, minisign and all linters come from Nix.
+- **Portable Linux x86_64.** CPU engines build hermetically with Nix
+  `pkgsStatic` (musl) → fully static ELFs that run on **any** x86_64 Linux
+  distro. Portable GPU (`cuda12`) builds compile in a pinned old-glibc
+  container (Ubuntu 22.04 baseline) against the host NVIDIA driver only —
+  never a `/nix/store` interpreter, RPATH or RUNPATH.
+
+## Quick build & verify
+
+```sh
+nix build .#llmmgr            # → ./result/bin/llmmgr (fully static, portable)
+./result/bin/llmmgr --help
+nix run .#llmmgr -- --help    # same binary, straight from the flake
+nix flake check               # docs guard + frozen-doc SHA-256, shellcheck,
+                              # contract tests, go vet/test, static-binary gate
+```
+
+Contributors: `nix develop` for the dev shell, then read
+[`AGENTGUIDE.md`](AGENTGUIDE.md) (mandatory onboarding) before touching
+anything.
+
+## CLI (every command verified against `--help`)
+
+| Command | Purpose |
+| --- | --- |
+| `llmmgr run <model-ref>` | Resolve a model, ensure an engine, run & supervise it in the foreground (`--engine auto`, `--explain`, `--ctx`, `--threads`, `--gpu-layers`, `--profile`, …) |
+| `llmmgr serve` | OpenAI-compatible multi-model router (`--host`, `--port`, `--max-loaded`, `--api-key`, `--idle-ttl`, `--placement-policy`, …) |
+| `llmmgr pull <hf-ref>` | Download a model without starting it (`hf:<org>/<repo>:<quant>`, `HF_TOKEN` for gated repos) |
+| `llmmgr import <file.gguf\|snapshot-dir>` | Register a local model by copy (`--copy`) or managed symlink; `--alias`, `--mmproj` |
+| `llmmgr list` | List local model sets (`--json`) |
+| `llmmgr inspect <model-ref>` | Members, hashes, metadata, aliases of a resolved set (`--json`) |
+| `llmmgr rm <model-ref>` | Remove a model set (`--yes`) |
+| `llmmgr ps` | Managed instances, workload, engine digest, PID, state (`--json`) |
+| `llmmgr logs` | Engine logs, including the last failed start (`--tail`) |
+| `llmmgr engine …` | Engine packages: `list`, `install`, `update`, `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import` |
+| `llmmgr catalog …` | Router-allowed downloadable-model catalog: `add`, `list`, `rm` |
+| `llmmgr profile …` | Named runtime profiles (`profiles.toml`): `list`, `show`, `set`, `rm` |
+| `llmmgr bench …` | Benchmark a model (server API or llama-bench), `list` records, `import-community` signed bundles |
+| `llmmgr optimize <model>` | Measure & rank engine/profile candidates (`--goal balanced\|throughput\|latency\|memory`, `--save-profile`) |
+| `llmmgr version` | Version, commit, build date |
+
+Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
+
+## Engines, formats & linkage classes
+
+| Engine / variant | Formats | Linkage class | Runtime requirement | Portability |
+| --- | --- | --- | --- | --- |
+| `llama.cpp/cpu-generic` | GGUF | `fully-static` (musl, Nix `pkgsStatic`) | none | any x86_64 Linux |
+| `llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU (resolver filters on `cpu_features`) | any x86_64 Linux |
+| `llama.cpp/cuda12` | GGUF | `driver-dependent` (CUDA 12.8.1 statically linked, glibc ≥ 2.35, standard loader) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
+| `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
+| `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |
+
+Every engine is built from a pinned, commit-verified source recipe
+(Recipe Schema v1, [`docs/contracts/recipe-schema.md`](docs/contracts/recipe-schema.md))
+and must pass the mandatory `verify-elf` linkage gate
+(`nix run .#verify-elf -- --help`) before publication.
+
+### Honest status: prebuilt-first policy
+
+The project policy is **prebuilt-first**: when upstream ships release binaries
+that pass our exact linkage/runtime gates, we verify and use them directly
+(`mode = "prebuilt"`) instead of recompiling. The empirical audit
+([`docs/evidence/upstream-prebuilt-audit.md`](docs/evidence/upstream-prebuilt-audit.md))
+found that **zero** upstream binaries (mistral.rs, llama.cpp, koboldcpp,
+llamafile, ollama) pass the frozen `verify-elf` gates today — so every
+shipped engine currently resolves to `mode = "build"` from pinned sources
+(llama.cpp `b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
+`llama.cpp/cuda12` publication remains **HOLD** pending NVIDIA EULA
+Attachment A review ([`docs/licensing/publish-status.json`](docs/licensing/publish-status.json)).
+
+## Local state & layout (XDG)
+
+| Path (default) | Contents |
+| --- | --- |
+| `~/.local/state/llm-manager/knownRecipes.json` | known engine build recipes, source pins, revisions |
+| `~/.local/state/llm-manager/downloadableModels.json` | router-allowed downloadable-model catalog |
+| `~/.local/state/llm-manager/modelInventory.json` | local model file sets, hashes, GGUF metadata |
+| `~/.local/state/llm-manager/engineList.json` | verified engines from signed registry snapshots |
+| `~/.local/state/llm-manager/engineInventory.json` | installed/built engines, active & last-known-good pointers, leases |
+| `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml` |
+| `~/.local/share/llm-manager/` | `models/`, `engines/` |
+| `~/.cache/llm-manager/` | `downloads/`, `indexes/` |
+
+All XDG bases are honored (`XDG_STATE_HOME`, `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_CACHE_HOME`). Locks live in `state/locks/`, engine logs
+in `state/logs/`.
+
+## Documentation map
+
+- **[docs/quickstart.md](docs/quickstart.md)** — verified turnkey local guide (build → engines → models → run → serve → profiles → state → other hosts)
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — the design (frozen spec; owner-approved)
+- **[AGENTGUIDE.md](AGENTGUIDE.md)** — mandatory onboarding for contributors & agents (frozen)
+- **Frozen contracts** — [`docs/contracts/recipe-schema.md`](docs/contracts/recipe-schema.md),
+  [`docs/contracts/registry-schema.md`](docs/contracts/registry-schema.md),
+  [`docs/contracts/runtime-adapter.md`](docs/contracts/runtime-adapter.md),
+  [`docs/contracts/store-layout.md`](docs/contracts/store-layout.md)
+- **Evidence reports** — [`docs/evidence/`](docs/evidence/): CPU build (0D),
+  CUDA 12 spike (0E), CPU gates (0G), clean-host proof (0J), Phase-1
+  acceptance (1O), ik_llama conformance (2E), mistral.rs audit (3B),
+  Phase-3 contention (3G), local NixOS RTX 3090 proof, upstream prebuilt audit
+- **Licensing** — [`docs/licensing/redistribution-review.md`](docs/licensing/redistribution-review.md),
+  [`docs/licensing/publish-status.json`](docs/licensing/publish-status.json),
+  [`docs/licensing/notices/`](docs/licensing/notices/)
+
+## Repository layout
+
+```text
+cmd/llmmgr/        CLI entrypoint & command implementations (Go, CGO_ENABLED=0)
+internal/          control-plane packages (store, router, engines, modelstore, …)
+build/drivers/     shared engine build drivers (cmake.sh, cargo.sh, prebuilt.sh)
+build/tests/       offline driver & harness regression tests (python unittest)
+build/toolchains/  pinned container definitions for GPU builds
+build/release/     packaging, snapshots & clean-host proof tooling
+recipes/           Recipe Schema v1 engine recipes (llama.cpp, ik_llama.cpp, mistral.rs)
+nix/               Nix library: verify-elf, pkgsStatic toolchain, smoke checks
+scripts/           build-engine.sh, stage-nixos-cuda-local.sh, packaging, signing
+registry/          signed registry schema & tooling
+docs/              contracts, evidence reports, licensing, quickstart
+```

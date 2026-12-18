@@ -16,8 +16,10 @@
 #
 #   linkage = "driver-dependent" (pinned build.image):
 #     Runs the same CMake+Ninja configure/build sequence inside
-#     `docker run --rm --network=none -v <src>:/src:ro -v <build>:/build ...`
-#     — network is disabled during compilation (ARCHITECTURE.md §4).
+#     `docker run --rm --network=none --user <uid>:<gid> -e HOME=/tmp
+#     -v <src>:/src:ro -v <build>:/build ...` — network is disabled during
+#     compilation (ARCHITECTURE.md §4) and the container runs as the
+#     invoking user so host-mounted build outputs stay user-owned (0E F1).
 #
 # Outputs:
 #   --out            the built package.executable, copied, mode 0755
@@ -333,7 +335,14 @@ else
   chmod 0755 "$container_script"
 
   echo "cmake driver: building in container $IMAGE (network disabled)" >&2
+  # Run the container as the invoking user (--user uid:gid, HOME=/tmp) so
+  # every file written into the host-mounted /build bind directory is owned
+  # by the host user. Root-owned artifacts could not be removed by the host
+  # user and made the build-engine.sh cleanup trap fail after a successful
+  # build (0E finding F1).
   if ! docker run --rm --network=none \
+    --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp \
     -v "$SRC_DIR:/src:ro" \
     -v "$BUILD_DIR:/build" \
     -e SOURCE_DATE_EPOCH \

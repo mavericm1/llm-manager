@@ -156,21 +156,35 @@ WORK_DIR_CREATED=0
 TMP_DIR=""
 
 on_exit() {
+  # Preserve the script's real exit status: capture it first and re-exit
+  # with it at the end. Cleanup failures (e.g. an rm -rf hitting files the
+  # user cannot remove) must never clobber a successful exit or turn a
+  # pipeline failure into a different code — they only warn on stderr
+  # (0E finding F1: root-owned container artifacts made the post-success
+  # cleanup trap exit 1 after the package was already published).
+  local rc=$?
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
-    rm -rf "$TMP_DIR"
+    if ! rm -rf "$TMP_DIR"; then
+      echo "build-engine: WARNING: could not remove temp dir $TMP_DIR; left in place for manual cleanup" >&2
+    fi
   fi
   if [ "$BUILD_OK" -eq 1 ]; then
     if [ "$WORK_DIR_CREATED" -eq 1 ] && [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
-      rm -rf "$WORK_DIR"
+      if ! rm -rf "$WORK_DIR"; then
+        echo "build-engine: WARNING: could not remove work dir $WORK_DIR; left in place for manual cleanup" >&2
+      fi
     fi
   else
     if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
-      rm -rf "$STAGE"
+      if ! rm -rf "$STAGE"; then
+        echo "build-engine: WARNING: could not remove staging dir $STAGE; left in place for manual cleanup" >&2
+      fi
     fi
     if [ "$WORK_DIR_CREATED" -eq 1 ] && [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
       echo "build-engine: work directory kept for debugging: $WORK_DIR" >&2
     fi
   fi
+  exit "$rc"
 }
 trap on_exit EXIT
 

@@ -21,8 +21,10 @@
 #
 #   linkage = "driver-dependent" (pinned build.image):
 #     Runs the same Cargo build inside
-#     `docker run --rm --network=none -v <src>:/src:ro -v <build>:/build ...`
-#     — network is disabled during compilation (ARCHITECTURE.md §4). A
+#     `docker run --rm --network=none --user <uid>:<gid> -e HOME=/tmp
+#     -v <src>:/src:ro -v <build>:/build ...` — network is disabled during
+#     compilation (ARCHITECTURE.md §4) and the container runs as the
+#     invoking user so host-mounted build outputs stay user-owned (0E F1). A
 #     preceding `cargo fetch --locked` phase (with network, like the git
 #     fetch phase of the harness) populates a shared CARGO_HOME so the
 #     offline build phase inside the network-disabled container resolves
@@ -313,10 +315,14 @@ else
   mkdir -p "$CARGO_HOME_DIR"
 
   # Fetch phase (with network — the same trust window as the source fetch):
-  # populate the shared CARGO_HOME from the lockfile.
+  # populate the shared CARGO_HOME from the lockfile. The container runs as
+  # the invoking user (--user uid:gid, HOME=/tmp) so the fetched files in
+  # the host-mounted /cargo-home bind directory stay user-owned (0E F1).
   if [ "$OFFLINE" -eq 0 ]; then
     echo "cargo driver: fetching locked dependencies in container $IMAGE (fetch phase)" >&2
     if ! docker run --rm \
+      --user "$(id -u):$(id -g)" \
+      -e HOME=/tmp \
       -v "$SRC_DIR:/src:ro" \
       -v "$CARGO_HOME_DIR:/cargo-home" \
       -e CARGO_HOME=/cargo-home \
@@ -344,7 +350,13 @@ else
   chmod 0755 "$container_script"
 
   echo "cargo driver: building in container $IMAGE (network disabled)" >&2
+  # Run as the invoking user (--user uid:gid, HOME=/tmp) so everything the
+  # container writes into the host-mounted /build and /cargo-home bind
+  # directories is owned by the host user (0E finding F1: root-owned
+  # artifacts broke the host-side cleanup trap after a successful build).
   if ! docker run --rm --network=none \
+    --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp \
     -v "$SRC_DIR:/src:ro" \
     -v "$BUILD_DIR:/build" \
     -e CARGO_HOME=/cargo-home \

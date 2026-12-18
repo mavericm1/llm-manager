@@ -1,0 +1,309 @@
+# Quickstart — turnkey local guide
+
+Every command below is verified against the real CLI (`--help` output) and the
+repository's build pipeline. Project overview: [`../README.md`](../README.md);
+design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (frozen); contributor
+onboarding: [`../AGENTGUIDE.md`](../AGENTGUIDE.md) (frozen).
+
+**Prerequisites**
+
+- Linux x86_64 with [Nix](https://nixos.org) (flakes enabled).
+- Docker — only for the `driver-dependent` `cuda12` engine build (step 2).
+- An NVIDIA driver — only to *run* CUDA engines.
+
+Throughout this guide, `./result/bin/llmmgr` is the freshly built binary;
+`nix run .#llmmgr -- <args>` is an equivalent drop-in.
+
+## 1. Build `llmmgr`
+
+```sh
+nix build .#llmmgr
+./result/bin/llmmgr --version
+./result/bin/llmmgr --help
+```
+
+The result is a **fully static** ELF (zero `DT_NEEDED`, no `PT_INTERP`,
+`CGO_ENABLED=0`), enforced by the `verify-elf` gate inside the Nix build. It
+runs on any x86_64 Linux host — see step 8.
+
+Verify the whole repository (docs guard, frozen-doc SHA-256, shellcheck,
+contract tests, Go vet/test, static-binary gate):
+
+```sh
+nix flake check
+```
+
+## 2. Build & ingest local engines
+
+Engine builds go through the single entrypoint `scripts/build-engine.sh`
+(Recipe Schema v1, frozen contract:
+[`contracts/recipe-schema.md`](contracts/recipe-schema.md) §10). Enter the
+dev shell first — CPU builds re-enter the hermetic `nix develop .#static-cpu`
+musl shell automatically when needed:
+
+```sh
+nix develop
+```
+
+### CPU engines (fully static, hermetic musl builds)
+
+```sh
+# llama.cpp cpu-avx2 (pinned upstream b13449)
+scripts/build-engine.sh recipes/llama.cpp/cpu-avx2.toml --out-dir build/out
+./result/bin/llmmgr engine build \
+  --staged-dir build/out/llama.cpp/cpu-avx2/b13449-r1 --activate
+
+# ik_llama.cpp cpu-avx2 (pinned upstream main-d3d432da)
+scripts/build-engine.sh recipes/ik_llama.cpp/cpu-avx2.toml --out-dir build/out
+./result/bin/llmmgr engine build \
+  --staged-dir build/out/ik_llama.cpp/cpu-avx2/main-d3d432da-r1 --activate
+```
+
+`engine build --staged-dir` verifies and ingests the staged package as a
+`local-build` (origin recorded, distinct from signed registry releases);
+`--activate` promotes it to its family's active pointer. Check with:
+
+```sh
+./result/bin/llmmgr engine list
+```
+
+### GPU engine: `llama.cpp/cuda12` (driver-dependent, needs Docker)
+
+The portable CUDA build compiles **network-free** inside the pinned
+CUDA 12.8.1 / Ubuntu 22.04 builder container
+([`../build/toolchains/`](../build/toolchains/README.md)). The shipped recipe
+pins the builder image by its own digest; if you do not have that exact image
+locally, follow the digest-pinning workflow in
+[`../build/toolchains/README.md`](../build/toolchains/README.md) to build and
+pin your own, then point `build.image` in the recipe at it.
+
+```sh
+# One-time: build the pinned toolchain image (see toolchains README for the
+# digest-pinning workflow the recipe expects).
+docker build \
+  -f build/toolchains/cuda12-ubuntu2204.Dockerfile \
+  -t llm-manager-cuda12-builder:local build/toolchains/
+
+# The build takes ~17 min on 16 cores (0E evidence report).
+scripts/build-engine.sh recipes/llama.cpp/cuda12.toml --out-dir build/out
+./result/bin/llmmgr engine build \
+  --staged-dir build/out/llama.cpp/cuda12/b13449-r1 --activate
+```
+
+The output links CUDA runtime/cuBLAS/cuBLASLt **statically** and needs only
+the host NVIDIA driver (`libcuda.so.1`) at runtime — no CUDA toolkit.
+
+### Running CUDA natively on NixOS: local re-staging
+
+The portable `cuda12` binary uses the standard `/lib64/ld-linux-x86-64.so.2`
+loader, which does not exist on bare NixOS. Re-stage it locally (never
+modifying the portable artifact):
+
+```sh
+nix develop   # needs patchelf, readelf, jq on PATH
+scripts/stage-nixos-cuda-local.sh build/out/llama.cpp/cuda12/b13449-r1
+./result/bin/llmmgr engine build \
+  --staged-dir build/out/llama.cpp/cuda12-nixos-local/b13449-r1 --activate
+```
+
+The NixOS-local variant is explicitly **not** eligible for portable release
+publication (recorded in its `meta.json`).
+
+## 3. Acquire models
+
+From Hugging Face (gated repos need `HF_TOKEN` in the environment; it is
+only ever sent to the configured trusted origin and never logged):
+
+```sh
+export HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxx   # only for gated repos
+./result/bin/llmmgr pull hf:Qwen/Qwen3-8B-GGUF:Q4_K_M
+```
+
+100% local — no network at all:
+
+```sh
+# A GGUF file (copied into the model directory; default is a managed symlink):
+./result/bin/llmmgr import ./model.gguf --copy --alias mymodel
+
+# A safetensors snapshot directory:
+./result/bin/llmmgr import ./safetensors-dir --copy
+
+./result/bin/llmmgr list
+```
+
+`--alias` is repeatable; `--quant`, `--name` and `--mmproj` (vision
+projector, GGUF imports only) are available. Inspect what you got with
+`./result/bin/llmmgr inspect mymodel`.
+
+## 4. Run a single model (auto hardware selection)
+
+```sh
+./result/bin/llmmgr run mymodel --engine auto --explain
+```
+
+`--engine auto` lets the resolver pick among installed engines using local
+hardware detection (CPU features, GPU presence/memory); `--explain` prints
+the deterministic engine-selection report. Useful verified flags: `--ctx
+8192`, `--threads 8`, `--gpu-layers -1` (all layers to GPU), `--backend
+cuda`, `--profile fast` (step 6), `--variant cpu-avx2`, `--engine-bin
+/path/to/llama-server` (bypass registry selection entirely).
+
+## 5. Multi-model OpenAI router
+
+Register router-allowed models in the catalog (public id → reference; the
+reference is an `hf:` ref, a `local:` ref, a `sha256:` set digest, or the
+alias/digest of an already imported local model):
+
+```sh
+./result/bin/llmmgr catalog add qwen3-8b hf:Qwen/Qwen3-8B-GGUF:Q4_K_M
+./result/bin/llmmgr catalog add local-model mymodel
+./result/bin/llmmgr catalog list
+```
+
+Start the router (default bind is `127.0.0.1:8080`):
+
+```sh
+./result/bin/llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 2
+```
+
+`--max-loaded 2` enables reservation-backed multi-model residency (the
+hardware is probed once at startup; default `1` keeps single-resident
+scheduling). The router **never downloads**: catalog entries whose model or
+engine is not provisioned stay visible on `GET /v1/models` and answer
+inference with an actionable `503`.
+
+LAN binding **requires** a bearer API key (bind policy is validated before
+binding; the key is never printed or logged):
+
+```sh
+export LLMMGR_API_KEY='a-long-random-key'
+./result/bin/llmmgr serve --host 0.0.0.0 --port 8080 --api-key "$LLMMGR_API_KEY"
+# (or just export LLMMGR_API_KEY and omit --api-key)
+```
+
+Talk to it with any OpenAI client:
+
+```sh
+# List models:
+curl -s http://127.0.0.1:8080/v1/models
+
+# Chat completion:
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "qwen3-8b", "messages": [{"role": "user", "content": "Hello"}]}'
+
+# Streaming (SSE):
+curl -sN http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "qwen3-8b", "stream": true, "messages": [{"role": "user", "content": "Hello"}]}'
+
+# With an API key configured, add to every request:
+#   -H "Authorization: Bearer $LLMMGR_API_KEY"
+```
+
+## 6. Profiles, benchmarking & optimization
+
+Named runtime profiles live in `~/.config/llm-manager/profiles.toml`:
+
+```sh
+./result/bin/llmmgr profile set fast --threads 8 --ctx 4096
+./result/bin/llmmgr profile list
+./result/bin/llmmgr profile show fast
+./result/bin/llmmgr run mymodel --profile fast   # explicit flags override it
+```
+
+Benchmark a model (server-API measurements, median of N runs, persisted to
+the local benchmark cache):
+
+```sh
+./result/bin/llmmgr bench mymodel
+./result/bin/llmmgr bench list                 # all records (--model <substr> to filter)
+```
+
+Measure and rank engine/profile candidates for a model and save the winner
+as a profile:
+
+```sh
+./result/bin/llmmgr optimize mymodel --goal balanced --save-profile balanced-fast
+```
+
+`--goal` is one of `balanced` (default), `throughput`, `latency` or
+`memory`; `--force` re-measures instead of reusing cached records; `--json`
+prints the machine-readable report.
+
+## 7. Inspect state & logs
+
+```sh
+./result/bin/llmmgr ps                  # managed instances, workload, engine digest, PID, state
+./result/bin/llmmgr logs                # engine logs, including the last failed start
+./result/bin/llmmgr list                # local model sets
+./result/bin/llmmgr inspect mymodel     # members, hashes, metadata, aliases
+```
+
+All (`ps`, `list`, `inspect`, `bench list`, `catalog list`, `engine list`,
+`profile list`) accept `--json`. `llmmgr logs --tail <bytes>` bounds the log
+output (default 65536).
+
+The complete local state is **five schema-versioned JSON files** (each
+carrying `"schema": 1`) under `~/.local/state/llm-manager/` (honoring
+`XDG_STATE_HOME`), written atomically under per-file `flock` — no embedded
+database:
+
+```text
+~/.local/state/llm-manager/knownRecipes.json        # engine build recipes, source pins
+~/.local/state/llm-manager/downloadableModels.json  # router-allowed model catalog
+~/.local/state/llm-manager/modelInventory.json      # local model file sets + metadata
+~/.local/state/llm-manager/engineList.json          # verified registry engines
+~/.local/state/llm-manager/engineInventory.json     # installed engines, pointers, leases
+~/.local/state/llm-manager/locks/                   # flock files
+~/.local/state/llm-manager/logs/                    # engine logs
+```
+
+Config lives in `~/.config/llm-manager/` (`config.toml`, `aliases.toml`,
+`profiles.toml`); models and engines in `~/.local/share/llm-manager/`;
+downloads and registry index caches in `~/.cache/llm-manager/`.
+
+## 8. Running on another Linux distro host
+
+**`llmmgr` itself** — copy the single static binary anywhere; no Nix, no
+toolchain, no dependencies:
+
+```sh
+scp ./result/bin/llmmgr user@target:/usr/local/bin/
+ssh user@target 'llmmgr --version'
+```
+
+**Engines:**
+
+- `fully-static` CPU engines (llama.cpp `cpu-generic`/`cpu-avx2`,
+  ik_llama.cpp `cpu-avx2`, mistral.rs `cpu-generic`) are static musl ELFs —
+  they run on **any** x86_64 Linux distro as-is.
+- The portable `cuda12` build needs glibc ≥ 2.35 (Ubuntu 22.04-class or
+  newer) and the host NVIDIA driver only — **zero CUDA toolkit** on the
+  target. On bare **NixOS** targets, use the `cuda12-nixos-local` re-staged
+  variant instead (step 2).
+- Locally built engines: copy the staged directory
+  (`build/out/<name>/<variant>/<version>-r<rev>/`) to the target and ingest
+  it there with `llmmgr engine build --staged-dir <dir> --activate`.
+
+**Air-gapped registry exchange.** `engine export` / `engine import` move
+*signed registry bundles* (verified snapshot + signature + exact archives)
+with zero network on the target:
+
+```sh
+# On the connected machine (registry reachable, trusted keys configured):
+./result/bin/llmmgr engine export --output bundle.tar.zst
+
+# On the air-gapped target (identical trust rules: expiry, revocations,
+# rollback, integrity — no fallbacks):
+./result/bin/llmmgr engine import bundle.tar.zst --activate
+```
+
+**Models:** copy the model directories under
+`~/.local/share/llm-manager/models/` or re-run `llmmgr import` on the target.
+
+---
+
+Next: [`contracts/`](contracts/) for the frozen schemas,
+[`evidence/`](evidence/) for the empirical build/portability proofs, and
+[`../ARCHITECTURE.md`](../ARCHITECTURE.md) for the full design.
