@@ -130,6 +130,12 @@ EULA Attachment A review
 the `prebuilt-cuda12` recipe consumes the official upstream asset under the
 same licensing review.
 
+- **Drift watch:** [`scripts/check-upstream-releases.sh`](scripts/check-upstream-releases.sh)
+  compares every recipe family's pinned tag/commit (and prebuilt asset pins)
+  against the latest upstream GitHub releases — `--json` for machines,
+  `--exit-code` for CI/cron drift gates (0 up-to-date, 2 update available,
+  1 error).
+
 ### Embedded recipe catalog: the zero-checkout single-binary UX
 
 The recipe catalog is **embedded in the binary** (`//go:embed
