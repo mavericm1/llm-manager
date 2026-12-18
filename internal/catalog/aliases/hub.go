@@ -261,6 +261,19 @@ func (re rawTreeEntry) toTreeEntry() (TreeEntry, error) {
 	return entry, nil
 }
 
+// FetchBoundedFile fetches the raw content of rawURL with the same bounded
+// body read (16 MiB), origin-safe redirect policy and token handling as the
+// API calls. It is used to fetch pinned repository files (e.g.
+// model.safetensors.index.json at the pinned commit) before plan
+// finalization (workstream 3A).
+func (h *HubClient) FetchBoundedFile(ctx context.Context, rawURL string) ([]byte, error) {
+	body, _, err := h.getRaw(ctx, rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("aliases: hub: fetch bounded file: %w", err)
+	}
+	return body, nil
+}
+
 // getJSON performs a bounded GET and decodes the JSON response body into out.
 func (h *HubClient) getJSON(ctx context.Context, rawURL string, out any) error {
 	body, _, err := h.getRaw(ctx, rawURL)

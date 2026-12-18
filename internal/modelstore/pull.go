@@ -38,6 +38,10 @@ const (
 	// PullPhaseParsingGGUF marks the bounded GGUF header parse and shard
 	// consistency check (pull step 5).
 	PullPhaseParsingGGUF PullPhase = "parse-gguf"
+	// PullPhaseParsingSnapshot marks the safetensors snapshot validation
+	// (config.json parse, shard index cross-check, per-shard header
+	// validation) before publication (pull step 5, workstream 3A).
+	PullPhaseParsingSnapshot PullPhase = "parse-safetensors"
 	// PullPhaseCommitting marks the atomic modelInventory.json commit.
 	PullPhaseCommitting PullPhase = "committing"
 	// PullPhaseComplete marks successful publication of the complete set.
@@ -91,14 +95,20 @@ type PullOptions struct {
 //     validate every member destination inside the model directory.
 //  2. Resolve missing trusted size/SHA-256 metadata via 1D ProbeMetadata;
 //     fail with ErrMissingTrustedDigest when a remote weight/mmproj member
-//     still lacks a trusted 64-hex SHA-256.
+//     still lacks a trusted 64-hex SHA-256. The single exception (workstream
+//     3A): small safetensors config/tokenizer members (< 16 MiB) served as
+//     plain Git blobs — their actual SHA-256 is computed and recorded after
+//     download instead. Weight members NEVER relax this rule.
 //  3. Check existing files on disk (idempotent re-pull AND interrupted-pull
 //     recovery): a member whose size + SHA-256 match is kept; a corrupt or
 //     mismatched member is removed and re-downloaded.
 //  4. Download missing members via 1D (RequireSHA256, downloads cache
 //     bookkeeping), emitting aggregate and per-file progress.
-//  5. Parse and verify GGUF headers via 1E (shard consistency for "model"
-//     members, valid header for "mmproj") BEFORE touching the inventory.
+//  5. Validate the set content BEFORE touching the inventory: GGUF sets
+//     parse GGUF headers via 1E (shard consistency for "model" members,
+//     valid header for "mmproj"); safetensors sets (workstream 3A) parse
+//     config.json, cross-check the shard index against the downloaded
+//     files and validate every .safetensors shard header.
 //  6. Compute the canonical set digest (1A ComputeSetDigest) and commit the
 //     complete set atomically into modelInventory.json.
 //
@@ -154,8 +164,9 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 	dests := make([]string, len(plan.Members))
 	seenDest := make(map[string]bool, len(plan.Members))
 	for i, mem := range plan.Members {
-		if mem.Role != aliases.RoleModel && mem.Role != aliases.RoleMMProj {
-			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: member %q has role %q, want model|mmproj",
+		if mem.Role != aliases.RoleModel && mem.Role != aliases.RoleMMProj &&
+			mem.Role != aliases.RoleConfig && mem.Role != aliases.RoleTokenizer {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: member %q has role %q, want model|mmproj|config|tokenizer",
 				input, mem.RelativePath, mem.Role)
 		}
 		dest, derr := config.SafeJoin(modelDir, strings.Split(mem.RelativePath, "/")...)
@@ -189,6 +200,14 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 			plan.Members[i].ExpectedSize = meta.Size
 		}
 		if !isSHA256Hex(plan.Members[i].ExpectedSHA256) {
+			if plainBlobMember(plan, plan.Members[i]) {
+				// A small safetensors config/tokenizer file served as a
+				// plain Git blob: no trusted SHA-256 exists anywhere. The
+				// transfer verifies the expected size and records the actual
+				// SHA-256 after download. Weight members NEVER take this
+				// path — they always require a trusted digest.
+				continue
+			}
 			return store.ModelSet{}, fmt.Errorf(
 				"%w: member %q of %s/%s@%s has no trusted 64-hex SHA-256 (a Git object ID or generic ETag is not a SHA-256)",
 				ErrMissingTrustedDigest, mem.RelativePath, plan.Org, plan.Repo, plan.ResolvedCommit)
@@ -234,12 +253,29 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 					states[i] = memberState{sha256: sha, size: size, reuse: true}
 					done++
 					emit(PullProgress{
-						Phase:          PullPhaseReused,
-						RelativePath:   mem.RelativePath,
+						Phase:            PullPhaseReused,
+						RelativePath:     mem.RelativePath,
 						BytesTransferred: size,
-						TotalBytes:     mem.ExpectedSize,
-						MembersDone:    done,
-						MembersTotal:   total,
+						TotalBytes:       mem.ExpectedSize,
+						MembersDone:      done,
+						MembersTotal:     total,
+					})
+					continue
+				}
+				if plainBlobMember(plan, mem) && size == mem.ExpectedSize {
+					// A plain Git blob with no trusted digest anywhere: keep
+					// the file when its size matches; the recorded SHA-256
+					// is recomputed here and structured files are revalidated
+					// in step 5 before publication.
+					states[i] = memberState{sha256: sha, size: size, reuse: true}
+					done++
+					emit(PullProgress{
+						Phase:            PullPhaseReused,
+						RelativePath:     mem.RelativePath,
+						BytesTransferred: size,
+						TotalBytes:       mem.ExpectedSize,
+						MembersDone:      done,
+						MembersTotal:     total,
 					})
 					continue
 				}
@@ -263,13 +299,21 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		if derr := os.MkdirAll(filepath.Dir(dest), 0o755); derr != nil {
 			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: create dir for %q: %w", input, mem.RelativePath, derr)
 		}
+		// Weight members ALWAYS require the trusted expected SHA-256. Only
+		// small plain-Git-blob config/tokenizer members without any trusted
+		// digest relax it: the transfer verifies the expected size and the
+		// actual SHA-256 is computed and recorded after download.
+		requireSHA := true
+		if plainBlobMember(plan, mem) && mem.ExpectedSHA256 == "" {
+			requireSHA = false
+		}
 		res, derr := m.download.Download(ctx, download.Request{
 			URLs:           []string{mem.ResolveURL},
 			DestPath:       dest,
 			BookkeepingDir: m.paths.DownloadsCacheDir(),
 			ExpectedSHA256: mem.ExpectedSHA256,
 			ExpectedSize:   mem.ExpectedSize,
-			RequireSHA256:  true,
+			RequireSHA256:  requireSHA,
 			OnProgress: func(ev download.ProgressEvent) {
 				emit(PullProgress{
 					Phase:            mapPullPhase(ev.Phase),
@@ -298,27 +342,39 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		})
 	}
 
-	// Step 5: parse and verify GGUF headers (1E) BEFORE touching
-	// modelInventory.json: shard consistency for "model" members, valid
-	// GGUF header for any "mmproj" member.
-	emit(PullProgress{Phase: PullPhaseParsingGGUF, MembersDone: done, MembersTotal: total})
-	var modelPaths []string
-	for i, mem := range plan.Members {
-		if mem.Role == aliases.RoleModel {
-			modelPaths = append(modelPaths, dests[i])
+	// Step 5: format-specific content validation BEFORE touching
+	// modelInventory.json. GGUF: shard consistency + header parse (1E).
+	// Safetensors (workstream 3A): config.json parse, shard index
+	// cross-check and per-shard header validation.
+	var metadata store.GGUFMetadata
+	if plan.Format == aliases.FormatSafetensors {
+		emit(PullProgress{Phase: PullPhaseParsingSnapshot, MembersDone: done, MembersTotal: total})
+		md, verr := m.validateSafetensorsSet(input, plan, dests)
+		if verr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: safetensors verification failed: %w", input, verr)
 		}
-	}
-	shardInfo, gerr := gguf.VerifyShardFiles(modelPaths)
-	if gerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: GGUF verification failed: %w", input, gerr)
-	}
-	for i, mem := range plan.Members {
-		if mem.Role != aliases.RoleMMProj {
-			continue
+		metadata = md
+	} else {
+		emit(PullProgress{Phase: PullPhaseParsingGGUF, MembersDone: done, MembersTotal: total})
+		var modelPaths []string
+		for i, mem := range plan.Members {
+			if mem.Role == aliases.RoleModel {
+				modelPaths = append(modelPaths, dests[i])
+			}
 		}
-		if _, perr := gguf.ParseFile(dests[i]); perr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: mmproj %q: %w", input, mem.RelativePath, perr)
+		shardInfo, gerr := gguf.VerifyShardFiles(modelPaths)
+		if gerr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: GGUF verification failed: %w", input, gerr)
 		}
+		for i, mem := range plan.Members {
+			if mem.Role != aliases.RoleMMProj {
+				continue
+			}
+			if _, perr := gguf.ParseFile(dests[i]); perr != nil {
+				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: mmproj %q: %w", input, mem.RelativePath, perr)
+			}
+		}
+		metadata = shardInfo.Primary.ToStoreMetadata()
 	}
 
 	// Step 6: build the canonical member records, compute the set digest
@@ -348,7 +404,7 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		Origin:         store.OriginHub,
 		BaseDir:        filepath.Join("models", plan.Org, plan.Repo, plan.ResolvedCommit),
 		Members:        members,
-		Metadata:       shardInfo.Primary.ToStoreMetadata(),
+		Metadata:       metadata,
 		Aliases:        recordedAliases(plan.InputSpelling, plan.CanonicalRef),
 		VerifiedOrigin: VerifiedOriginHubAPI,
 		CreatedAt:      now,

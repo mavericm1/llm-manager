@@ -146,6 +146,11 @@ type mockTreeEntry struct {
 	path   string
 	size   int64
 	lfsOID string // "" = not LFS-backed
+	// plain marks a per-file plain Git blob: the tree reports only the 40-hex
+	// Git OID AND the resolve endpoint serves a generic ETag for THIS file
+	// only (no global noLFS flag). Workstream 3A safetensors pulls need
+	// mixed LFS/plain files (weights LFS, config/tokenizer plain).
+	plain bool
 }
 
 type mockHub struct {
@@ -153,10 +158,11 @@ type mockHub struct {
 	commit    string
 	entries   []mockTreeEntry
 	files     map[string][]byte
-	noLFS     bool   // serve without LFS metadata; generic ETag only
-	downloads int    // GET content downloads
-	heads     int    // HEAD metadata probes
-	apiCalls  int    // revision + tree API calls
+	noLFS     bool // serve without LFS metadata; generic ETag only
+	downloads int  // GET content downloads
+	heads     int  // HEAD metadata probes
+	apiCalls  int  // revision + tree API calls
+	getPaths  []string
 }
 
 func newMockHub(t *testing.T) (*mockHub, *httptest.Server) {
@@ -187,17 +193,45 @@ func (h *mockHub) addFileNoLFS(path string, content []byte) {
 	h.entries = append(h.entries, mockTreeEntry{path: path, size: int64(len(content))})
 }
 
+// addPlainFile registers ONE plain Git blob file without flipping the global
+// noLFS flag: this file only is served without any trusted SHA-256 while
+// every other file keeps its LFS metadata. Workstream 3A safetensors pulls
+// rely on this to mix LFS-backed weights with plain config/tokenizer files.
+func (h *mockHub) addPlainFile(path string, content []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.files[path] = content
+	h.entries = append(h.entries, mockTreeEntry{path: path, size: int64(len(content)), plain: true})
+}
+
 func (h *mockHub) counts() (downloads, heads, apiCalls int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.downloads, h.heads, h.apiCalls
 }
 
+// snapshotGetPaths returns the current number of resolve GETs.
+func (h *mockHub) snapshotGetPaths() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.getPaths)
+}
+
+// getPathsAfter returns the resolve GET paths recorded since index.
+func (h *mockHub) getPathsAfter(index int) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if index > len(h.getPaths) {
+		return nil
+	}
+	return append([]string(nil), h.getPaths[index:]...)
+}
+
 type wireTreeEntry struct {
-	Type string      `json:"type"`
-	OID  string      `json:"oid"`
-	Size int64       `json:"size"`
-	Path string      `json:"path"`
+	Type string       `json:"type"`
+	OID  string       `json:"oid"`
+	Size int64        `json:"size"`
+	Path string       `json:"path"`
 	LFS  *wireTreeLFS `json:"lfs,omitempty"`
 }
 
@@ -237,9 +271,17 @@ func (h *mockHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		content, ok := h.files[path]
 		noLFS := h.noLFS
+		entryPlain := false
+		for _, e := range h.entries {
+			if e.path == path {
+				entryPlain = e.plain
+				break
+			}
+		}
 		switch r.Method {
 		case http.MethodGet:
 			h.downloads++
+			h.getPaths = append(h.getPaths, path)
 		case http.MethodHead:
 			h.heads++
 		}
@@ -248,7 +290,7 @@ func (h *mockHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if noLFS {
+		if noLFS || entryPlain {
 			// A generic ETag is NOT a SHA-256 (ARCHITECTURE.md §3).
 			w.Header().Set("ETag", `"deadbeefcafe"`)
 		} else {

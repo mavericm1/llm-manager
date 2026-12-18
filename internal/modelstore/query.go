@@ -192,14 +192,14 @@ const (
 // InspectMember is one member of an InspectReport with its resolved
 // absolute path and on-disk status.
 type InspectMember struct {
-	Role          string               `json:"role"`
-	RelativePath  string               `json:"relative_path"`
-	AbsPath       string               `json:"abs_path"`
-	Size          int64                `json:"size"`
-	SHA256        string               `json:"sha256"`
-	SymlinkTarget string               `json:"symlink_target,omitempty"`
-	Exists        bool                 `json:"exists"`
-	Status        InspectMemberStatus  `json:"status"`
+	Role          string              `json:"role"`
+	RelativePath  string              `json:"relative_path"`
+	AbsPath       string              `json:"abs_path"`
+	Size          int64               `json:"size"`
+	SHA256        string              `json:"sha256"`
+	SymlinkTarget string              `json:"symlink_target,omitempty"`
+	Exists        bool                `json:"exists"`
+	Status        InspectMemberStatus `json:"status"`
 }
 
 // InspectReport is the full inspection of one model set.
@@ -287,7 +287,9 @@ func (m *Manager) TouchLastUsed(ctx context.Context, setDigest string) error {
 //     typed ErrSymlinkTargetChanged;
 //   - store roles map cleanly onto adapter roles: a single "model" member
 //     becomes RoleWeights, multiple "model" members (split shards) become
-//     RoleWeightsShard, and "mmproj" stays RoleMMProj.
+//     RoleWeightsShard, "mmproj" stays RoleMMProj, "config" becomes
+//     RoleConfig and "tokenizer" becomes RoleTokenizer (safetensors
+//     snapshot sets, workstream 3A).
 func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]adapters.ResolvedMember, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -309,7 +311,7 @@ func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]ada
 	for _, mem := range set.Members {
 		adapterRole, ok := mapStoreRole(mem.Role, modelCount)
 		if !ok {
-			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj",
+			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj|config|tokenizer",
 				set.SetDigest, mem.RelativePath, mem.Role)
 		}
 		absPath, rerr := m.resolveMemberPath(set, mem, absBase)
@@ -328,7 +330,11 @@ func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]ada
 }
 
 // mapStoreRole maps a store-level member role onto the 1B adapter role
-// (runtime-adapter.md §2.3 frozen role mapping).
+// (runtime-adapter.md §2.3 frozen role mapping): a single "model" member
+// becomes RoleWeights, multiple "model" members (split shards) become
+// RoleWeightsShard, "mmproj" stays RoleMMProj, and safetensors snapshot
+// members map "config" → RoleConfig and "tokenizer" → RoleTokenizer
+// (workstream 3A).
 func mapStoreRole(storeRole string, modelCount int) (string, bool) {
 	switch storeRole {
 	case aliases.RoleModel:
@@ -338,6 +344,10 @@ func mapStoreRole(storeRole string, modelCount int) (string, bool) {
 		return adapters.RoleWeights, true
 	case aliases.RoleMMProj:
 		return adapters.RoleMMProj, true
+	case aliases.RoleConfig:
+		return adapters.RoleConfig, true
+	case aliases.RoleTokenizer:
+		return adapters.RoleTokenizer, true
 	default:
 		return "", false
 	}

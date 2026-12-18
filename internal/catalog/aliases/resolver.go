@@ -1,11 +1,13 @@
 package aliases
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 
 	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/llm-manager/llm-manager/internal/safetensors"
 )
 
 // Resolver combines the full phase-1 reference resolution pipeline
@@ -37,12 +39,18 @@ func NewResolver(aliases *config.Aliases, hub *HubClient) *Resolver {
 }
 
 // Resolve resolves a user input (alias name or hf: reference) with an
-// optional explicit CLI --quant override and vision options into a pinned
-// MemberPlan.
+// optional explicit CLI --quant override and format/vision options into a
+// pinned MemberPlan.
 //
 // The floating revision is pinned to its exact commit exactly once before
 // the tree is enumerated; every member's ResolveURL is built from that
 // pinned commit (ARCHITECTURE.md §2–§3).
+//
+// Format selection (workstream 3A): opts.Format "" auto-selects GGUF
+// whenever .gguf files exist and safetensors when the pinned repository has
+// no .gguf files but carries a snapshot marker. For a sharded safetensors
+// repository the resolver fetches model.safetensors.index.json at the
+// pinned commit via HubClient.FetchBoundedFile BEFORE finalizing the plan.
 func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts PlanOptions) (MemberPlan, error) {
 	if r.hub == nil {
 		return MemberPlan{}, errors.New("aliases: resolver: nil hub client")
@@ -60,6 +68,17 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 	if err != nil {
 		return MemberPlan{}, err
 	}
+	format, ferr := selectPlanFormat(opts.Format, entries)
+	if ferr != nil {
+		return MemberPlan{}, ferr
+	}
+	if format == FormatSafetensors {
+		plan, serr := r.resolveSafetensors(ctx, exp, commit, entries)
+		if serr != nil {
+			return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, serr)
+		}
+		return plan, nil
+	}
 	req := PlanRequest{
 		InputSpelling:  exp.InputSpelling,
 		Ref:            ref,
@@ -71,5 +90,30 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 	if err != nil {
 		return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
 	}
+	return plan, nil
+}
+
+// resolveSafetensors builds the safetensors MemberPlan for an already
+// enumerated tree, fetching and parsing model.safetensors.index.json at the
+// pinned commit when the repository is sharded.
+func (r *Resolver) resolveSafetensors(ctx context.Context, exp Expanded, commit string, entries []TreeEntry) (MemberPlan, error) {
+	var shardIndex *safetensors.ShardIndex
+	if treeHasFile(entries, ShardIndexFileName) {
+		url := r.hub.BaseURL + "/" + exp.Ref.Org + "/" + exp.Ref.Repo + "/resolve/" + commit + "/" + escapePathSegments(ShardIndexFileName)
+		raw, err := r.hub.FetchBoundedFile(ctx, url)
+		if err != nil {
+			return MemberPlan{}, err
+		}
+		idx, perr := safetensors.ParseShardIndex(bytes.NewReader(raw))
+		if perr != nil {
+			return MemberPlan{}, fmt.Errorf("aliases: resolver: %s/%s@%s: %w", exp.Ref.Org, exp.Ref.Repo, commit, perr)
+		}
+		shardIndex = &idx
+	}
+	plan, err := BuildSafetensorsPlan(exp.Ref, commit, r.hub.BaseURL, entries, shardIndex)
+	if err != nil {
+		return MemberPlan{}, err
+	}
+	plan.InputSpelling = exp.InputSpelling
 	return plan, nil
 }

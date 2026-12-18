@@ -13,14 +13,25 @@ import (
 )
 
 // Member roles (store-layout.md §3.3: members carry role "model" for a
-// single or split GGUF and role "mmproj" for the vision projector).
+// single or split GGUF and role "mmproj" for the vision projector; a
+// safetensors snapshot set (workstream 3A) additionally carries role
+// "config" for config.json / generation_config.json / the shard index and
+// role "tokenizer" for tokenizer files — the roles reserved by the frozen
+// 1B runtime adapter contract, docs/contracts/runtime-adapter.md §2.3).
 const (
-	RoleModel  = "model"
-	RoleMMProj = "mmproj"
+	RoleModel     = "model"
+	RoleMMProj    = "mmproj"
+	RoleConfig    = "config"
+	RoleTokenizer = "tokenizer"
 )
 
-// FormatGGUF is the only model format planned in v1 (ARCHITECTURE.md §2).
+// FormatGGUF is the GGUF model format planned since v1 (ARCHITECTURE.md §2).
 const FormatGGUF = "gguf"
+
+// FormatSafetensors is the safetensors snapshot-set format (workstream 3A,
+// ARCHITECTURE.md §3: "Later, a safetensors set includes shard indexes,
+// weights, tokenizer and configuration").
+const FormatSafetensors = "safetensors"
 
 var (
 	// ErrInvalidTreePath marks a repository tree entry path that is unsafe:
@@ -47,10 +58,20 @@ var (
 	// ErrAmbiguousMMProj marks a vision request where more than one
 	// projector exists and the selector did not match exactly one.
 	ErrAmbiguousMMProj = errors.New("aliases: ambiguous vision projector (mmproj)")
+	// ErrIncompleteSnapshot marks a safetensors snapshot repository that
+	// lacks a required snapshot member: the root config.json, at least one
+	// tokenizer file, or any weight file (model.safetensors or
+	// model.safetensors.index.json).
+	ErrIncompleteSnapshot = errors.New("aliases: incomplete safetensors snapshot")
 )
 
-// PlanOptions controls vision projector selection.
+// PlanOptions controls format selection and vision projector selection.
 type PlanOptions struct {
+	// Format selects the planned model format: "" (auto — GGUF whenever
+	// .gguf files exist, else safetensors when the pinned repository has
+	// config.json plus model.safetensors or model.safetensors.index.json),
+	// "gguf" or "safetensors". Any other value is rejected.
+	Format string
 	// IncludeVision requests an mmproj member for a vision workload. When
 	// false, projector files in the tree are ignored.
 	IncludeVision bool
@@ -112,12 +133,16 @@ type MemberPlan struct {
 	ResolvedCommit string
 	// Quant is the selected quantization: the normalized requested quant,
 	// or the detected quant of the auto-selected single set, or "" when no
-	// quantization is identifiable.
+	// quantization is identifiable. A safetensors plan without a requested
+	// quant carries "safetensors".
 	Quant string
-	// Format is "gguf" (the only planned format in v1).
+	// Format is "gguf" or "safetensors" (workstream 3A).
 	Format string
-	// Members is the ordered member list: weight members first (shards in
-	// index order), then the optional mmproj member.
+	// Members is the ordered member list. For a GGUF plan: weight members
+	// first (shards in index order), then the optional mmproj member. For a
+	// safetensors plan: weight members first (shards in index order), then
+	// config.json, generation_config.json, the shard index and the
+	// tokenizer files in deterministic order.
 	Members []PlannedMember
 }
 
@@ -214,6 +239,23 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 	base, err := normalizeBaseURL(req.BaseURL)
 	if err != nil {
 		return MemberPlan{}, err
+	}
+
+	// Format selection (workstream 3A): explicit "gguf"/"safetensors" wins;
+	// "" auto-selects GGUF whenever .gguf files exist and safetensors when
+	// the pinned repository has no .gguf files but carries a snapshot
+	// marker (config.json + weights).
+	format, ferr := selectPlanFormat(req.Options.Format, entries)
+	if ferr != nil {
+		return MemberPlan{}, ferr
+	}
+	if format == FormatSafetensors {
+		plan, serr := BuildSafetensorsPlan(ref, req.ResolvedCommit, base, entries, nil)
+		if serr != nil {
+			return MemberPlan{}, serr
+		}
+		plan.InputSpelling = req.InputSpelling
+		return plan, nil
 	}
 
 	// 1. Validate paths and classify entries.
