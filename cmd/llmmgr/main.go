@@ -37,7 +37,7 @@ Commands:
   rm                   Remove a model set
   ps                   Show managed instances, workload, engine digest, PID and state
   logs                 Read engine logs, including the last failed start
-  engine               Manage engine packages: list, install, update, pin, unpin, rollback, prune
+  engine               Manage engine packages: list, install, update, pin, unpin, rollback, prune, export, import
   catalog              Manage the downloadable-model catalog: add, list, rm
   profile              Manage named runtime profiles: list, show, set, rm
   help                 Print this help

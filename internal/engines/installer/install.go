@@ -103,19 +103,16 @@ func VersionString(artifact store.RegistryArtifact) string {
 //  1. refuse revoked archive or executable digests,
 //  2. refuse when the persisted index is expired (unless explicitly
 //     skipped),
-//  3. serialize per-family installs under an installation flock and return
-//     the existing record idempotently when the artifact is already
-//     installed and verified on disk,
+//  3. serialize per-family installs under an installation flock,
 //  4. download the archive with mirror fallback and full SHA-256
 //     verification,
-//  5. extract safely into a sibling staging directory under engines/ (same
-//     filesystem for atomic promotion),
-//  6. chmod 0755 the executable and verify its SHA-256 against the signed
-//     artifact,
-//  7. atomically rename the staging directory into
-//     engines/<name>/<variant>/<version>/<sha>/,
-//  8. commit the immutable install to engineInventory.json BEFORE changing
-//     any pointer (ARCHITECTURE.md §6 step 5).
+//  5. run the shared local install path (installVerifiedArchive): safe
+//     extraction, executable digest verification, atomic promotion and
+//     the engineInventory.json commit.
+//
+// The offline ImportBundle (workstream 2F) skips steps 1–4 (the bundle
+// carries its own verified snapshot and archives) and calls the very same
+// installVerifiedArchive path.
 func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifact, opts InstallOptions) (store.EngineInstall, error) {
 	if err := validateArtifact(artifact); err != nil {
 		return store.EngineInstall{}, err
@@ -146,25 +143,10 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 	}
 	defer release()
 
-	// Fast-fail on a pin blocking activation BEFORE any network I/O (the
-	// authoritative check re-runs inside the engineInventory transaction).
-	if opts.Activate && !opts.Force {
-		doc, err := in.Stores.EngineInventory().Read(ctx)
-		if err != nil {
-			return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", err)
-		}
-		if ptr, ok := doc.Pointers[artifact.Name+"/"+artifact.Variant]; ok &&
-			ptr.PinnedDigest != "" && ptr.PinnedDigest != artifact.SHA256 && ptr.ActiveDigest != "" {
-			return store.EngineInstall{}, fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, artifact.Name, artifact.Variant, ptr.PinnedDigest)
-		}
-	}
-
-	existing, err := in.idempotentHit(ctx, artifact, opts)
-	if err != nil {
-		return store.EngineInstall{}, err
-	}
-	if existing != nil {
-		return *existing, nil
+	// An already-installed, on-disk-verified artifact returns
+	// idempotently BEFORE any network I/O (0 HTTP calls on re-install).
+	if rec, done, err := in.preInstallGate(ctx, artifact, opts); err != nil || done {
+		return rec, err
 	}
 
 	// Step 4: verified download with mirror fallback (download.Client
@@ -175,16 +157,80 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 	}
 	defer func() { _ = os.Remove(archivePath) }()
 
-	// Steps 5–6: bounded safe extraction into a sibling staging directory
-	// under engines/ (same filesystem guarantees the atomic rename), then
+	return in.installVerifiedArchive(ctx, artifact, archivePath, opts)
+}
+
+// preInstallGate runs the pin fast-fail and the idempotent-reuse check
+// shared by the online Install (before its download) and the offline
+// installVerifiedArchive path: a pin on a different digest blocks
+// unforced activation, and an already-installed, on-disk-verified
+// artifact is returned idempotently (optionally activated) instead of
+// being re-fetched. It reports done=true when the caller can return the
+// record immediately.
+func (in *Installer) preInstallGate(ctx context.Context, artifact store.RegistryArtifact, opts InstallOptions) (store.EngineInstall, bool, error) {
+	// Fast-fail on a pin blocking activation BEFORE any network I/O (the
+	// authoritative check re-runs inside the engineInventory transaction).
+	if opts.Activate && !opts.Force {
+		doc, err := in.Stores.EngineInventory().Read(ctx)
+		if err != nil {
+			return store.EngineInstall{}, false, fmt.Errorf("installer: read engineInventory: %w", err)
+		}
+		if ptr, ok := doc.Pointers[artifact.Name+"/"+artifact.Variant]; ok &&
+			ptr.PinnedDigest != "" && ptr.PinnedDigest != artifact.SHA256 && ptr.ActiveDigest != "" {
+			return store.EngineInstall{}, false, fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, artifact.Name, artifact.Variant, ptr.PinnedDigest)
+		}
+	}
+	existing, err := in.idempotentHit(ctx, artifact, opts)
+	if err != nil {
+		return store.EngineInstall{}, false, err
+	}
+	if existing != nil {
+		return *existing, true, nil
+	}
+	return store.EngineInstall{}, false, nil
+}
+
+// installVerifiedArchive installs one locally available, verified archive
+// file through the exact shared promotion path (ARCHITECTURE.md §6 steps
+// 4–5 / trust sequence):
+//
+//  1. fast-fail on a pin blocking activation (the authoritative check
+//     re-runs inside the engineInventory transaction),
+//  2. return the existing record idempotently when the artifact is already
+//     installed and verified on disk,
+//  3. extract safely into a sibling staging directory under engines/ (same
+//     filesystem for atomic promotion),
+//  4. chmod 0755 the executable and verify its SHA-256 against the signed
+//     artifact,
+//  5. atomically rename the staging directory into
+//     engines/<name>/<variant>/<version>/<sha>/,
+//  6. commit the immutable install to engineInventory.json BEFORE changing
+//     any pointer (ARCHITECTURE.md §6 step 5).
+//
+// The caller holds the per-family installation flock (acquireInstallLock);
+// no network I/O happens here. This is the single install path shared by
+// the online Install (after its download) and the offline ImportBundle
+// (workstream 2F, zero network I/O).
+func (in *Installer) installVerifiedArchive(ctx context.Context, artifact store.RegistryArtifact, archivePath string, opts InstallOptions) (store.EngineInstall, error) {
+	if err := validateArtifact(artifact); err != nil {
+		return store.EngineInstall{}, err
+	}
+
+	// Pin fast-fail + idempotent reuse (shared with the online Install).
+	if rec, done, err := in.preInstallGate(ctx, artifact, opts); err != nil || done {
+		return rec, err
+	}
+
+	// Bounded safe extraction into a sibling staging directory under
+	// engines/ (same filesystem guarantees the atomic rename), then
 	// executable verification.
 	staged, err := in.stageAndVerify(ctx, artifact, archivePath)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
 
-	// Step 7: atomic promotion of the staging directory into the
-	// immutable install path.
+	// Atomic promotion of the staging directory into the immutable
+	// install path.
 	version := VersionString(artifact)
 	installDir, err := in.Paths.EngineInstallDir(artifact.Name, artifact.Variant, version, artifact.SHA256)
 	if err != nil {
@@ -207,7 +253,7 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 		promoted = true
 	}
 
-	// Step 8: commit the immutable install BEFORE changing pointers
+	// Commit the immutable install BEFORE changing pointers
 	// (ARCHITECTURE.md §6 step 5). If the commit refuses (e.g. a pin
 	// conflict detected authoritatively), undo this call's promotion so no
 	// unrecorded install directory survives.
@@ -262,12 +308,12 @@ func (in *Installer) downloadArchive(ctx context.Context, artifact store.Registr
 	}
 	dest := filepath.Join(destDir, fmt.Sprintf("engine-%s%s", artifact.SHA256, ext))
 	res, err := in.Downloads.Download(ctx, download.Request{
-		URLs:          artifact.URLs,
-		DestPath:      dest,
+		URLs:           artifact.URLs,
+		DestPath:       dest,
 		BookkeepingDir: destDir,
 		ExpectedSHA256: artifact.SHA256,
-		ExpectedSize:  artifact.Size,
-		RequireSHA256: true,
+		ExpectedSize:   artifact.Size,
+		RequireSHA256:  true,
 	})
 	if err != nil {
 		return "", fmt.Errorf("installer: download %s/%s %s: %w", artifact.Name, artifact.Variant, artifact.SHA256, err)
