@@ -30,6 +30,8 @@ Commands:
   version              Print version, commit and build date
   run                  Resolve a model reference, ensure an engine, run and supervise it
   serve                Start the OpenAI-compatible router
+  search               Search Hugging Face for model repositories: GGUF / safetensors (--format, --limit, --sort)
+  quants               Inventory a repo's GGUF quants / safetensors snapshot with advisory host-fit hints
   pull                 Download a model without starting it
   import               Register a local GGUF or safetensors snapshot dir by copy or symlink
   list                 List local model sets
@@ -94,6 +96,10 @@ func dispatch(app *App, args []string) int {
 		return runCommand(app, args[1:])
 	case "serve":
 		return serveCommand(app, args[1:])
+	case "search":
+		return searchCommand(app, args[1:])
+	case "quants":
+		return quantsCommand(app, args[1:])
 	case "pull":
 		return pullCommand(app, args[1:])
 	case "import":

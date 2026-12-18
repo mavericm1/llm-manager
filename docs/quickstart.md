@@ -169,6 +169,25 @@ publication (recorded in its `meta.json`).
 
 ## 3. Acquire models
 
+First discover what exists on Hugging Face — `search` lists model
+repositories (GGUF by default) with downloads, likes and gating state, and
+`quants` inventories the quantizations of one repository (pinned commit,
+exact per-quant sizes, vision projectors) tagged with an advisory `HOST FIT`
+verdict for THIS machine:
+
+```sh
+./result/bin/llmmgr search Qwen --limit 5                    # GGUF repos by downloads
+./result/bin/llmmgr search qwen3 --format safetensors --sort likes
+./result/bin/llmmgr quants hf:Qwen/Qwen3-8B-GGUF             # every quant + host fit
+./result/bin/llmmgr quants hf:Qwen/Qwen3-8B-GGUF:Q4_K_M      # an explicit :<quant>
+                                                              # still lists ALL quants
+```
+
+`quants` accepts `aliases.toml` names too, and both commands print
+machine-readable output with `--json`. The `PULL / QUANTS REF` column of
+`search` and the `REF` column of `quants` are the exact `hf:` references
+`llmmgr pull` consumes.
+
 From Hugging Face (gated repos need `HF_TOKEN` in the environment; it is
 only ever sent to the configured trusted origin and never logged):
 
@@ -330,7 +349,7 @@ prints the machine-readable report.
 ```
 
 All (`ps`, `list`, `inspect`, `bench list`, `catalog list`, `engine list`,
-`profile list`) accept `--json`. `llmmgr logs --tail <bytes>` bounds the log
+`profile list`, `search`, `quants`) accept `--json`. `llmmgr logs --tail <bytes>` bounds the log
 output (default 65536).
 
 The complete local state is **five schema-versioned JSON files** (each

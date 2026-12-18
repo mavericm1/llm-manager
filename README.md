@@ -56,6 +56,8 @@ anything.
 | --- | --- |
 | `llmmgr run <model-ref>` | Resolve a model, ensure an engine, run & supervise it in the foreground (`--engine auto`, `--explain`, `--ctx`, `--threads`, `--gpu-layers`, `--profile`, …) |
 | `llmmgr serve` | OpenAI-compatible multi-model router (`--host`, `--port`, `--max-loaded`, `--api-key`, `--idle-ttl`, `--placement-policy`, …) |
+| `llmmgr search <query>` | Search Hugging Face for model repositories (`--format gguf\|safetensors\|all`, `--limit`, `--sort downloads\|likes\|trending\|lastModified`, `--json`) |
+| `llmmgr quants <hf-ref\|alias>` | Inventory a repo's GGUF quants / safetensors snapshot with advisory host-fit hints (`--json`) |
 | `llmmgr pull <hf-ref>` | Download a model without starting it (`hf:<org>/<repo>:<quant>`, `HF_TOKEN` for gated repos) |
 | `llmmgr import <file.gguf\|snapshot-dir>` | Register a local model by copy (`--copy`) or managed symlink; `--alias`, `--mmproj` |
 | `llmmgr list` | List local model sets (`--json`) |
