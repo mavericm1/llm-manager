@@ -137,13 +137,15 @@ func serveCommand(app *App, args []string) int {
 	// Multi-model residency (workstream 3E): reservation-backed admission
 	// needs a per-device capacity ledger — probe the hardware once at
 	// startup. max-loaded=1 keeps the exact single-resident scheduling
-	// (no ledger).
+	// (no ledger). The ledger books the documented 5% safety headroom
+	// (router.DefaultHeadroomPercent): UsableBytes is floored to 95% of
+	// the observed capacity so serve never books 100.0% of VRAM/RAM.
 	if resolvedMaxLoaded > 1 {
 		snap, err := hwdetect.NewProber().Detect(ctx)
 		if err != nil {
 			return fail(app, fmt.Errorf("hardware probe for multi-model residency (max-loaded %d): %w", resolvedMaxLoaded, err))
 		}
-		routerCfg.Ledger = router.LedgerFromSnapshot(snap, 0.05)
+		routerCfg.Ledger = router.LedgerFromSnapshot(snap, router.DefaultHeadroomPercent)
 	}
 	// --max-body-mb scales both body bounds at the documented 4:1
 	// concurrent:request ratio (router defaults 64 MiB / 16 MiB).
