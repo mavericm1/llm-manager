@@ -135,6 +135,14 @@ same licensing review.
   against the latest upstream GitHub releases — `--json` for machines,
   `--exit-code` for CI/cron drift gates (0 up-to-date, 2 update available,
   1 error).
+- **Automated bump:** [`scripts/update-prebuilt-recipe.sh`](scripts/update-prebuilt-recipe.sh)
+  updates a `mode = "prebuilt"` family in place to the newest verified
+  upstream release: it downloads and SHA-256-verifies every pinned asset
+  (companions included), recomputes `executable_path`/`executable_sha256`,
+  re-validates every recipe through the frozen schema validator before any
+  write, and rewrites the TOML surgically (comments/formatting preserved) —
+  `--dry-run` prints the exact planned diff, `--verify-elf` additionally
+  gates every variant through `verify-elf` on the extracted package tree.
 
 ### Embedded recipe catalog: the zero-checkout single-binary UX
 
