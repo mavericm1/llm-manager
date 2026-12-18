@@ -68,6 +68,9 @@ install with origin `prebuilt-upstream`:
 #   the split cudart companion is fetched/pinned by the recipe; pass a local
 #   copy with a repeatable --companion <file> for an offline install.
 ./result/bin/llmmgr engine install-prebuilt recipes/mistral.rs/prebuilt-cuda128-sm86.toml --activate
+# llamAmpere (llama.cpp fork specialized for RTX 30-series / Ampere SM 86;
+# CUDA 12.4 runtime bundled in the main archive — no companion):
+./result/bin/llmmgr engine install-prebuilt recipes/llamAmpere/prebuilt-cuda12-sm86.toml --activate
 ```
 
 Useful flags: `--activate` (promote to the family's active pointer), `--force`
@@ -76,7 +79,8 @@ Useful flags: `--activate` (promote to the family's active pointer), `--force`
 `--json`. Provenance (recipe SHA-256, upstream pins, companion digests, the
 NixOS patch record) lands in `prebuilt-recipe.json` / `nixos-compat.json`
 inside the immutable install. Evidence:
-[`evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md).
+[`evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md),
+[`evidence/llamampere-prebuilt-proof.md`](evidence/llamampere-prebuilt-proof.md).
 
 ### CPU engines (fully static, hermetic musl builds)
 
@@ -312,7 +316,8 @@ ssh user@target 'llmmgr --version'
   ik_llama.cpp `cpu-avx2`, mistral.rs `cpu-generic`) are static musl ELFs —
   they run on **any** x86_64 Linux distro as-is.
 - `prebuilt-upstream` engines (llama.cpp `prebuilt-cpu`/`prebuilt-vulkan`/
-  `prebuilt-cuda12`, mistral.rs `prebuilt-cpu`/`prebuilt-cuda128-sm86`) are
+  `prebuilt-cuda12`, mistral.rs `prebuilt-cpu`/`prebuilt-cuda128-sm86`,
+  llamAmpere `prebuilt-cuda12-sm86`) are
   the official upstream release binaries: they need glibc ≥ 2.35 (Ubuntu
   22.04-class or newer) and, for the GPU variants, the host NVIDIA driver /
   Vulkan loader only — **zero CUDA toolkit / Vulkan SDK** on the target. On

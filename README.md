@@ -87,6 +87,7 @@ Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 | `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13465 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
 | `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
 | `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
+| `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.1 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |
 
 Every engine is built from a pinned, commit-verified source recipe
 (Recipe Schema v1, [`docs/contracts/recipe-schema.md`](docs/contracts/recipe-schema.md))
@@ -106,15 +107,19 @@ that pass our exact linkage/runtime gates, we verify and use them directly
 found that **zero** upstream binaries passed the then-frozen `fully-static` /
 `driver-dependent` gates, so it authored nothing. The Option-1 amendment added
 the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
-**five** real upstream recipes now ship and pass it with zero compilation:
+**six** real upstream recipes now ship and pass it with zero compilation:
 
 - `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12` (release
-  `b13465`) and `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
-  `v0.9.5`) — install with `llmmgr engine install-prebuilt <recipe.toml>`.
+  `b13465`), `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
+  `v0.9.5`) and `llamAmpere/prebuilt-cuda12-sm86` (llamAmpere release
+  `v0.9.1.1`, the RTX 30-series / Ampere SM 86-specialized llama.cpp
+  fork) — install with `llmmgr engine install-prebuilt <recipe.toml>`.
 
 Each is proven end-to-end (build-stage pipeline, live install + inference on
 NixOS, clean Ubuntu 22.04 runtime, NixOS RPATH hardening) in
-[`docs/evidence/option1-prebuilt-upstream-proof.md`](docs/evidence/option1-prebuilt-upstream-proof.md).
+[`docs/evidence/option1-prebuilt-upstream-proof.md`](docs/evidence/option1-prebuilt-upstream-proof.md);
+llamAmpere additionally carries its own audit & proof
+([`docs/evidence/llamampere-prebuilt-proof.md`](docs/evidence/llamampere-prebuilt-proof.md)).
 The from-source recipes remain the fallback and stay pinned (llama.cpp
 `b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
 `llama.cpp/cuda12` **from-source** publication remains **HOLD** pending NVIDIA
@@ -153,7 +158,7 @@ in `state/logs/`.
   CUDA 12 spike (0E), CPU gates (0G), clean-host proof (0J), Phase-1
   acceptance (1O), ik_llama conformance (2E), mistral.rs audit (3B),
   Phase-3 contention (3G), local NixOS RTX 3090 proof, upstream prebuilt audit,
-  Option-1 prebuilt-upstream proof
+  Option-1 prebuilt-upstream proof, llamAmpere prebuilt proof
 - **Licensing** — [`docs/licensing/redistribution-review.md`](docs/licensing/redistribution-review.md),
   [`docs/licensing/publish-status.json`](docs/licensing/publish-status.json),
   [`docs/licensing/notices/`](docs/licensing/notices/)
@@ -167,7 +172,7 @@ build/drivers/     shared engine build drivers (cmake.sh, cargo.sh, prebuilt.sh)
 build/tests/       offline driver & harness regression tests (python unittest)
 build/toolchains/  pinned container definitions for GPU builds
 build/release/     packaging, snapshots & clean-host proof tooling
-recipes/           Recipe Schema v1 engine recipes (llama.cpp, ik_llama.cpp, mistral.rs)
+recipes/           Recipe Schema v1 engine recipes (llama.cpp, ik_llama.cpp, mistral.rs, llamAmpere)
 nix/               Nix library: verify-elf, pkgsStatic toolchain, smoke checks
 scripts/           build-engine.sh, stage-nixos-cuda-local.sh, packaging, signing
 registry/          signed registry schema & tooling
