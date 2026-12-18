@@ -1,0 +1,138 @@
+# recipes/llama.cpp/vulkan.toml — portable Vulkan driver-dependent build.
+#
+# Workstream 2I qualification recipe (ARCHITECTURE.md §5 "Backend rules" GPU
+# + Target priorities P1, §11 task 2I). Proven against upstream b13449
+# (0e66caddc718cfabf35b7c04c4097a8cfa26eb4e) inside the pinned old-glibc
+# Vulkan builder container (see build/toolchains/vulkan-ubuntu2204.Dockerfile
+# and docs/evidence/2I-vulkan-qualification-report.md).
+#
+# Linkage policy (ARCHITECTURE.md §5):
+#   - linkage = "driver-dependent": host glibc (>= 2.35, Ubuntu 22.04
+#     baseline) + the Vulkan loader interface (libvulkan.so.1) only.
+#   - The Vulkan backend links the loader DIRECTLY (find_package(Vulkan
+#     REQUIRED) + target_link_libraries(ggml-vulkan PRIVATE Vulkan::Vulkan)
+#     in ggml/src/ggml-vulkan/CMakeLists.txt at the pinned commit; there is
+#     NO volk and no dlopen of the loader anywhere in ggml-vulkan), so
+#     loader_discovery = "linked" is the truthful value. Consequence
+#     (recorded honestly in the 2I evidence report): on a host WITHOUT
+#     libvulkan.so.1 the dynamic loader refuses to start the binary with a
+#     clear "cannot open shared object file" error instead of a graceful
+#     backend-unavailable result — ARCHITECTURE.md §5 "Prefer volk-style
+#     dynamic discovery" is an upstream preference llama.cpp b13449 does not
+#     implement; the schema's "linked" value exists precisely for this.
+#   - GLSL -> SPIR-V compilation happens at RUNTIME via Shaderc, which is
+#     linked STATICALLY into the binary (libshaderc_combined.a;
+#     GGML_VULKAN_SHADERC_SHARED defaults OFF and GGML_STATIC forbids the
+#     shared variant). glslc is NOT used at build time at this commit (zero
+#     references in the whole tree — verified by 2I), so no shaderc runtime
+#     library may appear in DT_NEEDED.
+#   - -static-libstdc++ -static-libgcc keeps libstdc++.so.6 / libgcc_s.so.1
+#     out of DT_NEEDED as well.
+#
+# Network-free compile requirements (ARCHITECTURE.md §4):
+#   - Upstream fetches its four Shaderc build-time dependencies (shaderc,
+#     glslang, spirv-tools, spirv-headers) via CMake FetchContent from the
+#     URLs+SHA256 pinned in ggml/src/ggml-vulkan/cmake/shaderc/sources.json.
+#     Those exact archives are baked into the builder image as the local
+#     Shaderc checkout GGML_VULKAN_SHADERC_SOURCE_DIR documents (shaderc tree
+#     + third_party/{glslang,spirv-tools,spirv-headers}, digest-verified at
+#     image-build time). The argument below makes upstream's nested shaderc
+#     ExternalProject take its local-checkout branch, which consumes the
+#     trees directly and never invokes FetchContent — compilation runs with
+#     --network=none. (FETCHCONTENT_SOURCE_DIR_* alone does NOT reach the
+#     nested build — 2I finding; GGML_VULKAN_SHADERC_SOURCE_DIR is in
+#     ggml/src/ggml-vulkan/cmake/shaderc.cmake's propagated settings list.)
+#   - LLAMA_USE_PREBUILT_UI=OFF: never fetch prebuilt UI assets from the HF
+#     bucket during the build.
+#   - LLAMA_OPENSSL=OFF: cpp-httplib would otherwise link OpenSSL::SSL /
+#     OpenSSL::Crypto (libssl.so.3/libcrypto.so.3 not in the allowlist).
+#     HTTPS model download is not a server requirement; models are supplied
+#     as local file sets.
+#   - GGML_OPENMP=OFF: GCC's OpenMP would link shared libgomp.so.1 (not in
+#     the allowlist). ggml's own pthreads threadpool handles graph scheduling
+#     (same rationale as the cuda12 recipe).
+#
+# CPU baseline (portable release artifact): GGML_NATIVE=OFF and every ISA
+# option pinned EXPLICITLY off, so the effective compile flags never depend
+# on build-host defaults or the INS_ENB/SOURCE_DATE_EPOCH state (same
+# determinism rationale as the cpu-avx2 recipe). The CPU side of a Vulkan
+# build only runs tokenization/sampling/fallback ops; the heavy compute is
+# the host GPU's. No CPU feature is therefore required of the host beyond
+# the x86_64 baseline (cpu_features = []).
+#
+# Publication status: this recipe qualifies the P1 Vulkan target; publishing
+# in docs/licensing/publish-status.json remains gated on a separate 0F
+# redistribution review for the Vulkan artifact (untouched by 2I).
+
+revision = 1
+variant = "vulkan"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): upstream llama.cpp Linux
+# releases ship 30+ shared .so files and no compliant static/self-contained
+# Vulkan executable, so this variant builds from source.
+mode = "build"
+patches = []
+
+[build]
+driver = "cmake"
+# Pinned old-glibc Vulkan builder container (built from
+# build/toolchains/vulkan-ubuntu2204.Dockerfile, base
+# ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+# = Ubuntu 22.04, cross-checked against the Docker Hub API). Identity = this
+# image's own digest.
+image = "llm-manager-vulkan-builder@sha256:6c3a742ebcc2f52574df3c7a79aa7a0066b5bcf0fb29522edb6e0428127a6f1b"
+args = [
+  "-DGGML_VULKAN=ON",
+  "-DGGML_STATIC=ON",
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_BACKEND_DL=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_OPENMP=OFF",
+  "-DGGML_CPU_ALL_VARIANTS=OFF",
+  "-DGGML_SSE42=OFF",
+  "-DGGML_AVX=OFF",
+  "-DGGML_AVX2=OFF",
+  "-DGGML_BMI2=OFF",
+  "-DGGML_FMA=OFF",
+  "-DGGML_F16C=OFF",
+  "-DGGML_AVX512=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=OFF",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_OPENSSL=OFF",
+  "-DLLAMA_USE_PREBUILT_UI=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc",
+  # Baked Shaderc build dependency tree (no network at compile time; exact
+  # upstream URLs+SHA256 from ggml/src/ggml-vulkan/cmake/shaderc/sources.json
+  # at the pinned commit, digest-verified into the image at build time).
+  "-DGGML_VULKAN_SHADERC_SOURCE_DIR=/opt/vk-shaderc/shaderc",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "driver-dependent"
+formats = ["gguf"]
+# Ubuntu 22.04 baseline: the oldest supported distro defines the glibc symbol
+# ceiling (verify-elf --glibc-max 2.35).
+glibc_min = "2.35"
+
+[compatibility.vulkan]
+# ggml-vulkan refuses instances below Vulkan 1.2 at runtime
+# (ggml-vulkan.cpp: "Vulkan 1.2 required", api_version < VK_API_VERSION_1_2).
+min_api_version = "1.2.0"
+# Verified against the pinned tree: ggml-vulkan links Vulkan::Vulkan directly
+# (DT_NEEDED libvulkan.so.1); there is no volk and no dlopen of the loader.
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

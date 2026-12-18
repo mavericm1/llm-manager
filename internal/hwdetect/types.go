@@ -226,7 +226,9 @@ type VulkanInfo struct {
 	// for unknown capability — check Confidence to distinguish.
 	Available bool `json:"available"`
 	// LoaderPresent reports whether a Vulkan loader library was found at
-	// one of the standard paths (including the NixOS driver path).
+	// one of the standard paths (including the NixOS driver path), or was
+	// proven loaded by a successful vulkaninfo run (which links the loader
+	// directly, so its execution cannot happen without it).
 	LoaderPresent bool `json:"loader_present"`
 	// Confidence reports how the Vulkan section was established.
 	Confidence Confidence `json:"confidence"`

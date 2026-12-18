@@ -323,6 +323,51 @@ func TestProbeVulkanMissingLoaderAndTool(t *testing.T) {
 	}
 }
 
+func TestProbeVulkanLoaderInferredFromSuccessfulRun(t *testing.T) {
+	// 2I regression (Intel Arc B390 qualification on mavlap-x7): the NixOS
+	// host keeps the Vulkan loader in a /nix/store path outside the static
+	// path list (/run/opengl-driver/lib carries only ICD driver libraries),
+	// yet vulkaninfo runs cleanly and enumerates the GPU. Its successful
+	// execution proves the loader was loaded (direct DT_NEEDED), so
+	// LoaderPresent must be true even when every stat path misses.
+	runner := newStubRunner(func(name string, _ []string) ([]byte, []byte, error) {
+		if name == "vulkaninfo" {
+			return []byte(vulkanSummary), nil, nil
+		}
+		return nil, nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
+	})
+	info := ProbeVulkan(context.Background(), runner, fakeStat()) // nothing on the static paths
+	if !info.LoaderPresent {
+		t.Error("loader present must be inferred true from a successful vulkaninfo run")
+	}
+	if !info.Available || info.Confidence != ConfidenceVerified {
+		t.Errorf("available=%v confidence=%q, want true/verified", info.Available, info.Confidence)
+	}
+	if len(info.Devices) != 2 {
+		t.Fatalf("device count = %d, want 2", len(info.Devices))
+	}
+}
+
+func TestProbeVulkanLoaderInferredOnEmptyEnumeration(t *testing.T) {
+	// Same inference on the verified-absence path: a clean run with zero
+	// devices still loaded the loader, so LoaderPresent must be true while
+	// device availability stays false.
+	const out = "==========\nVULKANINFO\n==========\n\nVulkan Instance Version: 1.3.280\n\n\nDevices:\n"
+	runner := newStubRunner(func(string, []string) ([]byte, []byte, error) {
+		return []byte(out), nil, nil
+	})
+	info := ProbeVulkan(context.Background(), runner, fakeStat())
+	if !info.LoaderPresent {
+		t.Error("loader present must be inferred true even when zero devices enumerate")
+	}
+	if info.Available {
+		t.Error("available must stay false with no devices")
+	}
+	if info.Confidence != ConfidenceVerified {
+		t.Errorf("confidence = %q, want %q", info.Confidence, ConfidenceVerified)
+	}
+}
+
 func TestProbeVulkanDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()

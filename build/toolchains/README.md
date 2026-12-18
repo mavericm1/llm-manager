@@ -5,12 +5,13 @@ builds (ARCHITECTURE.md §4 "One build path", §5 "Backend rules", §10 repo
 layout). CPU engines do **not** use containers here: they build hermetically
 through Nix `pkgsStatic` (see `nix/static-cpu.nix`).
 
-## Two toolchains, two linkage classes
+## Three toolchains, two linkage classes
 
 | Toolchain | Location | Linkage class | Portable to |
 | --- | --- | --- | --- |
 | Nix `pkgsStatic` (musl) | `nix/static-cpu.nix` (`nix:pkgsStatic`) | `fully-static` | NixOS **and** every x86_64 Linux distro — zero `DT_NEEDED`, no `PT_INTERP` |
 | Old-glibc CUDA 12 container | `build/toolchains/cuda12-ubuntu2204.Dockerfile` | `driver-dependent` | Distros with glibc ≥ the recorded ceiling, given the host GPU driver interface (`libcuda.so.1` or the Vulkan loader) |
+| Old-glibc Vulkan container | `build/toolchains/vulkan-ubuntu2204.Dockerfile` | `driver-dependent` | Distros with glibc ≥ 2.35 (Ubuntu 22.04 baseline) plus a host Vulkan loader (`libvulkan.so.1`) and a Vulkan ≥ 1.2 driver |
 
 ### CPU: Nix `pkgsStatic` (musl), `fully-static`
 
@@ -120,3 +121,58 @@ Pinned toolkit identity: **CUDA 12.8.1** (nvcc `V12.8.93`) on **Ubuntu
    cuda --glibc-max 2.35` on every output, and record toolkit version,
    minimum driver, SM targets, PTX coverage and the actual max required
    `GLIBC_<ver>` in the artifact manifest.
+
+## Vulkan builder container (workstream 2I — DONE 2026-12-18)
+
+`vulkan-ubuntu2204.Dockerfile` follows the same digest-pinning workflow on a
+plain `ubuntu:22.04` base (no CUDA toolkit):
+
+```sh
+docker pull ubuntu:22.04
+docker inspect --format='{{index .RepoDigests 0}}' ubuntu:22.04
+# -> ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+#    (cross-checked against the Docker Hub API; ARG VULKAN_BASE_IMAGE default)
+
+docker build -f build/toolchains/vulkan-ubuntu2204.Dockerfile \
+  -t llm-manager-vulkan-builder:local build/toolchains/
+# pinned in recipes/llama.cpp/vulkan.toml by the built image's own digest
+```
+
+Pinned identity: **Ubuntu 22.04** (glibc 2.35, gcc/g++ 11.4.0, CMake 3.22.1,
+Ninja 1.10.1) + `libvulkan-dev` loader stub + two digest-verified baked
+input trees (both fail the image build on any SHA-256 mismatch):
+
+- **Vulkan-Headers 1.4.363.0** (commit `6802bb47…`, tarball
+  `9044fbb3…`) installed into `/usr/local/include` — Ubuntu 22.04's own
+  1.3.204 headers/Vulkan-Hpp are too old for current llama.cpp
+  (`vk::DriverId::eMesaDozen`, value-returning `getProperties2`,
+  `VK_HEADER_VERSION >= 301` guards). Only the *headers* move; the linked
+  loader stub stays the system one (host loader resolves the API at runtime
+  — the allowed driver boundary).
+- **Shaderc + glslang + SPIRV-Tools + SPIRV-Headers** at the exact commits
+  and SHA-256s from
+  `ggml/src/ggml-vulkan/cmake/shaderc/sources.json`, laid out as
+  `/opt/vk-shaderc/shaderc` (+ `third_party/…`) — the local checkout that
+  `-DGGML_VULKAN_SHADERC_SOURCE_DIR` points the nested Shaderc
+  ExternalProject at, so compilation runs `--network=none`.
+  (`FETCHCONTENT_SOURCE_DIR_*` alone does NOT reach that nested build —
+  2I finding.)
+
+Vulkan-specific rules encoded in the image and recipe
+(`recipes/llama.cpp/vulkan.toml`, evidence in
+`docs/evidence/2I-vulkan-qualification-report.md`):
+
+- **No `glslc`**: at current commits llama.cpp embeds GLSL as strings and
+  compiles GLSL→SPIR-V **at runtime** with statically linked Shaderc
+  (`libshaderc_combined.a`); zero `glslc` references exist in the tree.
+  No `libshaderc.so` may ever appear in `DT_NEEDED`.
+- The only driver-interface `DT_NEEDED` is `libvulkan.so.1` (ggml-vulkan
+  links `Vulkan::Vulkan` directly — no volk/dlopen; the recipe records
+  `loader_discovery = "linked"` and a loader-less host fails with a hard
+  dynamic-linker error, proven in the 2I report).
+- Gate: `verify-elf --class driver-dependent --backend vulkan
+  --glibc-max 2.35` (min Vulkan API 1.2 at runtime).
+- NixOS hosts additionally need `scripts/stage-nixos-vulkan-local.sh`
+  (PT_INTERP/RUNPATH re-write to the host glibc + Vulkan loader store
+  path; `--vulkan-loader-lib` for hosts whose `/run/opengl-driver/lib`
+  carries only ICD driver libraries).

@@ -215,9 +215,12 @@ func parseMiB(s string) (uint64, bool) {
 	return v * mib, true
 }
 
-// vulkanLoaderPaths are the standard Vulkan loader locations checked for
+// vulkanLoaderPaths are the standard Vulkan loader locations stat-checked for
 // LoaderPresent, including the NixOS driver path (ARCHITECTURE.md §5:
-// volk-style dynamic discovery of the Vulkan loader).
+// volk-style dynamic discovery of the Vulkan loader). The list is a fast
+// path only: Nix-store loader locations cannot be enumerated statically, so
+// a successful vulkaninfo run (which DT_NEEDEDs libvulkan.so.1 directly)
+// also proves loader presence — see ProbeVulkan.
 var vulkanLoaderPaths = []string{
 	"/lib64/libvulkan.so.1",
 	"/usr/lib64/libvulkan.so.1",
@@ -232,7 +235,10 @@ type StatFunc func(name string) (os.FileInfo, error)
 // ProbeVulkan probes Vulkan capability in two steps:
 //
 //  1. Loader presence: stat the standard loader paths (including the NixOS
-//     /run/opengl-driver path) for LoaderPresent.
+//     /run/opengl-driver path) for LoaderPresent; a successful vulkaninfo
+//     run also proves loader presence (the tool DT_NEEDEDs libvulkan.so.1,
+//     so the dynamic linker must have loaded it) — covering Nix-store
+//     loader locations the static path list cannot enumerate.
 //  2. Device enumeration: run "vulkaninfo --summary" under the strict
 //     deadline and parse deviceName / deviceType / apiVersion / driverInfo
 //     blocks.
@@ -274,6 +280,18 @@ func ProbeVulkan(ctx context.Context, runner CommandRunner, stat StatFunc) Vulka
 		}
 		return info
 	}
+
+	// A successful vulkaninfo run is positive proof the loader is present:
+	// vulkaninfo carries a direct DT_NEEDED on libvulkan.so.1, so the dynamic
+	// linker must have resolved and loaded it for the process to start at all.
+	// The static path list above cannot see Nix-store loader locations (e.g.
+	// NixOS hosts where the loader lives in a vulkan-loader store path and
+	// /run/opengl-driver/lib carries only the ICD driver libraries), so
+	// inferring loader presence from a clean run closes that gap.
+	// (2I finding, Intel Arc B390 qualification on mavlap-x7: vulkaninfo
+	// enumerated the GPU while LoaderPresent stayed false, wrongly gating
+	// out linked Vulkan engines at resolver compatibility.)
+	info.LoaderPresent = true
 
 	devices := parseVulkanSummary(string(stdout))
 	info.Devices = devices
