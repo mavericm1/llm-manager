@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/llm-manager/llm-manager/internal/config"
@@ -32,10 +33,26 @@ const (
 	OriginImportSymlink = "import-symlink"
 )
 
-// Engine install origins.
+// Engine install origins. "prebuilt-upstream" is the owner-approved Option
+// 1 origin (ARCHITECTURE.md §4/§5 amendment): a verified official upstream
+// Linux release binary consumed directly from a prebuilt recipe, never
+// re-hosted or recompiled by this project.
 const (
-	OriginRegistry   = "registry"
-	OriginLocalBuild = "local-build"
+	OriginRegistry         = "registry"
+	OriginLocalBuild       = "local-build"
+	OriginPrebuiltUpstream = "prebuilt-upstream"
+)
+
+// Engine linkage classes (ARCHITECTURE.md §5, registry-schema.md §4.2 and
+// recipe-schema.md §5.3). "prebuilt-upstream" classifies a verified official
+// upstream Linux release binary (mode = "prebuilt" only) and requires
+// glibc_min; "external" is an import-side classification that can never be
+// relabeled as an official package.
+const (
+	LinkageFullyStatic      = "fully-static"
+	LinkageDriverDependent  = "driver-dependent"
+	LinkagePrebuiltUpstream = "prebuilt-upstream"
+	LinkageExternal         = "external"
 )
 
 // Compile-time proof that every document implements Document.
@@ -76,8 +93,9 @@ type KnownRecipe struct {
 // CompatibilitySummary is the shared compatibility vocabulary, frozen
 // identically across recipe schema v1 §8 and registry schema v1 §4.
 // glibc_min / cuda / vulkan follow the same conditional rules:
-// glibc_min appears iff linkage == "driver-dependent", cuda iff backend ==
-// "cuda", vulkan iff backend == "vulkan".
+// glibc_min appears iff linkage == "driver-dependent" or
+// "prebuilt-upstream" (owner-approved Option 1 amendment), cuda iff backend
+// == "cuda", vulkan iff backend == "vulkan".
 type CompatibilitySummary struct {
 	OS          string      `json:"os"`
 	Arch        string      `json:"arch"`
@@ -152,15 +170,15 @@ func (c *CompatibilitySummary) Validate() error {
 		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\" or \"vulkan\"", c.Backend)
 	}
 	switch c.Linkage {
-	case "fully-static", "driver-dependent":
+	case LinkageFullyStatic, LinkageDriverDependent, LinkagePrebuiltUpstream:
 	default:
-		return fmt.Errorf("linkage %q must be \"fully-static\" or \"driver-dependent\"", c.Linkage)
+		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\" or \"prebuilt-upstream\"", c.Linkage)
 	}
-	if c.Linkage == "fully-static" && c.GlibcMin != "" {
+	if c.Linkage == LinkageFullyStatic && c.GlibcMin != "" {
 		return fmt.Errorf("glibc_min must be absent for linkage \"fully-static\"")
 	}
-	if c.Linkage == "driver-dependent" && c.GlibcMin == "" {
-		return fmt.Errorf("glibc_min is required for linkage \"driver-dependent\"")
+	if (c.Linkage == LinkageDriverDependent || c.Linkage == LinkagePrebuiltUpstream) && c.GlibcMin == "" {
+		return fmt.Errorf("glibc_min is required for linkage %q", c.Linkage)
 	}
 	if c.Backend == "cuda" && c.CUDA == nil {
 		return fmt.Errorf("cuda block is required for backend \"cuda\"")
@@ -512,20 +530,41 @@ type RegistryArtifact struct {
 	CUDA                   *CudaInfo   `json:"cuda,omitempty"`
 	Vulkan                 *VulkanInfo `json:"vulkan,omitempty"`
 	// Transport & verification (§4.4).
-	ArchiveFormat    string             `json:"archive_format"`
-	ExecutablePath   string             `json:"executable_path"`
-	SHA256           string             `json:"sha256"`
-	Size             int64              `json:"size"`
-	ExecutableSHA256 string             `json:"executable_sha256"`
-	URLs             []string           `json:"urls"`
-	Provenance       ArtifactProvenance `json:"provenance"`
+	ArchiveFormat    string   `json:"archive_format"`
+	ExecutablePath   string   `json:"executable_path"`
+	SHA256           string   `json:"sha256"`
+	Size             int64    `json:"size"`
+	ExecutableSHA256 string   `json:"executable_sha256"`
+	URLs             []string `json:"urls"`
+	// Companions are the optional split upstream runtime archives of a
+	// prebuilt artifact (owner-approved Option 1 amendment,
+	// registry-schema.md §4.4): prebuilt-only, extracted into the SAME
+	// immutable install directory as the main asset. Absent (or empty) for
+	// every build-mode artifact.
+	Companions []CompanionArchive `json:"companions,omitempty"`
+	Provenance ArtifactProvenance `json:"provenance"`
 }
 
-// ArtifactProvenance mirrors registry-schema.md §5.
+// CompanionArchive is one split upstream runtime archive of a prebuilt
+// registry artifact (registry-schema.md §4.4, owner-approved Option 1
+// amendment): e.g. llama.cpp's cudart-*.tar.gz bundles. Each companion
+// pins its own mirror URLs, SHA-256, byte size and archive format; a
+// companion is always a real archive, never a raw executable.
+type CompanionArchive struct {
+	URLs          []string `json:"urls"`
+	SHA256        string   `json:"sha256"`
+	Size          int64    `json:"size"`
+	ArchiveFormat string   `json:"archive_format"`
+}
+
+// ArtifactProvenance mirrors registry-schema.md §5. SBOMSHA256 is required
+// for mode == "build" and OPTIONAL for mode == "prebuilt" (owner-approved
+// Option 1 amendment): omitted or empty when the artifact is not re-hosted
+// by this project — the verified upstream binary is consumed directly.
 type ArtifactProvenance struct {
 	RecipeSHA256    string `json:"recipe_sha256"`
 	FlakeLockSHA256 string `json:"flake_lock_sha256,omitempty"`
-	SBOMSHA256      string `json:"sbom_sha256"`
+	SBOMSHA256      string `json:"sbom_sha256,omitempty"`
 	AttestationURL  string `json:"attestation_url,omitempty"`
 }
 
@@ -588,11 +627,52 @@ type EngineInstall struct {
 	Adapter          string `json:"adapter"`
 	AdapterVersion   int    `json:"adapter_version"`
 	Executable       string `json:"executable"`
-	InstallDir       string `json:"install_dir"`
-	Origin           string `json:"origin"` // "registry" | "local-build"
-	Linkage          string `json:"linkage"`
-	Backend          string `json:"backend"`
-	InstalledAt      string `json:"installed_at"`
+	// ExecutablePath is the executable's path RELATIVE to InstallDir, in
+	// canonical slash form (e.g. "llama-b13449-bin-ubuntu-cuda-x64/bin/
+	// llama-server" for upstream release archives that nest the binary in a
+	// subdirectory). It is absent for the historical flat layout (the
+	// executable sits directly in the install root under Executable) and
+	// for local builds; use RelativeExecutablePath to resolve it.
+	ExecutablePath string `json:"executable_path,omitempty"`
+	InstallDir     string `json:"install_dir"`
+	Origin         string `json:"origin"` // "registry" | "local-build" | "prebuilt-upstream"
+	Linkage        string `json:"linkage"`
+	Backend        string `json:"backend"`
+	InstalledAt    string `json:"installed_at"`
+}
+
+// RelativeExecutablePath returns the executable's path relative to the
+// install directory in OS-native form. Records without an explicit
+// ExecutablePath keep the historical flat layout: the executable sits
+// directly in the install root under its name. The result is always a
+// safe relative path — absolute paths, ".." traversal, empty components,
+// NUL bytes and backslashes are rejected — so callers can join it with
+// InstallDir and verify containment (config.EnsureWithinRoot) without
+// trusting the stored record.
+func (in EngineInstall) RelativeExecutablePath() (string, error) {
+	rel := in.ExecutablePath
+	if rel == "" {
+		// Historical records and local builds: flat layout.
+		rel = in.Executable
+	}
+	if rel == "" {
+		return "", fmt.Errorf("engineInventory: install %q has neither executable nor executable_path", in.Digest)
+	}
+	if strings.Contains(rel, "\x00") {
+		return "", fmt.Errorf("engineInventory: install %q executable_path %q contains a NUL byte", in.Digest, rel)
+	}
+	if strings.Contains(rel, `\`) {
+		return "", fmt.Errorf("engineInventory: install %q executable_path %q contains a backslash", in.Digest, rel)
+	}
+	if strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("engineInventory: install %q executable_path %q must be relative", in.Digest, rel)
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("engineInventory: install %q executable_path %q contains an unsafe path segment", in.Digest, rel)
+		}
+	}
+	return filepath.FromSlash(rel), nil
 }
 
 // EnginePointer tracks the active / last-known-good / pinned digest for one
@@ -641,8 +721,8 @@ func (d *EngineInventoryDoc) Validate() error {
 		if key != in.Digest {
 			return fmt.Errorf("engineInventory: install key %q does not match digest %q", key, in.Digest)
 		}
-		if in.Origin != OriginRegistry && in.Origin != OriginLocalBuild {
-			return fmt.Errorf("engineInventory: install %q has origin %q, want registry|local-build", key, in.Origin)
+		if in.Origin != OriginRegistry && in.Origin != OriginLocalBuild && in.Origin != OriginPrebuiltUpstream {
+			return fmt.Errorf("engineInventory: install %q has origin %q, want registry|local-build|prebuilt-upstream", key, in.Origin)
 		}
 	}
 	for key := range d.Pointers {

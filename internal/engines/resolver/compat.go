@@ -222,8 +222,11 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		}
 	}
 
-	// glibc for driver-dependent linkage (ARCHITECTURE.md §5).
-	if a.Linkage == adapters.LinkageDriverDependent && a.GlibcMin != "" && !c.synthetic {
+	// glibc for driver-dependent AND prebuilt-upstream linkage (ARCHITECTURE
+	// .md §5; owner-approved Option 1 amendment): both run against the host
+	// glibc runtime, so the host glibc version must be verified and meet the
+	// recorded minimum.
+	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream) && a.GlibcMin != "" && !c.synthetic {
 		if req.Host.Glibc.Confidence == hwdetect.ConfidenceUnknown {
 			return fail(StageCompatibility, "host glibc version unverified")
 		}

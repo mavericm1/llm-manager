@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/llm-manager/llm-manager/internal/config"
@@ -151,13 +153,57 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 
 	// Step 4: verified download with mirror fallback (download.Client
 	// verifies size + SHA-256 over the ENTIRE file before promoting).
+	// Prebuilt artifacts may carry companion archives (owner-approved
+	// Option 1 amendment): each is verified through the identical client
+	// BEFORE anything is staged.
 	archivePath, err := in.downloadArchive(ctx, artifact)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
 	defer func() { _ = os.Remove(archivePath) }()
+	companionPaths, err := in.downloadCompanions(ctx, artifact)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	defer func() {
+		for _, p := range companionPaths {
+			_ = os.Remove(p)
+		}
+	}()
 
-	return in.installVerifiedArchive(ctx, artifact, archivePath, opts)
+	return in.installVerifiedArchiveWithCompanions(ctx, artifact, archivePath, companionPaths, opts)
+}
+
+// downloadCompanions verifies every companion archive of a prebuilt
+// artifact through the 1D client (mirror fallback, full SHA-256 + size
+// verification over the ENTIRE file) into the downloads cache and returns
+// the local paths in artifact order. An artifact without companions
+// yields no paths and performs no I/O.
+func (in *Installer) downloadCompanions(ctx context.Context, artifact store.RegistryArtifact) ([]string, error) {
+	if len(artifact.Companions) == 0 {
+		return nil, nil
+	}
+	paths := make([]string, 0, len(artifact.Companions))
+	for i, comp := range artifact.Companions {
+		destDir := in.Paths.DownloadsCacheDir()
+		if err := os.MkdirAll(destDir, 0o755); err != nil {
+			return nil, fmt.Errorf("installer: create downloads cache dir: %w", err)
+		}
+		dest := filepath.Join(destDir, fmt.Sprintf("engine-companion-%s-%d.%s", artifact.SHA256, i, comp.ArchiveFormat))
+		res, err := in.Downloads.Download(ctx, download.Request{
+			URLs:           comp.URLs,
+			DestPath:       dest,
+			BookkeepingDir: destDir,
+			ExpectedSHA256: comp.SHA256,
+			ExpectedSize:   comp.Size,
+			RequireSHA256:  true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("installer: download companion %d of %s/%s %s: %w", i, artifact.Name, artifact.Variant, artifact.SHA256, err)
+		}
+		paths = append(paths, res.DestPath)
+	}
+	return paths, nil
 }
 
 // preInstallGate runs the pin fast-fail and the idempotent-reuse check
@@ -212,8 +258,22 @@ func (in *Installer) preInstallGate(ctx context.Context, artifact store.Registry
 // the online Install (after its download) and the offline ImportBundle
 // (workstream 2F, zero network I/O).
 func (in *Installer) installVerifiedArchive(ctx context.Context, artifact store.RegistryArtifact, archivePath string, opts InstallOptions) (store.EngineInstall, error) {
+	return in.installVerifiedArchiveWithCompanions(ctx, artifact, archivePath, nil, opts)
+}
+
+// installVerifiedArchiveWithCompanions is the shared promotion path with
+// the locally available companion archives of a prebuilt artifact already
+// downloaded and verified (companionPaths[i] corresponds to
+// artifact.Companions[i]). An artifact that declares companions REQUIRES
+// every companion file: the offline ImportBundle path (which carries only
+// the main archives) fails loudly instead of silently installing an
+// incomplete engine.
+func (in *Installer) installVerifiedArchiveWithCompanions(ctx context.Context, artifact store.RegistryArtifact, archivePath string, companionPaths []string, opts InstallOptions) (store.EngineInstall, error) {
 	if err := validateArtifact(artifact); err != nil {
 		return store.EngineInstall{}, err
+	}
+	if len(artifact.Companions) != len(companionPaths) {
+		return store.EngineInstall{}, fmt.Errorf("installer: artifact %s/%s declares %d companion archive(s) but %d were provided", artifact.Name, artifact.Variant, len(artifact.Companions), len(companionPaths))
 	}
 
 	// Pin fast-fail + idempotent reuse (shared with the online Install).
@@ -224,7 +284,7 @@ func (in *Installer) installVerifiedArchive(ctx context.Context, artifact store.
 	// Bounded safe extraction into a sibling staging directory under
 	// engines/ (same filesystem guarantees the atomic rename), then
 	// executable verification.
-	staged, err := in.stageAndVerify(ctx, artifact, archivePath)
+	staged, err := in.stageAndVerify(ctx, artifact, archivePath, companionPaths)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
@@ -322,9 +382,15 @@ func (in *Installer) downloadArchive(ctx context.Context, artifact store.Registr
 }
 
 // stageAndVerify extracts the archive into a fresh staging directory under
-// engines/ (same filesystem as the final install dir) and verifies the
-// executable digest. On ANY error the staging directory is removed.
-func (in *Installer) stageAndVerify(ctx context.Context, artifact store.RegistryArtifact, archivePath string) (string, error) {
+// engines/ (same filesystem as the final install dir), verifies the
+// executable digest, then extracts every companion archive into the
+// executable's directory (so $ORIGIN-relative loading finds the companion
+// runtime libraries beside the binary). Prebuilt-upstream artifacts allow
+// in-root relative symlinks (owner-approved Option 1 amendment: official
+// upstream release archives contain them). On ANY error the staging
+// directory is removed.
+func (in *Installer) stageAndVerify(ctx context.Context, artifact store.RegistryArtifact, archivePath string, companionPaths []string) (string, error) {
+	limits := in.extractionLimits(artifact)
 	enginesDir := in.Paths.EnginesDir()
 	if err := os.MkdirAll(enginesDir, 0o755); err != nil {
 		return "", fmt.Errorf("installer: create engines dir: %w", err)
@@ -333,7 +399,7 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 	if err != nil {
 		return "", fmt.Errorf("installer: create staging dir: %w", err)
 	}
-	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, staged, artifact.ExecutablePath, in.Limits); err != nil {
+	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
 		_ = os.RemoveAll(staged)
 		return "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
@@ -351,7 +417,66 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 		_ = os.RemoveAll(staged)
 		return "", fmt.Errorf("%w: %s/%s: expected %s, got %s", ErrExecutableDigestMismatch, artifact.Name, artifact.Variant, artifact.ExecutableSHA256, got)
 	}
+	// Companion archives (prebuilt-only) are extracted into the
+	// executable's directory: upstream splits e.g. the CUDA runtime into a
+	// separate cudart-*.tar.gz whose libraries must sit beside the binary
+	// for $ORIGIN-relative loading.
+	for i, companionPath := range companionPaths {
+		if err := in.extractCompanion(ctx, staged, execPath, i, artifact.Companions[i], companionPath, limits); err != nil {
+			_ = os.RemoveAll(staged)
+			return "", err
+		}
+	}
 	return staged, nil
+}
+
+// extractionLimits returns the extraction bounds for one artifact:
+// prebuilt-upstream artifacts additionally allow in-root relative
+// symlinks (owner-approved Option 1 amendment — official upstream release
+// archives legitimately contain them); every other linkage keeps the
+// strict regular-files-only rule.
+func (in *Installer) extractionLimits(artifact store.RegistryArtifact) ExtractLimits {
+	limits := in.Limits
+	if artifact.Linkage == store.LinkagePrebuiltUpstream {
+		limits.AllowInRootSymlinks = true
+	}
+	return limits
+}
+
+// extractCompanion extracts one verified companion archive into the
+// executable's directory inside the staging tree. The archive is first
+// extracted into a private temporary directory under staged and its
+// top-level entries are then moved into place, so a companion can NEVER
+// overwrite an existing file of the main archive (a collision is a hard
+// error). On ANY error the staging directory is the caller's to remove.
+func (in *Installer) extractCompanion(ctx context.Context, staged, execPath string, index int, comp store.CompanionArchive, companionPath string, limits ExtractLimits) error {
+	destDir := filepath.Dir(execPath)
+	tmp, err := os.MkdirTemp(staged, ".companion-")
+	if err != nil {
+		return fmt.Errorf("installer: create companion staging dir: %w", err)
+	}
+	// Companions are always real archives (never "raw").
+	if err := Extract(ctx, comp.ArchiveFormat, companionPath, tmp, "", limits); err != nil {
+		return fmt.Errorf("installer: extract companion %d (%s): %w", index, comp.SHA256, err)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return fmt.Errorf("installer: read companion staging dir: %w", err)
+	}
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return fmt.Errorf("installer: create companion destination %s: %w", destDir, err)
+	}
+	for _, entry := range entries {
+		dst := filepath.Join(destDir, entry.Name())
+		if _, serr := os.Lstat(dst); serr == nil {
+			return fmt.Errorf("%w: companion %d entry %q collides with an existing install file", ErrUnsafeEntry, index, entry.Name())
+		}
+		if err := os.Rename(filepath.Join(tmp, entry.Name()), dst); err != nil {
+			return fmt.Errorf("installer: move companion %d entry %q: %w", index, entry.Name(), err)
+		}
+	}
+	_ = os.RemoveAll(tmp)
+	return nil
 }
 
 // commitInstall records the immutable install in engineInventory.json and
@@ -375,11 +500,15 @@ func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryA
 		Adapter:          artifact.Adapter,
 		AdapterVersion:   artifact.AdapterVersion,
 		Executable:       filepath.Base(artifact.ExecutablePath),
-		InstallDir:       installDir,
-		Origin:           store.OriginRegistry,
-		Linkage:          artifact.Linkage,
-		Backend:          artifact.Backend,
-		InstalledAt:      now.Format(time.RFC3339),
+		// ExecutablePath preserves the archive-relative executable path
+		// (upstream release archives nest the binary in a subdirectory;
+		// flat/raw layouts simply repeat the executable name).
+		ExecutablePath: filepath.ToSlash(artifact.ExecutablePath),
+		InstallDir:     installDir,
+		Origin:         store.OriginRegistry,
+		Linkage:        artifact.Linkage,
+		Backend:        artifact.Backend,
+		InstalledAt:    now.Format(time.RFC3339),
 	}
 	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		if doc.Installs == nil {
@@ -460,8 +589,18 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
+// The executable path is resolved through the install record's
+// RelativeExecutablePath and verified to stay within the install
+// directory (the stored record is never trusted blindly).
 func verifyInstalledExecutable(install store.EngineInstall) error {
-	execPath := filepath.Join(install.InstallDir, install.Executable)
+	rel, err := install.RelativeExecutablePath()
+	if err != nil {
+		return err
+	}
+	execPath, err := withinRoot(install.InstallDir, filepath.Join(install.InstallDir, rel))
+	if err != nil {
+		return fmt.Errorf("%w: executable path of %s: %w", ErrNotInstalled, install.Digest, err)
+	}
 	fi, err := os.Stat(execPath)
 	if err != nil {
 		return fmt.Errorf("%w: executable %s: %w", ErrNotInstalled, execPath, err)
@@ -479,14 +618,35 @@ func verifyInstalledExecutable(install store.EngineInstall) error {
 	return nil
 }
 
+// isLoopbackHTTPURL reports whether raw is plaintext HTTP to a loopback
+// host (127.0.0.1, ::1, localhost): the documented test/offline exception
+// in the companion URL check. The download client remains the authoritative
+// scheme gate at transfer time.
+func isLoopbackHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	host := u.Hostname()
+	return host == "127.0.0.1" || host == "::1" || host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
 // validateArtifact rejects artifacts with missing identity or verification
 // fields before anything is fetched.
 func validateArtifact(artifact store.RegistryArtifact) error {
 	if artifact.Name == "" || artifact.Variant == "" {
 		return errors.New("installer: artifact is missing name or variant")
 	}
-	if !isHex64(artifact.SHA256) || !isHex64(artifact.ExecutableSHA256) {
-		return errors.New("installer: artifact sha256 / executable_sha256 must be 64-char lowercase hex")
+	if !isHex64(artifact.SHA256) {
+		return errors.New("installer: artifact sha256 must be 64-char lowercase hex")
+	}
+	// executable_sha256: REQUIRED by the signed registry schema, but
+	// OPTIONAL in the direct prebuilt-recipe contract (recipe-schema.md
+	// §5.5). Empty here means "not pinned": stageAndVerify (registry path)
+	// then fails loudly on the empty expectation, and the recipe path
+	// verifies the computed digest instead.
+	if artifact.ExecutableSHA256 != "" && !isHex64(artifact.ExecutableSHA256) {
+		return errors.New("installer: artifact executable_sha256 must be 64-char lowercase hex when present")
 	}
 	if artifact.ExecutablePath == "" {
 		return errors.New("installer: artifact executable_path is empty")
@@ -504,6 +664,39 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 	}
 	if artifact.ArchiveFormat == FormatRaw && artifact.ExecutablePath != artifact.Executable {
 		return errors.New("installer: raw artifact executable_path must equal executable")
+	}
+	// Companions (prebuilt-only, owner-approved Option 1 amendment): every
+	// companion must carry a verified digest, a positive size, real
+	// https mirror URLs and a real archive format. The signed index
+	// already enforces the full registry contract; this is the install-
+	// path defense in depth.
+	for i, comp := range artifact.Companions {
+		if artifact.Mode != store.ModePrebuilt {
+			return fmt.Errorf("installer: artifact %s/%s: companions are only valid for mode \"prebuilt\"", artifact.Name, artifact.Variant)
+		}
+		if len(comp.URLs) == 0 {
+			return fmt.Errorf("installer: artifact %s/%s companion %d has no URLs", artifact.Name, artifact.Variant, i)
+		}
+		for _, u := range comp.URLs {
+			// HTTPS is the registry contract; loopback HTTP is the
+			// documented test/offline exception (the download client
+			// still enforces AllowInsecureLoopback at transfer time, so
+			// production transfers never downgrade).
+			if !strings.HasPrefix(u, "https://") && !isLoopbackHTTPURL(u) {
+				return fmt.Errorf("installer: artifact %s/%s companion %d: non-https URL %q", artifact.Name, artifact.Variant, i, u)
+			}
+		}
+		if !isHex64(comp.SHA256) {
+			return fmt.Errorf("installer: artifact %s/%s companion %d: sha256 must be 64-char lowercase hex", artifact.Name, artifact.Variant, i)
+		}
+		if comp.Size < 1 {
+			return fmt.Errorf("installer: artifact %s/%s companion %d: size must be >= 1", artifact.Name, artifact.Variant, i)
+		}
+		switch comp.ArchiveFormat {
+		case FormatTarZst, FormatTarGz, FormatZip:
+		default:
+			return fmt.Errorf("installer: artifact %s/%s companion %d: unsupported archive format %q (a companion is never raw)", artifact.Name, artifact.Variant, i, comp.ArchiveFormat)
+		}
 	}
 	return nil
 }

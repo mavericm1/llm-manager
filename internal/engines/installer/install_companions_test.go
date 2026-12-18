@@ -1,0 +1,143 @@
+package installer
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// ---------------------------------------------------------------------------
+// Owner-approved Option 1 amendment: companion archives on the REGISTRY
+// install path (Install downloads + verifies every companion before any
+// staging) and the offline companion-count gate (an artifact declaring
+// companions never installs incompletely through the bundle path).
+// ---------------------------------------------------------------------------
+
+// companionServer serves the main archive and the companion archive.
+type companionServer struct {
+	main      []byte
+	companion []byte
+	server    *httptest.Server
+}
+
+func newCompanionServer(t *testing.T, main, companion []byte) *companionServer {
+	t.Helper()
+	s := &companionServer{main: main, companion: companion}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/main", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(s.main)
+	})
+	mux.HandleFunc("/companion", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(s.companion)
+	})
+	s.server = httptest.NewServer(mux)
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+func TestInstallRegistryCompanionIntegration(t *testing.T) {
+	ctx := context.Background()
+	mainArchive := buildTarZst(t, []tarEntry{
+		{name: "llama-server", body: fakeExecutable, mode: 0o755},
+	})
+	compArchive := buildTarGz(t, []tarEntry{
+		{name: "libcudart.so.12", body: []byte("ELF-ish cudart"), mode: 0o644},
+	})
+	srv := newCompanionServer(t, mainArchive, compArchive)
+
+	artifact := makeArtifact(mainArchive, sha256Hex(fakeExecutable), []string{srv.server.URL + "/main"}, "b13449", 1, FormatTarZst, "llama-server")
+	artifact.Linkage = store.LinkagePrebuiltUpstream
+	artifact.GlibcMin = "2.35"
+	artifact.Companions = []store.CompanionArchive{{
+		URLs:          []string{srv.server.URL + "/companion"},
+		SHA256:        sha256Hex(compArchive),
+		Size:          int64(len(compArchive)),
+		ArchiveFormat: FormatTarGz,
+	}}
+
+	inst, paths := testInstaller(t)
+	seedStableChannel(ctx, t, inst.Stores, nil, artifact)
+
+	rec, err := inst.Install(ctx, artifact, InstallOptions{Channel: store.ChannelStable})
+	if err != nil {
+		t.Fatalf("Install with companion: %v", err)
+	}
+	// The companion library landed BESIDE the executable.
+	compPath := filepath.Join(rec.InstallDir, "libcudart.so.12")
+	got, err := os.ReadFile(compPath)
+	if err != nil || string(got) != "ELF-ish cudart" {
+		t.Fatalf("companion content: %q, %v", got, err)
+	}
+	// No companion download left behind in the cache.
+	matches, _ := filepath.Glob(filepath.Join(paths.DownloadsCacheDir(), "engine-companion-*"))
+	if len(matches) > 0 {
+		t.Fatalf("companion download left behind: %v", matches)
+	}
+	if left := stagingDirsLeft(t, paths); len(left) > 0 {
+		t.Fatalf("staging dirs left: %v", left)
+	}
+}
+
+func TestInstallRegistryCompanionDigestMismatch(t *testing.T) {
+	ctx := context.Background()
+	mainArchive := buildTarZst(t, []tarEntry{
+		{name: "llama-server", body: fakeExecutable, mode: 0o755},
+	})
+	// The companion URL serves bytes that do NOT hash to the pin.
+	srv := newCompanionServer(t, mainArchive, []byte("wrong companion bytes"))
+
+	artifact := makeArtifact(mainArchive, sha256Hex(fakeExecutable), []string{srv.server.URL + "/main"}, "b13449", 1, FormatTarZst, "llama-server")
+	artifact.Linkage = store.LinkagePrebuiltUpstream
+	artifact.GlibcMin = "2.35"
+	artifact.Companions = []store.CompanionArchive{{
+		URLs:          []string{srv.server.URL + "/companion"},
+		SHA256:        sha256Hex([]byte("the REAL companion")),
+		Size:          17,
+		ArchiveFormat: FormatTarGz,
+	}}
+
+	inst, _ := testInstaller(t)
+	seedStableChannel(ctx, t, inst.Stores, nil, artifact)
+	_, err := inst.Install(ctx, artifact, InstallOptions{Channel: store.ChannelStable})
+	if err == nil || !strings.Contains(err.Error(), "companion") {
+		t.Fatalf("mismatched companion = %v, want the companion failure", err)
+	}
+}
+
+func TestInstallVerifiedArchiveCompanionCountGate(t *testing.T) {
+	// The OFFLINE path (ImportBundle calls installVerifiedArchive with no
+	// companions): an artifact declaring companions fails loudly instead
+	// of silently installing an incomplete engine.
+	mainArchive := buildTarZst(t, []tarEntry{
+		{name: "llama-server", body: fakeExecutable, mode: 0o755},
+	})
+	artifact := makeArtifact(mainArchive, sha256Hex(fakeExecutable), []string{"https://example.invalid/main.tar.zst"}, "b13449", 1, FormatTarZst, "llama-server")
+	artifact.Companions = []store.CompanionArchive{{
+		URLs:          []string{"https://example.invalid/cudart.tar.gz"},
+		SHA256:        strings.Repeat("ab", 32),
+		Size:          1,
+		ArchiveFormat: FormatTarGz,
+	}}
+	inst, _ := testInstaller(t)
+	archivePath := filepath.Join(t.TempDir(), "main.tar.zst")
+	if err := os.WriteFile(archivePath, mainArchive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireInstallLock(context.Background(), inst.Paths.LocksDir(), artifact.Name, artifact.Variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, err = inst.installVerifiedArchive(context.Background(), artifact, archivePath, InstallOptions{})
+	if err == nil || !strings.Contains(err.Error(), "declares 1 companion archive(s) but 0 were provided") {
+		t.Fatalf("offline companion gate = %v, want the loud count failure", err)
+	}
+}

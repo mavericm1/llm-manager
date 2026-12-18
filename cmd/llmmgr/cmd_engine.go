@@ -18,13 +18,15 @@ import (
 
 // engineCommand implements `llmmgr engine <subcommand>` (ARCHITECTURE.md
 // §2/§6): engine package management separate from models — list, install,
-// update, pin, unpin, rollback, prune, the phase-2 local build (build) and
-// the phase-2 signed offline bundle exchange (export/import). Every
-// operation goes through the verified installer, which enforces revocations,
-// index expiry, pins and the active/last-known-good pointer semantics.
+// update, pin, unpin, rollback, prune, the phase-2 local build (build),
+// the direct prebuilt-recipe install (install-prebuilt, owner-approved
+// Option 1) and the phase-2 signed offline bundle exchange
+// (export/import). Every operation goes through the verified installer,
+// which enforces revocations, index expiry, pins and the active /
+// last-known-good pointer semantics.
 func engineCommand(app *App, args []string) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, update, pin, unpin, rollback, prune, build, export, import)")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, update, pin, unpin, rollback, prune, build, export, import)")
 		return 2
 	}
 	switch args[0] {
@@ -32,6 +34,8 @@ func engineCommand(app *App, args []string) int {
 		return engineListCommand(app, args[1:])
 	case "install":
 		return engineInstallCommand(app, args[1:])
+	case "install-prebuilt":
+		return engineInstallPrebuiltCommand(app, args[1:])
 	case "update":
 		return engineUpdateCommand(app, args[1:])
 	case "pin":
@@ -71,7 +75,8 @@ type engineListJSON struct {
 }
 
 // engineListCommand lists installed engines with their pointer status. The
-// ORIGIN column makes local builds ("local-build", workstream 2B) visually
+// ORIGIN column makes local builds ("local-build", workstream 2B) and
+// direct prebuilt-recipe installs ("prebuilt-upstream", Option 1) visually
 // unmistakable from signed registry releases ("registry").
 func engineListCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine list", flag.ContinueOnError)
@@ -190,6 +195,123 @@ func engineInstallCommand(app *App, args []string) int {
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: installed %s %s %s (digest %s, %s)\n",
 		install.Name, install.Variant, install.Version, shortDigest(install.Digest), install.InstallDir)
+	return 0
+}
+
+// engineInstallPrebuiltJSON is the machine-readable row of
+// `engine install-prebuilt --json`.
+type engineInstallPrebuiltJSON struct {
+	Name             string `json:"name"`
+	Variant          string `json:"variant"`
+	Version          string `json:"version"`
+	Digest           string `json:"digest"`
+	Origin           string `json:"origin"`
+	ExecutableSHA256 string `json:"executable_sha256"`
+	InstallDir       string `json:"install_dir"`
+	Activated        bool   `json:"activated"`
+}
+
+// engineInstallPrebuiltCommand implements
+// `llmmgr engine install-prebuilt <recipe.toml>` (owner-approved Option
+// 1 amendment, ARCHITECTURE.md §1/§4/§5/§6): install a Recipe Schema v1
+// mode = "prebuilt" recipe DIRECTLY — the pinned official upstream
+// release asset is verified against its pinned SHA-256, safely extracted
+// (in-root relative symlinks honored for linkage "prebuilt-upstream"),
+// NixOS-compatibility-patched on stub-ld hosts and committed with origin
+// "prebuilt-upstream". The asset comes from the registry mirror URLs or
+// from a local --asset file (offline); companions come from the recipe
+// or matching --companion local files.
+func engineInstallPrebuiltCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine install-prebuilt", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	activate := fs.Bool("activate", false, "promote the new install to its family's active pointer")
+	force := fs.Bool("force", false, "activate even when the family is pinned to another digest")
+	asset := fs.String("asset", "", "use this local file as the pinned upstream asset (offline install; must hash to the recipe's pinned sha256)")
+	var companions stringListFlag
+	fs.Var(&companions, "companion", "local file for one companion archive (repeatable, in recipe order)")
+	noNixOSPatch := fs.Bool("no-nixos-patch", false, "skip the NixOS interpreter/RUNPATH compatibility patch for prebuilt-upstream executables")
+	asJSON := fs.Bool("json", false, "print the install result as JSON")
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(app.Stderr, `usage: llmmgr engine install-prebuilt <recipe.toml> [options]
+
+Install a Recipe Schema v1 mode = "prebuilt" recipe directly: the pinned
+official upstream release asset is SHA-256-verified, safely extracted
+(in-root symlinks allowed for linkage "prebuilt-upstream") and installed
+under engines/<name>/<variant>/<version>/<digest>/ with origin
+"prebuilt-upstream".
+
+  llmmgr engine install-prebuilt recipes/llama.cpp/prebuilt-upstream-llama-vulkan.toml
+  llmmgr engine install-prebuilt recipe.toml --asset ./llama-bin.tar.gz --activate
+
+options:
+`)
+		fs.PrintDefaults()
+	}
+	if _, err := parseInterspersed(fs, args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine install-prebuilt: exactly one <recipe.toml> is required")
+		fs.Usage()
+		return 2
+	}
+	recipePath, err := filepath.Abs(fs.Arg(0))
+	if err != nil {
+		return fail(app, err)
+	}
+	rst, err := os.Stat(recipePath)
+	if err != nil {
+		return fail(app, fmt.Errorf("recipe %s: %w", fs.Arg(0), err))
+	}
+	if !rst.Mode().IsRegular() {
+		return fail(app, fmt.Errorf("recipe %s is not a regular file", fs.Arg(0)))
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	install, err := inst.InstallFromPrebuiltRecipe(ctx, recipePath, installer.PrebuiltRecipeOptions{
+		Activate:            *activate,
+		Force:               *force,
+		LocalAssetPath:      strings.TrimSpace(*asset),
+		LocalCompanionPaths: []string(companions),
+		SkipNixOSPatch:      *noNixOSPatch,
+	})
+	if err != nil {
+		return fail(app, fmt.Errorf("install-prebuilt %s: %w", fs.Arg(0), err))
+	}
+	activated := false
+	if doc, derr := app.Stores().EngineInventory().Read(ctx); derr == nil {
+		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
+			activated = ptr.ActiveDigest == install.Digest
+		}
+	}
+	if *asJSON {
+		if err := writeJSON(app.Stdout, engineInstallPrebuiltJSON{
+			Name:             install.Name,
+			Variant:          install.Variant,
+			Version:          install.Version,
+			Digest:           install.Digest,
+			Origin:           install.Origin,
+			ExecutableSHA256: install.ExecutableSHA256,
+			InstallDir:       install.InstallDir,
+			Activated:        activated,
+		}); err != nil {
+			return fail(app, err)
+		}
+		return 0
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: installed prebuilt %s %s %s (origin %s, digest %s)\n",
+		install.Name, install.Variant, install.Version, install.Origin, shortDigest(install.Digest))
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr:   install dir: %s\n", install.InstallDir)
+	if activated {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr:   active")
+	} else {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr:   staged (not active; the family's active digest is unchanged)")
+	}
 	return 0
 }
 

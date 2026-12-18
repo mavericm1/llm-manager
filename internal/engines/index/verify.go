@@ -128,21 +128,26 @@ type snapshotEnvelope struct {
 // artifactConditionalKeys presence-probes the conditional/nullable keys of
 // one raw artifact object — including explicit nulls, which a typed struct
 // decode cannot distinguish from absent keys. Presence rules
-// (registry-schema.md §4.2–§4.3): glibc_min iff linkage == "driver-
-// dependent"; cuda iff backend == "cuda"; vulkan iff backend == "vulkan";
+// (registry-schema.md §4.2–§4.4): glibc_min iff linkage == "driver-
+// dependent" or "prebuilt-upstream"; cuda iff backend == "cuda"; vulkan iff
+// backend == "vulkan"; companions optional, prebuilt-only;
 // supported_architectures optional/nullable.
 type artifactConditionalKeys struct {
 	SupportedArchitectures json.RawMessage `json:"supported_architectures"`
 	GlibcMin               json.RawMessage `json:"glibc_min"`
 	CUDA                   json.RawMessage `json:"cuda"`
 	Vulkan                 json.RawMessage `json:"vulkan"`
+	Companions             json.RawMessage `json:"companions"`
 }
 
 // provenanceConditionalKeys presence-probes provenance.flake_lock_sha256
-// (required iff mode == "build", forbidden for "prebuilt") and
+// (required iff mode == "build", forbidden for "prebuilt"),
+// provenance.sbom_sha256 (required for "build"; optional — omitted or
+// explicit null — for "prebuilt", owner-approved Option 1 amendment) and
 // provenance.attestation_url (optional https URL).
 type provenanceConditionalKeys struct {
 	FlakeLockSHA256 json.RawMessage `json:"flake_lock_sha256"`
+	SBOMSHA256      json.RawMessage `json:"sbom_sha256"`
 	AttestationURL  json.RawMessage `json:"attestation_url"`
 }
 
@@ -451,10 +456,17 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 	}
 	switch a.Linkage {
 	case "fully-static", "driver-dependent":
+	case "prebuilt-upstream":
+		// Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the
+		// "prebuilt-upstream" class classifies a verified official upstream
+		// Linux release binary and is only valid with mode == "prebuilt".
+		if a.Mode != store.ModePrebuilt {
+			return fmt.Errorf("%w: %s: linkage 'prebuilt-upstream' is only valid with mode = \"prebuilt\" (it classifies a verified official upstream release binary; mode = \"build\" artifacts must be 'fully-static' or 'driver-dependent')", ErrSchemaInvalid, where)
+		}
 	case "external":
-		return fmt.Errorf("%w: %s: linkage 'external' is not an official package linkage; published artifacts must declare 'fully-static' or 'driver-dependent' (ARCHITECTURE.md §5)", ErrSchemaInvalid, where)
+		return fmt.Errorf("%w: %s: linkage 'external' is not an official package linkage; published artifacts must declare 'fully-static', 'driver-dependent' or 'prebuilt-upstream' (ARCHITECTURE.md §5)", ErrSchemaInvalid, where)
 	default:
-		return fmt.Errorf("%w: %s: 'linkage' must be \"fully-static\" or \"driver-dependent\", got %q", ErrSchemaInvalid, where, a.Linkage)
+		return fmt.Errorf("%w: %s: 'linkage' must be \"fully-static\", \"driver-dependent\" or \"prebuilt-upstream\", got %q", ErrSchemaInvalid, where, a.Linkage)
 	}
 	if err := validateStringList(a.CPUFeatures, "cpu_features", where, reCPUFeature, false, true); err != nil {
 		return err
@@ -492,18 +504,19 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 			archSeen[arch] = true
 		}
 	}
-	// glibc_min: REQUIRED iff linkage == "driver-dependent"; MUST BE
-	// ABSENT otherwise.
+	// glibc_min: REQUIRED iff linkage == "driver-dependent" or
+	// "prebuilt-upstream" (both run against the host glibc runtime); MUST
+	// BE ABSENT otherwise.
 	if cond.GlibcMin != nil {
-		if a.Linkage != "driver-dependent" {
-			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for linkage %q (required only for 'driver-dependent')", ErrSchemaInvalid, where, a.Linkage)
+		if a.Linkage != "driver-dependent" && a.Linkage != "prebuilt-upstream" {
+			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for linkage %q (required only for 'driver-dependent' and 'prebuilt-upstream')", ErrSchemaInvalid, where, a.Linkage)
 		}
 		var glibc string
 		if err := json.Unmarshal(cond.GlibcMin, &glibc); err != nil || !reGlibc.MatchString(glibc) {
 			return fmt.Errorf("%w: %s: 'glibc_min' must look like \"<major>.<minor>\" (e.g. \"2.28\"), got %s", ErrSchemaInvalid, where, strings.TrimSpace(string(cond.GlibcMin)))
 		}
-	} else if a.Linkage == "driver-dependent" {
-		return fmt.Errorf("%w: %s: linkage 'driver-dependent' requires 'glibc_min' (the minimum host glibc symbol version requirement)", ErrSchemaInvalid, where)
+	} else if a.Linkage == "driver-dependent" || a.Linkage == "prebuilt-upstream" {
+		return fmt.Errorf("%w: %s: linkage %q requires 'glibc_min' (the minimum host glibc symbol version requirement)", ErrSchemaInvalid, where, a.Linkage)
 	}
 	// cuda: REQUIRED iff backend == "cuda"; MUST BE ABSENT otherwise.
 	if cond.CUDA != nil {
@@ -569,9 +582,61 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 		}
 		urlSeen[u] = true
 	}
+	// companions: OPTIONAL, only valid when mode == "prebuilt" (owner-
+	// approved Option 1 amendment, ARCHITECTURE.md §4): split upstream
+	// runtime archives (e.g. llama.cpp's cudart-*.tar.gz bundles) extracted
+	// into the SAME immutable install directory as the main asset. Unknown
+	// keys inside an entry are rejected by the strict artifact decode.
+	if cond.Companions != nil {
+		if a.Mode != store.ModePrebuilt {
+			return fmt.Errorf("%w: %s: 'companions' is only valid when mode == \"prebuilt\" (split upstream runtime archives; mode \"build\" artifacts are packaged by this project)", ErrSchemaInvalid, where)
+		}
+		if isJSONNull(cond.Companions) {
+			return fmt.Errorf("%w: %s: 'companions' must be an array of objects", ErrSchemaInvalid, where)
+		}
+		if err := validateCompanions(a.Companions, where); err != nil {
+			return err
+		}
+	}
 	// provenance (§5).
 	if err := validateProvenance(raw, a, where); err != nil {
 		return err
+	}
+	return nil
+}
+
+// validateCompanions enforces the per-entry rules of the optional artifact
+// 'companions' array (registry-schema.md §4.4, exact parity to
+// validate_companions in validate-registry.py): unique non-empty https URL
+// lists, 64-hex sha256, size >= 1 and a real archive format (a companion
+// is never "raw").
+func validateCompanions(companions []store.CompanionArchive, where string) error {
+	for i, comp := range companions {
+		cWhere := fmt.Sprintf("%s: companions[%d]", where, i)
+		if len(comp.URLs) == 0 {
+			return fmt.Errorf("%w: %s: 'urls' must be a non-empty array", ErrSchemaInvalid, cWhere)
+		}
+		urlSeen := make(map[string]bool, len(comp.URLs))
+		for j, u := range comp.URLs {
+			if !strings.HasPrefix(u, "https://") || len(u) <= len("https://") || strings.ContainsFunc(u, unicodeSpace) {
+				return fmt.Errorf("%w: %s: 'urls[%d]' must be an https:// URL without whitespace: %q", ErrSchemaInvalid, cWhere, j, u)
+			}
+			if urlSeen[u] {
+				return fmt.Errorf("%w: %s: 'urls' contains duplicate entry %q", ErrSchemaInvalid, cWhere, u)
+			}
+			urlSeen[u] = true
+		}
+		if !reSHA256.MatchString(comp.SHA256) {
+			return fmt.Errorf("%w: %s: 'sha256' must be a 64-character lowercase hex SHA-256 digest, got %q", ErrSchemaInvalid, cWhere, comp.SHA256)
+		}
+		if comp.Size < 1 {
+			return fmt.Errorf("%w: %s: 'size' must be an integer >= 1, got %d", ErrSchemaInvalid, cWhere, comp.Size)
+		}
+		switch comp.ArchiveFormat {
+		case "tar.gz", "tar.zst", "tar.xz", "zip":
+		default:
+			return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar.gz\", \"tar.zst\", \"tar.xz\", \"zip\" (a companion is never a raw executable), got %q", ErrSchemaInvalid, cWhere, comp.ArchiveFormat)
+		}
 	}
 	return nil
 }
@@ -611,9 +676,6 @@ func validateProvenance(rawArtifact json.RawMessage, a *store.RegistryArtifact, 
 	if p.RecipeSHA256 == "" || !reSHA256.MatchString(p.RecipeSHA256) {
 		return fmt.Errorf("%w: %s: 'recipe_sha256' must be a 64-character lowercase hex SHA-256 digest, got %q", ErrSchemaInvalid, provWhere, p.RecipeSHA256)
 	}
-	if p.SBOMSHA256 == "" || !reSHA256.MatchString(p.SBOMSHA256) {
-		return fmt.Errorf("%w: %s: 'sbom_sha256' must be a 64-character lowercase hex SHA-256 digest, got %q", ErrSchemaInvalid, provWhere, p.SBOMSHA256)
-	}
 	// flake_lock_sha256: REQUIRED iff mode == "build"; MUST BE ABSENT for
 	// "prebuilt" (no project build inputs). Presence-probed: an explicit
 	// null or empty string counts as present and is rejected.
@@ -632,6 +694,28 @@ func validateProvenance(rawArtifact json.RawMessage, a *store.RegistryArtifact, 
 	}
 	if err := json.Unmarshal(raw.Provenance, &prov); err != nil {
 		return fmt.Errorf("%w: %s: provenance must be an object", ErrSchemaInvalid, provWhere)
+	}
+	// sbom_sha256: REQUIRED for mode == "build" (ARCHITECTURE.md §6:
+	// generate and audit the SBOM). OPTIONAL for mode == "prebuilt"
+	// (owner-approved Option 1 amendment): omitted or explicit null when
+	// the artifact is not re-hosted by this project — the verified upstream
+	// binary is consumed directly; a digest may still be recorded when an
+	// SBOM auditing the upstream binary is published. Presence-probed: an
+	// explicit empty string counts as present and is rejected.
+	if prov.SBOMSHA256 != nil {
+		if isJSONNull(prov.SBOMSHA256) {
+			if a.Mode == store.ModeBuild {
+				return fmt.Errorf("%w: %s: mode 'build' requires 'sbom_sha256' (the digest of the published SPDX/CycloneDX SBOM)", ErrSchemaInvalid, provWhere)
+			}
+			// prebuilt + explicit null: valid (SBOM not published).
+		} else {
+			var sbom string
+			if err := json.Unmarshal(prov.SBOMSHA256, &sbom); err != nil || !reSHA256.MatchString(sbom) {
+				return fmt.Errorf("%w: %s: 'sbom_sha256' must be a 64-character lowercase hex SHA-256 digest, got %s", ErrSchemaInvalid, provWhere, strings.TrimSpace(string(prov.SBOMSHA256)))
+			}
+		}
+	} else if a.Mode == store.ModeBuild {
+		return fmt.Errorf("%w: %s: mode 'build' requires 'sbom_sha256' (the digest of the published SPDX/CycloneDX SBOM)", ErrSchemaInvalid, provWhere)
 	}
 	switch a.Mode {
 	case store.ModeBuild:

@@ -39,7 +39,7 @@ Commands:
   logs                 Read engine logs, including the last failed start
   bench                Benchmark a model (server-API or llama-bench), list records, or import a verified signed community benchmark bundle (import-community)
   optimize             Measure and rank engine/profile candidates for a model: explainable recommendation from local benchmarks
-  engine               Manage engine packages: list, install, update, pin, unpin, rollback, prune, build, export, import
+  engine               Manage engine packages: list, install, install-prebuilt, update, pin, unpin, rollback, prune, build, export, import
   catalog              Manage the downloadable-model catalog: add, list, rm
   profile              Manage named runtime profiles: list, show, set, rm
   help                 Print this help

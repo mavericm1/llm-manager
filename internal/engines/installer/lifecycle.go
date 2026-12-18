@@ -250,18 +250,26 @@ func (in *Installer) ResolveExecutable(ctx context.Context, digest string) (adap
 	if err != nil {
 		return adapters.EngineRef{}, err
 	}
+	// The executable path comes from the install record's relative path
+	// (validated + containment-checked by verifiedInstall →
+	// verifyInstalledExecutable); upstream release archives may nest the
+	// binary in a subdirectory of the install dir.
+	rel, relErr := install.RelativeExecutablePath()
+	if relErr != nil {
+		return adapters.EngineRef{}, relErr
+	}
 	return adapters.EngineRef{
-		Digest:          install.Digest,
+		Digest:           install.Digest,
 		ExecutableSHA256: install.ExecutableSHA256,
-		ExecutablePath:  filepath.Join(install.InstallDir, install.Executable),
-		Name:            install.Name,
-		Variant:         install.Variant,
-		Version:         install.Version,
-		Adapter:         install.Adapter,
-		AdapterVersion:  install.AdapterVersion,
-		Backend:         install.Backend,
-		Linkage:         install.Linkage,
-		Origin:          install.Origin,
+		ExecutablePath:   filepath.Join(install.InstallDir, rel),
+		Name:             install.Name,
+		Variant:          install.Variant,
+		Version:          install.Version,
+		Adapter:          install.Adapter,
+		AdapterVersion:   install.AdapterVersion,
+		Backend:          install.Backend,
+		Linkage:          install.Linkage,
+		Origin:           install.Origin,
 		// Features / SupportedArchitectures stay nil: engineInventory.json
 		// does not carry them (UNKNOWN, not empty — adapters/workload.go).
 	}, nil

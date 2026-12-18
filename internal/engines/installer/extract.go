@@ -7,9 +7,15 @@
 // Extraction security rules (ARCHITECTURE.md §6 step 4: "Bound expansion,
 // reject escaping paths, links and unexpected entries"):
 //
-//   - ONLY regular files and directories are written. Symlinks, hardlinks,
-//     device nodes, FIFOs and sockets are rejected before anything is
-//     written.
+//   - ONLY regular files and directories are written by default. Symlinks,
+//     hardlinks, device nodes, FIFOs and sockets are rejected before
+//     anything is written. The single documented exception is
+//     ExtractLimits.AllowInRootSymlinks (owner-approved Option 1
+//     amendment): official upstream release archives (linkage
+//     "prebuilt-upstream") legitimately contain RELATIVE symlinks that
+//     resolve strictly inside the extraction root; those are honored,
+//     while absolute, escaping, hardlink, device, FIFO and socket entries
+//     stay rejected.
 //   - Absolute paths, ".." traversal, NUL bytes, backslashes and duplicate
 //     destination paths are rejected; every target path is verified with
 //     config.EnsureWithinRoot.
@@ -53,6 +59,12 @@ const (
 	DefaultMaxEntries    = 4096
 )
 
+// maxSymlinkTargetBytes bounds a symlink link target read out of a zip
+// entry (the target is stored as the entry content). Real link targets are
+// short paths; the bound only exists so a hostile entry cannot stream
+// unbounded data.
+const maxSymlinkTargetBytes = 4096
+
 // O_NOFOLLOW so extraction never writes THROUGH a pre-existing symlink
 // inside the staging directory (defense in depth on top of entry
 // validation).
@@ -70,6 +82,16 @@ type ExtractLimits struct {
 	// MaxFileBytes is the maximum size of a single extracted file.
 	// Zero or negative selects DefaultMaxFileBytes (2 GiB).
 	MaxFileBytes int64
+	// AllowInRootSymlinks permits tar/zip symlinks whose link target is a
+	// non-empty RELATIVE name (no NUL bytes, no backslashes) that resolves
+	// strictly inside the destination root (owner-approved Option 1
+	// amendment for prebuilt-upstream artifacts: official upstream release
+	// archives contain in-root symlinks such as libggml.so →
+	// libggml.so.0). Absolute symlinks, symlinks escaping the destination
+	// root, hardlinks, device nodes, FIFOs and sockets remain rejected in
+	// every case. The default false keeps the historical strict rule:
+	// only regular files and directories are written.
+	AllowInRootSymlinks bool
 }
 
 // withDefaults returns the limits with non-positive fields replaced by the
@@ -181,10 +203,21 @@ func extractTar(ctx context.Context, tr *tar.Reader, destDir string, limits Extr
 			st.count++
 			continue
 		}
-		// Everything that is not a regular file (symlinks, hardlinks,
-		// character/block devices, FIFOs, sockets) is rejected BEFORE
-		// anything is written: only regular files and directories are
-		// allowed (ARCHITECTURE.md §6 step 4).
+		// Symlinks are honored ONLY when AllowInRootSymlinks is set, and
+		// then only when the link target is relative and resolves strictly
+		// inside the destination root (writeSymlink enforces both).
+		if hdr.Typeflag == tar.TypeSymlink && limits.AllowInRootSymlinks {
+			if err := st.writeSymlink(hdr.Name, hdr.Linkname); err != nil {
+				return err
+			}
+			st.count++
+			continue
+		}
+		// Everything else that is not a regular file (hardlinks,
+		// character/block devices, FIFOs, sockets — and every symlink when
+		// AllowInRootSymlinks is false) is rejected BEFORE anything is
+		// written: only regular files and directories are allowed by
+		// default (ARCHITECTURE.md §6 step 4).
 		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("%w: tar entry %q has type %q (only regular files and directories are allowed)", ErrUnsafeEntry, hdr.Name, hdr.Typeflag)
 		}
@@ -219,7 +252,29 @@ func extractZip(ctx context.Context, archivePath, destDir string, limits Extract
 		}
 		mode := zf.Mode()
 		if mode&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: zip entry %q is a symlink", ErrUnsafeEntry, zf.Name)
+			if !limits.AllowInRootSymlinks {
+				return fmt.Errorf("%w: zip entry %q is a symlink", ErrUnsafeEntry, zf.Name)
+			}
+			// A zip symlink stores its (relative) target as the entry
+			// content. Read it bounded, then apply the exact same
+			// in-root validation as tar symlinks.
+			rc, oerr := zf.Open()
+			if oerr != nil {
+				return fmt.Errorf("installer: open zip entry %q: %w", zf.Name, oerr)
+			}
+			target, rerr := io.ReadAll(io.LimitReader(rc, maxSymlinkTargetBytes+1))
+			_ = rc.Close()
+			if rerr != nil {
+				return fmt.Errorf("installer: read zip symlink %q: %w", zf.Name, rerr)
+			}
+			if int64(len(target)) > maxSymlinkTargetBytes {
+				return fmt.Errorf("%w: zip symlink %q target exceeds %d bytes", ErrUnsafeEntry, zf.Name, maxSymlinkTargetBytes)
+			}
+			if err := st.writeSymlink(zf.Name, string(target)); err != nil {
+				return err
+			}
+			st.count++
+			continue
 		}
 		if !mode.IsRegular() {
 			return fmt.Errorf("%w: zip entry %q is not a regular file (mode %s)", ErrUnsafeEntry, zf.Name, mode)
@@ -398,5 +453,43 @@ func (s *extractState) writeFile(name string, r io.Reader, declaredSize int64) e
 		return fmt.Errorf("%w: entry %q exceeds its byte bound (%d)", ErrLimitsExceeded, name, bound)
 	}
 	s.written += n
+	return nil
+}
+
+// writeSymlink creates one validated symlink inside destDir. It is only
+// reachable when ExtractLimits.AllowInRootSymlinks is set (the callers
+// gate on it). The link target must be a non-empty RELATIVE name without
+// NUL bytes or backslashes, and filepath.Clean(join(dir(link), target))
+// must resolve strictly inside destDir — the destination root itself is
+// not a valid target, and anything escaping the root is rejected through
+// both the lexical Clean check and config.EnsureWithinRoot.
+func (s *extractState) writeSymlink(name, linkname string) error {
+	if linkname == "" {
+		return fmt.Errorf("%w: symlink %q has an empty link target", ErrUnsafeEntry, name)
+	}
+	if strings.Contains(linkname, "\x00") {
+		return fmt.Errorf("%w: symlink %q link target contains a NUL byte", ErrUnsafeEntry, name)
+	}
+	if strings.Contains(linkname, `\`) {
+		return fmt.Errorf("%w: symlink %q link target contains a backslash", ErrUnsafeEntry, name)
+	}
+	if filepath.IsAbs(linkname) || strings.HasPrefix(linkname, "/") {
+		return fmt.Errorf("%w: symlink %q has an absolute link target %q", ErrUnsafeEntry, name, linkname)
+	}
+	target, err := s.validateTarget(name)
+	if err != nil {
+		return err
+	}
+	cleanDest := filepath.Clean(s.destDir)
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(target), linkname))
+	if resolved == cleanDest {
+		return fmt.Errorf("%w: symlink %q targets the destination root itself", ErrUnsafeEntry, name)
+	}
+	if _, err := config.EnsureWithinRoot(s.destDir, resolved); err != nil {
+		return fmt.Errorf("%w: symlink %q target %q escapes the destination root: %w", ErrUnsafeEntry, name, linkname, err)
+	}
+	if err := os.Symlink(linkname, target); err != nil {
+		return fmt.Errorf("installer: create symlink %s: %w", target, err)
+	}
 	return nil
 }
