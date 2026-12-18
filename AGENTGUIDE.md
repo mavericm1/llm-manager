@@ -43,6 +43,18 @@ tooling environment on NixOS and Linux.
     `RUNPATH`. `PT_INTERP` must be the standard `/lib64/ld-linux-x86-64.so.2`
     against an old-glibc baseline (AlmaLinux 8 / Ubuntu 22.04), orchestrated via
     Nix-managed tooling and pinned container definitions.
+  - `prebuilt-upstream` (owner-approved Option 1 amendment): verified official
+    upstream Linux release binaries consumed directly (`mode = "prebuilt"`,
+    zero self-compilation, zero re-hosting) must use exactly the standard
+    `/lib64/ld-linux-x86-64.so.2` interpreter with zero `/nix/store` in
+    `PT_INTERP`/`RPATH`/`RUNPATH`; any `RPATH`/`RUNPATH` entry must be `$ORIGIN`
+    or `$ORIGIN/<safe-relative-subpath>` only; `DT_NEEDED` is restricted to the
+    host glibc/C/C++ runtime (`libc`, `libm`, `libdl`, `libpthread`, `librt`,
+    the loader, `libstdc++`, `libgcc_s`, `libgomp`), the per-backend OS GPU
+    driver (`libcuda.so.1` / `libvulkan.so.1`), and self-contained upstream
+    `.so` files residing strictly inside the immutable install directory —
+    never Python/PyTorch, never symlinks escaping the install directory.
+    Self-built official packages still follow the strict rules above.
 - Verify ELF linkage of any built binary with `readelf -d` / `readelf -l`
   before declaring it done.
 
@@ -99,7 +111,11 @@ Non-negotiable write rules:
     (e.g. `go test ./...`, `golangci-lint run`, `shellcheck`).
   - For built binaries, verify ELF linkage with `readelf -d` / `readelf -l`
     (zero `DT_NEEDED` and no `PT_INTERP` for CPU static; standard interpreter
-    and no `/nix/store` in `RPATH`/`RUNPATH` for GPU releases).
+    and no `/nix/store` in `RPATH`/`RUNPATH` for GPU releases; for
+    `prebuilt-upstream` prebuilt upstream binaries: standard interpreter,
+    `$ORIGIN`-only `RPATH`/`RUNPATH`, and `DT_NEEDED` limited to the host
+    glibc/C/C++ runtime, the per-backend OS GPU driver, and in-install-dir
+    upstream `.so` files — use `verify-elf --class prebuilt-upstream`).
   - `nix flake check` must pass before you finish.
 - **Git discipline:**
   - Keep changes focused; one workstream per commit where practical.

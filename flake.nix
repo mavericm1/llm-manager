@@ -177,8 +177,8 @@
                 exit 1
               fi
             }
-            check_frozen_doc ARCHITECTURE.md 75b90321b26182ba6f4915e07c5c43e1ba4d2565ab2eeb8f12ddb3f432cdd901
-            check_frozen_doc AGENTGUIDE.md 0c9d67e047a83de28878e2426eeb5cf67cb09427b947af14978790d88e78ee87
+            check_frozen_doc ARCHITECTURE.md fbd2a3b77cd47fba500d211de7137f6eb395cd7d7319e635a9e013bad4edcf0b
+            check_frozen_doc AGENTGUIDE.md f9a1bc1c6836e34493311f848883949605587e26fa64ff3a3dbc80ff8374c2da
             find "$src" -type f -name '*.sh' -exec ${pkgs.shellcheck}/bin/shellcheck {} +
             ${pkgs.shellcheck}/bin/shellcheck "$src/.githooks/pre-commit"
             touch "$out"

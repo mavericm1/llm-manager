@@ -19,14 +19,23 @@ verified, prebuilt static engine packages. Users need no build toolchain to run
 an official package. This repository owns the build recipes and release process;
 upstream engine source stays upstream.
 
-**Prebuilt-first policy.** When upstream already publishes compiled release
-binaries that pass our exact linkage and runtime verification gates
-(`fully-static` or `driver-dependent`), `llm-manager` targets and verifies
-those upstream binaries directly rather than recompiling and re-hosting them.
-We build from source only when upstream does not ship compliant
-static/self-contained binaries — for example, upstream `llama.cpp` currently
-ships 30+ shared `.so` libraries in its Linux releases, and `ik_llama.cpp`
-ships no Linux binaries. See `mode = "prebuilt" | "build"` in §4.
+**Prebuilt-first policy.** When upstream ships compiled, self-contained
+Linux release binaries — official releases such as `ggml-org/llama.cpp` or
+`EricLBuehler/mistral.rs` — `llm-manager` prefers downloading the verified
+official upstream Linux release bundle directly: `mode = "prebuilt"` with
+linkage class `prebuilt-upstream` (§5), zero self-compilation and zero
+re-hosting. The signed index points at the verified upstream release
+URL(s) (optional mirror allowed) with pinned digests, and the exact
+upstream ELF passes the identical linkage, clean-runtime and inference
+gates. We build from source (`mode = "build"`) only when upstream ships no
+usable Linux binaries (e.g. `ik_llama.cpp` ships none) or when the user
+explicitly requests a `fully-static` musl build. `prebuilt-upstream`
+covers official upstream Linux releases whose self-contained bundles run
+against the host glibc/C/C++ runtime, the OS GPU driver interface and
+upstream `.so` files confined to the immutable install directory; they are
+held to the honest portability rules of §5. Self-built official packages
+still follow the strict `fully-static` / `driver-dependent` rules. See
+`mode = "prebuilt" | "build"` in §4.
 
 ### Process boundary
 
@@ -310,9 +319,17 @@ the executable is produced, per the prebuilt-first policy in §1:
   clean-runtime, and real-inference gates; if compliant, the signed index
   points directly at the verified upstream release URL(s) (optional mirror
   allowed) with pinned digests — no self-compilation or re-hosting.
+  `prebuilt` recipes support optional companion archives (e.g. `llama.cpp`'s
+  split `cudart-*.tar.gz` bundles extracted into the same immutable install
+  directory) and may omit in-archive `license_files` by recording an upstream
+  license URL or SPDX expression instead — `llmmgr` downloads directly from
+  upstream rather than redistributing. Upstream Linux release binaries
+  consumed this way are verified under the `prebuilt-upstream` linkage class
+  (§5).
 - `mode = "build"`: compiles from pinned upstream source via Nix
   `pkgs.pkgsStatic` (CPU) or a pinned old-glibc container (GPU), used only
-  when no compliant upstream binary exists.
+  when no usable upstream Linux binary exists or a static build is
+  explicitly requested.
 
 Ordered patch entries name a file, digest, purpose, upstream issue and removal
 condition. Apply strictly in order against the pinned tree; fail on mismatch or
@@ -351,11 +368,22 @@ the linkage class in engine listings and selection explanations.
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
 | `driver-dependent` | Host glibc runtime and GPU driver interface only: `libcuda` or Vulkan loader and its system driver stack | Official GPU builds |
+| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/lib` `RUNPATH` only — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
 The GPU exception covers the OS driver boundary, not arbitrary SDK libraries.
 Link engine code, ggml, C++ runtime and compute libraries statically. Do not ship
 driver libraries. An external binary cannot be relabeled as an official package.
+
+Self-built official packages (`mode = "build"`) STILL follow the strict
+`fully-static` (musl CPU) / `driver-dependent` (GPU) rules above;
+`prebuilt-upstream` applies only to binaries verified directly from official
+upstream Linux releases. NixOS portability is stated honestly:
+`prebuilt-upstream` glibc binaries run natively on standard Linux distros
+(Ubuntu/Debian/Arch/Fedora/RHEL); on NixOS without
+`programs.nix-ld.enable`, `llmmgr` supports local compatibility (NixOS
+restaging/`patchelf` into the immutable install directory) or falling back
+to `fully-static` builds.
 
 ### Backend rules
 
@@ -476,8 +504,12 @@ linkage checks, and licensing review.
    engines can run offline subject to known revocations; expose stale status.
 4. Fetch a candidate from signed URLs, trying mirrors on failure. Verify archive
    size and SHA-256 before extraction. Bound expansion, reject escaping paths,
-   links and unexpected entries, verify the executable digest, then atomically
-   promote a staged directory under an installation lock.
+   absolute symlinks, escaping `..` symlinks, hardlinks, devices and FIFOs, and
+   reject unexpected entries. Safe extraction allows strictly **in-root relative
+   symlinks** whose target is verified to stay within the install directory
+   (needed for upstream versioned `.so` chains like
+   `libggml.so -> libggml.so.1.3.0`). Verify the executable digest, then
+   atomically promote a staged directory under an installation lock.
 5. Install under `engines/<name>/<variant>/<version>/<sha>/`, where `version`
    identifies upstream plus recipe revision and `sha` is the archive digest.
    Include executable, license texts, SBOM and `meta.json` with provenance.
