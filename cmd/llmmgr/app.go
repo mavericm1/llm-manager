@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"strings"
@@ -77,6 +78,25 @@ type App struct {
 	// exercise the server-API benchmark path hermetically; production
 	// leaves it nil (the 1M supervisor is the loader).
 	loaderOverride adapters.WorkloadLoader
+
+	// RecipesFS overrides the recipe catalog filesystem used by the
+	// cold-start auto-install of matching embedded prebuilt-upstream
+	// engines. nil (production) selects the catalog EMBEDDED in this
+	// binary (llmmanager.EmbeddedRecipes); tests inject a synthetic
+	// fs.FS to drive the selection hermetically.
+	RecipesFS fs.FS
+
+	// RecipesRoot is the catalog root inside RecipesFS (the directory
+	// DiscoverRecipes walks). Empty selects the default "recipes" root
+	// (the //go:embed prefix of the embedded catalog).
+	RecipesRoot string
+
+	// DisableEmbeddedAutoInstall turns OFF the cold-start auto-install of
+	// a matching embedded prebuilt-upstream recipe. `run` leaves it false
+	// (auto-install on); it exists for tests and for operators who want
+	// the strict "never download implicitly" behaviour. serve NEVER
+	// auto-installs regardless (its AllowAcquire is false).
+	DisableEmbeddedAutoInstall bool
 
 	// stores is the lazily built 1A store manager (shared by all
 	// components so every command sees one consistent state view).

@@ -51,7 +51,9 @@ The fastest path needs **no toolchain and no compiler** — `install-prebuilt`
 verifies the pinned official upstream release asset against its recorded
 SHA-256, extracts it safely (in-root relative symlinks honored), applies the
 NixOS interpreter/RPATH compatibility patch on stub-ld hosts, and commits the
-install with origin `prebuilt-upstream`.
+install with origin `prebuilt-upstream`. (Even faster: on a cold host
+`llmmgr run` auto-installs the matching prebuilt recipe with one command —
+see step 4.)
 
 The recipe catalog is **embedded in the `llmmgr` binary**, so the short-name
 form works from any working directory with zero repository checkout. Start by
@@ -203,6 +205,37 @@ the deterministic engine-selection report. Useful verified flags: `--ctx
 8192`, `--threads 8`, `--gpu-layers -1` (all layers to GPU), `--backend
 cuda`, `--profile fast` (step 6), `--variant cpu-avx2`, `--engine-bin
 /path/to/llama-server` (bypass registry selection entirely).
+
+### Cold start: `run` auto-installs the matching engine (one command)
+
+On a completely cold host — no installed engine and no signed-registry
+candidate — `llmmgr run` bootstraps an engine with **one command**: it selects
+the best matching `mode = "prebuilt"` recipe from the catalog embedded in the
+binary, verifies and installs it (the exact verified path of step 2's
+`install-prebuilt`), and starts it:
+
+```sh
+./result/bin/llmmgr pull hf:testorg/tiny
+./result/bin/llmmgr run tiny --explain   # auto-installs e.g. llama.cpp/prebuilt-cpu
+```
+
+This is strictly the **last resort** and never overrides your trust decisions:
+
+- a signed registry or an already-installed engine always keeps precedence;
+- `llmmgr serve` resolves with `AllowAcquire=false`, so the router **never**
+  downloads (unprovisioned entries answer 503);
+- revocations and pins are **never** bypassed (a resolver policy rejection for
+  a revoked digest or pinned variant blocks the auto-install);
+- explicit `--engine` / `--variant` / `--backend` filters restrict the
+  selection **strictly** (a non-matching recipe is rejected, never silently
+  replaced);
+- the model format must be supported by the recipe (a safetensors model skips
+  GGUF-only engines), `--gpu-layers 0` restricts to CPU backends and a
+  non-zero `--gpu-layers` requires a GPU (cuda/vulkan) backend.
+
+`--explain` prints the cold-start report: the hardware evidence, every
+rejected recipe with its concrete reason, and the selected
+`<name>/<variant> <version>`.
 
 ## 5. Multi-model OpenAI router
 

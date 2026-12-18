@@ -165,6 +165,48 @@ patch); a `mode = "build"` short name is refused with a pointer to
 `llmmgr engine build`. The historical `<recipe.toml>` file form keeps
 working verbatim (100% backward compatible).
 
+### Cold-start auto-install: one command from a zero host to a running engine
+
+`llmmgr run` (and `llmmgr bench`) bootstrap an engine with **one command** on
+a completely cold host — no checkout, no registry, no manual `engine install`.
+When resolution finds **no installed engine** and **no signed-registry
+candidates**, the manager selects the best matching `mode = "prebuilt"` recipe
+from the catalog embedded in the binary, verifies and installs it through the
+exact same verified path as `llmmgr engine install-prebuilt`, and resolves the
+resulting executable:
+
+```sh
+# On a fresh host: pull a model, then ONE run command auto-installs a
+# matching verified prebuilt engine and starts it:
+llmmgr pull hf:testorg/tiny
+llmmgr run tiny             # auto-installs e.g. llama.cpp/prebuilt-cpu
+llmmgr run tiny --explain   # prints the hardware evidence, every rejected
+                            # recipe with its reason, and the selected recipe
+```
+
+The selection is strictly gated and never overrides your trust decisions:
+
+- **Only `run`/`bench` acquire.** `llmmgr serve` resolves with
+  `AllowAcquire=false`, so the router **never** downloads — unprovisioned
+  catalog entries answer 503 instead.
+- **The signed registry and installed engines keep precedence.** The embedded
+  catalog is the **last resort**: a host with registry candidates or any
+  installed engine never auto-installs.
+- **Revocations and pins are never bypassed.** If the resolver rejected a
+  candidate because its digest is revoked or its variant is pinned, the
+  auto-install refuses to work around it.
+- **Explicit filters restrict strictly.** `--engine`, `--variant` and
+  `--backend` narrow the selection; a non-matching recipe is rejected, never
+  silently replaced by a different engine.
+- **The model format must be supported** by the recipe (a safetensors model
+  skips GGUF-only engines), and `--gpu-layers 0` restricts selection to CPU
+  backends while a non-zero `--gpu-layers` requires a GPU (cuda/vulkan)
+  backend.
+
+`--explain` prints the full cold-start report: the hardware evidence the
+decision was made from, every rejected recipe with its concrete reason, and
+the selected `<name>/<variant> <version>`.
+
 ## Local state & layout (XDG)
 
 | Path (default) | Contents |

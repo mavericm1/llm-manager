@@ -233,6 +233,20 @@ func (a *App) resolveEngineRef(ctx context.Context, req workloadRequest) (adapte
 		_, _ = fmt.Fprintln(a.Stdout, resolver.FormatExplain(decision))
 	}
 	if decision.Selected == nil {
+		// Cold-start AUTO-INSTALL of a matching embedded prebuilt-upstream
+		// recipe (prebuilt-first policy, ARCHITECTURE.md §1/§4). This is the
+		// LAST resort and is strictly gated:
+		//   - only `run` acquires (serve's AllowAcquire is false → never
+		//     downloads),
+		//   - a signed registry (view.Artifacts) or an installed engine keeps
+		//     resolver precedence (len(view.Artifacts) == 0 here, and
+		//     decision.Selected == nil means no engine fit),
+		//   - a trust-policy rejection (revoked digest / pinned variant) is
+		//     never bypassed,
+		//   - App.DisableEmbeddedAutoInstall turns it off entirely.
+		if req.AllowAcquire && !a.DisableEmbeddedAutoInstall && len(view.Artifacts) == 0 && !embeddedAutoInstallPolicyBlocked(decision) {
+			return a.autoInstallEmbeddedPrebuilt(ctx, req, host, decision)
+		}
 		if resolveErr != nil {
 			return adapters.EngineRef{}, resolveErr
 		}
