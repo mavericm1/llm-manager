@@ -1,0 +1,170 @@
+# nix/static-cpu.nix — hermetic Nix `pkgsStatic` (musl) CPU toolchain module.
+#
+# Exports:
+#   toolchainInfo      machine-readable toolchain identity for recipes
+#                      (`toolchain = "nix:pkgsStatic"`, ARCHITECTURE.md §4):
+#                      compiler name/version, musl version, cmake/ninja
+#                      versions and the nixpkgs revision.
+#   staticCpuShell     devShell (`devShells.x86_64-linux.static-cpu`) with the
+#                      pkgsStatic C/C++ compiler toolchain plus cmake, ninja,
+#                      pkg-config, binutils, git, curl, jq, zstd, gnutar,
+#                      python3 and verify-elf — ready for 0C
+#                      (scripts/build-engine.sh).
+#   mkStaticCpuEngine  builder function producing fully-static CPU engine
+#                      packages via pkgs.pkgsStatic.stdenv.mkDerivation with
+#                      SOURCE_DATE_EPOCH, static linking flags and a
+#                      verify-elf --class fully-static gate on every installed
+#                      executable (ARCHITECTURE.md §5).
+{
+  pkgs,
+  lib,
+  verifyElf ? (import ./verify-elf.nix { inherit pkgs; }).verifyElf,
+  nixpkgsRev ? "unknown",
+}:
+
+let
+  cc = pkgs.pkgsStatic.stdenv.cc;
+in
+{
+  toolchainInfo = {
+    id = "nix:pkgsStatic";
+    compiler = {
+      name = "cc (GNU Compiler Collection)";
+      version = cc.version;
+    };
+    musl = {
+      name = "musl";
+      version = cc.libc.version;
+    };
+    cmake = {
+      name = "cmake";
+      version = pkgs.cmake.version;
+    };
+    ninja = {
+      name = "ninja";
+      version = pkgs.ninja.version;
+    };
+    nixpkgsRev = nixpkgsRev;
+  };
+
+  staticCpuShell = pkgs.mkShell {
+    packages = with pkgs; [
+      cc # pkgsStatic musl C/C++ compiler toolchain (target compiler + libs)
+      cmake
+      ninja
+      pkg-config
+      binutils # readelf, objdump (linkage verification)
+      git
+      curl
+      jq
+      zstd
+      gnutar
+      python3
+      verifyElf
+    ];
+
+    # The pkgsStatic cc-wrapper installs only target-prefixed binaries
+    # (x86_64-unknown-linux-musl-cc/-gcc/-g++/-c++); export the conventional
+    # names so 0C (scripts/build-engine.sh) and interactive use just work.
+    CC = "${cc.targetPrefix}gcc";
+    CXX = "${cc.targetPrefix}g++";
+  };
+
+  mkStaticCpuEngine =
+    {
+      pname,
+      version,
+      src,
+      cmakeFlags ? [ ],
+      targets ? [ ],
+      installBins ? [ ],
+      sourceDateEpoch ? 1,
+    }:
+    pkgs.pkgsStatic.stdenv.mkDerivation (finalAttrs: {
+      inherit pname version src;
+
+      # Build-time tooling comes from the build-platform pkgs (host cmake,
+      # ninja, pkg-config) while the target compiler and C/C++ libraries come
+      # from pkgs.pkgsStatic.stdenv (musl static toolchain) — the latter is
+      # implicit because this derivation is built on the static stdenv.
+      nativeBuildInputs = [
+        pkgs.cmake
+        pkgs.ninja
+        pkgs.pkg-config
+        verifyElf
+      ];
+
+      # Reproducible timestamps (ARCHITECTURE.md §4).
+      SOURCE_DATE_EPOCH = builtins.toString sourceDateEpoch;
+
+      # Static linking policy (ARCHITECTURE.md §5): never build shared
+      # libraries; link executables fully static. The static stdenv adapters
+      # additionally append their own flags (e.g. -DBUILD_SHARED_LIBS:BOOL=OFF
+      # and a -static NIX_CFLAGS_LINK) to this attribute, so consume
+      # finalAttrs.cmakeFlags below rather than the raw parameter.
+      cmakeFlags =
+        cmakeFlags
+        ++ [
+          "-DBUILD_SHARED_LIBS=OFF"
+          "-DCMAKE_EXE_LINKER_FLAGS=-static"
+        ]
+        ++ lib.optionals
+          (lib.all (flag: !lib.hasPrefix "-DCMAKE_BUILD_TYPE" flag) cmakeFlags)
+          [ "-DCMAKE_BUILD_TYPE=Release" ];
+
+      # Explicit configure/build/install phases anchored at the source root.
+      # Defining configurePhase keeps the nixpkgs cmake setup hook from
+      # taking over (it would cd into cmakeBuildDir and consume cmakeFlags
+      # itself); defining buildPhase/installPhase likewise keeps the ninja
+      # setup hook out of the way.
+      configurePhase = ''
+        runHook preConfigure
+        mkdir -p build
+        cmake -G Ninja -S . -B build ${lib.escapeShellArgs finalAttrs.cmakeFlags}
+        runHook postConfigure
+      '';
+
+      buildPhase = ''
+        runHook preBuild
+        ninja -C build ${lib.escapeShellArgs targets}
+        runHook postBuild
+      '';
+
+      installPhase = ''
+        runHook preInstall
+        mkdir -p "$out/bin"
+        ${lib.concatMapStringsSep "\n" (bin: ''
+            if [ -x "build/${bin}" ]; then
+              install -Dm755 "build/${bin}" "$out/bin/${bin}"
+            elif [ -x "${bin}" ]; then
+              install -Dm755 "${bin}" "$out/bin/${bin}"
+            else
+              echo "ERROR: installBins entry '${bin}' not found in the build tree" >&2
+              exit 1
+            fi
+          '') installBins}
+        runHook postInstall
+      '';
+
+      # Hard gate (ARCHITECTURE.md §5 "Release verification"): every installed
+      # executable must be fully-static — zero DT_NEEDED, no PT_INTERP, no
+      # RPATH/RUNPATH, no /nix/store leakage. Runs during `nix build` itself
+      # (postInstall) and again under `doInstallCheck`.
+      postInstall = ''
+        for exe in "$out"/bin/*; do
+          [ -x "$exe" ] || continue
+          verify-elf --class fully-static --backend cpu "$exe"
+        done
+      '';
+
+      doInstallCheck = true;
+      installCheckPhase = ''
+        runHook preInstallCheck
+        for exe in "$out"/bin/*; do
+          [ -x "$exe" ] || continue
+          verify-elf --class fully-static --backend cpu "$exe"
+        done
+        runHook postInstallCheck
+      '';
+    });
+}

@@ -15,12 +15,22 @@
       systems = [ "x86_64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
       pkgsFor = system: import nixpkgs { inherit system; };
+
+      # Phase-0 Nix library modules (nix/): verify-elf, pkgsStatic musl CPU
+      # toolchain (nix/static-cpu.nix), pkgsStatic smoke check.
+      nixFor =
+        system:
+        import ./nix {
+          pkgs = pkgsFor system;
+          nixpkgsRev = nixpkgs.shortRev or nixpkgs.rev or "unknown";
+        };
     in
     {
       devShells = forAllSystems (
         system:
         let
           pkgs = pkgsFor system;
+          nix = nixFor system;
         in
         {
           default = pkgs.mkShell {
@@ -43,6 +53,7 @@
               zstd
               gnutar
               minisign
+              nix.verifyElf # ELF linkage-class verifier (nix/scripts/verify-elf.sh)
 
               # General utilities
               git
@@ -55,6 +66,33 @@
               taplo # TOML lint/format for recipes and config
             ];
           };
+
+          # Hermetic pkgsStatic (musl) CPU build shell for 0C
+          # (scripts/build-engine.sh): static C/C++ toolchain + cmake/ninja +
+          # verify-elf. See nix/static-cpu.nix.
+          static-cpu = nix.staticCpuShell;
+        }
+      );
+
+      packages = forAllSystems (
+        system:
+        let
+          nix = nixFor system;
+        in
+        {
+          verify-elf = nix.verifyElf;
+        }
+      );
+
+      lib = forAllSystems (
+        system:
+        let
+          nix = nixFor system;
+        in
+        {
+          mkStaticCpuEngine = nix.mkStaticCpuEngine;
+          verifyElf = nix.verifyElf;
+          toolchainInfo = nix.toolchainInfo;
         }
       );
 
@@ -62,6 +100,7 @@
         system:
         let
           pkgs = pkgsFor system;
+          nix = nixFor system;
         in
         {
           # Docs guard: required docs exist and contain no stale SQLite
@@ -91,6 +130,41 @@
             check_frozen_doc AGENTGUIDE.md 0c9d67e047a83de28878e2426eeb5cf67cb09427b947af14978790d88e78ee87
             find "$src" -type f -name '*.sh' -exec ${pkgs.shellcheck}/bin/shellcheck {} +
             ${pkgs.shellcheck}/bin/shellcheck "$src/.githooks/pre-commit"
+            touch "$out"
+          '';
+
+          # pkgsStatic musl CPU toolchain smoke: C++17/CMake project built via
+          # mkStaticCpuEngine, verify-elf --class fully-static gate, and the
+          # static binary is executed with expected stdout comparison.
+          pkgsStatic-smoke = nix.pkgsStaticSmokeCheck;
+
+          # Unit tests for the ELF verifier (static musl fixture vs dynamic
+          # Nix-linked fixture; see nix/verify-elf.nix).
+          verify-elf-unit = nix.verifyElfUnit;
+
+          # Recipe schema v1 contract tests (workstream 0A, frozen).
+          recipe-contract = pkgs.runCommand "recipe-contract" {
+            src = self;
+            nativeBuildInputs = [ pkgs.python3 ];
+          } ''
+            # $src in the Nix store is read-only: keep Python from writing
+            # __pycache__ next to the test modules.
+            export PYTHONDONTWRITEBYTECODE=1
+            python3 -m unittest discover -s "$src/recipes/schema/v1" -v
+            touch "$out"
+          '';
+
+          # Registry schema v1 contract tests (workstream 0B, frozen); the
+          # validator shells out to minisign, which must be in PATH.
+          registry-contract = pkgs.runCommand "registry-contract" {
+            src = self;
+            nativeBuildInputs = [
+              pkgs.python3
+              pkgs.minisign
+            ];
+          } ''
+            export PYTHONDONTWRITEBYTECODE=1
+            python3 -m unittest discover -s "$src/registry/schema/v1" -v
             touch "$out"
           '';
         }
