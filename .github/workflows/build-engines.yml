@@ -1,0 +1,222 @@
+# .github/workflows/build-engines.yml — recipe-derived engine build matrix
+# (workstream 0H, Phase 0).
+#
+# ARCHITECTURE.md §6: "Build workers produce unsigned artifacts and
+# attestations. A separate restricted release job verifies gates and signs
+# snapshots; build jobs have no signing keys."
+#
+# THIS WORKFLOW CONTAINS ZERO SIGNING KEYS AND ZERO RELEASE SECRETS. It
+# only:
+#   1. discovers + validates every recipes/*/<variant>.toml (frozen 0A
+#      validator) and derives a JSON build matrix, annotated with the 0F
+#      publish status from docs/licensing/publish-status.json;
+#   2. builds each variant hermetically through the Nix flake
+#      (scripts/build-engine.sh), runs the 0G verification gates
+#      (build/verification/run-gates.sh) and — for PUBLISH targets only —
+#      packages a deterministic release candidate
+#      (scripts/package-engine.sh, which re-enforces Hard Gate A
+#      verification evidence and Hard Gate B publish status itself);
+#   3. emits SLSA-style build provenance (actions/attest-build-provenance)
+#      and uploads UNSIGNED candidate artifacts + gate reports.
+#
+# HOLD targets (0F §8.3, e.g. llama.cpp/cuda12) are built and gated but
+# NEVER packaged: a build report (gate report + staged manifest/meta) is
+# uploaded instead, so a failed/held CUDA build still produces evidence
+# without blocking validated CPU releases.
+#
+# Signing happens only in .github/workflows/release-engines.yml
+# (environment: release-signing).
+
+name: build engines
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "recipes/**"
+      - "build/**"
+      - "nix/**"
+      - "scripts/**"
+      - "docs/licensing/publish-status.json"
+      - "testdata/models/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/build-engines.yml"
+  pull_request:
+    paths:
+      - "recipes/**"
+      - "build/**"
+      - "nix/**"
+      - "scripts/**"
+      - "docs/licensing/publish-status.json"
+      - "testdata/models/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/build-engines.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # actions/attest-build-provenance (OIDC)
+  attestations: write # actions/attest-build-provenance
+  actions: read # actions/attest-build-provenance
+
+concurrency:
+  group: build-engines-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: Recipe discovery & validation
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.discover.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v12
+
+      # Scan recipes/*/*.toml (excluding source.toml), validate every merged
+      # recipe with the frozen 0A validator BEFORE anything else, and emit
+      # the build matrix: engine, variant, recipe path, upstream version,
+      # recipe revision and the 0F publish status of the (name, variant)
+      # target (UNLISTED when absent — packaging refuses those).
+      - name: Validate recipes and derive the build matrix
+        id: discover
+        env:
+          PUBLISH_STATUS: docs/licensing/publish-status.json
+        run: |
+          set -euo pipefail
+          entries="[]"
+          found=0
+          for variant_toml in recipes/*/*.toml; do
+            base=$(basename -- "$variant_toml")
+            [ "$base" = "source.toml" ] && continue
+            found=1
+            # Validation precedes everything (frozen recipe-schema.md §9).
+            merged=$(nix develop --command python3 \
+              recipes/schema/v1/validate-recipe.py "$variant_toml")
+            name=$(printf '%s' "$merged" | jq -r '.name')
+            variant=$(printf '%s' "$merged" | jq -r '.variant')
+            upstream=$(printf '%s' "$merged" | jq -r '.source.upstream_version')
+            revision=$(printf '%s' "$merged" | jq -r '.revision')
+            publish_status=$(jq -r --arg target "$name/$variant" \
+              '.targets[$target].status // "UNLISTED"' "$PUBLISH_STATUS")
+            entries=$(jq -c \
+              --arg engine "$(dirname -- "$variant_toml" | xargs basename)" \
+              --arg variant "$variant" \
+              --arg recipe "$variant_toml" \
+              --arg upstream "$upstream" \
+              --argjson revision "$revision" \
+              --arg status "$publish_status" \
+              '. + [{engine: $engine, variant: $variant, recipe: $recipe,
+                     upstream_version: $upstream, recipe_revision: $revision,
+                     publish_status: $status}]' <<<"$entries")
+            echo "discovered $name/$variant (publish status: $publish_status)"
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "::error::no variant recipes found under recipes/*/" >&2
+            exit 1
+          fi
+          echo "matrix={\"include\":$entries}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build ${{ matrix.engine }}/${{ matrix.variant }}
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v12
+
+      # Hermetic build through the single build entrypoint (0C). For
+      # fully-static CPU recipes the script re-enters
+      # `nix develop .#static-cpu` (pkgsStatic musl toolchain) itself.
+      - name: Build engine package (nix develop)
+        env:
+          RECIPE: ${{ matrix.recipe }}
+          ENGINE: ${{ matrix.engine }}
+          VARIANT: ${{ matrix.variant }}
+          UPSTREAM_VERSION: ${{ matrix.upstream_version }}
+          RECIPE_REVISION: ${{ matrix.recipe_revision }}
+        run: |
+          set -euo pipefail
+          nix develop --command ./scripts/build-engine.sh "$RECIPE" \
+            --out-dir build/out --source-date-epoch 0
+          # Staged dir (0C contract): build/out/<name>/<variant>/<upstream>-r<rev>
+          STAGED_DIR="build/out/${ENGINE}/${VARIANT}/${UPSTREAM_VERSION}-r${RECIPE_REVISION}"
+          test -d "$STAGED_DIR" || { echo "::error::staged dir missing: $STAGED_DIR"; exit 1; }
+          echo "STAGED=$STAGED_DIR" >> "$GITHUB_ENV"
+
+      # The five 0G release gates (ARCHITECTURE.md §5). Non-zero exit on any
+      # gate failure fails the job — an unverified artifact is never
+      # packaged or uploaded as a candidate.
+      - name: Run 0G verification gates
+        run: |
+          set -euo pipefail
+          nix develop --command ./build/verification/run-gates.sh "$STAGED" \
+            --model testdata/models/stories260K-f32.gguf \
+            --report gate-report.json
+
+      # Package the release candidate (deterministic .tar.zst + SPDX 2.3
+      # SBOM + 0B artifact entry). scripts/package-engine.sh re-enforces
+      # Hard Gate A (gate report passed + executable_sha256 matches manifest
+      # AND disk) and Hard Gate B (0F publish status) — defense in depth.
+      - name: Package release candidate (PUBLISH targets only)
+        if: matrix.publish_status == 'PUBLISH'
+        run: |
+          set -euo pipefail
+          nix develop --command ./scripts/package-engine.sh "$STAGED" \
+            --gate-report gate-report.json \
+            --out-dir release-candidates \
+            --publish-status docs/licensing/publish-status.json \
+            --notices-dir docs/licensing/notices \
+            --source-date-epoch 0
+
+      # HOLD/unlisted targets: keep the build evidence (gate report +
+      # staged manifest/meta) but never package (0F §8.3; ARCHITECTURE.md
+      # §11 phase-0 exit: "Produce a CUDA build report even if release is
+      # blocked").
+      - name: Record HOLD build report (not packaged — 0F §8.3)
+        if: matrix.publish_status != 'PUBLISH'
+        run: |
+          set -euo pipefail
+          mkdir -p hold-reports
+          cp gate-report.json hold-reports/
+          cp "$STAGED/manifest.unsigned.json" hold-reports/
+          cp "$STAGED/meta.json" hold-reports/
+          echo "target ${{ matrix.engine }}/${{ matrix.variant }} is ${{ matrix.publish_status }}: build report recorded, packaging refused"
+
+      # SLSA-style build provenance linking inputs to the output digest
+      # (ARCHITECTURE.md §4). Unsigned candidates only — no keys, no
+      # release secrets anywhere in this job.
+      - name: Attest build provenance
+        if: matrix.publish_status == 'PUBLISH'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release-candidates/*.tar.zst
+
+      - name: Upload unsigned candidate artifacts
+        if: matrix.publish_status == 'PUBLISH'
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ matrix.engine }}-${{ matrix.variant }}
+          path: |
+            release-candidates/
+            gate-report.json
+          if-no-files-found: error
+
+      - name: Upload HOLD build report
+        if: matrix.publish_status != 'PUBLISH'
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-report-${{ matrix.engine }}-${{ matrix.variant }}
+          path: hold-reports/
+          if-no-files-found: error

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "source": "docs/licensing/redistribution-review.md",
+  "generated": "2026-12-17",
+  "note": "Machine-readable publish/hold gate derived directly from docs/licensing/redistribution-review.md §1 (publish/hold table) and §8.3 (hard gate). 0H packaging (scripts/package-engine.sh) and snapshot signing (build/release/snapshot.py) must refuse to package or sign any target whose status is not exactly PUBLISH.",
+  "targets": {
+    "llama.cpp/cpu-generic": {
+      "status": "PUBLISH"
+    },
+    "llama.cpp/cpu-avx2": {
+      "status": "PUBLISH"
+    },
+    "llama.cpp/cuda12": {
+      "status": "HOLD",
+      "reason": "CUDA 12.x toolkit version unpinned; NVIDIA EULA/Attachment A not reviewed for the exact version",
+      "checklist": "docs/licensing/redistribution-review.md §5.3 (release-owner sign-off checklist)",
+      "unblock": "0E pins toolkit+image digest; release owner completes the sign-off checklist in docs/licensing/redistribution-review.md §5 and flips this record in §1 and §8.3"
+    },
+    "testdata/models/stories260K-f32.gguf": {
+      "status": "PUBLISH"
+    }
+  }
+}
