@@ -47,7 +47,12 @@ in
     nixpkgsRev = nixpkgsRev;
   };
 
-  staticCpuShell = pkgs.mkShell {
+  # mkShellNoCC, NOT mkShell: the default mkShell pulls in the HOST stdenv
+  # cc-wrapper, whose setup hook exports CC=gcc / CXX=g++ (the GNU glibc
+  # wrapper, x86_64-unknown-linux-gnu) and clobbers the musl exports below.
+  # mkShellNoCC omits the host cc-wrapper so the pkgsStatic musl toolchain is
+  # the only compiler in the shell.
+  staticCpuShell = pkgs.mkShellNoCC {
     packages = with pkgs; [
       cc # pkgsStatic musl C/C++ compiler toolchain (target compiler + libs)
       cmake
@@ -64,10 +69,25 @@ in
     ];
 
     # The pkgsStatic cc-wrapper installs only target-prefixed binaries
-    # (x86_64-unknown-linux-musl-cc/-gcc/-g++/-c++); export the conventional
-    # names so 0C (scripts/build-engine.sh) and interactive use just work.
-    CC = "${cc.targetPrefix}gcc";
-    CXX = "${cc.targetPrefix}g++";
+    # (x86_64-unknown-linux-musl-cc/-gcc/-g++/-c++/-ar/-ranlib/-strip). The
+    # binutils-wrapper setup hook exports AR/RANLIB/STRIP (and friends) with
+    # UNprefixed host names after the shell env is built, so the conventional
+    # names are (re-)exported from shellHook — which runs after every setup
+    # hook — pointing at the musl target tools
+    # (cc.targetPrefix == "x86_64-unknown-linux-musl-"). This guarantees 0C
+    # (scripts/build-engine.sh) and interactive use can never pick up the
+    # host GNU toolchain.
+    shellHook =
+      let
+        prefix = cc.targetPrefix;
+      in
+      ''
+        export CC="${prefix}gcc"
+        export CXX="${prefix}g++"
+        export AR="${prefix}ar"
+        export RANLIB="${prefix}ranlib"
+        export STRIP="${prefix}strip"
+      '';
   };
 
   mkStaticCpuEngine =
