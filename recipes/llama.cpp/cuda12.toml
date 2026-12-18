@@ -1,0 +1,117 @@
+# recipes/llama.cpp/cuda12.toml — broad-SM CUDA 12 driver-dependent build.
+#
+# Workstream 0E spike recipe (ARCHITECTURE.md §5 "Backend rules" CUDA, §11
+# task 0E). Proven against upstream b13449
+# (0e66caddc718cfabf35b7c04c4097a8cfa26eb4e) inside the pinned old-glibc
+# CUDA 12 builder container (see build/toolchains/cuda12-ubuntu2204.Dockerfile
+# and docs/evidence/0E-cuda12-spike-report.md).
+#
+# Linkage policy (ARCHITECTURE.md §5):
+#   - linkage = "driver-dependent": host glibc (>= 2.35, Ubuntu 22.04
+#     baseline) + the NVIDIA driver interface (libcuda.so.1) only.
+#   - CUDA runtime/compute libraries are linked STATICALLY:
+#     GGML_STATIC=ON makes ggml-cuda link CUDA::cudart_static,
+#     CUDA::cublas_static and CUDA::cublasLt_static (verified present in
+#     ggml/src/ggml-cuda/CMakeLists.txt at the pinned commit), so no
+#     libcudart/libcublas/libcublasLt shared object may appear in DT_NEEDED.
+#   - -static-libstdc++ -static-libgcc keeps libstdc++.so.6 / libgcc_s.so.1
+#     out of DT_NEEDED as well.
+#   - CUDA::cuda_driver links the stub libcuda.so (SONAME libcuda.so.1);
+#     at runtime the real driver library is resolved from the host — this is
+#     the allowed driver boundary, not a shipped SDK library.
+#
+# Network-free compile requirements (ARCHITECTURE.md §4):
+#   - LLAMA_USE_PREBUILT_UI=OFF: never fetch prebuilt UI assets from the HF
+#     bucket during the build.
+#   - GGML_CUDA_CCCL_VERSION is empty by default (no FetchContent fetch).
+#   - GGML_CUDA_NCCL=OFF explicitly: NCCL defaults ON upstream and would
+#     link libnccl.so.2 (a shared library, disallowed) if a toolkit with NCCL
+#     were present; deterministically off here.
+#   - LLAMA_OPENSSL=OFF: cpp-httplib would otherwise link OpenSSL::SSL /
+#     OpenSSL::Crypto (libssl.so.3/libcrypto.so.3 not in the allowlist).
+#     HTTPS model download is not a server requirement; models are supplied
+#     as local file sets.
+#   - GGML_OPENMP=OFF: GCC's OpenMP would link shared libgomp.so.1 (not in
+#     the allowlist). ggml's own pthreads threadpool handles graph
+#     scheduling; OpenMP only parallelizes a few ggml-cpu internals (same
+#     rationale as the cpu-avx2 recipe, which links libgomp.a statically).
+#
+# SM/PTX coverage (ARCHITECTURE.md §5 "CUDA"): one broad package targeting
+# SM 7.5 (Turing), 8.0 (A100), 8.6 (Ampere consumer, e.g. RTX 3090),
+# 8.9 (Ada) and 9.0 (Hopper). No suffix in CMAKE_CUDA_ARCHITECTURES compiles
+# each target as BOTH device code (SASS) and forward-compatible PTX, so PTX
+# coverage equals the SASS list (JIT fallback for future GPUs within the
+# driver's PTX support). GGML_NATIVE=OFF: build-host GPUs never leak into
+# the artifact.
+#
+# Publication status: HOLD — see docs/licensing/publish-status.json and
+# docs/licensing/redistribution-review.md §5.3 (NVIDIA EULA Attachment A
+# sign-off for CUDA 12.8.1 required before any public release).
+
+revision = 1
+variant = "cuda12"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): upstream llama.cpp Linux
+# releases ship 30+ shared .so files and no compliant static/self-contained
+# CUDA executable, so this variant builds from source.
+mode = "build"
+patches = []
+
+[build]
+driver = "cmake"
+# Pinned old-glibc CUDA 12 builder container (built from
+# build/toolchains/cuda12-ubuntu2204.Dockerfile, base
+# nvidia/cuda@sha256:a99a1860ba8e2916e5c3e73b72ec4c4301653a84586e05bfc9a2aa2d58027e97
+# = CUDA 12.8.1-devel-ubuntu22.04). Identity = this image's own digest.
+image = "llm-manager-cuda12-builder@sha256:4acbda100889f0e68e19772420193e28e7824f2c5e7a5a639e201d4b88ae843f"
+args = [
+  "-DGGML_CUDA=ON",
+  "-DGGML_STATIC=ON",
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_BACKEND_DL=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_OPENMP=OFF",
+  "-DGGML_CUDA_NCCL=OFF",
+  "-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90",
+  "-DCMAKE_CUDA_RUNTIME_LIBRARY=Static",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=OFF",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_OPENSSL=OFF",
+  "-DLLAMA_USE_PREBUILT_UI=OFF",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "driver-dependent"
+formats = ["gguf"]
+# Ubuntu 22.04 baseline: the oldest supported distro defines the glibc symbol
+# ceiling (verify-elf --glibc-max 2.35).
+glibc_min = "2.35"
+
+[compatibility.cuda]
+# Pinned toolkit: CUDA 12.8.1 (nvidia/cuda:12.8.1-devel-ubuntu22.04;
+# nvcc V12.8.93; cuda-cudart 12.8.90-1, libcublas 12.8.4.1-1).
+toolkit_version = "12.8.1"
+# CUDA 12.x minor-version-compatibility minimum driver (Linux). The host
+# driver used for the 0E proof (620.85.02) far exceeds it; the full CUDA
+# 12.8 feature set officially pairs with driver >= 570.26.
+min_driver_version = "525.60.13"
+sm_targets = ["75", "80", "86", "89", "90"]
+# No suffix in CMAKE_CUDA_ARCHITECTURES emits SASS + PTX per target, so PTX
+# coverage equals the SASS list.
+ptx_targets = ["75", "80", "86", "89", "90"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+  "licenses/LICENSE-shaderc",
+]

@@ -69,36 +69,47 @@ Accidental `GLIBC_2.38+` requirements (e.g. from new symbols in `memcpy`,
 promise; the verifier is the gate that catches them. Record the actual
 minimum glibc symbol version requirement in the artifact manifest.
 
-## Exact digest-pinning workflow (workstream 0E)
+## Exact digest-pinning workflow (workstream 0E — DONE 2026-12-18)
 
-`cuda12-ubuntu2204.Dockerfile` references its base image by mutable tag on
-purpose: the baseline must be reviewable before 0E exists, and inventing a
-`@sha256:...` digest by hand would be worse than an honest tag. Workstream
-0E finalizes pinning:
+`cuda12-ubuntu2204.Dockerfile` now pins its base image by the exact immutable
+registry digest (resolved from Docker Hub, never invented, verified with
+`docker inspect`):
 
-1. **Resolve the base digest from the registry** (never invent one):
+```sh
+docker pull nvidia/cuda:12.8.1-devel-ubuntu22.04
+docker inspect --format='{{index .RepoDigests 0}}' \
+  nvidia/cuda:12.8.1-devel-ubuntu22.04
+# -> nvidia/cuda@sha256:a99a1860ba8e2916e5c3e73b72ec4c4301653a84586e05bfc9a2aa2d58027e97
+```
 
-   ```sh
-   docker pull nvidia/cuda:12.6.3-devel-ubuntu22.04
-   docker inspect --format='{{index .RepoDigests 0}}' \
-     nvidia/cuda:12.6.3-devel-ubuntu22.04
-   # -> nvidia/cuda@sha256:<64-hex-digest>
-   ```
+Pinned toolkit identity: **CUDA 12.8.1** (nvcc `V12.8.93`) on **Ubuntu
+22.04.5 LTS** (glibc 2.35, gcc/g++ 11.4.0, CMake 3.22.1, Ninja 1.10.1).
+
+1. **Resolve the base digest from the registry** (never invent one) — done
+   above; the resolved digest is the `ARG CUDA_BASE_IMAGE` default in the
+   Dockerfile.
 
 2. **Build the toolchain image once** with the digest-pinned base:
 
    ```sh
-   docker buildx build \
-     --build-arg CUDA_BASE_IMAGE=nvidia/cuda@sha256:<64-hex-digest> \
-     -t <registry>/llm-manager-cuda12-ubuntu2204:cuda12-ubuntu2204 \
-     build/toolchains/
+   docker build \
+     -f build/toolchains/cuda12-ubuntu2204.Dockerfile \
+     -t llm-manager-cuda12-builder:local build/toolchains/
    ```
 
-3. **Pin the built toolchain image by its own digest** and push it; the
-   digest is the immutable identity recorded in recipes
+   The image bakes `build-essential`, `cmake`, `ninja-build`, `git`,
+   `patchelf`, `binutils`, `ca-certificates`, `curl`, `python3`, `zstd` and
+   self-verifies that `libcudart_static.a`, `libcublas_static.a`,
+   `libcublasLt_static.a`, `libstdc++.a` and `libgcc.a` are present.
+
+3. **Pin the built toolchain image by its own digest** and push it to the
+   project registry; the digest is the immutable identity recorded in recipes
    (`image = "<registry>/<repo>@sha256:<digest>"`, frozen schema v1) and in
    signed registry snapshots. Re-resolving a tag later must never change the
-   build.
+   build. For the 0E spike the locally built image is pinned by its own
+   digest in `recipes/llama.cpp/cuda12.toml` (see
+   `docs/evidence/0E-cuda12-spike-report.md`); publishing that image to a
+   registry is a release-task follow-up.
 
 4. **Compile network-free**: after inputs (pinned source, submodules,
    dependencies) are staged into the container, run compilation with

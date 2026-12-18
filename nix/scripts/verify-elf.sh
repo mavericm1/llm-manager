@@ -276,14 +276,17 @@ if [ "$CLASS" = "driver-dependent" ]; then
   done
 
   # Symbol version ceiling: every required GLIBC_<ver> must be <= --glibc-max,
-  # compared numerically via sort -V (never string compare). Non-numeric
-  # GLIBC tags (e.g. GLIBC_ABI_DT_RELR) are not version requirements.
+  # compared numerically via sort -V (never string compare). The GLIBC_ prefix
+  # is stripped before comparison: sort -V orders letter-initial strings after
+  # digit-initial ones, so comparing "GLIBC_2.32" against "2.35" would always
+  # report an overrun (0E finding — fixed 2026-12-18). Non-numeric GLIBC tags
+  # (e.g. GLIBC_ABI_DT_RELR) are not version requirements.
   version_info="$(readelf -V "$BINARY" 2>&1 || true)"
   REQUIRED_VERSIONS=()
   while IFS= read -r ver; do
     [ -n "$ver" ] || continue
     REQUIRED_VERSIONS+=("$ver")
-  done < <(printf '%s\n' "$version_info" | grep -oE 'GLIBC_[0-9][0-9.]*' | sort -u || true)
+  done < <(printf '%s\n' "$version_info" | grep -oE 'GLIBC_[0-9][0-9.]*' | sed -e 's/^GLIBC_//' | sort -u || true)
 
   if [ "${#REQUIRED_VERSIONS[@]}" -gt 0 ]; then
     MAX_REQUIRED="$(printf '%s\n' "${REQUIRED_VERSIONS[@]}" | sort -V | tail -n 1)"

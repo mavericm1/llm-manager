@@ -324,7 +324,7 @@ else
     for arg in ${CMAKE_ARGS[@]+"${CMAKE_ARGS[@]}"}; do
       printf ' %q' "$arg"
     done
-    printf '\ncmake --build /build'
+    printf '\ncmake --build /build --target'
     for target in "${TARGETS[@]}"; do
       printf ' %q' "$target"
     done
