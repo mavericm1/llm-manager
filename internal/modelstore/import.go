@@ -9,12 +9,75 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
 	"github.com/llm-manager/llm-manager/internal/gguf"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
+
+// shardFileNamePattern matches split GGUF shard naming anchored at the end
+// of the file basename (the same convention as aliases.shardPattern):
+// "<prefix>-00001-of-00004.gguf" (case-insensitive), e.g.
+// "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf".
+var shardFileNamePattern = regexp.MustCompile(`(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$`)
+
+// discoverShardSet returns the ordered canonical paths of every shard of a
+// split GGUF set: when srcPath names a shard ("...-NNNNN-of-MMMMM.gguf"),
+// ALL sibling shards "00001..MMMMM" are located in the same directory and
+// every file must exist (a missing shard fails the import loudly — a split
+// set is never partially imported); otherwise the single path is returned
+// unchanged (single non-split GGUF imports keep their exact behavior).
+func discoverShardSet(canon string) ([]string, error) {
+	m := shardFileNamePattern.FindStringSubmatch(filepath.Base(canon))
+	if m == nil {
+		return []string{canon}, nil
+	}
+	total, err := strconv.Atoi(m[3])
+	if err != nil || total < 2 {
+		// A degenerate "-00001-of-00001" style name is not a real split
+		// set: keep the historical single-file behavior.
+		return []string{canon}, nil
+	}
+	dir := filepath.Dir(canon)
+	prefix := m[1]
+	paths := make([]string, 0, total)
+	var missing []string
+	for i := 1; i <= total; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("%s-%05d-of-%05d.gguf", prefix, i, total))
+		fi, serr := os.Stat(p)
+		if serr != nil || !fi.Mode().IsRegular() {
+			missing = append(missing, filepath.Base(p))
+			continue
+		}
+		paths = append(paths, p)
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("split GGUF shard set %q is incomplete: missing shard file(s): %s",
+			filepath.Base(canon), strings.Join(missing, ", "))
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		return shardIndexOfName(paths[i]) < shardIndexOfName(paths[j])
+	})
+	return paths, nil
+}
+
+// shardIndexOfName extracts the shard index from a shard file name (0 when
+// the name does not match the shard pattern).
+func shardIndexOfName(name string) int {
+	m := shardFileNamePattern.FindStringSubmatch(name)
+	if m == nil {
+		return 0
+	}
+	idx, err := strconv.Atoi(m[2])
+	if err != nil {
+		return 0
+	}
+	return idx
+}
 
 // ImportOptions controls one local GGUF import.
 type ImportOptions struct {
@@ -41,6 +104,14 @@ type ImportOptions struct {
 // sanitized repo name, and a content-based revision derived from the
 // SHA-256 of the file content.
 //
+// Split GGUF sets are discovered automatically: when srcPath names a shard
+// ("...-00001-of-00002.gguf"), EVERY sibling shard 00001..0000N is located
+// in the same directory, the complete set is verified with
+// gguf.VerifyShardFiles, and every shard is hashed and materialized (copy
+// or managed symlink) with role "model". A missing sibling shard fails the
+// import loudly — a split set is never partially imported. Single
+// non-split GGUF imports keep their exact historical behavior.
+//
 // The source file(s) must exist and be regular files; symlinks are resolved
 // to their canonical targets. GGUF headers are parsed and validated via 1E
 // and the full local content is hashed BEFORE anything is published. In
@@ -62,6 +133,13 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", srcPath, err)
 	}
 
+	// Split GGUF sibling discovery: a shard source expands to the complete
+	// ordered shard set in the same directory (missing shards fail loudly).
+	shardPaths, derr := discoverShardSet(canon)
+	if derr != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, derr)
+	}
+
 	// Optional companion projector: same regular-file rules.
 	mmprojCanon := ""
 	if strings.TrimSpace(opts.MMProjPath) != "" {
@@ -71,8 +149,9 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		}
 	}
 
-	// Parse and validate GGUF headers (1E) before anything else.
-	info, gerr := gguf.VerifyShardFiles([]string{canon})
+	// Parse and validate GGUF headers (1E) before anything else: a single
+	// file validates as before; a shard set validates its full consistency.
+	info, gerr := gguf.VerifyShardFiles(shardPaths)
 	if gerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: GGUF verification failed: %w", canon, gerr)
 	}
@@ -82,61 +161,89 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		}
 	}
 
-	// Reserved local namespace: org "local", sanitized repo, content-based
-	// revision derived from the SHA-256 of the full local content.
+	// Reserved local namespace: org "local", sanitized repo. The stem of a
+	// split set drops the "-NNNNN-of-MMMMM" shard suffix; a single file
+	// keeps its historical stem.
 	repo := opts.Name
 	if strings.TrimSpace(repo) == "" {
-		repo = filepath.Base(canon)
+		repo = filepath.Base(shardPaths[0])
+		if m := shardFileNamePattern.FindStringSubmatch(repo); m != nil {
+			repo = m[1]
+		}
 		if ext := filepath.Ext(repo); strings.EqualFold(ext, ".gguf") {
 			repo = strings.TrimSuffix(repo, ext)
 		}
 	}
 	repo = sanitizeRepoName(repo)
 
-	sha, size, herr := hashFile(canon)
-	if herr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: hash: %w", canon, herr)
+	// Hash EVERY shard (index order) and the optional mmproj.
+	sizes := make([]int64, len(shardPaths))
+	shas := make([]string, len(shardPaths))
+	for i, p := range shardPaths {
+		sha, size, herr := hashFile(p)
+		if herr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: hash: %w", p, herr)
+		}
+		shas[i], sizes[i] = sha, size
 	}
-	rev := "sha256-" + sha[:12]
 
 	mmSHA, mmSize := "", int64(0)
 	if mmprojCanon != "" {
-		mmSHA, mmSize, herr = hashFile(mmprojCanon)
-		if herr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: import mmproj %q: hash: %w", mmprojCanon, herr)
+		mmSHA, mmSize, derr = hashFile(mmprojCanon)
+		if derr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import mmproj %q: hash: %w", mmprojCanon, derr)
 		}
 	}
 
 	// Build the canonical member records FIRST (no disk writes yet): the
 	// set identity is fully determined by the recorded members, so an
 	// already-published set is detected before anything is materialized.
+	// One "model" member per shard (index order), then the optional mmproj.
 	origin := store.OriginImportSymlink
 	if opts.Copy {
 		origin = store.OriginImportCopy
 	}
-	symlinkTarget := ""
-	if origin == store.OriginImportSymlink {
-		symlinkTarget = canon
+	members := make([]store.FileMember, 0, len(shardPaths)+1)
+	sources := make([]string, 0, len(shardPaths)+1)
+	for i, p := range shardPaths {
+		target := ""
+		if origin == store.OriginImportSymlink {
+			target = p
+		}
+		members = append(members, store.FileMember{
+			Role:          aliases.RoleModel,
+			RelativePath:  filepath.Base(p),
+			Size:          sizes[i],
+			SHA256:        shas[i],
+			SymlinkTarget: target,
+		})
+		sources = append(sources, p)
 	}
-	members := []store.FileMember{{
-		Role:          aliases.RoleModel,
-		RelativePath:  filepath.Base(canon),
-		Size:          size,
-		SHA256:        sha,
-		SymlinkTarget: symlinkTarget,
-	}}
 	if mmprojCanon != "" {
+		target := ""
+		if origin == store.OriginImportSymlink {
+			target = mmprojCanon
+		}
 		members = append(members, store.FileMember{
 			Role:          aliases.RoleMMProj,
 			RelativePath:  filepath.Base(mmprojCanon),
 			Size:          mmSize,
 			SHA256:        mmSHA,
-			SymlinkTarget: symlinkTarget,
+			SymlinkTarget: target,
 		})
+		sources = append(sources, mmprojCanon)
 	}
 	setDigest, derr := store.ComputeSetDigest(members)
 	if derr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, derr)
+	}
+
+	// Content-based revision: a single file keeps the historical
+	// file-content digest; a split set (and only it) derives its revision
+	// from the full set digest.
+	rev := "sha256-" + shas[0][:12]
+	if len(shardPaths) > 1 {
+		rev = "sha256-" + setDigest[:12]
 	}
 
 	// Fast path: the identical set is already published — nothing to do.
@@ -145,6 +252,7 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: read inventory: %w", canon, rerr)
 	}
 	if existing, ok := doc.Sets[setDigest]; ok {
+		m.seedSymlinkCache(existing)
 		return existing, nil
 	}
 
@@ -168,6 +276,7 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: read inventory: %w", canon, rerr)
 	}
 	if existing, ok := doc.Sets[setDigest]; ok {
+		m.seedSymlinkCache(existing)
 		return existing, nil
 	}
 
@@ -175,14 +284,12 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: create %q: %w", canon, baseAbs, derr)
 	}
 
-	// Materialize the managed files: copies or managed symlinks.
-	if merr := m.materializeImportMember(ctx, canon, filepath.Join(baseAbs, members[0].RelativePath), members[0], origin); merr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, merr)
-	}
-	if len(members) > 1 {
-		mmDest := filepath.Join(baseAbs, members[1].RelativePath)
-		if merr := m.materializeImportMember(ctx, mmprojCanon, mmDest, members[1], origin); merr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: import mmproj %q: %w", mmprojCanon, merr)
+	// Materialize the managed files: copies or managed symlinks — every
+	// shard and the optional mmproj.
+	for i, mem := range members {
+		dest := filepath.Join(baseAbs, mem.RelativePath)
+		if merr := m.materializeImportMember(ctx, sources[i], dest, mem, origin); merr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, merr)
 		}
 	}
 
@@ -210,6 +317,8 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 	}); uerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: commit inventory: %w", canon, uerr)
 	}
+	// Seed the disposable symlink verification cache (symlink mode only).
+	m.seedSymlinkCache(set)
 	return set, nil
 }
 

@@ -478,7 +478,18 @@ func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, ab
 // "Record its target, revalidate changes before use"). The target must be
 // an absolute canonical path, exist as a regular file, and match the
 // recorded size and SHA-256 exactly; otherwise the typed
-// ErrSymlinkTargetChanged is returned.
+// ErrSymlinkTargetChanged is returned (a missing target ALSO satisfies
+// errors.Is(err, ErrMemberMissing) — it is both a broken link and a
+// missing member).
+//
+// Fast path: targets of at least 16 MiB skip the multi-gigabyte re-read
+// when the disposable verification cache (<CacheHome>/symlink-verify.json)
+// holds an entry whose exact (target, size, dev, ino, mtime_ns, ctime_ns)
+// identity matches the current stat AND whose recorded SHA-256 equals the
+// member digest. Every smaller target and every cache miss or stat
+// mismatch runs the full byte-for-byte SHA-256 re-hash; a matching re-hash
+// refreshes the cache entry, a mutated target fails with
+// ErrSymlinkTargetChanged.
 func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
 	target := mem.SymlinkTarget
 	if !filepath.IsAbs(target) {
@@ -487,7 +498,7 @@ func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
 	fi, err := os.Stat(target) // follows the link: a broken target is ErrNotExist
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%w: target %q is broken (missing)", ErrSymlinkTargetChanged, target)
+			return "", fmt.Errorf("%w: target %q is broken (missing): %w", ErrSymlinkTargetChanged, target, ErrMemberMissing)
 		}
 		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
 	}
@@ -497,12 +508,33 @@ func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
 	if fi.Size() != mem.Size {
 		return "", fmt.Errorf("%w: target %q size %d, recorded %d", ErrSymlinkTargetChanged, target, fi.Size(), mem.Size)
 	}
+	// Fast path: a large target whose exact on-disk identity was verified
+	// against this very digest skips the full re-read (sub-millisecond).
+	if fi.Size() >= symlinkVerifyCacheThreshold {
+		if dev, ino, mtimeNs, ctimeNs, ok := statIdentity(fi); ok {
+			if entry, hit := m.lookupSymlinkCacheEntry(target); hit &&
+				entry.Target == target &&
+				entry.Size == mem.Size &&
+				entry.Dev == dev &&
+				entry.Ino == ino &&
+				entry.MtimeNs == mtimeNs &&
+				entry.CtimeNs == ctimeNs &&
+				entry.SHA256 == mem.SHA256 {
+				return target, nil
+			}
+		}
+	}
 	sha, _, err := hashFile(target)
 	if err != nil {
 		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
 	}
 	if sha != mem.SHA256 {
 		return "", fmt.Errorf("%w: target %q sha256 %s, recorded %s", ErrSymlinkTargetChanged, target, sha, mem.SHA256)
+	}
+	// Verified: refresh the disposable cache for large targets so the next
+	// validation skips the re-read.
+	if entry, ok := symlinkCacheEntryFor(target, fi, sha); ok {
+		m.updateSymlinkCacheEntry(target, entry)
 	}
 	return target, nil
 }

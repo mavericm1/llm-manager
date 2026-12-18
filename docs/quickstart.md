@@ -209,8 +209,37 @@ export HF_TOKEN=hf_xxxxxxxxxxxxxxxxxxxx   # only for gated repos
 ```
 
 `--alias` is repeatable; `--quant`, `--name` and `--mmproj` (vision
-projector, GGUF imports only) are available. Inspect what you got with
+projector, GGUF imports only) are available. Importing ANY shard of a
+split GGUF set (`model-00001-of-00004.gguf`) automatically discovers and
+imports the complete shard set. `--catalog` additionally registers the
+imported set as a router-exposed entry in `downloadableModels.json`
+(`llmmgr serve` can serve it immediately). Inspect what you got with
 `./result/bin/llmmgr inspect mymodel`.
+
+### Bulk local library import: `import --scan`
+
+Point `--scan` at a directory tree (for example a Hugging Face CLI
+download cache) and every importable model set is discovered and imported
+in one pass — split shards are grouped, `mmproj` companions auto-paired
+when unambiguous, and auxiliary files (imatrix calibration data, MTP /
+draft heads, incomplete shard sets, hidden `.cache/` directories) are
+reported as skipped instead of failing the scan:
+
+```sh
+# Preview what would be imported — no hashing, no store changes:
+./result/bin/llmmgr import --scan ~/storage/llm/models --dry-run
+
+# Import everything (managed symlinks by default, --copy to copy):
+./result/bin/llmmgr import --scan ~/storage/llm/models
+
+# Import AND expose everything on the router immediately:
+./result/bin/llmmgr import --scan ~/storage/llm/models --catalog
+```
+
+`--dry-run` prints an `ALIAS / QUANT / SHARDS / MMPROJ / SIZE / PATH`
+table plus the skipped-file summary (`--json` for machine-readable
+output; progress lines always go to stderr). Already-imported sets are
+skipped cleanly on re-runs (`imported X, already-present Y, failed Z`).
 
 ## 4. Run a single model (auto hardware selection)
 

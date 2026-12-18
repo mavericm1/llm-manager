@@ -59,7 +59,8 @@ anything.
 | `llmmgr search <query>` | Search Hugging Face for model repositories (`--format gguf\|safetensors\|all`, `--limit`, `--sort downloads\|likes\|trending\|lastModified`, `--json`) |
 | `llmmgr quants <hf-ref\|alias>` | Inventory a repo's GGUF quants / safetensors snapshot with advisory host-fit hints (`--json`) |
 | `llmmgr pull <hf-ref>` | Download a model without starting it (`hf:<org>/<repo>:<quant>`, `HF_TOKEN` for gated repos) |
-| `llmmgr import <file.gguf\|snapshot-dir>` | Register a local model by copy (`--copy`) or managed symlink; `--alias`, `--mmproj` |
+| `llmmgr import <file.gguf\|snapshot-dir>` | Register a local model by copy (`--copy`) or managed symlink; `--alias`, `--mmproj`; split GGUF shards are auto-discovered; `--catalog` also registers a router-exposed catalog entry |
+| `llmmgr import --scan <dir>` | Bulk-import every GGUF / safetensors model under `<dir>` (shards grouped, `mmproj` auto-paired, auxiliary files skipped); `--dry-run` previews, `--json`, `--catalog` |
 | `llmmgr list` | List local model sets (`--json`) |
 | `llmmgr inspect <model-ref>` | Members, hashes, metadata, aliases of a resolved set (`--json`) |
 | `llmmgr rm <model-ref>` | Remove a model set (`--yes`) |

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
 	"github.com/llm-manager/llm-manager/internal/modelstore"
 	"github.com/llm-manager/llm-manager/internal/store"
 )
@@ -67,6 +71,13 @@ func pullCommand(app *App, args []string) int {
 // (workstream 3A/3B, ARCHITECTURE.md §3): the frozen modelstore contract
 // requires a root config.json, a tokenizer file and sharded or single
 // safetensors weights inside it.
+//
+// `llmmgr import --scan <dir>` instead scans <dir> recursively for GGUF
+// and safetensors models (split shards auto-discovered, mmproj companions
+// auto-paired) and imports every discovered set; --dry-run prints the
+// discovered table without touching any store, --catalog additionally
+// registers every imported set as a router-exposed catalog entry and
+// --json prints structured output (progress strictly on stderr).
 func importCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
@@ -77,8 +88,13 @@ func importCommand(app *App, args []string) int {
 	fs.Var(alias, "alias", "record a user-chosen lookup alias on the set (repeatable)")
 	copyMode := fs.Bool("copy", false, "copy the content into the model directory (default: symlink)")
 	symlink := fs.Bool("symlink", false, "create a managed symlink to the file (default)")
+	scanMode := fs.Bool("scan", false, "scan <dir> recursively for GGUF & safetensors models instead of importing a single file/snapshot")
+	dryRun := fs.Bool("dry-run", false, "with --scan: print the discovered models without hashing or modifying any store")
+	catalogReg := fs.Bool("catalog", false, "also register each imported set as a router-exposed catalog entry (downloadableModels.json)")
+	asJSON := fs.Bool("json", false, "print structured JSON output (progress goes to stderr)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf|snapshot-dir>\n\noptions:\n")
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf|snapshot-dir>\n"+
+			"       llmmgr import --scan [options] <dir>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
@@ -86,6 +102,9 @@ func importCommand(app *App, args []string) int {
 	}
 	if *copyMode && *symlink {
 		return fail(app, fmt.Errorf("choose either --copy or --symlink, not both"))
+	}
+	if *dryRun && !*scanMode {
+		return fail(app, fmt.Errorf("--dry-run requires --scan"))
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr import: exactly one source file or snapshot directory is required")
@@ -95,6 +114,21 @@ func importCommand(app *App, args []string) int {
 
 	ctx, cancel := app.commandContext()
 	defer cancel()
+
+	if *scanMode {
+		// Scan mode: the per-set options (--name/--quant/--alias/--mmproj)
+		// belong to single imports and are rejected rather than dropped.
+		if *mmproj != "" || *name != "" || *quant != "" || len(*alias) > 0 {
+			return fail(app, fmt.Errorf("--scan derives name, quant, alias and mmproj per discovered model; --name/--quant/--alias/--mmproj do not apply"))
+		}
+		return scanImportCommand(app, ctx, fs.Arg(0), scanImportOptions{
+			Copy:    *copyMode,
+			Catalog: *catalogReg,
+			JSON:    *asJSON,
+			DryRun:  *dryRun,
+		})
+	}
+
 	models, err := app.ModelManager()
 	if err != nil {
 		return fail(app, err)
@@ -139,9 +173,186 @@ func importCommand(app *App, args []string) int {
 	if isDir {
 		kind = "snapshot"
 	}
+	if *catalogReg {
+		catalogID := set.Repo
+		if len(*alias) > 0 && strings.TrimSpace((*alias)[0]) != "" {
+			catalogID = strings.TrimSpace((*alias)[0])
+		}
+		if cerr := registerCatalogEntryForSet(app, ctx, catalogID, set); cerr != nil {
+			return fail(app, cerr)
+		}
+	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported %s %s (%s mode, %d member(s), digest %s)\n",
 		kind, modelDisplayID(set), mode, len(set.Members), shortDigest(set.SetDigest))
 	return 0
+}
+
+// scanImportOptions configures one `llmmgr import --scan` run.
+type scanImportOptions struct {
+	Copy    bool
+	Catalog bool
+	JSON    bool
+	DryRun  bool
+}
+
+// scanImportResult is one candidate's outcome in the --json report.
+type scanImportResult struct {
+	Alias  string `json:"alias"`
+	Path   string `json:"path"`
+	Status string `json:"status"` // imported | already-present | failed
+	Digest string `json:"digest,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// scanImportCommand implements `llmmgr import --scan <dir>`: discover
+// every importable model set under <dir> and import each one (or, with
+// --dry-run, print the discovered table without touching any store).
+func scanImportCommand(app *App, ctx context.Context, dir string, opts scanImportOptions) int {
+	models, err := app.ModelManager()
+	if err != nil {
+		return fail(app, err)
+	}
+	scan, serr := modelstore.ScanDirectory(dir)
+	if serr != nil {
+		return fail(app, fmt.Errorf("scan %s: %w", dir, serr))
+	}
+
+	if opts.DryRun {
+		if opts.JSON {
+			if werr := writeJSON(app.Stdout, scan); werr != nil {
+				return fail(app, werr)
+			}
+			return 0
+		}
+		printScanTable(app, scan)
+		return 0
+	}
+
+	// Real scan import: sets already published are detected via the
+	// inventory snapshot taken before the first import.
+	existingDigests := map[string]bool{}
+	if doc, rerr := app.Stores().ModelInventory().Read(ctx); rerr == nil {
+		for dg := range doc.Sets {
+			existingDigests[dg] = true
+		}
+	}
+	results := make([]scanImportResult, 0, len(scan.Candidates))
+	imported, present, failed := 0, 0, 0
+	for i, c := range scan.Candidates {
+		_, _ = fmt.Fprintf(app.Stderr, "[%d/%d] importing %s (%s) ...\n",
+			i+1, len(scan.Candidates), c.Alias, humanBytes(c.TotalBytes))
+		var set store.ModelSet
+		var ierr error
+		if c.Format == aliases.FormatSafetensors {
+			// Snapshot directories import from their directory; the
+			// quant defaults to "safetensors" inside the store.
+			set, ierr = models.ImportSnapshotDir(ctx, filepath.Dir(c.PrimaryPath), modelstore.ImportOptions{
+				Name:    c.Alias,
+				Copy:    opts.Copy,
+				Aliases: []string{c.Alias},
+			})
+		} else {
+			set, ierr = models.Import(ctx, c.PrimaryPath, modelstore.ImportOptions{
+				Name:       c.Alias,
+				Quant:      c.Quant,
+				MMProjPath: c.MMProjPath,
+				Copy:       opts.Copy,
+				Aliases:    []string{c.Alias},
+			})
+		}
+		if ierr != nil {
+			failed++
+			results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Error: ierr.Error()})
+			continue
+		}
+		status := "imported"
+		if existingDigests[set.SetDigest] {
+			status = "already-present"
+			present++
+		} else {
+			imported++
+			existingDigests[set.SetDigest] = true
+		}
+		if opts.Catalog {
+			if cerr := registerCatalogEntryForSet(app, ctx, c.Alias, set); cerr != nil {
+				failed++
+				results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Digest: set.SetDigest,
+					Error: fmt.Sprintf("imported but catalog registration failed: %v", cerr)})
+				continue
+			}
+		}
+		results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: status, Digest: set.SetDigest})
+	}
+
+	summary := fmt.Sprintf("imported %d, already-present %d, failed %d", imported, present, failed)
+	if opts.JSON {
+		report := struct {
+			Imported       int                `json:"imported"`
+			AlreadyPresent int                `json:"already_present"`
+			Failed         int                `json:"failed"`
+			Results        []scanImportResult `json:"results"`
+		}{imported, present, failed, results}
+		if werr := writeJSON(app.Stdout, report); werr != nil {
+			return fail(app, werr)
+		}
+	} else {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: scan import: %s\n", summary)
+	}
+	if failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+// registerCatalogEntryForSet registers one imported set as a
+// router-exposed catalog entry (downloadableModels.json): id = alias,
+// hf_ref = the set's canonical source ("local:<repo>@<rev>"), lowercase
+// quant, engine_policy "auto", router_exposed = true — so `llmmgr serve`
+// can serve it immediately.
+func registerCatalogEntryForSet(app *App, ctx context.Context, id string, set store.ModelSet) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("catalog registration: empty id for set %s", shortDigest(set.SetDigest))
+	}
+	return app.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
+		d.Models[id] = store.DownloadableModel{
+			ID:            id,
+			HFRef:         set.Source,
+			Quant:         strings.ToLower(set.Quant),
+			EnginePolicy:  "auto",
+			RouterExposed: true,
+			UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+		}
+		return nil
+	})
+}
+
+// printScanTable prints the dry-run discovery table (ALIAS, QUANT, SHARDS,
+// MMPROJ, SIZE, PATH) plus the skipped-file summary.
+func printScanTable(app *App, scan modelstore.ScanResult) {
+	if len(scan.Candidates) == 0 {
+		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no importable models found")
+	} else {
+		_, _ = fmt.Fprintf(app.Stdout, "%-24s %-10s %-7s %-24s %-10s %s\n",
+			"ALIAS", "QUANT", "SHARDS", "MMPROJ", "SIZE", "PATH")
+		for _, c := range scan.Candidates {
+			mmproj := "-"
+			if c.MMProjPath != "" {
+				mmproj = filepath.Base(c.MMProjPath)
+			}
+			quant := c.Quant
+			if quant == "" {
+				quant = "-"
+			}
+			_, _ = fmt.Fprintf(app.Stdout, "%-24s %-10s %-7d %-24s %-10s %s\n",
+				c.Alias, quant, len(c.ShardPaths), mmproj, humanBytes(c.TotalBytes), c.PrimaryPath)
+		}
+	}
+	if len(scan.Skipped) > 0 {
+		_, _ = fmt.Fprintf(app.Stdout, "\nskipped %d file(s):\n", len(scan.Skipped))
+		for _, s := range scan.Skipped {
+			_, _ = fmt.Fprintf(app.Stdout, "  %s — %s\n", s.Path, s.Reason)
+		}
+	}
 }
 
 // listCommand implements `llmmgr list`: every local model set with its

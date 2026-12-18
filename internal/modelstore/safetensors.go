@@ -284,6 +284,7 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: read inventory: %w", dirPath, rerr)
 	}
 	if existing, ok := doc.Sets[setDigest]; ok {
+		m.seedSymlinkCache(existing)
 		return existing, nil
 	}
 
@@ -307,6 +308,7 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: read inventory: %w", dirPath, rerr)
 	}
 	if existing, ok := doc.Sets[setDigest]; ok {
+		m.seedSymlinkCache(existing)
 		return existing, nil
 	}
 
@@ -346,5 +348,7 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 	}); uerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: commit inventory: %w", dirPath, uerr)
 	}
+	// Seed the disposable symlink verification cache (symlink mode only).
+	m.seedSymlinkCache(set)
 	return set, nil
 }
