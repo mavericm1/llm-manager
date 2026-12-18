@@ -1,0 +1,235 @@
+package router
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
+)
+
+func TestExtractModel(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantID  string
+		wantErr bool
+	}{
+		{"simple", `{"model":"abc","messages":[]}`, "abc", false},
+		{"model not first", `{"messages":[{"role":"user","content":"hi"}],"model":"m2","stream":true}`, "m2", false},
+		{"nested model ignored", `{"model":"outer","messages":[{"role":"user","content":"{\"model\":\"inner\"}"}]}`, "outer", false},
+		{"nested object model ignored", `{"meta":{"model":"deep"},"model":"top"}`, "top", false},
+		{"whitespace", "{\n  \"model\" : \"spaced\" \n}", "spaced", false},
+		{"base64 payload untouched", `{"model":"vis","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}]}`, "vis", false},
+		{"missing model", `{"messages":[]}`, "", true},
+		{"non-string model", `{"model":42}`, "", true},
+		{"null model", `{"model":null}`, "", true},
+		{"not an object", `[]`, "", true},
+		{"empty object", `{}`, "", true},
+		{"model key without value", `{"model":}`, "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, err := extractModel([]byte(c.body))
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("extractModel(%q) = %+v, want error", c.body, m)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("extractModel(%q): %v", c.body, err)
+			}
+			if m.id != c.wantID {
+				t.Errorf("extractModel(%q).id = %q, want %q", c.body, m.id, c.wantID)
+			}
+			// The span must address exactly the quoted value.
+			span := string([]byte(c.body)[m.spanStart:m.spanEnd])
+			if span != fmt.Sprintf("%q", c.wantID) {
+				t.Errorf("span = %q, want the quoted model value", span)
+			}
+		})
+	}
+}
+
+func TestRewriteModelID(t *testing.T) {
+	body := `{"model":"public-id","messages":[{"role":"user","content":"data:image/png;base64,QUJDRA=="}],"stream":true}`
+	m, err := extractModel([]byte(body))
+	if err != nil {
+		t.Fatalf("extractModel: %v", err)
+	}
+	rewritten := rewriteModelID([]byte(body), m, "weights-file.gguf")
+
+	var parsed map[string]json.RawMessage
+	if err := json.Unmarshal(rewritten, &parsed); err != nil {
+		t.Fatalf("rewritten body is not valid JSON: %v", err)
+	}
+	var id string
+	if err := json.Unmarshal(parsed["model"], &id); err != nil || id != "weights-file.gguf" {
+		t.Errorf("rewritten model = %q (err %v), want weights-file.gguf", id, err)
+	}
+	// Everything except the model value is preserved verbatim.
+	if !bytes.Contains(rewritten, []byte(`"content":"data:image/png;base64,QUJDRA=="`)) {
+		t.Errorf("rewrite disturbed the base64 payload: %s", rewritten)
+	}
+	if !bytes.Contains(rewritten, []byte(`"stream":true`)) {
+		t.Errorf("rewrite disturbed the stream flag: %s", rewritten)
+	}
+}
+
+func TestBodyLimiterPerRequestContentLength(t *testing.T) {
+	bl := NewBodyLimiter(1024, 64*1024)
+
+	// Declared Content-Length over the per-request limit: rejected
+	// without reading the body at all.
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 2048)))
+	if r.ContentLength != 2048 {
+		t.Fatalf("test request ContentLength = %d, want 2048", r.ContentLength)
+	}
+	if _, _, err := bl.Read(r); err != ErrBodyTooLarge {
+		t.Errorf("Read(oversized CL) = %v, want ErrBodyTooLarge", err)
+	}
+	if bl.Reserved() != 0 {
+		t.Errorf("reserved = %d after rejection, want 0", bl.Reserved())
+	}
+
+	// Within the limit: accepted, budget held until release.
+	r = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 512)))
+	body, release, err := bl.Read(r)
+	if err != nil {
+		t.Fatalf("Read(512B): %v", err)
+	}
+	if len(body) != 512 {
+		t.Errorf("body length = %d, want 512", len(body))
+	}
+	if bl.Reserved() != 512 {
+		t.Errorf("reserved = %d, want 512", bl.Reserved())
+	}
+	release()
+	if bl.Reserved() != 0 {
+		t.Errorf("reserved = %d after release, want 0", bl.Reserved())
+	}
+}
+
+func TestBodyLimiterChunkedOverLimit(t *testing.T) {
+	bl := NewBodyLimiter(4096, 64*1024)
+
+	// Chunked body (no declared Content-Length) exceeding the per-request
+	// limit mid-stream: rejected with ErrBodyTooLarge, budget released.
+	r := httptest.NewRequest(http.MethodPost, "/", &slowReader{chunk: 1024, total: 16 * 1024})
+	r.ContentLength = -1 // force chunked/streaming semantics
+	if _, _, err := bl.Read(r); err != ErrBodyTooLarge {
+		t.Errorf("Read(chunked oversized) = %v, want ErrBodyTooLarge", err)
+	}
+	if bl.Reserved() != 0 {
+		t.Errorf("reserved = %d after chunked rejection, want 0", bl.Reserved())
+	}
+}
+
+func TestBodyLimiterGlobalConcurrentCap(t *testing.T) {
+	// Per-request limit is generous; the GLOBAL concurrent budget is the
+	// binding constraint.
+	bl := NewBodyLimiter(1<<20, 100*1024)
+
+	r1 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 64*1024)))
+	body1, release1, err := bl.Read(r1)
+	if err != nil {
+		t.Fatalf("first Read: %v", err)
+	}
+	if len(body1) != 64*1024 {
+		t.Fatalf("first body = %d bytes, want 65536", len(body1))
+	}
+
+	// A second concurrent body that would push total past the global cap
+	// is rejected.
+	r2 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 64*1024)))
+	if _, _, err := bl.Read(r2); err != ErrBodyTooLarge {
+		t.Errorf("second concurrent Read = %v, want ErrBodyTooLarge (global cap)", err)
+	}
+	if bl.Reserved() != 64*1024 {
+		t.Errorf("reserved = %d, want only the first body's 65536", bl.Reserved())
+	}
+
+	// After release, the second body fits again.
+	release1()
+	r3 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 32*1024)))
+	if _, release3, err := bl.Read(r3); err != nil {
+		t.Errorf("Read after release: %v", err)
+	} else {
+		release3()
+	}
+}
+
+func TestBodyLimitHTTP413(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:     "bounded",
+		Workload:     newTestWorkload(t, "bounded", "bounded"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{MaxRequestBodyBytes: 1024}, loader, entry)
+
+	// Oversized declared Content-Length → 413 OpenAI envelope.
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody("bounded", false)+strings.Repeat(" ", 2048))
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized CL request = %d, want 413: %s", resp.StatusCode, body)
+	}
+	env := decodeError(t, body)
+	if env.Error.Code == nil || *env.Error.Code != "request_too_large" {
+		t.Errorf("error code = %v, want request_too_large", env.Error.Code)
+	}
+
+	// Oversized chunked body → 413 as well.
+	chunked := &slowReader{chunk: 512, total: 4096}
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", chunked)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("chunked POST: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized chunked request = %d, want 413: %s", resp.StatusCode, body)
+	}
+	if got := loader.startCount(); got != 0 {
+		t.Errorf("loader starts = %d, want 0 for oversized bodies", got)
+	}
+}
+
+// slowReader is an io.Reader that produces total bytes in chunks; used to
+// simulate chunked/streaming request bodies.
+type slowReader struct {
+	chunk int
+	total int
+	read  int
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	if r.read >= r.total {
+		return 0, io.EOF
+	}
+	n := r.chunk
+	if len(p) < n {
+		n = len(p)
+	}
+	if r.read+n > r.total {
+		n = r.total - r.read
+	}
+	for i := 0; i < n; i++ {
+		p[i] = 'x'
+	}
+	r.read += n
+	return n, nil
+}

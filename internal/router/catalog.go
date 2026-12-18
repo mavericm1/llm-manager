@@ -1,0 +1,111 @@
+package router
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+)
+
+// ModelStatus is the availability status a catalog entry reports on
+// GET /v1/models (ARCHITECTURE.md §9: "missing, downloading, loading, ready,
+// unloaded or failed"). Statuses never carry filesystem paths.
+type ModelStatus string
+
+const (
+	// StatusMissing means the entry is configured but not provisioned.
+	StatusMissing ModelStatus = "missing"
+	// StatusDownloading means an operator-initiated model pull is in
+	// progress for the entry.
+	StatusDownloading ModelStatus = "downloading"
+	// StatusLoading means the entry's engine is starting (cold load in
+	// flight).
+	StatusLoading ModelStatus = "loading"
+	// StatusReady means the entry's engine is resident and serving.
+	StatusReady ModelStatus = "ready"
+	// StatusUnloaded means the entry is provisioned but no engine is
+	// currently resident for it.
+	StatusUnloaded ModelStatus = "unloaded"
+	// StatusFailed means provisioning or engine startup/execution failed
+	// terminally for the entry.
+	StatusFailed ModelStatus = "failed"
+)
+
+// CatalogEntry is one router-allowed public model ID: the client-facing ID,
+// its fully resolved workload, the selected engine's capabilities, and its
+// provisioning state (ARCHITECTURE.md §9: "The catalog maps allowed client
+// IDs to provisioned model sets, engine policy and runtime options").
+type CatalogEntry struct {
+	// PublicID is the router-facing model ID clients send in "model".
+	PublicID string
+	// Workload is the fully resolved, spawn-ready workload for the entry.
+	Workload adapters.Workload
+	// Capabilities describes the selected engine build (endpoint support
+	// is checked before residency acquisition).
+	Capabilities adapters.Capabilities
+	// Provisioned reports whether the model file set and engine are
+	// locally available. Unprovisioned entries return actionable 503s.
+	Provisioned bool
+	// ProvisionError is the operator-facing reason provisioning failed
+	// (empty when no failure was recorded).
+	ProvisionError string
+	// Downloading reports an operator-initiated pull in progress
+	// (visibility on GET /v1/models).
+	Downloading bool
+	// Adapter is the entry's engine adapter, used for TranslateModelID
+	// when proxying. May be nil (no translation).
+	Adapter adapters.Adapter
+}
+
+// Catalog is the provisioned model catalog: exact PublicID lookup only
+// (ARCHITECTURE.md §9: "Resolve incoming model values by exact catalog
+// lookup only. No request can trigger an arbitrary download."). It is
+// thread-safe and lists entries in deterministic (sorted) order.
+type Catalog struct {
+	mu      sync.RWMutex
+	entries map[string]CatalogEntry
+}
+
+// NewCatalog builds a catalog from the given entries. It rejects empty or
+// duplicate PublicIDs and entries without a workload.
+func NewCatalog(entries ...CatalogEntry) (*Catalog, error) {
+	c := &Catalog{entries: make(map[string]CatalogEntry, len(entries))}
+	for i := range entries {
+		e := entries[i]
+		if strings.TrimSpace(e.PublicID) == "" {
+			return nil, fmt.Errorf("router: catalog entry %d has an empty public ID", i)
+		}
+		if _, exists := c.entries[e.PublicID]; exists {
+			return nil, fmt.Errorf("router: duplicate catalog entry for public ID %q", e.PublicID)
+		}
+		if e.Workload.ID == "" {
+			return nil, fmt.Errorf("router: catalog entry %q has no workload", e.PublicID)
+		}
+		c.entries[e.PublicID] = e
+	}
+	return c, nil
+}
+
+// Get performs the exact catalog lookup for publicID. Unknown IDs return
+// (CatalogEntry{}, false): callers must answer with an OpenAI-shaped 404 and
+// MUST NOT fetch anything from the network or invoke the loader.
+func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e, ok := c.entries[publicID]
+	return e, ok
+}
+
+// List returns all entries sorted by PublicID (deterministic listing).
+func (c *Catalog) List() []CatalogEntry {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]CatalogEntry, 0, len(c.entries))
+	for _, e := range c.entries {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PublicID < out[j].PublicID })
+	return out
+}

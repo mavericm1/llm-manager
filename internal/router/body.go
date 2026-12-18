@@ -1,0 +1,292 @@
+package router
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"sync"
+)
+
+// Default body bounds (ARCHITECTURE.md §9: "enforce a configurable request
+// body limit before extracting model. Bound concurrent body memory as well
+// as individual requests").
+const (
+	// DefaultMaxRequestBodyBytes is the default per-request body limit.
+	DefaultMaxRequestBodyBytes int64 = 16 << 20 // 16 MiB
+	// DefaultMaxConcurrentBodyBytes is the default global limit on the
+	// total body bytes held in memory by concurrent requests.
+	DefaultMaxConcurrentBodyBytes int64 = 64 << 20 // 64 MiB
+
+	// bodyChunkSize is the incremental read chunk for chunked/streaming
+	// bodies with no declared Content-Length.
+	bodyChunkSize = 32 << 10
+)
+
+// ErrBodyTooLarge marks a request body that exceeds the per-request or the
+// global concurrent body budget. The router maps it to an OpenAI-shaped 413.
+var ErrBodyTooLarge = errors.New("router: request body exceeds the configured limit")
+
+// BodyLimiter enforces both a per-request body limit
+// (MaxRequestBodyBytes) and a global concurrent body budget
+// (MaxConcurrentBodyBytes) while reading a request body (ARCHITECTURE.md §9
+// step 1). Both an oversized declared Content-Length and a chunked/streaming
+// body that grows past the limit are rejected with ErrBodyTooLarge (413).
+//
+// The budget is held for the lifetime of the returned release function: the
+// caller MUST invoke it (typically via defer) after proxying completes, so
+// concurrent body memory stays bounded across the whole request.
+type BodyLimiter struct {
+	perRequest int64
+	global     int64
+
+	mu      sync.Mutex
+	current int64 // bytes currently reserved against the global budget
+}
+
+// NewBodyLimiter returns a body limiter with the given bounds. Non-positive
+// bounds fall back to the documented defaults.
+func NewBodyLimiter(perRequest, global int64) *BodyLimiter {
+	if perRequest <= 0 {
+		perRequest = DefaultMaxRequestBodyBytes
+	}
+	if global <= 0 {
+		global = DefaultMaxConcurrentBodyBytes
+	}
+	return &BodyLimiter{perRequest: perRequest, global: global}
+}
+
+// Read reads r.Body under both limits and returns the exact bounded body
+// bytes plus the release function for the reserved global budget. It
+// rejects an oversized declared Content-Length without reading the body,
+// and stops (releasing its reservation) as soon as a chunked body grows
+// past either limit. Read errors other than the size limits are propagated.
+func (bl *BodyLimiter) Read(r *http.Request) ([]byte, func(), error) {
+	// Fast reject: declared Content-Length over the per-request limit.
+	if r.ContentLength > bl.perRequest {
+		return nil, nil, ErrBodyTooLarge
+	}
+
+	reserved := int64(0)
+	if r.ContentLength > 0 {
+		// Reserve the declared size up front against the global budget.
+		if !bl.reserve(r.ContentLength) {
+			return nil, nil, ErrBodyTooLarge
+		}
+		reserved = r.ContentLength
+	}
+
+	capHint := int64(bodyChunkSize)
+	if r.ContentLength > 0 {
+		capHint = r.ContentLength
+	}
+	buf := make([]byte, 0, capHint)
+	tmp := make([]byte, bodyChunkSize)
+
+	for {
+		n, err := r.Body.Read(tmp)
+		if n > 0 {
+			// Per-request limit (chunked bodies only; a declared-length
+			// body is capped by the HTTP server at ContentLength).
+			if int64(len(buf))+int64(n) > bl.perRequest {
+				bl.release(reserved)
+				return nil, nil, ErrBodyTooLarge
+			}
+			// Extend the global reservation for bytes beyond what is
+			// already reserved. The reservation is MONOTONIC: a body
+			// whose declared Content-Length was reserved up front never
+			// shrinks its reservation as smaller chunks arrive (a
+			// shrinking reservation would leak the difference).
+			target := int64(len(buf)) + int64(n)
+			if target > reserved {
+				if !bl.reserve(target - reserved) {
+					bl.release(reserved)
+					return nil, nil, ErrBodyTooLarge
+				}
+				reserved = target
+			}
+			buf = append(buf, tmp[:n]...)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			bl.release(reserved)
+			return nil, nil, err
+		}
+	}
+
+	release := func() { bl.release(reserved) }
+	return buf, release, nil
+}
+
+// reserve atomically adds n bytes to the global budget, reporting false
+// when the budget would be exceeded (nothing is reserved in that case).
+func (bl *BodyLimiter) reserve(n int64) bool {
+	bl.mu.Lock()
+	defer bl.mu.Unlock()
+	if bl.current+n > bl.global {
+		return false
+	}
+	bl.current += n
+	return true
+}
+
+// release returns n bytes to the global budget.
+func (bl *BodyLimiter) release(n int64) {
+	if n <= 0 {
+		return
+	}
+	bl.mu.Lock()
+	bl.current -= n
+	if bl.current < 0 {
+		bl.current = 0
+	}
+	bl.mu.Unlock()
+}
+
+// Reserved returns the bytes currently reserved against the global budget
+// (test/diagnostics inspection).
+func (bl *BodyLimiter) Reserved() int64 {
+	bl.mu.Lock()
+	defer bl.mu.Unlock()
+	return bl.current
+}
+
+// ---------------------------------------------------------------------------
+// Top-level "model" extraction (no extra copies of payload data).
+// ---------------------------------------------------------------------------
+
+// modelSpan locates the top-level "model" string value in a JSON request
+// body. spanStart/spanEnd are the byte offsets of the quoted value
+// (including quotes); id is the decoded model ID. Only the model value is
+// ever materialized — base64 vision payloads and other fields are never
+// decoded or copied.
+type modelSpan struct {
+	id        string
+	spanStart int
+	spanEnd   int
+}
+
+// ErrModelMissing marks a request body without a usable top-level string
+// "model" field.
+var ErrModelMissing = errors.New(`router: request body must carry a top-level string "model" field`)
+
+// extractModel scans body for the top-level "model" string value with a
+// minimal JSON structure walk: it tracks string/escape state and brace/bracket
+// depth so nested "model" keys (e.g. inside messages) never match, and it
+// allocates nothing beyond the model ID itself.
+func extractModel(body []byte) (modelSpan, error) {
+	i, n := 0, len(body)
+	skipJSONSpace(body, &i)
+	if i >= n || body[i] != '{' {
+		return modelSpan{}, ErrModelMissing
+	}
+	i++
+	depth := 1
+	for i < n {
+		switch c := body[i]; c {
+		case '{', '[':
+			depth++
+			i++
+		case '}', ']':
+			depth--
+			i++
+			if depth == 0 {
+				return modelSpan{}, ErrModelMissing
+			}
+		case '"':
+			contentEnd, next, err := scanJSONString(body, i)
+			if err != nil {
+				return modelSpan{}, err
+			}
+			if depth == 1 {
+				// Confirm the string is a key: the next token is ':'.
+				j := next
+				skipJSONSpace(body, &j)
+				if j < n && body[j] == ':' && string(body[i+1:contentEnd]) == "model" {
+					k := j + 1
+					skipJSONSpace(body, &k)
+					if k >= n {
+						return modelSpan{}, ErrModelMissing
+					}
+					if body[k] != '"' {
+						return modelSpan{}, ErrModelMissing
+					}
+					_, vNext, err := scanJSONString(body, k)
+					if err != nil {
+						return modelSpan{}, err
+					}
+					id, err := decodeJSONString(body, k, vNext)
+					if err != nil {
+						return modelSpan{}, err
+					}
+					return modelSpan{id: id, spanStart: k, spanEnd: vNext}, nil
+				}
+			}
+			i = next
+		default:
+			i++
+		}
+	}
+	return modelSpan{}, ErrModelMissing
+}
+
+// skipJSONSpace advances i past any JSON whitespace.
+func skipJSONSpace(body []byte, i *int) {
+	for *i < len(body) {
+		switch body[*i] {
+		case ' ', '\t', '\r', '\n':
+			*i++
+		default:
+			return
+		}
+	}
+}
+
+// scanJSONString scans the JSON string starting at body[i] (which must be
+// '"'), honoring backslash escapes. It returns the index of the closing
+// quote and the index just past it.
+func scanJSONString(body []byte, i int) (contentEnd, next int, err error) {
+	i++ // opening quote
+	for i < len(body) {
+		switch body[i] {
+		case '\\':
+			i += 2
+		case '"':
+			return i, i + 1, nil
+		default:
+			i++
+		}
+	}
+	return 0, 0, ErrModelMissing
+}
+
+// decodeJSONString decodes the quoted JSON string span [start, end).
+// Unescaped values are decoded without any intermediate copy beyond the
+// returned string itself.
+func decodeJSONString(body []byte, start, end int) (string, error) {
+	raw := body[start+1 : end-1]
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return string(raw), nil
+	}
+	return strconv.Unquote(string(body[start:end]))
+}
+
+// rewriteModelID returns body with the top-level "model" value replaced by
+// translated. It is only called when the adapter's TranslateModelID differs
+// from the requested ID; every other byte of the bounded body (including
+// base64 vision payloads) is preserved verbatim.
+func rewriteModelID(body []byte, m modelSpan, translated string) []byte {
+	quoted, err := json.Marshal(translated)
+	if err != nil {
+		return body
+	}
+	out := make([]byte, 0, len(body)-(m.spanEnd-m.spanStart)+len(quoted))
+	out = append(out, body[:m.spanStart]...)
+	out = append(out, quoted...)
+	out = append(out, body[m.spanEnd:]...)
+	return out
+}

@@ -1,0 +1,239 @@
+// Package router implements the OpenAI-compatible model router (workstream
+// 1N, ARCHITECTURE.md §9): the provisioned catalog with exact-ID lookup,
+// bearer authentication and the loopback bind policy, bounded request
+// bodies, the single-resident admission scheduler (bounded queue,
+// single-flight cold-load coalescing, in-flight refcounting, fairness by
+// oldest waiting group, min-residency drain-before-switch, slot reservation
+// through shutdown, crash monitoring and idle-TTL unloading) and the
+// unbuffered SSE reverse proxy with client-cancellation propagation.
+//
+// Stdlib-only by contract: the package imports only the standard library
+// and the frozen internal packages (adapters runtime contract).
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+)
+
+// Router is the OpenAI-compatible HTTP surface: GET /healthz (always open,
+// independent of cold model state), GET /v1/models and the inference
+// endpoints POST /v1/chat/completions, POST /v1/completions and
+// POST /v1/embeddings, protected by bearer authentication when an API key
+// is configured.
+type Router struct {
+	catalog *Catalog
+	sched   *scheduler
+	limiter *BodyLimiter
+	apiKey  string
+	mux     *http.ServeMux
+}
+
+// NewRouter validates the bind policy (ARCHITECTURE.md §9), applies the
+// configuration defaults and wires the catalog, the single-resident
+// scheduler over the given workload loader, and the body limiter.
+func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*Router, error) {
+	if catalog == nil {
+		return nil, errors.New("router: catalog is required")
+	}
+	if loader == nil {
+		return nil, errors.New("router: workload loader is required")
+	}
+	if err := ValidateBindPolicy(cfg.Host, cfg.APIKey); err != nil {
+		return nil, err
+	}
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	sched, err := newScheduler(cfg, loader)
+	if err != nil {
+		return nil, err
+	}
+	rt := &Router{
+		catalog: catalog,
+		sched:   sched,
+		limiter: NewBodyLimiter(cfg.MaxRequestBodyBytes, cfg.MaxConcurrentBodyBytes),
+		apiKey:  cfg.APIKey,
+		mux:     http.NewServeMux(),
+	}
+	// /healthz stays accessible independently of cold model state and is
+	// never bearer-protected (ARCHITECTURE.md §9).
+	rt.mux.HandleFunc("GET /healthz", rt.handleHealthz)
+	rt.mux.Handle("GET /v1/models", rt.requireBearerAuth(http.HandlerFunc(rt.handleModels)))
+	rt.mux.Handle("POST /v1/chat/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointChatCompletions)))
+	rt.mux.Handle("POST /v1/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointCompletions)))
+	rt.mux.Handle("POST /v1/embeddings", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointEmbeddings)))
+	// Any other /v1/ route: OpenAI-shaped 404 (authenticated surface).
+	rt.mux.Handle("/v1/", rt.requireBearerAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest, "not_found", "", "unknown router endpoint")
+	})))
+	return rt, nil
+}
+
+// Handler returns the router's http.Handler.
+func (rt *Router) Handler() http.Handler { return rt.mux }
+
+// Close gracefully stops any resident engine, rejects queued waiters and
+// stops the background timers (ARCHITECTURE.md §9). It honors ctx
+// cancellation.
+func (rt *Router) Close(ctx context.Context) error {
+	return rt.sched.Close(ctx)
+}
+
+// modelEntryJSON is one GET /v1/models data entry: the OpenAI list shape
+// plus the availability status. It NEVER carries filesystem paths.
+type modelEntryJSON struct {
+	ID      string      `json:"id"`
+	Object  string      `json:"object"`
+	Created int64       `json:"created"`
+	Status  ModelStatus `json:"status"`
+}
+
+// modelsResponseJSON is the OpenAI list envelope.
+type modelsResponseJSON struct {
+	Object string           `json:"object"`
+	Data   []modelEntryJSON `json:"data"`
+}
+
+// handleHealthz reports router health independently of cold model state.
+func (rt *Router) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"status":"ok"}`))
+}
+
+// handleModels lists the configured public IDs with availability metadata.
+func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
+	entries := rt.catalog.List()
+	resp := modelsResponseJSON{
+		Object: "list",
+		Data:   make([]modelEntryJSON, 0, len(entries)),
+	}
+	now := time.Now().Unix()
+	for _, e := range entries {
+		resp.Data = append(resp.Data, modelEntryJSON{
+			ID:      e.PublicID,
+			Object:  "model",
+			Created: now,
+			Status:  rt.sched.statusFor(e),
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// makeInferenceHandler builds the handler for one OpenAI inference
+// endpoint, enforcing the endpoint capability BEFORE residency acquisition.
+func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 1. Bounded body read (per-request AND global concurrent budget;
+		//    oversized Content-Length or chunked bodies → 413).
+		body, release, err := rt.limiter.Read(r)
+		if err != nil {
+			if errors.Is(err, ErrBodyTooLarge) {
+				WriteOpenAIError(w, http.StatusRequestEntityTooLarge, errTypeInvalidRequest,
+					"request_too_large", "", "request body exceeds the configured limit")
+			} else {
+				WriteOpenAIError(w, http.StatusBadRequest, errTypeInvalidRequest,
+					"invalid_body", "", "could not read the request body")
+			}
+			return
+		}
+		defer release()
+
+		// 2. Exact catalog lookup of the top-level "model" value: unknown
+		//    IDs answer with an OpenAI-shaped 404 and ZERO network fetch
+		//    and ZERO loader invocation.
+		m, err := extractModel(body)
+		if err != nil {
+			WriteOpenAIError(w, http.StatusBadRequest, errTypeInvalidRequest,
+				"missing_model", "model", `request body must carry a top-level string "model" field`)
+			return
+		}
+		entry, ok := rt.catalog.Get(m.id)
+		if !ok {
+			WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest,
+				"model_not_found", "model",
+				"the model "+m.id+" is not in the provisioned catalog; configure it in downloadableModels.json")
+			return
+		}
+
+		// 3. Unprovisioned configured entries: actionable 503.
+		if !entry.Provisioned {
+			detail := "the model is configured but not provisioned; provision the model and engine before serving"
+			if entry.ProvisionError != "" {
+				detail = entry.ProvisionError
+			}
+			WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer,
+				"model_unavailable", "model", detail)
+			return
+		}
+
+		// 4. Endpoint capability gate BEFORE acquiring residency.
+		if !entry.Capabilities.SupportsEndpoint(endpoint) {
+			WriteOpenAIError(w, http.StatusBadRequest, errTypeInvalidRequest,
+				"endpoint_unsupported", "model",
+				"the engine for model "+entry.PublicID+" does not support "+string(endpoint))
+			return
+		}
+
+		// 5. Admission: single-flight coalesced residency with a bounded
+		//    queue. The lease is held for the ENTIRE response lifetime,
+		//    including full SSE streams, and released on completion,
+		//    error or client disconnect.
+		lease, err := rt.sched.Acquire(r.Context(), entry)
+		if err != nil {
+			rt.writeAcquireError(w, entry.PublicID, err)
+			return
+		}
+		defer lease.Release()
+
+		// 6. Translate the public model ID only when the adapter requires
+		//    a different engine-side identifier; the bounded body bytes
+		//    are otherwise preserved verbatim for proxying.
+		outBody := body
+		if entry.Adapter != nil {
+			if translated := entry.Adapter.TranslateModelID(entry.PublicID, entry.Workload); translated != m.id {
+				outBody = rewriteModelID(body, m, translated)
+			}
+		}
+
+		// 7. Unbuffered reverse proxy with client-cancellation
+		//    propagation.
+		rt.proxyTo(w, r, lease, outBody)
+	})
+}
+
+// writeAcquireError maps scheduler acquisition errors to OpenAI-shaped
+// responses: 400 validation, 429 queue full, 503 startup/unavailable,
+// 504 wait/load timeout.
+func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err error) {
+	switch {
+	case errors.Is(err, ErrQueueFull):
+		WriteOpenAIError(w, http.StatusTooManyRequests, errTypeServer, "queue_full", "",
+			"the router admission queue is full; retry shortly")
+	case errors.Is(err, ErrLoadTimeout):
+		WriteOpenAIError(w, http.StatusGatewayTimeout, errTypeServer, "load_timeout", "model",
+			"timed out waiting for the engine for model "+publicID+" to become ready")
+	case errors.Is(err, ErrRouterClosed):
+		WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer, "router_closing", "",
+			"the router is shutting down")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// The client disconnected; there is nobody left to answer.
+		return
+	default:
+		// Engine startup failure (spawn/readiness): actionable 503. The
+		// loader error text may contain filesystem paths, so it stays in
+		// the manager logs and never reaches the client.
+		WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer,
+			"engine_start_failed", "model",
+			"the engine for model "+publicID+" failed to start; consult the manager logs for details")
+	}
+}

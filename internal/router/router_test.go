@@ -1,0 +1,361 @@
+package router
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
+)
+
+func TestHealthzIndependentOfColdModelState(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:     "cold",
+		Workload:     newTestWorkload(t, "cold", "cold"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+
+	// No model has ever been loaded: healthz still reports healthy.
+	resp, err := srv.Client().Get(srv.URL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /healthz = %d, want 200: %s", resp.StatusCode, body)
+	}
+	var parsed struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Status != "ok" {
+		t.Errorf("healthz body = %s (err %v), want status ok", body, err)
+	}
+}
+
+func TestUnbufferedSSEStreaming(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
+		Server: fake.ServerConfig{
+			ChatReply:    "alpha beta gamma delta epsilon zeta",
+			StreamChunks: 6,
+			ChunkDelay:   90 * time.Millisecond,
+		},
+	})
+	entry := CatalogEntry{
+		PublicID:     "streamy",
+		Workload:     newTestWorkload(t, "streamy", "streamy"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions",
+		strings.NewReader(chatBody("streamy", true)))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST stream: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("POST stream = %d, want 200: %s", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Errorf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	// Read SSE frames incrementally: with FlushInterval -1 the chunks must
+	// arrive spread over time (unbuffered), not all at the end.
+	scanner := bufio.NewScanner(resp.Body)
+	var firstData, lastData time.Time
+	chunks := 0
+	sawDone := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		now := time.Now()
+		if strings.Contains(line, "[DONE]") {
+			sawDone = true
+			lastData = now
+			continue
+		}
+		chunks++
+		if firstData.IsZero() {
+			firstData = now
+		}
+		lastData = now
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if chunks < 4 {
+		t.Errorf("received %d SSE chunks, want >= 4", chunks)
+	}
+	if !sawDone {
+		t.Error("stream did not end with data: [DONE]")
+	}
+	// 6 chunks × 90ms delay: an unbuffered proxy spreads them over
+	// hundreds of milliseconds; a buffering proxy delivers them at once.
+	spread := lastData.Sub(firstData)
+	if spread < 200*time.Millisecond {
+		t.Errorf("SSE chunk spread = %v, want >= 200ms (unbuffered streaming)", spread)
+	}
+}
+
+func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
+		Server: fake.ServerConfig{
+			ChatReply:    "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10",
+			StreamChunks: 10,
+			ChunkDelay:   150 * time.Millisecond,
+		},
+	})
+	entry := CatalogEntry{
+		PublicID:     "cancel-stream",
+		Workload:     newTestWorkload(t, "cancel-stream", "cancel-stream"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	rt, srv := testRouter(t, Config{}, loader, entry)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/chat/completions",
+		strings.NewReader(chatBody("cancel-stream", true)))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST stream: %v", err)
+	}
+
+	// Read the first chunk, then disconnect mid-stream.
+	scanner := bufio.NewScanner(resp.Body)
+	gotFirst := false
+	for scanner.Scan() {
+		if strings.HasPrefix(scanner.Text(), "data: {") {
+			gotFirst = true
+			break
+		}
+	}
+	if !gotFirst {
+		t.Fatal("no SSE chunk received before cancellation")
+	}
+	cancel()
+	_ = resp.Body.Close()
+
+	// The engine observes the client disconnect...
+	h := loader.handle(0)
+	if h == nil {
+		t.Fatal("engine was never started")
+	}
+	deadline := time.After(5 * time.Second)
+	for h.Server().Cancellations() < 1 {
+		select {
+		case <-deadline:
+			t.Fatal("fake engine never observed the client cancellation")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	// ...and the in-flight reference is released back to 0 once the
+	// proxy terminates the stream.
+	for inFlightOf(t, rt) != 0 {
+		select {
+		case <-deadline:
+			t.Fatalf("inFlight = %d after cancellation, want 0", inFlightOf(t, rt))
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	// The resident stays usable afterwards (no replay, no stuck lease).
+	resp2, err := srv.Client().Post(srv.URL+"/v1/chat/completions", "application/json",
+		strings.NewReader(chatBody("cancel-stream", false)))
+	if err != nil {
+		t.Fatalf("POST after cancellation: %v", err)
+	}
+	body, _ := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Errorf("POST after cancellation = %d, want 200: %s", resp2.StatusCode, body)
+	}
+}
+
+func TestModelIDTranslationRewritesBody(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
+		Server: fake.ServerConfig{ChatReply: "deterministic reply"},
+	})
+	// The fake adapter's TranslateModelID returns the primary weights file
+	// name — different from the public ID → the body must be rewritten.
+	entry := CatalogEntry{
+		PublicID:     "public-id",
+		Workload:     newTestWorkload(t, "weights-file", "public-id"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+		Adapter:      fake.NewAdapter(fake.AdapterConfig{}),
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody("public-id", false))
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST = %d, want 200: %s", resp.StatusCode, body)
+	}
+	// The engine saw the translated model ID, not the public one.
+	h := loader.handle(0)
+	if h == nil {
+		t.Fatal("engine was never started")
+	}
+	if got := h.Server().LastModel(); got != "weights-file.gguf" {
+		t.Errorf("engine saw model %q, want %q (translated)", got, "weights-file.gguf")
+	}
+}
+
+func TestModelIDTranslationNoRewriteWhenEqual(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	// An adapter whose TranslateModelID returns the public ID unchanged:
+	// the bounded body bytes are preserved verbatim.
+	entry := CatalogEntry{
+		PublicID:     "same-id",
+		Workload:     newTestWorkload(t, "same-id", "same-id"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+		Adapter:      &echoAdapter{Adapter: fake.NewAdapter(fake.AdapterConfig{})},
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody("same-id", false))
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST = %d, want 200: %s", resp.StatusCode, body)
+	}
+	h := loader.handle(0)
+	if got := h.Server().LastModel(); got != "same-id" {
+		t.Errorf("engine saw model %q, want unchanged same-id", got)
+	}
+}
+
+// echoAdapter is a minimal adapters.Adapter that echoes the public ID
+// unchanged (no translation), embedded over the fake adapter.
+type echoAdapter struct {
+	*fake.Adapter
+}
+
+func (echoAdapter) TranslateModelID(publicID string, _ adapters.Workload) string {
+	return publicID
+}
+
+func TestHTTPErrorMapping(t *testing.T) {
+	// 504: load timeout through the HTTP surface.
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 3 * time.Second})
+	entry := CatalogEntry{
+		PublicID:     "slowload",
+		Workload:     newTestWorkload(t, "slowload", "slowload"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{LoadTimeout: 120 * time.Millisecond}, loader, entry)
+
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody("slowload", false))
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("slow load = %d, want 504: %s", resp.StatusCode, body)
+	}
+	env := decodeError(t, body)
+	if env.Error.Code == nil || *env.Error.Code != "load_timeout" {
+		t.Errorf("error code = %v, want load_timeout", env.Error.Code)
+	}
+}
+
+func TestHTTP429QueueFull(t *testing.T) {
+	gate, _ := newGateLoader(t)
+	entry := CatalogEntry{
+		PublicID:     "queuefull",
+		Workload:     newTestWorkload(t, "queuefull", "queuefull"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{MaxQueueDepth: 2, LoadTimeout: 30 * time.Second}, gate, entry)
+
+	// Request 1 holds the (gated) load; request 2 fills the queue;
+	// request 3 must be rejected.
+	done := make(chan struct{}, 2)
+	go func() {
+		resp := postJSON(t, srv, "/v1/chat/completions", chatBody("queuefull", false))
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("request 1 = %d, want 200: %s", resp.StatusCode, body)
+		}
+		done <- struct{}{}
+	}()
+	gate.waitStarted(t)
+	go func() {
+		resp := postJSON(t, srv, "/v1/chat/completions", chatBody("queuefull", false))
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("request 2 = %d, want 200: %s", resp.StatusCode, body)
+		}
+		done <- struct{}{}
+	}()
+	time.Sleep(150 * time.Millisecond)
+
+	// Request 3 hits the full queue → 429 OpenAI-shaped.
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody("queuefull", false))
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("request 3 = %d, want 429: %s", resp.StatusCode, body)
+	}
+	env := decodeError(t, body)
+	if env.Error.Code == nil || *env.Error.Code != "queue_full" {
+		t.Errorf("error code = %v, want queue_full", env.Error.Code)
+	}
+
+	gate.open()
+	<-done
+	<-done
+}
+
+func TestMalformedModelFieldIs400(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:     "m400",
+		Workload:     newTestWorkload(t, "m400", "m400"),
+		Capabilities: fake.DefaultCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+
+	for _, body := range []string{`{"messages":[]}`, `{"model":42,"messages":[]}`, `not json`} {
+		resp := postJSON(t, srv, "/v1/chat/completions", body)
+		respBody, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("POST %q = %d, want 400: %s", body, resp.StatusCode, respBody)
+		}
+	}
+	if got := loader.startCount(); got != 0 {
+		t.Errorf("loader starts = %d, want 0 for malformed bodies", got)
+	}
+}
