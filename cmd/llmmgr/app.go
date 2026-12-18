@@ -70,6 +70,12 @@ type App struct {
 	// production leaves it nil and relies on SIGINT/SIGTERM.
 	ctxOverride context.Context
 
+	// loaderOverride, when non-nil, replaces the supervisor-backed
+	// workload loader for `bench`. Tests inject a fake.Loader here to
+	// exercise the server-API benchmark path hermetically; production
+	// leaves it nil (the 1M supervisor is the loader).
+	loaderOverride adapters.WorkloadLoader
+
 	// stores is the lazily built 1A store manager (shared by all
 	// components so every command sees one consistent state view).
 	stores *store.Manager
