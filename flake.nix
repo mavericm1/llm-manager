@@ -97,6 +97,7 @@
 
               # Verification & packaging
               binutils # readelf, objdump
+              patchelf # NixOS-local CUDA restaging (scripts/stage-nixos-cuda-local.sh)
               file
               strace
               zstd
