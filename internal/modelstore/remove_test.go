@@ -1,0 +1,286 @@
+package modelstore
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// TestRemoveSharedMember verifies that two quant sets sharing an mmproj file
+// can be removed independently: removing the first set preserves the shared
+// mmproj on disk; removing the second deletes it.
+func TestRemoveSharedMember(t *testing.T) {
+	q4 := buildSyntheticGGUF(t, "llama", 3, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 2) })
+	q8 := buildSyntheticGGUF(t, "llama", 4, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 3) })
+	mmproj := buildMMProjGGUF(t)
+
+	hub, srv := newMockHub(t)
+	hub.addFile("model-Q4_K_M.gguf", q4)
+	hub.addFile("model-Q8_0.gguf", q8)
+	hub.addFile("mmproj-model-f16.gguf", mmproj)
+
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ctx := context.Background()
+
+	setA := mustPull(t, ms, "hf:TestOrg/SharedRepo:Q4_K_M", PullOptions{IncludeVision: true})
+	setB := mustPull(t, ms, "hf:TestOrg/SharedRepo:Q8_0", PullOptions{IncludeVision: true})
+	if setA.SetDigest == setB.SetDigest {
+		t.Fatal("two quants produced the same set digest")
+	}
+
+	modelDir, err := paths.ModelDir("TestOrg", "SharedRepo", hub.commit)
+	if err != nil {
+		t.Fatalf("ModelDir: %v", err)
+	}
+	q4Path := filepath.Join(modelDir, "model-Q4_K_M.gguf")
+	q8Path := filepath.Join(modelDir, "model-Q8_0.gguf")
+	mmPath := filepath.Join(modelDir, "mmproj-model-f16.gguf")
+	for _, p := range []string{q4Path, q8Path, mmPath} {
+		if _, serr := os.Stat(p); serr != nil {
+			t.Fatalf("missing %s: %v", p, serr)
+		}
+	}
+
+	// Remove set A (Q4_K_M): its weight file goes, the shared mmproj stays.
+	resA, err := ms.Remove(ctx, "hf:TestOrg/SharedRepo:Q4_K_M")
+	if err != nil {
+		t.Fatalf("Remove(Q4_K_M): %v", err)
+	}
+	if resA.Set.SetDigest != setA.SetDigest {
+		t.Errorf("removed set = %q, want %q", resA.Set.SetDigest, setA.SetDigest)
+	}
+	if _, serr := os.Stat(q4Path); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("Q4 weight file still on disk: %v", serr)
+	}
+	if _, serr := os.Stat(mmPath); serr != nil {
+		t.Errorf("shared mmproj was deleted!: %v", serr)
+	}
+	if len(resA.KeptSharedFiles) != 1 || resA.KeptSharedFiles[0] != mmPath {
+		t.Errorf("KeptSharedFiles = %v, want [%s]", resA.KeptSharedFiles, mmPath)
+	}
+	// Set B is untouched and still resolvable.
+	if _, err := ms.Lookup(ctx, setB.SetDigest); err != nil {
+		t.Fatalf("Lookup(setB) after removing setA: %v", err)
+	}
+	resolvedB, err := ms.ResolveMembers(ctx, setB)
+	if err != nil {
+		t.Fatalf("ResolveMembers(setB): %v", err)
+	}
+	if len(resolvedB) != 2 {
+		t.Errorf("setB members = %d, want 2", len(resolvedB))
+	}
+
+	// Remove set B (Q8_0): now nothing references the mmproj — it goes too.
+	resB, err := ms.Remove(ctx, "hf:TestOrg/SharedRepo:Q8_0")
+	if err != nil {
+		t.Fatalf("Remove(Q8_0): %v", err)
+	}
+	if _, serr := os.Stat(q8Path); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("Q8 weight file still on disk: %v", serr)
+	}
+	if _, serr := os.Stat(mmPath); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("shared mmproj survived the last referencing set: %v", serr)
+	}
+	if len(resB.RemovedFiles) != 2 {
+		t.Errorf("RemovedFiles = %v, want 2 files", resB.RemovedFiles)
+	}
+
+	// The emptied model directory tree was pruned up to the models dir.
+	if _, serr := os.Stat(modelDir); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("model dir survived pruning: %v", serr)
+	}
+	if _, serr := os.Stat(paths.ModelsDir()); serr != nil {
+		t.Errorf("models dir itself was removed: %v", serr)
+	}
+	if len(resB.PrunedDirs) == 0 {
+		t.Error("no directories were pruned")
+	}
+
+	// Inventory is empty.
+	sets, err := ms.List(ctx)
+	if err != nil || len(sets) != 0 {
+		t.Fatalf("List after removals = %d sets, %v", len(sets), err)
+	}
+	// Removing a missing model fails with ErrModelNotFound.
+	if _, err := ms.Remove(ctx, "hf:TestOrg/SharedRepo:Q4_K_M"); !errors.Is(err, ErrModelNotFound) {
+		t.Errorf("Remove(missing) = %v, want ErrModelNotFound", err)
+	}
+}
+
+// seedLease writes one process lease into engineInventory.json.
+func seedLease(t *testing.T, ms *Manager, setDigest string, pid int, startTime uint64) {
+	t.Helper()
+	err := ms.Stores().EngineInventory().Update(context.Background(), func(doc *store.EngineInventoryDoc) error {
+		doc.Leases = append(doc.Leases, store.ProcessLease{
+			LeaseID:        "lease-test-1",
+			WorkloadID:     "workload-test-1",
+			ModelSetDigest: setDigest,
+			EngineDigest:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			PID:            pid,
+			ProcStartTime:  startTime,
+			Endpoint:       "127.0.0.1:34567",
+			State:          "ready",
+			CreatedAt:      nowRFC3339(),
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed lease: %v", err)
+	}
+}
+
+// TestRemoveActiveLease verifies that a live lease (current PID + recorded
+// process start identity) refuses removal with ErrModelSetActive, leaving
+// state and disk untouched; a stale lease (dead PID) is reconciled and the
+// removal then succeeds. A recycled PID (alive but wrong start time) is also
+// reconciled.
+func TestRemoveActiveLease(t *testing.T) {
+	fixture := readFixture(t)
+	hub, srv := newMockHub(t)
+	hub.addFile("stories260K-f32.gguf", fixture)
+
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ctx := context.Background()
+	set := mustPull(t, ms, "hf:TestOrg/TinyRepo", PullOptions{})
+
+	modelDir, err := paths.ModelDir("TestOrg", "TinyRepo", hub.commit)
+	if err != nil {
+		t.Fatalf("ModelDir: %v", err)
+	}
+	memberPath := filepath.Join(modelDir, "stories260K-f32.gguf")
+
+	// A live lease: our own PID with its true process start identity.
+	startTime, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatalf("ReadProcStartTime: %v", err)
+	}
+	seedLease(t, ms, set.SetDigest, os.Getpid(), startTime)
+
+	if _, err := ms.Remove(ctx, set.SetDigest); !errors.Is(err, ErrModelSetActive) {
+		t.Fatalf("Remove(active) = %v, want ErrModelSetActive", err)
+	}
+	// State and disk untouched.
+	if _, err := ms.Lookup(ctx, set.SetDigest); err != nil {
+		t.Fatalf("Lookup after refused removal: %v", err)
+	}
+	if _, serr := os.Stat(memberPath); serr != nil {
+		t.Fatalf("member file touched by refused removal: %v", serr)
+	}
+
+	// A recycled PID: alive, but the recorded start time does not match —
+	// reconciled as stale, removal succeeds.
+	if err := ms.Stores().EngineInventory().Update(ctx, func(d *store.EngineInventoryDoc) error {
+		if len(d.Leases) == 0 {
+			return errors.New("no lease to corrupt")
+		}
+		d.Leases[0].ProcStartTime = startTime + 12345 // wrong start identity
+		return nil
+	}); err != nil {
+		t.Fatalf("corrupt lease start time: %v", err)
+	}
+	if _, err := ms.Remove(ctx, set.SetDigest); err != nil {
+		t.Fatalf("Remove(recycled PID lease): %v", err)
+	}
+	if _, serr := os.Stat(memberPath); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("member file survived removal: %v", serr)
+	}
+	// The stale lease was reconciled out of engineInventory.json.
+	doc, err := ms.Stores().EngineInventory().Read(ctx)
+	if err != nil {
+		t.Fatalf("read engine inventory: %v", err)
+	}
+	if len(doc.Leases) != 0 {
+		t.Errorf("stale lease survived reconciliation: %+v", doc.Leases)
+	}
+
+	// A dead PID lease: also reconciled; removal of a re-pulled set succeeds.
+	set2 := mustPull(t, ms, "hf:TestOrg/TinyRepo", PullOptions{})
+	deadPID := deadProcessPID(t)
+	seedLease(t, ms, set2.SetDigest, deadPID, 42)
+	if _, err := ms.Remove(ctx, set2.SetDigest); err != nil {
+		t.Fatalf("Remove(dead PID lease): %v", err)
+	}
+}
+
+// deadProcessPID starts and reaps a trivial child process, returning its
+// (now definitely dead) PID.
+func deadProcessPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait helper process: %v", err)
+	}
+	return pid
+}
+
+// TestRemovePrunesNestedDirs verifies that removal of a set with nested
+// member directories prunes the empty directories but keeps the models root.
+func TestRemovePrunesNestedDirs(t *testing.T) {
+	shard0 := buildShardGGUF(t, 0, 2, 3)
+	shard1 := buildShardGGUF(t, 1, 2, 4)
+	hub, srv := newMockHub(t)
+	hub.addFile("nested/deep/model-00001-of-00002.gguf", shard0)
+	hub.addFile("nested/deep/model-00002-of-00002.gguf", shard1)
+
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ctx := context.Background()
+	set := mustPull(t, ms, "hf:TestOrg/NestedRepo", PullOptions{})
+
+	modelDir, err := paths.ModelDir("TestOrg", "NestedRepo", hub.commit)
+	if err != nil {
+		t.Fatalf("ModelDir: %v", err)
+	}
+	if _, err := ms.Remove(ctx, set.SetDigest); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(modelDir, "nested", "deep")); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("nested member dir survived pruning: %v", serr)
+	}
+	if _, serr := os.Stat(modelDir); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("model dir survived pruning: %v", serr)
+	}
+	if _, serr := os.Stat(paths.ModelsDir()); serr != nil {
+		t.Errorf("models root was removed: %v", serr)
+	}
+}
+
+// TestModelLockSerializesPullAndRemove is a regression guard for the lock
+// plumbing: acquiring the same model lock twice from one context blocks
+// until released, and a canceled context fails acquisition promptly.
+func TestModelLockSerialization(t *testing.T) {
+	paths := config.PathsFromRoot(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+
+	lock, err := acquireModelLock(ctx, paths.LocksDir(), ModelLockKey("Org", "Repo", "rev1"))
+	if err != nil {
+		t.Fatalf("acquireModelLock: %v", err)
+	}
+	// A second acquisition with a context that is canceled while contended
+	// must fail with the context error, not hang.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	if _, err := acquireModelLock(ctx2, paths.LocksDir(), ModelLockKey("Org", "Repo", "rev1")); err == nil {
+		t.Fatal("second acquisition succeeded while lock held, want contention error")
+	}
+	lock.Unlock()
+	lock.Unlock() // idempotent
+
+	// After release, acquisition succeeds again.
+	lock2, err := acquireModelLock(context.Background(), paths.LocksDir(), ModelLockKey("Org", "Repo", "rev1"))
+	if err != nil {
+		t.Fatalf("acquireModelLock after release: %v", err)
+	}
+	lock2.Unlock()
+	cancel()
+}

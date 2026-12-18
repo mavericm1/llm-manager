@@ -1,0 +1,404 @@
+package modelstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
+	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// List returns every published model set, deterministically sorted by
+// (org, repo, revision, quant, set digest).
+func (m *Manager) List(ctx context.Context) ([]store.ModelSet, error) {
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("modelstore: list: %w", err)
+	}
+	sets := make([]store.ModelSet, 0, len(doc.Sets))
+	for _, s := range doc.Sets {
+		sets = append(sets, s)
+	}
+	sort.Slice(sets, func(i, j int) bool {
+		a, b := &sets[i], &sets[j]
+		if a.Org != b.Org {
+			return a.Org < b.Org
+		}
+		if a.Repo != b.Repo {
+			return a.Repo < b.Repo
+		}
+		if a.Revision != b.Revision {
+			return a.Revision < b.Revision
+		}
+		if a.Quant != b.Quant {
+			return a.Quant < b.Quant
+		}
+		return a.SetDigest < b.SetDigest
+	})
+	return sets, nil
+}
+
+// Lookup resolves a query to exactly one published model set. Resolution
+// order (first match wins):
+//
+//  1. exact set_digest (64-hex);
+//  2. unique set-digest prefix of at least 8 hex characters — an ambiguous
+//     prefix fails with ErrAmbiguousModel (never guess);
+//  3. a recorded alias (set identity separately from user input spelling);
+//  4. the canonical reference form "hf:<org>/<repo>[:<quant>][@<rev>]" —
+//     a missing @<rev> matches any revision; multiple matches fail with
+//     ErrAmbiguousModel.
+//
+// A query that matches nothing fails with ErrModelNotFound.
+func (m *Manager) Lookup(ctx context.Context, query string) (store.ModelSet, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return store.ModelSet{}, errors.New("modelstore: lookup: query must not be empty")
+	}
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: lookup %q: %w", query, err)
+	}
+
+	// 1. Exact set digest.
+	if isSHA256Hex(query) {
+		if set, ok := doc.Sets[query]; ok {
+			return set, nil
+		}
+	}
+
+	// 2. Unique digest prefix (>= 8 hex characters).
+	if len(query) >= 8 && isHexQuery(query) {
+		matches := setsWithPrefix(doc.Sets, query)
+		switch len(matches) {
+		case 1:
+			return matches[0], nil
+		case 0:
+			// Fall through: the prefix may still be an alias or ref.
+		default:
+			return store.ModelSet{}, fmt.Errorf("%w: digest prefix %q matches %d sets", ErrAmbiguousModel, query, len(matches))
+		}
+	}
+
+	// 3. Recorded alias.
+	var aliasMatches []store.ModelSet
+	for _, s := range doc.Sets {
+		for _, a := range s.Aliases {
+			if a == query {
+				aliasMatches = append(aliasMatches, s)
+				break
+			}
+		}
+	}
+	switch len(aliasMatches) {
+	case 1:
+		return aliasMatches[0], nil
+	case 0:
+		// Fall through to the canonical-reference form.
+	default:
+		return store.ModelSet{}, fmt.Errorf("%w: alias %q matches %d sets", ErrAmbiguousModel, query, len(aliasMatches))
+	}
+
+	// 4. Canonical reference form.
+	if strings.HasPrefix(query, aliases.RefPrefix) {
+		matches := matchCanonicalRef(doc.Sets, query)
+		switch len(matches) {
+		case 1:
+			return matches[0], nil
+		case 0:
+			// Fall through to not-found.
+		default:
+			return store.ModelSet{}, fmt.Errorf("%w: reference %q matches %d sets", ErrAmbiguousModel, query, len(matches))
+		}
+	}
+
+	return store.ModelSet{}, fmt.Errorf("%w: %q", ErrModelNotFound, query)
+}
+
+// setsWithPrefix returns the sets whose digest starts with prefix.
+func setsWithPrefix(sets map[string]store.ModelSet, prefix string) []store.ModelSet {
+	var out []store.ModelSet
+	for _, s := range sets {
+		if strings.HasPrefix(s.SetDigest, prefix) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// matchCanonicalRef matches Hub-origin sets against the canonical reference
+// query "hf:<org>/<repo>[:<quant>][@<rev>]". A missing "@<rev>" matches any
+// revision; the quant compares case-insensitively. An unparseable query
+// matches nothing.
+func matchCanonicalRef(sets map[string]store.ModelSet, query string) []store.ModelSet {
+	rest := strings.TrimPrefix(query, aliases.RefPrefix)
+	hasRev := strings.Contains(rest, "@")
+	ref, err := aliases.ParseRef(query)
+	if err != nil {
+		return nil
+	}
+	var matches []store.ModelSet
+	for _, s := range sets {
+		if s.Origin != store.OriginHub {
+			continue // local imports live outside the hf: namespace
+		}
+		if s.Org != ref.Org || s.Repo != ref.Repo {
+			continue
+		}
+		if ref.Quant != "" && !strings.EqualFold(s.Quant, ref.Quant) {
+			continue
+		}
+		if hasRev && !strings.EqualFold(s.Revision, ref.Rev) {
+			continue
+		}
+		matches = append(matches, s)
+	}
+	return matches
+}
+
+// isHexQuery reports whether s consists solely of lowercase hex characters
+// (any length); digest-prefix queries require >= 8 characters.
+func isHexQuery(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// InspectMemberStatus is the on-disk status of one inspected member.
+type InspectMemberStatus string
+
+const (
+	// InspectStatusOK marks a member present on disk with the recorded size.
+	InspectStatusOK InspectMemberStatus = "ok"
+	// InspectStatusMissing marks a member file (or symlink target) that does
+	// not exist.
+	InspectStatusMissing InspectMemberStatus = "missing"
+	// InspectStatusMismatch marks a member whose on-disk size differs from
+	// the recorded size.
+	InspectStatusMismatch InspectMemberStatus = "mismatch"
+)
+
+// InspectMember is one member of an InspectReport with its resolved
+// absolute path and on-disk status.
+type InspectMember struct {
+	Role          string               `json:"role"`
+	RelativePath  string               `json:"relative_path"`
+	AbsPath       string               `json:"abs_path"`
+	Size          int64                `json:"size"`
+	SHA256        string               `json:"sha256"`
+	SymlinkTarget string               `json:"symlink_target,omitempty"`
+	Exists        bool                 `json:"exists"`
+	Status        InspectMemberStatus  `json:"status"`
+}
+
+// InspectReport is the full inspection of one model set.
+type InspectReport struct {
+	Set         store.ModelSet  `json:"set"`
+	BaseDir     string          `json:"base_dir"`
+	Members     []InspectMember `json:"members"`
+	ActiveLease bool            `json:"active_lease"`
+}
+
+// Inspect resolves a query (see Lookup) and reports the set, its resolved
+// absolute member paths, on-disk status and active-lease status.
+func (m *Manager) Inspect(ctx context.Context, query string) (InspectReport, error) {
+	set, err := m.Lookup(ctx, query)
+	if err != nil {
+		return InspectReport{}, err
+	}
+	active, err := m.stores.IsModelSetActive(ctx, set.SetDigest)
+	if err != nil {
+		return InspectReport{}, fmt.Errorf("modelstore: inspect %q: %w", query, err)
+	}
+	absBase, err := m.baseDirFor(set)
+	if err != nil {
+		return InspectReport{}, err
+	}
+	report := InspectReport{Set: set, BaseDir: absBase, ActiveLease: active}
+	for _, mem := range set.Members {
+		im := InspectMember{
+			Role:          mem.Role,
+			RelativePath:  mem.RelativePath,
+			Size:          mem.Size,
+			SHA256:        mem.SHA256,
+			SymlinkTarget: mem.SymlinkTarget,
+		}
+		probePath := filepath.Join(absBase, mem.RelativePath)
+		if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
+			im.AbsPath = mem.SymlinkTarget
+			probePath = mem.SymlinkTarget
+		} else {
+			im.AbsPath = probePath
+		}
+		if fi, serr := os.Stat(probePath); serr == nil && fi.Mode().IsRegular() {
+			im.Exists = true
+			if fi.Size() != mem.Size {
+				im.Status = InspectStatusMismatch
+			} else {
+				im.Status = InspectStatusOK
+			}
+		} else {
+			im.Status = InspectStatusMissing
+		}
+		report.Members = append(report.Members, im)
+	}
+	return report, nil
+}
+
+// TouchLastUsed updates last_used_at of the set atomically in
+// modelInventory.json. A missing set fails with ErrModelNotFound.
+func (m *Manager) TouchLastUsed(ctx context.Context, setDigest string) error {
+	if !isSHA256Hex(setDigest) {
+		return fmt.Errorf("modelstore: touch: %q is not a 64-hex set digest", setDigest)
+	}
+	now := nowRFC3339()
+	return m.stores.ModelInventory().Update(ctx, func(doc *store.ModelInventoryDoc) error {
+		set, ok := doc.Sets[setDigest]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrModelNotFound, setDigest)
+		}
+		set.LastUsedAt = now
+		doc.Sets[setDigest] = set
+		return nil
+	})
+}
+
+// ResolveMembers materializes a model set into 1B adapter resolved members
+// (docs/contracts/runtime-adapter.md §2.3), ready for workload construction:
+//
+//   - every member path is validated to stay inside the set's base directory
+//     within the models directory — except explicit import-symlink targets,
+//     which are the sanctioned exception to managed-file ownership;
+//   - every member file must exist and be a regular file;
+//   - import-symlink members are REVALIDATED before use: the external target
+//     must still exist, be a regular file, and match the recorded size and
+//     SHA-256 exactly — a moved, changed or broken target fails with the
+//     typed ErrSymlinkTargetChanged;
+//   - store roles map cleanly onto adapter roles: a single "model" member
+//     becomes RoleWeights, multiple "model" members (split shards) become
+//     RoleWeightsShard, and "mmproj" stays RoleMMProj.
+func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]adapters.ResolvedMember, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(set.Members) == 0 {
+		return nil, fmt.Errorf("modelstore: resolve members of set %q: no members", set.SetDigest)
+	}
+	absBase, err := m.baseDirFor(set)
+	if err != nil {
+		return nil, err
+	}
+	modelCount := 0
+	for _, mem := range set.Members {
+		if mem.Role == aliases.RoleModel {
+			modelCount++
+		}
+	}
+	out := make([]adapters.ResolvedMember, 0, len(set.Members))
+	for _, mem := range set.Members {
+		adapterRole, ok := mapStoreRole(mem.Role, modelCount)
+		if !ok {
+			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj",
+				set.SetDigest, mem.RelativePath, mem.Role)
+		}
+		absPath, rerr := m.resolveMemberPath(set, mem, absBase)
+		if rerr != nil {
+			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q: %w", set.SetDigest, mem.RelativePath, rerr)
+		}
+		out = append(out, adapters.ResolvedMember{
+			Role:         adapterRole,
+			RelativePath: mem.RelativePath,
+			AbsPath:      absPath,
+			Size:         mem.Size,
+			SHA256:       mem.SHA256,
+		})
+	}
+	return out, nil
+}
+
+// mapStoreRole maps a store-level member role onto the 1B adapter role
+// (runtime-adapter.md §2.3 frozen role mapping).
+func mapStoreRole(storeRole string, modelCount int) (string, bool) {
+	switch storeRole {
+	case aliases.RoleModel:
+		if modelCount > 1 {
+			return adapters.RoleWeightsShard, true
+		}
+		return adapters.RoleWeights, true
+	case aliases.RoleMMProj:
+		return adapters.RoleMMProj, true
+	default:
+		return "", false
+	}
+}
+
+// resolveMemberPath resolves and validates one member to its absolute path,
+// revalidating import-symlink targets before use.
+func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, absBase string) (string, error) {
+	if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
+		return m.validateSymlinkTarget(mem)
+	}
+	abs := filepath.Join(absBase, mem.RelativePath)
+	abs, err := config.EnsureWithinRoot(absBase, abs)
+	if err != nil {
+		return "", fmt.Errorf("path escape: %w", err)
+	}
+	// Stat follows symlinks; EnsureWithinRoot above already rejected any
+	// path whose resolved form escapes the base directory.
+	fi, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %s", ErrMemberMissing, abs)
+		}
+		return "", fmt.Errorf("stat %s: %w", abs, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", abs)
+	}
+	return abs, nil
+}
+
+// validateSymlinkTarget revalidates an import-symlink member's external
+// target against the recorded metadata BEFORE use (ARCHITECTURE.md §3:
+// "Record its target, revalidate changes before use"). The target must be
+// an absolute canonical path, exist as a regular file, and match the
+// recorded size and SHA-256 exactly; otherwise the typed
+// ErrSymlinkTargetChanged is returned.
+func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
+	target := mem.SymlinkTarget
+	if !filepath.IsAbs(target) {
+		return "", fmt.Errorf("%w: symlink target %q is not absolute", ErrSymlinkTargetChanged, target)
+	}
+	fi, err := os.Stat(target) // follows the link: a broken target is ErrNotExist
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: target %q is broken (missing)", ErrSymlinkTargetChanged, target)
+		}
+		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: target %q is not a regular file", ErrSymlinkTargetChanged, target)
+	}
+	if fi.Size() != mem.Size {
+		return "", fmt.Errorf("%w: target %q size %d, recorded %d", ErrSymlinkTargetChanged, target, fi.Size(), mem.Size)
+	}
+	sha, _, err := hashFile(target)
+	if err != nil {
+		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
+	}
+	if sha != mem.SHA256 {
+		return "", fmt.Errorf("%w: target %q sha256 %s, recorded %s", ErrSymlinkTargetChanged, target, sha, mem.SHA256)
+	}
+	return target, nil
+}

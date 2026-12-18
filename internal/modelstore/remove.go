@@ -1,0 +1,199 @@
+package modelstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/llm-manager/llm-manager/internal/store"
+)
+
+// RemoveResult reports what a removal did.
+type RemoveResult struct {
+	// Set is the removed model set.
+	Set store.ModelSet
+	// RemovedFiles lists the managed files (or managed symlinks) unlinked
+	// from disk. An import-symlink member contributes ONLY its managed
+	// symlink — the external target is never deleted.
+	RemovedFiles []string
+	// KeptSharedFiles lists member files that remain on disk because other
+	// published sets still reference the same relative path (e.g. an mmproj
+	// projector shared by another quant set).
+	KeptSharedFiles []string
+	// PrunedDirs lists empty parent directories pruned up to (but never
+	// including) the models directory.
+	PrunedDirs []string
+}
+
+// Remove deletes a model set lease-safely and shared-member-safely
+// (ARCHITECTURE.md §3: "removing one quant cannot remove a projector still
+// referenced by another. Reject removal of active sets"):
+//
+//  1. Look up the target set (see Lookup).
+//  2. Acquire the per-model flock for "<org>/<repo>@<rev>" — serialized
+//     against Pull of the same model — released on every exit path.
+//  3. Reconcile stale leases in engineInventory.json (PID + process start
+//     identity) and refuse with ErrModelSetActive when the set is still
+//     leased, without touching state or disk.
+//  4. Atomically update modelInventory.json in a short transaction: re-verify
+//     the set exists, remove it, and compute the remaining
+//     SharedMemberRefCounts across ALL remaining sets.
+//  5. Unlink each member ONLY when its remaining refcount is 0 (managed
+//     files) — or unlink only the managed symlink for import-symlink members,
+//     NEVER their targets. Shared files stay on disk.
+//  6. Best-effort prune empty parent directories up to the models directory.
+func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error) {
+	// 1. Look up the target set.
+	set, err := m.Lookup(ctx, query)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	// Resolve the base directory BEFORE touching any state: an invalid base
+	// directory must not half-remove the set.
+	absBase, err := m.baseDirFor(set)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+
+	// 2. Per-model flock; released on EVERY exit path.
+	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(set.Org, set.Repo, set.Revision))
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+	}
+	defer lock.Unlock()
+
+	// 3. Reconcile stale leases (PID + process start identity), then refuse
+	//    active sets without touching state or disk.
+	if rerr := m.reconcileStaleLeases(ctx); rerr != nil {
+		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, rerr)
+	}
+	active, err := m.stores.IsModelSetActive(ctx, set.SetDigest)
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+	}
+	if active {
+		return RemoveResult{}, fmt.Errorf("%w: set %s (%s/%s@%s) is leased by a live process",
+			ErrModelSetActive, set.SetDigest, set.Org, set.Repo, set.Revision)
+	}
+
+	// 4. Short atomic inventory transaction: re-verify, remove, and compute
+	//    the remaining shared-member refcounts across ALL remaining sets.
+	var removedSet store.ModelSet
+	var refCounts map[string]int
+	if uerr := m.stores.ModelInventory().Update(ctx, func(doc *store.ModelInventoryDoc) error {
+		current, ok := doc.Sets[set.SetDigest]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrModelNotFound, set.SetDigest)
+		}
+		removedSet = current
+		delete(doc.Sets, set.SetDigest)
+		refCounts = doc.SharedMemberRefCounts()
+		return nil
+	}); uerr != nil {
+		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, uerr)
+	}
+
+	// 5. Delete managed files whose remaining refcount is 0; keep shared
+	//    files. Import-symlink members: unlink ONLY the managed symlink.
+	result := RemoveResult{Set: removedSet}
+	pruneRoots := []string{absBase}
+	for _, mem := range removedSet.Members {
+		if removedSet.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
+			// Never delete the external target — only the managed link.
+			linkPath := filepath.Join(absBase, mem.RelativePath)
+			if fi, lerr := os.Lstat(linkPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				if rerr := os.Remove(linkPath); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, linkPath, rerr)
+				}
+				result.RemovedFiles = append(result.RemovedFiles, linkPath)
+			}
+			continue
+		}
+		if refCounts[mem.RelativePath] > 0 {
+			// Still referenced by another published set: keep the file.
+			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
+			continue
+		}
+		path := filepath.Join(absBase, mem.RelativePath)
+		rerr := os.Remove(path)
+		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return result, fmt.Errorf("modelstore: remove %q: delete %s: %w", query, path, rerr)
+		}
+		if rerr == nil {
+			result.RemovedFiles = append(result.RemovedFiles, path)
+			pruneRoots = append(pruneRoots, filepath.Dir(path))
+		}
+	}
+
+	// 6. Best-effort prune of empty parent directories up to the models
+	//    directory (never beyond it).
+	result.PrunedDirs = m.pruneEmptyDirs(pruneRoots)
+	return result, nil
+}
+
+// reconcileStaleLeases prunes engineInventory leases whose process is gone
+// or whose PID has been recycled (start-time mismatch), persisting the
+// result only when something actually changed.
+func (m *Manager) reconcileStaleLeases(ctx context.Context) error {
+	doc, err := m.stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return err
+	}
+	removed, rerr := store.ReconcileStaleLeases(doc)
+	if rerr != nil {
+		return rerr
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	// Persist the reconciliation under the engineInventory lock. The
+	// transaction re-runs reconciliation on the freshly read document so a
+	// concurrent lease change cannot be clobbered.
+	return m.stores.EngineInventory().Update(ctx, func(d *store.EngineInventoryDoc) error {
+		_, uerr := store.ReconcileStaleLeases(d)
+		return uerr
+	})
+}
+
+// pruneEmptyDirs removes empty directories bottom-up from the given roots,
+// stopping at (but never removing) the models directory. It is best-effort:
+// a non-empty or missing directory is simply skipped. Candidates from all
+// roots are collected and removed deepest-first, so a shallow root that is
+// still non-empty never blocks a deeper root from completing the chain.
+func (m *Manager) pruneEmptyDirs(roots []string) []string {
+	modelsDir := filepath.Clean(m.paths.ModelsDir())
+	candidates := make(map[string]bool)
+	for _, start := range roots {
+		dir := filepath.Clean(start)
+		for dir != modelsDir && strings.HasPrefix(dir, modelsDir+string(os.PathSeparator)) {
+			candidates[dir] = true
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	dirs := make([]string, 0, len(candidates))
+	for d := range candidates {
+		dirs = append(dirs, d)
+	}
+	// Deepest first: removing the deepest empty directories can unblock
+	// their parents.
+	sort.Slice(dirs, func(i, j int) bool {
+		return strings.Count(dirs[i], string(os.PathSeparator)) > strings.Count(dirs[j], string(os.PathSeparator))
+	})
+	var pruned []string
+	for _, dir := range dirs {
+		// os.Remove succeeds only for an empty directory.
+		if err := os.Remove(dir); err == nil {
+			pruned = append(pruned, dir)
+		}
+	}
+	return pruned
+}
