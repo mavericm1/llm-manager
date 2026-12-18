@@ -12,6 +12,18 @@
 > implementing the prebuilt-first policy in `ARCHITECTURE.md` §1/§4/§6. No v1
 > recipes had been published or consumed at amendment time; every fixture was
 > updated in the same change. See §5.1, §5.5 and §12.
+>
+> **Amendment 2026-12-18 (owner-approved, Option 1 `prebuilt-upstream`):**
+> added the `prebuilt-upstream` linkage class (valid only with
+> `mode = "prebuilt"`, `glibc_min` required), the optional
+> `[prebuilt].companions` array (split upstream runtime archives extracted
+> into the same immutable install directory) and the optional
+> `[package].upstream_license` reference (a `mode = "prebuilt"` recipe may
+> then omit in-archive `license_files` — `llmmgr` downloads directly from
+> upstream rather than redistributing). Implements the owner-approved
+> `ARCHITECTURE.md` §1/§4/§5/§6 amendment. No v1 recipes had been published
+> or consumed at amendment time; all fixtures and the validator were updated
+> in the same change. See §5.3, §5.4, §5.5, §8 and §12.
 
 Related frozen docs: `ARCHITECTURE.md` §4 (recipes & build provenance), §5
 (linkage policy), §10 (repository layout), §11 (work split). Where this
@@ -212,9 +224,9 @@ Required fields (exact vocabulary — see §8 for the cross-workstream list):
 | `arch` | string | REQUIRED. `"x86_64"` or `"aarch64"`. |
 | `backend` | string | REQUIRED. `"cpu"`, `"cuda"` or `"vulkan"`. |
 | `cpu_features` | array of strings | REQUIRED (may be empty). Lowercase Linux `/proc/cpuinfo` flag names (`^[a-z0-9]+(_[a-z0-9]+)*$`, e.g. `avx2`, `f16c`, `sse4_2`). No duplicates. Never inferred from variant labels. |
-| `linkage` | string | REQUIRED. `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
+| `linkage` | string | REQUIRED. `"fully-static"`, `"driver-dependent"` or `"prebuilt-upstream"`. `"prebuilt-upstream"` (owner-approved Option 1 amendment, ARCHITECTURE.md §5) is **only valid when `mode == "prebuilt"`** — it classifies a verified official upstream Linux release binary — and REQUIRES `glibc_min` exactly like `"driver-dependent"`; a `mode == "build"` recipe must declare `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
 | `formats` | array of strings | REQUIRED, non-empty. Model format strings (e.g. `["gguf"]`), `^[a-z0-9][a-z0-9._+-]*$`. |
-| `glibc_min` | string | REQUIRED **iff** `linkage == "driver-dependent"`: the minimum host glibc symbol version requirement, `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`). **MUST BE ABSENT** when `linkage == "fully-static"`. |
+| `glibc_min` | string | REQUIRED **iff** `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`: the minimum host glibc symbol version requirement, `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`). **MUST BE ABSENT** when `linkage == "fully-static"`. |
 | `cuda` | table | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$` e.g. `"75"`, `"90"`, `"120a"`, no duplicates), `ptx_targets` (array, same pattern, may be empty). |
 | `vulkan` | table | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` or `"linked"`). |
 
@@ -227,7 +239,8 @@ Unknown keys in `[compatibility]`, `cuda` or `vulkan` are rejected.
 | `executable` | string | REQUIRED. Plain file name of the executable inside the package (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`; no path separators, no traversal). |
 | `adapter` | string | REQUIRED. Adapter identifier (`^[A-Za-z0-9][A-Za-z0-9._-]*$`, e.g. `llama-server`). |
 | `adapter_version` | integer | REQUIRED, `>= 1`. Adapter contract version (`1` in v1). |
-| `license_files` | array of strings | REQUIRED, non-empty. Relative paths (inside the pinned upstream tree) of the license texts to bundle. No absolute paths, no `..` traversal, no backslashes, no empty components. **Basenames must be unique** — the staged `licenses/` directory cannot hold two files with one name. Existence and content are verified by the build harness (0C) at staging time, not by the schema validator. |
+| `license_files` | array of strings | REQUIRED, non-empty when `mode == "build"`. When `mode == "prebuilt"` it MAY be omitted or empty **iff** `upstream_license` is set (owner-approved Option 1 amendment: `llmmgr` downloads the verified binary directly from upstream rather than redistributing license texts); otherwise at least one of `license_files` / `upstream_license` must carry the license record. Relative paths (inside the pinned upstream tree) of the license texts to bundle. No absolute paths, no `..` traversal, no backslashes, no empty components. **Basenames must be unique** — the staged `licenses/` directory cannot hold two files with one name. Existence and content are verified by the build harness (0C) at staging time, not by the schema validator. |
+| `upstream_license` | string | OPTIONAL. Only valid when `mode == "prebuilt"`. SPDX expression (e.g. `"MIT"`) or `https://` URL of the upstream license. **MUST NOT** be present when `mode == "build"` (the pinned tree's license texts are bundled via `license_files`). |
 
 ### 5.5 `[prebuilt]` (mode = "prebuilt")
 
@@ -244,6 +257,7 @@ ABSENT or `[]` in this mode — a prebuilt binary cannot be patched.
 | `archive_format` | string | REQUIRED. `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"zip"` \| `"raw"`. |
 | `executable_path` | string | REQUIRED. Safe relative path (no leading `/`, no `..`, no NUL/whitespace, no empty components) to the executable inside the archive. When `archive_format == "raw"`, it MUST equal `[package].executable`. |
 | `executable_sha256` | string | OPTIONAL. 64-character lowercase hex SHA-256 of the executable. **Present** = the digest is pinned ahead of verification; **absent** = the digest is computed and recorded during 0C/0G staging (it then appears in the staged `meta.json` / release manifest). There is no null form in TOML: omit the key. |
+| `companions` | array of tables | OPTIONAL (default `[]` in the canonical merged JSON; owner-approved Option 1 amendment). Split upstream runtime archives — e.g. `llama.cpp`'s `cudart-*.tar.gz` bundles — that `llmmgr` extracts into the **same immutable install directory** as the main asset. Each entry requires exactly `{ urls, sha256, archive_format }` (unknown keys rejected): `urls` non-empty array of unique `https://` URLs without whitespace serving identical bytes (optional mirror allowed); `sha256` 64-character lowercase hex digest; `archive_format` `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"zip"` (a companion is never `"raw"`). |
 
 Unknown keys in `[prebuilt]` are rejected.
 
@@ -270,7 +284,13 @@ gates — §5.5):
 | `driver-dependent` | `image = "<ref>@sha256:<64-hex>"` required (pinned container); `toolchain` forbidden; `glibc_min` required | Standard `/lib64/ld-linux-x86-64.so.2` `PT_INTERP`, no `/nix/store` paths in `PT_INTERP`/`RPATH`/`RUNPATH`; host glibc + GPU driver interface only (ARCHITECTURE.md §5). |
 
 `linkage = "external"` is not a recipe-built linkage and is rejected (§5.3).
-Official published artifacts are only `fully-static` or `driver-dependent`.
+`linkage = "prebuilt-upstream"` is not a recipe-built linkage either: it is
+rejected when `mode == "build"` (§5.3) and only classifies verified official
+upstream Linux release binaries consumed via `mode = "prebuilt"` (§5.5).
+Official published artifacts are `fully-static`, `driver-dependent` or
+(`mode = "prebuilt"` only) `prebuilt-upstream`. Self-built official packages
+(`mode = "build"`) still follow the strict `fully-static` /
+`driver-dependent` rules.
 
 ## 7. Patch contract (`[[patches]]`)
 
@@ -309,13 +329,13 @@ schema (this document) and the registry index schema (0B):
 | `os` | `"linux"` (mandatory in v1) |
 | `arch` | `"x86_64"` \| `"aarch64"` (mandatory in v1) |
 | `backend` | `"cpu"` \| `"cuda"` \| `"vulkan"` |
-| `linkage` | `"fully-static"` \| `"driver-dependent"` \| `"external"` (only `"fully-static"` or `"driver-dependent"` for official published artifacts; `"external"` is rejected in recipes) |
+| `linkage` | `"fully-static"` \| `"driver-dependent"` \| `"prebuilt-upstream"` \| `"external"` (only `"fully-static"`, `"driver-dependent"` or — with `mode = "prebuilt"` only — `"prebuilt-upstream"` for official published artifacts; `"external"` is rejected in recipes) |
 | `cpu_features` | array of lowercase Linux `/proc/cpuinfo` flag names (e.g. `[]` for `cpu-generic`; `["avx2","fma","f16c","bmi2"]` for `cpu-avx2`). Never infer flags from variant labels. |
 | `formats` | non-empty array of model format strings (e.g. `["gguf"]`) |
 | `adapter` | adapter identifier string (e.g. `"llama-server"`) |
 | `adapter_version` | positive integer (`1` in v1) |
 | `executable` | executable filename inside package (e.g. `"llama-server"`) |
-| `glibc_min` | string (e.g. `"2.28"` or `"2.35"`) — REQUIRED iff `linkage == "driver-dependent"`; MUST BE OMITTED/ABSENT when `linkage == "fully-static"` |
+| `glibc_min` | string (e.g. `"2.28"` or `"2.35"`) — REQUIRED iff `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`; MUST BE OMITTED/ABSENT when `linkage == "fully-static"` |
 | `cuda` | object REQUIRED iff `backend == "cuda"` (MUST BE ABSENT otherwise): `{ toolkit_version, min_driver_version, sm_targets: string[], ptx_targets: string[] }` |
 | `vulkan` | object REQUIRED iff `backend == "vulkan"` (MUST BE ABSENT otherwise): `{ min_api_version, loader_discovery: "volk" \| "linked" }` |
 
@@ -389,10 +409,12 @@ the mapping is mechanical:
 }
 ```
 
-Rules: `glibc_min` appears iff `linkage == "driver-dependent"`; `cuda`
-appears iff `backend == "cuda"`; `vulkan` appears iff `backend ==
-"vulkan"`. The archive SHA-256 and URL list are added later by 0H
-packaging; they are not part of the staged manifest.
+Rules: `glibc_min` appears iff `linkage` is `"driver-dependent"` or
+`"prebuilt-upstream"`; `cuda` appears iff `backend == "cuda"`; `vulkan`
+appears iff `backend == "vulkan"`. `upstream_license` appears iff set
+(only possible for `mode = "prebuilt"`, §5.4). The archive SHA-256 and URL
+list are added later by 0H packaging; they are not part of the staged
+manifest.
 
 `meta.json` is the provenance record required by ARCHITECTURE.md §4
 (rebuildable releases). It records, at minimum:
@@ -474,6 +496,13 @@ contract conflict.
   all fixtures and the validator were updated in the same change, and no
   migration is possible or needed. This is the only field-level change made
   without a version bump.
+  **Documented exception (2):** the `prebuilt-upstream` linkage class,
+  `[prebuilt].companions` and `[package].upstream_license` were added within
+  v1 on 2026-12-18 under explicit owner approval (Option 1 amendment,
+  implementing the approved `ARCHITECTURE.md` §1/§4/§5/§6 amendment). No v1
+  recipes had been published or consumed at that time; all fixtures, the
+  validator and 0B's registry schema were updated in the same change, and no
+  migration is possible or needed.
 - `revision` (per variant, `>= 1`) is bumped whenever anything that affects
   the artifact changes: source pin, patches, build args, targets,
   toolchain/image identity, or any `[compatibility]`/`[package]` field.
@@ -490,8 +519,10 @@ These are contract interpretations made by 0A that a future agent or the
 manager may want to confirm (none contradicts the frozen docs):
 
 1. `linkage = "external"` is rejected in recipes (§5.3, §6): recipes produce
-   official artifacts, and ARCHITECTURE.md §5 restricts official artifacts
-   to `fully-static`/`driver-dependent`.
+   official artifacts, and ARCHITECTURE.md §5 restricts official published
+   artifacts to `fully-static`/`driver-dependent` (self-built) or
+   `prebuilt-upstream` (`mode = "prebuilt"` only, owner-approved Option 1
+   amendment).
 2. `cpu_features` and `formats` are required in every recipe (empty arrays
    allowed for `cpu_features`), so compatibility data is always explicit.
 3. The variant file name must equal the variant slug (§5.1).

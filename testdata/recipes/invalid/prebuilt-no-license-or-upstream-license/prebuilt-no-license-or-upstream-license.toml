@@ -1,0 +1,33 @@
+# INVALID: a mode = "prebuilt" recipe with empty license_files MUST carry an
+# upstream_license reference (SPDX expression or https:// URL); neither is
+# present (owner-approved Option 1 amendment, ARCHITECTURE.md §4).
+revision = 1
+variant = "prebuilt-no-license-or-upstream-license"
+mode = "prebuilt"
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-vulkan-x64.tar.gz",
+]
+sha256 = "c6fb731f054a1fc81a15abdb7d218a8e12c28ab7fe4a8e492d6c6b3e251d6059"
+archive_format = "tar.gz"
+executable_path = "llama-b13449-bin-ubuntu-vulkan-x64/bin/llama-server"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.vulkan]
+min_api_version = "1.2.0"
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = []

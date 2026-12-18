@@ -8,6 +8,17 @@
 > consistent definition of the contract. Changes require an explicit schema
 > version bump and owner approval — see §12.
 >
+> **Amendment 2026-12-18 (owner-approved, Option 1 `prebuilt-upstream`):**
+> added the `prebuilt-upstream` artifact linkage class (only valid with
+> `mode = "prebuilt"`, `glibc_min` required), the optional artifact
+> `companions` array (split upstream runtime archives, prebuilt-only) and
+> made `provenance.sbom_sha256` optional (omitted or null) for
+> `mode = "prebuilt"` while `recipe_sha256` stays required in both modes.
+> Implements the owner-approved `ARCHITECTURE.md` §1/§4/§5/§6 amendment.
+> No v1 snapshots had been published or consumed at amendment time; the
+> schema, validator and fixtures were updated in the same change. See §4.2,
+> §4.4, §5 and §12.
+>
 > The compatibility vocabulary in §4 is **frozen-identical** to
 > `docs/contracts/recipe-schema.md` §8 (workstream 0A): the same field names,
 > value domains and conditional rules apply to recipe `[compatibility]` /
@@ -48,12 +59,17 @@ artifact declares `mode = "build" | "prebuilt"`. `mode = "prebuilt"` means
 the artifact is a verified **upstream release asset** consumed directly — the
 signed index `urls` point at the upstream release URL(s) (optional mirror
 allowed) with pinned digests; nothing is recompiled or re-hosted by this
-project. `mode = "build"` means the project compiled the artifact from the
-pinned upstream source (only when upstream ships no compliant
-static/self-contained binaries — e.g. upstream `llama.cpp` Linux releases
-today), hosted as project releases. Both modes pass the identical 0G
-verification gates (ELF linkage, clean runtime, real inference) before the
-release job signs them into a snapshot.
+project. Official upstream Linux releases whose self-contained bundles run
+against the host glibc/C/C++ runtime, the OS GPU driver interface and
+upstream `.so` files confined to the immutable install directory are
+verified under the **`prebuilt-upstream`** linkage class (owner-approved
+Option 1 amendment, ARCHITECTURE.md §5). `mode = "build"` means the project
+compiled the artifact from the pinned upstream source (only when upstream
+ships no usable Linux binaries, or a `fully-static` build is explicitly
+requested), hosted as project releases under the strict `fully-static` /
+`driver-dependent` rules. Both modes pass the identical 0G verification
+gates (ELF linkage, clean runtime, real inference) before the release job
+signs them into a snapshot.
 
 ## 2. Repository layout
 
@@ -113,10 +129,10 @@ asset. Exact key set (unknown keys rejected):
 | `os` | string | REQUIRED. Must be `"linux"` (mandatory in v1). |
 | `arch` | string | REQUIRED. `"x86_64"` \| `"aarch64"`. |
 | `backend` | string | REQUIRED. `"cpu"` \| `"cuda"` \| `"vulkan"`. |
-| `linkage` | string | REQUIRED. `"fully-static"` \| `"driver-dependent"`. `"external"` is **rejected**: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
-| `cpu_features` | array of strings | REQUIRED (may be empty). Unique lowercase Linux `/proc/cpuinfo` flag names `^[a-z0-9]+(_[a-z0-9]+)*$` (e.g. `avx2`, `sse4_2`). Never inferred from variant labels. |
+| `linkage` | string | REQUIRED. `"fully-static"` \| `"driver-dependent"` \| `"prebuilt-upstream"`. `"external"` is **rejected**: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). `"prebuilt-upstream"` (owner-approved Option 1 amendment) is **only valid with `mode == "prebuilt"`** — it classifies a verified official upstream Linux release binary — and REQUIRES `glibc_min` exactly like `"driver-dependent"`; `mode == "build"` artifacts must be `"fully-static"` or `"driver-dependent"` (ARCHITECTURE.md §5). |
+| `cpu_features` | array of strings | REQUIRED (may be empty). Unique lowercase Linux `/proc/cpuinfo` flag names `^[a-z0-9]+(_[a-z0-9]+)*$` (e.g. `avx2`, `sse4_2`). Never inferred from variant labels. May be `[]` for upstream binaries that runtime-dispatch CPU backends. |
 | `formats` | array of strings | REQUIRED, non-empty. Unique model format strings `^[a-z0-9][a-z0-9._+-]*$` (e.g. `["gguf"]`). |
-| `glibc_min` | string | REQUIRED **iff** `linkage == "driver-dependent"`: minimum host glibc symbol version requirement `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`). **MUST BE ABSENT/OMITTED** when `linkage == "fully-static"`. |
+| `glibc_min` | string | REQUIRED **iff** `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`: minimum host glibc symbol version requirement `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`). **MUST BE ABSENT/OMITTED** when `linkage == "fully-static"`. |
 | `cuda` | object | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$`, unique), `ptx_targets` (array, same pattern, may be empty, unique). |
 | `vulkan` | object | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` \| `"linked"`). |
 
@@ -137,6 +153,7 @@ asset. Exact key set (unknown keys rejected):
 | `size` | integer | REQUIRED, `>= 1`. Archive/asset size in bytes. |
 | `executable_sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the executable binary. **Required here even though recipe schema v1 `[prebuilt].executable_sha256` is optional**: the index is published only after 0C/0G staging, when the digest is always known (recipe schema v1 §5.5). |
 | `urls` | array of strings | REQUIRED, non-empty. Unique `https://` URLs without whitespace, serving **identical bytes** (mirrors allowed). `mode == "prebuilt"`: points directly at the verified **upstream release asset** URL(s) (optional mirror allowed) — no self-hosting. `mode == "build"`: **project-hosted** release archives/mirrors (ARCHITECTURE.md §6). |
+| `companions` | array of objects | OPTIONAL, **only valid when `mode == "prebuilt"`** (owner-approved Option 1 amendment; default: absent). Split upstream runtime archives — e.g. `llama.cpp`'s `cudart-*.tar.gz` bundles — that `llmmgr` extracts into the **same immutable install directory** as the main asset. Each entry requires exactly `{ urls, sha256, size, archive_format }` (unknown keys rejected): `urls` non-empty array of unique `https://` URLs without whitespace serving identical bytes (optional mirror allowed); `sha256` 64-character lowercase hex digest; `size` integer `>= 1` (bytes); `archive_format` `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"zip"` (a companion is never `"raw"`). |
 | `provenance` | object | REQUIRED. See §5. |
 
 ## 5. `provenance` object
@@ -149,7 +166,7 @@ Exact key set; unknown keys rejected:
 | --- | --- | --- |
 | `recipe_sha256` | string | REQUIRED in **both** modes. 64-hex SHA-256 of the **canonical merged recipe JSON** produced by `recipes/schema/v1/validate-recipe.py` (recipe schema v1 §9) — its bytes are a stable identity for the merged recipe. |
 | `flake_lock_sha256` | string | REQUIRED **iff** `mode == "build"` (Nix flake input digest, ARCHITECTURE.md §4 rebuildable releases). **MUST BE ABSENT** when `mode == "prebuilt"` (this project compiled nothing; there are no project build inputs). |
-| `sbom_sha256` | string | REQUIRED in **both** modes. 64-hex SHA-256 of the published SPDX/CycloneDX SBOM for the artifact (ARCHITECTURE.md §6: generate and audit; for `prebuilt`, the SBOM audits the verified upstream binary). |
+| `sbom_sha256` | string \| null | REQUIRED for `mode == "build"`: 64-hex SHA-256 of the published SPDX/CycloneDX SBOM for the artifact (ARCHITECTURE.md §6: generate and audit). OPTIONAL for `mode == "prebuilt"` (owner-approved Option 1 amendment): **omitted or explicit `null`** when the artifact is not re-hosted by this project — the verified upstream binary is consumed directly; a digest may still be recorded when an SBOM auditing the upstream binary is published. `null` is rejected for `mode == "build"`. |
 | `attestation_url` | string | OPTIONAL in both modes. `https://` URL (no whitespace) of the SLSA-style build/release attestation linking inputs to output digests (ARCHITECTURE.md §4). |
 
 ## 6. What JSON Schema cannot express
@@ -351,6 +368,14 @@ one trailing newline; stdout contains nothing else):
   domain, new rejection rule) requires a schema version bump (`schema = 2`)
   with a migration plan, owner approval, and new fixtures. Unknown schema
   versions fail loudly everywhere (snapshots, state documents).
+  **Documented exception:** the `prebuilt-upstream` linkage class, the
+  artifact `companions` array and the optional `provenance.sbom_sha256` for
+  `mode = "prebuilt"` were added within v1 on 2026-12-18 under explicit
+  owner approval (Option 1 amendment, implementing the approved
+  `ARCHITECTURE.md` §1/§4/§5/§6 amendment; see the header note). No v1
+  snapshots had been published or consumed at that time, the schema,
+  validator and fixtures were updated in the same change, and no migration
+  is possible or needed.
 - `snapshot` numbers are per-channel and monotonic; they are data, not
   schema versions. A new snapshot need not imply a new engine
   (ARCHITECTURE.md §6): re-publishing an unchanged artifact in a new
@@ -374,8 +399,10 @@ manager may want to confirm (none contradicts the frozen docs):
    recipe schema v1 `[prebuilt].executable_sha256` is optional: the index is
    published post-staging, when the digest is always known (§4.4).
 2. `provenance.flake_lock_sha256` is required for `mode == "build"` and
-   forbidden for `mode == "prebuilt"`; `sbom_sha256` is required in both
-   modes; `attestation_url` is optional in both (§5).
+   forbidden for `mode == "prebuilt"`; `sbom_sha256` is required for
+   `mode == "build"` and optional (omitted or explicit null) for
+   `mode == "prebuilt"` (owner-approved Option 1 amendment);
+   `attestation_url` is optional in both (§5).
 3. `features` is required (may be empty); `supported_architectures` is
    optional/nullable with the absent/null-vs-empty distinction of §4.3.
 4. An empty `artifacts` array is legal (revocation-only refresh), §3.

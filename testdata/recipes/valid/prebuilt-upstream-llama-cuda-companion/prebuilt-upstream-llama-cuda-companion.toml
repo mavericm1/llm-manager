@@ -1,0 +1,46 @@
+revision = 1
+variant = "prebuilt-upstream-llama-cuda-companion"
+mode = "prebuilt"
+
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §4): prebuilt recipes
+# support OPTIONAL companion archives — upstream llama.cpp splits the CUDA
+# runtime into a separate cudart-*.tar.gz bundle that llmmgr extracts into
+# the SAME immutable install directory as the main asset.
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-cuda-x64.tar.gz",
+]
+sha256 = "2b25c59ee69ecb775e1b1e0810fce62d835e2ee976dcc829eb2b09152be25c82"
+archive_format = "tar.gz"
+executable_path = "llama-b13449-bin-ubuntu-cuda-x64/bin/llama-server"
+
+[[prebuilt.companions]]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13449/cudart-ubuntu-cuda12-x64.tar.gz",
+]
+sha256 = "196fcbc746b367adb96267472f83b1ddbb7234f49f4a863d9f00b8ea7af51f0d"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.cuda]
+toolkit_version = "12.4"
+min_driver_version = "525.60.13"
+sm_targets = ["75", "80", "86", "89", "90"]
+ptx_targets = []
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+# In-archive license files remain allowed for prebuilt recipes; the
+# upstream bundle carries the MIT LICENSE at its root.
+license_files = ["LICENSE"]

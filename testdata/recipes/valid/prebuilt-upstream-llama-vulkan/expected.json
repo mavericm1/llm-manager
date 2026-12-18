@@ -1,0 +1,47 @@
+{
+  "build": null,
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "vulkan",
+    "cpu_features": [],
+    "formats": [
+      "gguf"
+    ],
+    "glibc_min": "2.35",
+    "linkage": "prebuilt-upstream",
+    "os": "linux",
+    "vulkan": {
+      "loader_discovery": "linked",
+      "min_api_version": "1.2.0"
+    }
+  },
+  "mode": "prebuilt",
+  "name": "llama.cpp",
+  "package": {
+    "adapter": "llama-server",
+    "adapter_version": 1,
+    "executable": "llama-server",
+    "license_files": [],
+    "upstream_license": "https://github.com/ggml-org/llama.cpp/blob/b13449/LICENSE"
+  },
+  "patches": [],
+  "prebuilt": {
+    "archive_format": "tar.gz",
+    "companions": [],
+    "executable_path": "llama-b13449-bin-ubuntu-vulkan-x64/bin/llama-server",
+    "sha256": "5f0ee8d671ec50813b0e1b6d4059f936f1517e6f33a543acd4ab806a3f6a587b",
+    "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-vulkan-x64.tar.gz"
+    ]
+  },
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "dep": [],
+    "repo": "https://github.com/ggml-org/llama.cpp.git",
+    "submodules": [],
+    "upstream_version": "b13449"
+  },
+  "variant": "prebuilt-upstream-llama-vulkan"
+}

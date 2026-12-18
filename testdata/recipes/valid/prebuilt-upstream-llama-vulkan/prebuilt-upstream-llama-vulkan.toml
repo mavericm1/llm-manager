@@ -1,0 +1,41 @@
+revision = 1
+variant = "prebuilt-upstream-llama-vulkan"
+mode = "prebuilt"
+
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§5): the official
+# upstream llama.cpp Vulkan Linux release bundle is a self-contained,
+# distro-portable build (host glibc + the in-archive ggml/llama .so chain
+# under $ORIGIN/lib), so llmmgr verifies that exact upstream ELF directly
+# under linkage "prebuilt-upstream" — zero self-compilation, zero
+# re-hosting. glibc_min is required exactly like for "driver-dependent".
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-vulkan-x64.tar.gz",
+]
+sha256 = "5f0ee8d671ec50813b0e1b6d4059f936f1517e6f33a543acd4ab806a3f6a587b"
+archive_format = "tar.gz"
+executable_path = "llama-b13449-bin-ubuntu-vulkan-x64/bin/llama-server"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.vulkan]
+min_api_version = "1.2.0"
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+# The upstream release bundle carries no LICENSE entry; llmmgr downloads
+# directly from upstream rather than redistributing, so the recipe records
+# the upstream license URL instead (Option 1 amendment, ARCHITECTURE.md §4).
+license_files = []
+upstream_license = "https://github.com/ggml-org/llama.cpp/blob/b13449/LICENSE"

@@ -1,0 +1,41 @@
+# INVALID: companion archive URL is plain http:// — companion URLs must be
+# https:// (same rule as the main [prebuilt].urls).
+revision = 1
+variant = "prebuilt-bad-companion-url"
+mode = "prebuilt"
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-cuda-x64.tar.gz",
+]
+sha256 = "b685d68b77ee328807cec3448ebeffa58a539b9562ff6c31d84115abb7f5c1e8"
+archive_format = "tar.gz"
+executable_path = "llama-b13449-bin-ubuntu-cuda-x64/bin/llama-server"
+
+[[prebuilt.companions]]
+urls = [
+  "http://github.com/ggml-org/llama.cpp/releases/download/b13449/cudart-ubuntu-cuda12-x64.tar.gz",
+]
+sha256 = "196fcbc746b367adb96267472f83b1ddbb7234f49f4a863d9f00b8ea7af51f0d"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.cuda]
+toolkit_version = "12.4"
+min_driver_version = "525.60.13"
+sm_targets = ["75", "80", "86", "89", "90"]
+ptx_targets = []
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

@@ -153,14 +153,43 @@
     },
     "provenance": {
       "type": "object",
-      "description": "Provenance references (ARCHITECTURE.md section 4/6: rebuildable releases, SBOM and provenance published alongside the archive). recipe_sha256 is the digest of the canonical merged recipe JSON (recipe schema v1 section 9); sbom_sha256 the digest of the published SBOM. flake_lock_sha256 is REQUIRED iff mode == 'build' and MUST BE ABSENT for mode == 'prebuilt'; attestation_url is OPTIONAL (SLSA-style attestation).",
-      "required": ["recipe_sha256", "sbom_sha256"],
+      "description": "Provenance references (ARCHITECTURE.md section 4/6: rebuildable releases, SBOM and provenance published alongside the archive). recipe_sha256 (REQUIRED in both modes) is the digest of the canonical merged recipe JSON (recipe schema v1 section 9). sbom_sha256 is REQUIRED for mode == 'build'; OPTIONAL for mode == 'prebuilt' (owner-approved Option 1 amendment): omitted or explicit null when the artifact is not re-hosted by this project — the verified upstream binary is consumed directly. flake_lock_sha256 is REQUIRED iff mode == 'build' and MUST BE ABSENT for mode == 'prebuilt'; attestation_url is OPTIONAL (SLSA-style attestation).",
+      "required": ["recipe_sha256"],
       "additionalProperties": false,
       "properties": {
         "recipe_sha256": { "$ref": "#/$defs/sha256Hex" },
         "flake_lock_sha256": { "$ref": "#/$defs/sha256Hex" },
-        "sbom_sha256": { "$ref": "#/$defs/sha256Hex" },
+        "sbom_sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "REQUIRED for mode == 'build'. OPTIONAL for mode == 'prebuilt' (omitted or null when not re-hosted); a digest may still be recorded when an SBOM auditing the verified upstream binary is published. The strict validator rejects null for mode == 'build'."
+        },
         "attestation_url": { "$ref": "#/$defs/httpsUrl" }
+      }
+    },
+    "companionArchive": {
+      "type": "object",
+      "description": "One split upstream runtime archive (e.g. llama.cpp's cudart-*.tar.gz bundle) extracted into the same immutable install directory as the main artifact. Only valid for mode == 'prebuilt' (owner-approved Option 1 amendment, ARCHITECTURE.md section 4).",
+      "required": ["urls", "sha256", "size", "archive_format"],
+      "additionalProperties": false,
+      "properties": {
+        "urls": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/httpsUrl" },
+          "uniqueItems": true,
+          "description": "Non-empty list of unique https:// URLs serving identical bytes (optional mirror allowed)."
+        },
+        "sha256": { "$ref": "#/$defs/sha256Hex" },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Companion archive size in bytes."
+        },
+        "archive_format": {
+          "enum": ["tar.gz", "tar.zst", "tar.xz", "zip"],
+          "description": "A companion is never 'raw'."
+        }
       }
     },
     "artifact": {
@@ -221,8 +250,8 @@
         "arch": { "enum": ["x86_64", "aarch64"] },
         "backend": { "enum": ["cpu", "cuda", "vulkan"] },
         "linkage": {
-          "enum": ["fully-static", "driver-dependent"],
-          "description": "'external' is rejected: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md section 5)."
+          "enum": ["fully-static", "driver-dependent", "prebuilt-upstream"],
+          "description": "'external' is rejected: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md section 5). 'prebuilt-upstream' (owner-approved Option 1 amendment) classifies a verified official upstream Linux release binary: only valid with mode == 'prebuilt' and requires glibc_min; mode == 'build' artifacts must be 'fully-static' or 'driver-dependent' (enforced by the validator)."
         },
         "cpu_features": {
           "type": "array",
@@ -279,6 +308,12 @@
           "uniqueItems": true,
           "description": "Non-empty list of unique https:// URLs serving identical bytes. mode == 'prebuilt': points directly at upstream release assets (optional mirror allowed). mode == 'build': project-hosted release archives/mirrors."
         },
+        "companions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/companionArchive" },
+          "uniqueItems": true,
+          "description": "OPTIONAL; only valid when mode == 'prebuilt' (owner-approved Option 1 amendment). Split upstream runtime archives (e.g. llama.cpp's cudart-*.tar.gz bundles) extracted into the same immutable install directory as the main asset."
+        },
         "provenance": { "$ref": "#/$defs/provenance" }
       },
       "allOf": [
@@ -295,6 +330,22 @@
             "properties": { "linkage": { "const": "fully-static" } }
           },
           "then": { "not": { "required": ["glibc_min"] } }
+        },
+        {
+          "if": {
+            "required": ["linkage"],
+            "properties": { "linkage": { "const": "prebuilt-upstream" } }
+          },
+          "then": {
+            "allOf": [
+              { "required": ["glibc_min"] },
+              {
+                "properties": {
+                  "mode": { "const": "prebuilt" }
+                }
+              }
+            ]
+          }
         },
         {
           "if": {
@@ -333,9 +384,19 @@
             "properties": { "mode": { "const": "build" } }
           },
           "then": {
-            "properties": {
-              "provenance": { "required": ["flake_lock_sha256"] }
-            }
+            "allOf": [
+              {
+                "properties": {
+                  "provenance": {
+                    "required": ["flake_lock_sha256", "sbom_sha256"],
+                    "properties": {
+                      "sbom_sha256": { "type": "string" }
+                    }
+                  }
+                }
+              },
+              { "not": { "required": ["companions"] } }
+            ]
           }
         },
         {

@@ -81,9 +81,17 @@ RE_ADAPTER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 CHANNEL_VALUES = ("stable", "experimental")
 MODE_VALUES = ("build", "prebuilt")
-LINKAGE_VALUES = ("fully-static", "driver-dependent")
+# "prebuilt-upstream" (owner-approved Option 1 amendment, ARCHITECTURE.md
+# §5) classifies a verified official upstream Linux release binary: only
+# valid with mode == "prebuilt" and requires glibc_min. "external" is
+# rejected: external binaries are an import-side classification.
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
 BACKEND_VALUES = ("cpu", "cuda", "vulkan")
 ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "zip", "raw")
+# Companion archives (split upstream runtime bundles, e.g. llama.cpp's
+# cudart-*.tar.gz) are always real archives — never "raw".
+COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip")
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 
 TOP_KEYS = {"schema", "channel", "snapshot", "published_at", "expires",
@@ -95,16 +103,17 @@ ARTIFACT_KEYS = {
     "supported_architectures", "features",
     "glibc_min", "cuda", "vulkan",
     "archive_format", "executable_path", "sha256", "size",
-    "executable_sha256", "urls", "provenance",
+    "executable_sha256", "urls", "companions", "provenance",
 }
-# Conditional keys (glibc_min/cuda/vulkan) and the nullable
+# Conditional keys (glibc_min/cuda/vulkan/companions) and the nullable
 # supported_architectures are NOT unconditionally required; their presence
-# rules are checked per backend/linkage below.
+# rules are checked per backend/linkage/mode below.
 ARTIFACT_REQUIRED_KEYS = ARTIFACT_KEYS - {
-    "supported_architectures", "glibc_min", "cuda", "vulkan",
+    "supported_architectures", "glibc_min", "cuda", "vulkan", "companions",
 }
 CUDA_KEYS = {"toolkit_version", "min_driver_version", "sm_targets", "ptx_targets"}
 VULKAN_KEYS = {"min_api_version", "loader_discovery"}
+COMPANION_KEYS = {"urls", "sha256", "size", "archive_format"}
 PROVENANCE_KEYS = {"recipe_sha256", "flake_lock_sha256", "sbom_sha256",
                    "attestation_url"}
 STATE_TOP_KEYS = {"schema", "channels"}
@@ -410,10 +419,30 @@ def validate_provenance(provenance: object, mode, where: str, errors: list[str])
         fail(errors, f"{where}: must be an object")
         return None
     check_unknown_keys(provenance, PROVENANCE_KEYS, where, errors)
-    check_missing_keys(provenance, {"recipe_sha256", "sbom_sha256"}, where, errors)
+    # recipe_sha256: REQUIRED in both modes (canonical merged recipe JSON
+    # digest — the stable identity of the recipe behind the artifact).
+    check_missing_keys(provenance, {"recipe_sha256"}, where, errors)
 
     recipe_sha = require_hex_digest(provenance, "recipe_sha256", where, errors)
-    sbom_sha = require_hex_digest(provenance, "sbom_sha256", where, errors)
+
+    # sbom_sha256: REQUIRED for mode == "build" (ARCHITECTURE.md §6:
+    # generate and audit the SBOM). OPTIONAL for mode == "prebuilt"
+    # (owner-approved Option 1 amendment): omitted or explicit null when
+    # the artifact is not re-hosted by this project — the verified upstream
+    # binary is consumed directly; a digest may still be recorded when an
+    # SBOM auditing the upstream binary is published.
+    sbom_sha = None
+    if "sbom_sha256" in provenance:
+        if not (mode == "prebuilt" and provenance["sbom_sha256"] is None):
+            sbom_sha = require_hex_digest(
+                provenance, "sbom_sha256", where, errors
+            )
+    elif mode == "build":
+        fail(
+            errors,
+            f"{where}: mode 'build' requires 'sbom_sha256' (the digest of "
+            "the published SPDX/CycloneDX SBOM)",
+        )
 
     # flake_lock_sha256: REQUIRED iff mode == "build" (reproducible Nix
     # build provenance, ARCHITECTURE.md §4); MUST BE ABSENT for
@@ -446,16 +475,91 @@ def validate_provenance(provenance: object, mode, where: str, errors: list[str])
         ):
             attestation_url = None
 
-    if recipe_sha is None or sbom_sha is None:
+    if recipe_sha is None:
+        return None
+    if mode == "build" and sbom_sha is None:
         return None
     if mode == "build" and flake_lock is None:
         return None
-    result = {"recipe_sha256": recipe_sha, "sbom_sha256": sbom_sha}
+    result = {"recipe_sha256": recipe_sha}
+    if sbom_sha is not None:
+        result["sbom_sha256"] = sbom_sha
     if flake_lock is not None:
         result["flake_lock_sha256"] = flake_lock
     if attestation_url is not None:
         result["attestation_url"] = attestation_url
     return result
+
+
+def validate_companions(companions: object, where: str, errors: list[str]) -> None:
+    """Validate the optional artifact ``companions`` array.
+
+    Each entry pins one split upstream runtime archive:
+    ``{ urls, sha256, size, archive_format }``. Companion archives are
+    always real archives (never ``"raw"``).
+    """
+    where = f"{where}: companions"
+    if not isinstance(companions, list):
+        fail(errors, f"{where}: must be an array of objects")
+        return
+    for index, comp in enumerate(companions):
+        entry_where = f"{where}[{index}]"
+        if not isinstance(comp, dict):
+            fail(errors, f"{entry_where}: must be an object")
+            continue
+        check_unknown_keys(comp, COMPANION_KEYS, entry_where, errors)
+        check_missing_keys(comp, COMPANION_KEYS, entry_where, errors)
+
+        # urls: non-empty array of unique https:// URLs without whitespace.
+        if "urls" in comp:
+            raw_urls = comp["urls"]
+            if not isinstance(raw_urls, list):
+                fail(errors, f"{entry_where}: 'urls' must be an array of strings")
+            else:
+                comp_urls: list[str] = []
+                seen_urls: set[str] = set()
+                for url_index, url in enumerate(raw_urls):
+                    url_where = f"{entry_where}: urls[{url_index}]"
+                    if not isinstance(url, str):
+                        fail(errors, f"{url_where} must be a string")
+                        continue
+                    if (
+                        not url.startswith("https://")
+                        or len(url) <= len("https://")
+                        or any(ch.isspace() for ch in url)
+                    ):
+                        fail(
+                            errors,
+                            f"{url_where}: must be an https:// URL without "
+                            f"whitespace: '{url}'",
+                        )
+                        continue
+                    if url in seen_urls:
+                        fail(
+                            errors,
+                            f"{entry_where}: 'urls' contains duplicate "
+                            f"entry '{url}'",
+                        )
+                        continue
+                    seen_urls.add(url)
+                    comp_urls.append(url)
+                if len(comp_urls) == 0:
+                    fail(
+                        errors,
+                        f"{entry_where}: 'urls' must be a non-empty array",
+                    )
+
+        require_hex_digest(comp, "sha256", entry_where, errors)
+        require_int(comp, "size", entry_where, errors, minimum=1)
+
+        archive_format = require_nonempty_str(comp, "archive_format", entry_where, errors)
+        if archive_format is not None and archive_format not in COMPANION_ARCHIVE_FORMAT_VALUES:
+            fail(
+                errors,
+                f"{entry_where}: 'archive_format' must be one of "
+                f"{', '.join(repr(v) for v in COMPANION_ARCHIVE_FORMAT_VALUES)} "
+                f"(a companion is never a raw executable), got '{archive_format}'",
+            )
 
 
 def validate_artifact(artifact: object, index: int, errors: list[str]):
@@ -539,9 +643,10 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
             fail(
                 errors,
                 f"{where}: linkage 'external' is not an official package "
-                "linkage; published artifacts must declare 'fully-static' or "
-                "'driver-dependent' (ARCHITECTURE.md §5: an external binary "
-                "cannot be relabeled as an official package)",
+                "linkage; published artifacts must declare 'fully-static', "
+                "'driver-dependent' or 'prebuilt-upstream' "
+                "(ARCHITECTURE.md §5: an external binary cannot be "
+                "relabeled as an official package)",
             )
         else:
             fail(
@@ -549,6 +654,18 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
                 f"{where}: 'linkage' must be one of "
                 f"{', '.join(repr(v) for v in LINKAGE_VALUES)}, got '{linkage}'",
             )
+
+    # Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the
+    # "prebuilt-upstream" class classifies a verified official upstream
+    # Linux release binary and is only valid with mode == "prebuilt".
+    if linkage == "prebuilt-upstream" and mode in MODE_VALUES and mode != "prebuilt":
+        fail(
+            errors,
+            f"{where}: linkage 'prebuilt-upstream' is only valid with "
+            "mode = \"prebuilt\" (it classifies a verified official "
+            "upstream release binary; mode = \"build\" artifacts must be "
+            "'fully-static' or 'driver-dependent')",
+        )
 
     cpu_features = check_str_list(
         artifact, "cpu_features", where, errors,
@@ -604,14 +721,16 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
         nonempty=False, pattern=RE_FEATURE_SLUG, dedupe=True,
     )
 
-    # glibc_min: REQUIRED iff linkage == "driver-dependent"; MUST BE ABSENT
-    # when linkage == "fully-static".
+    # glibc_min: REQUIRED iff linkage is "driver-dependent" or
+    # "prebuilt-upstream" (both run against the host glibc runtime);
+    # MUST BE ABSENT when linkage == "fully-static".
     if "glibc_min" in artifact:
-        if linkage != "driver-dependent":
+        if linkage not in GLIBC_REQUIRED_LINKAGES:
             fail(
                 errors,
                 f"{where}: 'glibc_min' must be omitted for linkage "
-                f"'{linkage}' (required only for 'driver-dependent')",
+                f"'{linkage}' (required only for 'driver-dependent' and "
+                "'prebuilt-upstream')",
             )
         else:
             glibc = require_str(artifact, "glibc_min", where, errors)
@@ -621,10 +740,10 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
                     f"{where}: 'glibc_min' must look like \"<major>.<minor>\" "
                     f"(e.g. \"2.28\"), got '{glibc}'",
                 )
-    elif linkage == "driver-dependent":
+    elif linkage in GLIBC_REQUIRED_LINKAGES:
         fail(
             errors,
-            f"{where}: linkage 'driver-dependent' requires 'glibc_min' "
+            f"{where}: linkage '{linkage}' requires 'glibc_min' "
             "(the minimum host glibc symbol version requirement)",
         )
 
@@ -732,6 +851,21 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
     provenance = validate_provenance(
         artifact.get("provenance"), mode, where, errors
     )
+
+    # companions: OPTIONAL, only valid when mode == "prebuilt"
+    # (owner-approved Option 1 amendment, ARCHITECTURE.md §4): split
+    # upstream runtime archives (e.g. llama.cpp's cudart-*.tar.gz bundles)
+    # extracted into the SAME immutable install directory as the main asset.
+    if "companions" in artifact:
+        if mode in MODE_VALUES and mode != "prebuilt":
+            fail(
+                errors,
+                f"{where}: 'companions' is only valid when mode == "
+                "\"prebuilt\" (split upstream runtime archives; mode "
+                "\"build\" artifacts are packaged by this project)",
+            )
+        else:
+            validate_companions(artifact["companions"], where, errors)
 
     if None in (
         name, variant, upstream_version, commit, recipe_revision, mode,

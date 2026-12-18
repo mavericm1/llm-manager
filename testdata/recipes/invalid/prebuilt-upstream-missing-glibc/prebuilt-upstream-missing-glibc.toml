@@ -1,0 +1,31 @@
+# INVALID: linkage "prebuilt-upstream" requires glibc_min (the minimum host
+# glibc symbol version requirement), exactly like "driver-dependent".
+revision = 1
+variant = "prebuilt-upstream-missing-glibc"
+mode = "prebuilt"
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-vulkan-x64.tar.gz",
+]
+sha256 = "0259686be19c322b2e86acde521baf3ef1e78e8344c3937f8ddd454235a679f0"
+archive_format = "tar.gz"
+executable_path = "llama-b13449-bin-ubuntu-vulkan-x64/bin/llama-server"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+
+[compatibility.vulkan]
+min_api_version = "1.2.0"
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

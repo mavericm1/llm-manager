@@ -23,6 +23,14 @@ canonical merged JSON always contains ``"mode"``, ``"build"`` (null for
     * UTF-8, keys sorted lexicographically, 2-space indent, LF newlines,
       exactly one trailing newline, no trailing whitespace.
 
+The linkage class ``"prebuilt-upstream"`` (owner-approved Option 1
+amendment, ARCHITECTURE.md §5) is only valid with ``mode = "prebuilt"``: it
+classifies a verified official upstream Linux release binary and requires
+``glibc_min`` exactly like ``"driver-dependent"``. ``[prebuilt]`` recipes
+may carry optional ``companions`` (split upstream runtime archives) and
+``[package]`` may record an ``upstream_license`` instead of in-archive
+``license_files``.
+
 On any failure (usage, I/O, TOML parse error, or validation error) a clear
 ``error: ...`` message is printed to stderr and the exit code is 1. On
 success the exit code is 0.
@@ -81,7 +89,13 @@ DRIVER_VALUES = ("cmake", "cargo")
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 # v1 recipes only build official artifacts; "external" is an import-side
 # classification (ARCHITECTURE.md §5) and is rejected here.
-LINKAGE_VALUES = ("fully-static", "driver-dependent")
+# "prebuilt-upstream" (owner-approved Option 1 amendment, ARCHITECTURE.md
+# §5) classifies a verified official upstream Linux release binary and is
+# only valid with mode = "prebuilt" (enforced cross-field below).
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
+# Linkage classes that run against the host glibc runtime and therefore
+# require an explicit glibc_min floor.
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
 TOOLCHAIN_VALUE = "nix:pkgsStatic"
 # How the executable is produced (owner-approved prebuilt-first amendment,
 # ARCHITECTURE.md §1/§4): "build" compiles from pinned source, "prebuilt"
@@ -89,6 +103,10 @@ TOOLCHAIN_VALUE = "nix:pkgsStatic"
 MODE_VALUES = ("build", "prebuilt")
 # Accepted archive formats for a pinned upstream release asset.
 ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip", "raw")
+# Companion archives (e.g. llama.cpp's split cudart-*.tar.gz runtime
+# bundles extracted into the same immutable install directory) are always
+# real archives — never a raw ELF.
+COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "zip")
 
 SOURCE_TOP_KEYS = {"schema", "name", "source"}
 VARIANT_TOP_KEYS = {
@@ -100,14 +118,18 @@ SUBMODULE_KEYS = {"path", "commit"}
 DEP_KEYS = {"name", "url", "sha256"}
 PATCH_KEYS = {"file", "sha256", "purpose", "upstream_issue", "removal_condition"}
 BUILD_KEYS = {"driver", "toolchain", "image", "args", "targets"}
-PREBUILT_KEYS = {"urls", "sha256", "archive_format", "executable_path", "executable_sha256"}
+PREBUILT_KEYS = {
+    "urls", "sha256", "archive_format", "executable_path",
+    "executable_sha256", "companions",
+}
+COMPANION_KEYS = {"urls", "sha256", "archive_format"}
 COMPATIBILITY_KEYS = {
     "os", "arch", "backend", "cpu_features", "linkage", "formats",
     "glibc_min", "cuda", "vulkan",
 }
 CUDA_KEYS = {"toolkit_version", "min_driver_version", "sm_targets", "ptx_targets"}
 VULKAN_KEYS = {"min_api_version", "loader_discovery"}
-PACKAGE_KEYS = {"executable", "adapter", "adapter_version", "license_files"}
+PACKAGE_KEYS = {"executable", "adapter", "adapter_version", "license_files", "upstream_license"}
 
 
 # --------------------------------------------------------------------------
@@ -618,7 +640,7 @@ def validate_prebuilt(
             errors,
             f"{path}: mode 'prebuilt' requires a '[prebuilt]' table "
             "{ urls, sha256, archive_format, executable_path"
-            "[, executable_sha256] }",
+            "[, executable_sha256][, companions] }",
         )
         return None
     prebuilt = variant_doc["prebuilt"]
@@ -714,6 +736,13 @@ def validate_prebuilt(
                 f"lowercase hex digest, got '{executable_sha}'",
             )
 
+    # companions: OPTIONAL array of companion upstream archives (e.g.
+    # llama.cpp's split cudart-*.tar.gz runtime bundles) extracted into the
+    # SAME immutable install directory as the main asset (owner-approved
+    # Option 1 amendment, ARCHITECTURE.md §4). Default [] in the canonical
+    # merged JSON.
+    companions = validate_companions(prebuilt, where, errors)
+
     if (
         urls is None
         or archive_sha is None
@@ -726,13 +755,105 @@ def validate_prebuilt(
         "sha256": archive_sha,
         "archive_format": archive_format,
         "executable_path": executable_path,
+        "companions": companions,
     }
     if executable_sha is not None:
         result["executable_sha256"] = executable_sha
     return result
 
 
-def validate_compatibility(variant_doc: dict, path: Path, errors: list[str]):
+def validate_companions(prebuilt: dict, where: str, errors: list[str]) -> list[dict]:
+    """Validate the optional ``companions`` array of a ``[prebuilt]`` table.
+
+    Each entry pins one split upstream runtime archive:
+    ``{ urls, sha256, archive_format }``. Companion archives are always real
+    archives (never ``"raw"``). The canonical merged JSON always carries the
+    key (default ``[]``) so the merged shape is option-independent.
+    """
+    companions: list[dict] = []
+    if "companions" not in prebuilt:
+        return companions
+    raw_companions = prebuilt["companions"]
+    if not isinstance(raw_companions, list):
+        fail(errors, f"{where}: 'companions' must be an array of tables")
+        return companions
+    for index, comp in enumerate(raw_companions):
+        entry_where = f"{where}: companions[{index}]"
+        if not isinstance(comp, dict):
+            fail(errors, f"{entry_where}: must be a table")
+            continue
+        check_unknown_keys(comp, COMPANION_KEYS, entry_where, errors)
+        check_missing_keys(comp, COMPANION_KEYS, entry_where, errors)
+
+        # urls: non-empty array of https:// URLs, no whitespace, no duplicates.
+        comp_urls = None
+        if "urls" not in comp:
+            fail(errors, f"{entry_where}: missing required key 'urls'")
+        else:
+            raw_urls = comp["urls"]
+            if not isinstance(raw_urls, list):
+                fail(errors, f"{entry_where}: 'urls' must be an array of strings")
+            else:
+                comp_urls = []
+                seen_urls: set[str] = set()
+                for url_index, url in enumerate(raw_urls):
+                    url_where = f"{entry_where}: urls[{url_index}]"
+                    if not isinstance(url, str):
+                        fail(errors, f"{url_where} must be a string")
+                        continue
+                    if (
+                        not url.startswith("https://")
+                        or len(url) <= len("https://")
+                        or any(ch.isspace() for ch in url)
+                    ):
+                        fail(
+                            errors,
+                            f"{url_where}: must be an https:// URL without "
+                            f"whitespace: '{url}'",
+                        )
+                        continue
+                    if url in seen_urls:
+                        fail(
+                            errors,
+                            f"{entry_where}: 'urls' contains duplicate "
+                            f"entry '{url}'",
+                        )
+                        continue
+                    seen_urls.add(url)
+                    comp_urls.append(url)
+                if len(comp_urls) == 0:
+                    fail(errors, f"{entry_where}: 'urls' must be a non-empty array")
+                    comp_urls = None
+
+        comp_sha = require_str(comp, "sha256", entry_where, errors)
+        if comp_sha is not None and not RE_SHA256.match(comp_sha):
+            fail(
+                errors,
+                f"{entry_where}: 'sha256' must be a 64-character lowercase "
+                f"hex digest, got '{comp_sha}'",
+            )
+
+        comp_format = require_nonempty_str(comp, "archive_format", entry_where, errors)
+        if comp_format is not None and comp_format not in COMPANION_ARCHIVE_FORMAT_VALUES:
+            fail(
+                errors,
+                f"{entry_where}: 'archive_format' must be one of "
+                f"{', '.join(repr(v) for v in COMPANION_ARCHIVE_FORMAT_VALUES)} "
+                f"(a companion is never a raw executable), got '{comp_format}'",
+            )
+
+        if comp_urls is not None and comp_sha is not None and comp_format is not None:
+            companions.append(
+                {
+                    "urls": comp_urls,
+                    "sha256": comp_sha,
+                    "archive_format": comp_format,
+                }
+            )
+    return companions
+
+
+def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str]):
     where = f"{path}: [compatibility]"
     if "compatibility" not in variant_doc:
         fail(errors, f"{path}: missing required table '[compatibility]'")
@@ -784,7 +905,8 @@ def validate_compatibility(variant_doc: dict, path: Path, errors: list[str]):
             fail(
                 errors,
                 f"{where}: linkage 'external' is not a recipe-built linkage; "
-                "v1 recipes must declare 'fully-static' or 'driver-dependent' "
+                "v1 recipes must declare 'fully-static', 'driver-dependent' "
+                "or 'prebuilt-upstream' "
                 "(ARCHITECTURE.md §5: an external binary cannot be relabeled "
                 "as an official package)",
             )
@@ -794,6 +916,18 @@ def validate_compatibility(variant_doc: dict, path: Path, errors: list[str]):
                 f"{where}: 'linkage' must be one of "
                 f"{', '.join(repr(v) for v in LINKAGE_VALUES)}, got '{linkage}'",
             )
+
+    # Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the
+    # "prebuilt-upstream" class classifies a verified official upstream
+    # Linux release binary and is only valid with mode = "prebuilt".
+    if linkage == "prebuilt-upstream" and mode != "prebuilt":
+        fail(
+            errors,
+            f"{where}: linkage 'prebuilt-upstream' is only valid with "
+            "mode = \"prebuilt\" (it classifies a verified official "
+            "upstream release binary; mode = \"build\" artifacts must be "
+            "'fully-static' or 'driver-dependent')",
+        )
 
     formats = check_str_list(
         compat, "formats", where, errors, nonempty=True, pattern=RE_FORMAT
@@ -808,14 +942,16 @@ def validate_compatibility(variant_doc: dict, path: Path, errors: list[str]):
         "formats": formats,
     }
 
-    # glibc_min: REQUIRED iff linkage == "driver-dependent"; MUST BE ABSENT
-    # when linkage == "fully-static".
+    # glibc_min: REQUIRED iff linkage is "driver-dependent" or
+    # "prebuilt-upstream" (both run against the host glibc runtime);
+    # MUST BE ABSENT when linkage == "fully-static".
     if "glibc_min" in compat:
-        if linkage != "driver-dependent":
+        if linkage not in GLIBC_REQUIRED_LINKAGES:
             fail(
                 errors,
                 f"{where}: 'glibc_min' must be omitted for linkage "
-                f"'{linkage}' (required only for 'driver-dependent')",
+                f"'{linkage}' (required only for 'driver-dependent' and "
+                "'prebuilt-upstream')",
             )
         else:
             glibc = require_str(compat, "glibc_min", where, errors)
@@ -827,10 +963,10 @@ def validate_compatibility(variant_doc: dict, path: Path, errors: list[str]):
                 )
             if glibc is not None:
                 result["glibc_min"] = glibc
-    elif linkage == "driver-dependent":
+    elif linkage in GLIBC_REQUIRED_LINKAGES:
         fail(
             errors,
-            f"{where}: linkage 'driver-dependent' requires 'glibc_min' "
+            f"{where}: linkage '{linkage}' requires 'glibc_min' "
             "(the minimum host glibc symbol version requirement)",
         )
 
@@ -930,7 +1066,7 @@ def validate_compatibility(variant_doc: dict, path: Path, errors: list[str]):
     return result
 
 
-def validate_package(variant_doc: dict, path: Path, errors: list[str]):
+def validate_package(variant_doc: dict, path: Path, mode, errors: list[str]):
     where = f"{path}: [package]"
     if "package" not in variant_doc:
         fail(errors, f"{path}: missing required table '[package]'")
@@ -959,10 +1095,50 @@ def validate_package(variant_doc: dict, path: Path, errors: list[str]):
 
     adapter_version = require_int(package, "adapter_version", where, errors, minimum=1)
 
-    license_files = check_str_list(
-        package, "license_files", where, errors, nonempty=True
-    )
-    if license_files is not None:
+    # upstream_license: OPTIONAL. Records the upstream license as an SPDX
+    # expression (e.g. "MIT") or an https:// URL. Only valid for
+    # mode = "prebuilt" recipes that ship no in-archive license files:
+    # llmmgr downloads the verified binary directly from upstream rather
+    # than redistributing license texts (owner-approved Option 1
+    # amendment, ARCHITECTURE.md §4). MUST NOT be present for mode = "build"
+    # (the pinned upstream tree's license texts are bundled instead).
+    upstream_license = None
+    if "upstream_license" in package:
+        if mode != "prebuilt":
+            fail(
+                errors,
+                f"{where}: 'upstream_license' is only valid for mode "
+                "'prebuilt' recipes (mode 'build' must bundle "
+                "'license_files' from the pinned upstream tree)",
+            )
+        else:
+            upstream_license = require_nonempty_str(
+                package, "upstream_license", where, errors
+            )
+
+    # license_files: REQUIRED non-empty for mode = "build". For
+    # mode = "prebuilt" it may be omitted or empty IFF upstream_license is
+    # set; otherwise at least one of the two must carry the license record.
+    license_files: list[str] | None
+    if mode == "build":
+        license_files = check_str_list(
+            package, "license_files", where, errors, nonempty=True
+        )
+    else:
+        if "license_files" in package:
+            license_files = check_str_list(
+                package, "license_files", where, errors, nonempty=False
+            )
+        else:
+            license_files = []
+        if not license_files and upstream_license is None:
+            fail(
+                errors,
+                f"{where}: mode 'prebuilt' requires non-empty "
+                "'license_files' or an 'upstream_license' reference "
+                "(SPDX expression or https:// URL)",
+            )
+    if license_files:
         seen_bases: set[str] = set()
         for index, entry in enumerate(license_files):
             if not check_rel_path(entry, where, f"license_files[{index}]", errors):
@@ -986,6 +1162,8 @@ def validate_package(variant_doc: dict, path: Path, errors: list[str]):
     }
     if license_files is not None:
         result["license_files"] = license_files
+    if upstream_license is not None:
+        result["upstream_license"] = upstream_license
     return result
 # --------------------------------------------------------------------------
 # Merge + CLI
@@ -1038,8 +1216,8 @@ def validate_pair(source_path: Path, variant_path: Path) -> tuple[dict | None, l
         if isinstance(linkage_value, str) and linkage_value in LINKAGE_VALUES:
             linkage = linkage_value
 
-    compatibility = validate_compatibility(variant_doc, variant_path, errors)
-    package = validate_package(variant_doc, variant_path, errors)
+    compatibility = validate_compatibility(variant_doc, variant_path, mode, errors)
+    package = validate_package(variant_doc, variant_path, mode, errors)
 
     build = None
     prebuilt = None

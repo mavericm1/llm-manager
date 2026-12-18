@@ -19,6 +19,12 @@ The suite verifies:
 * the 4 MiB index / 4 KiB signature size bounds (SIZE_EXCEEDED);
 * every invalid fixture under ``testdata/registry/invalid`` is rejected with
   the exact ``error: [<CODE>]`` line (stdout stays empty);
+* the ``prebuilt-upstream`` linkage class (owner-approved Option 1
+  amendment): valid prebuilt artifacts (with/without ``companions``,
+  with/without ``sbom_sha256``) and rejected invalid variants — all signed
+  with ephemeral in-test Minisign keys generated inside temporary
+  directories and deleted immediately, so **no private key ever touches
+  the repository**;
 * state-file validation (STATE_INVALID) and CLI usage errors (USAGE);
 * the shipped ``schema.json`` is a Draft 2020-12 schema encoding the frozen
   contract (structural sanity checks; the authoritative validator is
@@ -288,6 +294,257 @@ class TestKeyRotation(unittest.TestCase):
             str(PUB_UNTRUSTED),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestPrebuiltUpstream(unittest.TestCase):
+    """``prebuilt-upstream`` linkage class (owner-approved Option 1
+    amendment, ARCHITECTURE.md §5).
+
+    Snapshots are constructed in temporary directories and signed with
+    ephemeral Minisign keypairs generated INSIDE those directories and
+    deleted together with them — no private key ever touches the
+    repository (unlike the committed fixtures, which were signed with the
+    repo's TEST-ONLY public keys whose private halves no longer exist).
+    """
+
+    FIXED_NOW = "2026-12-18T00:00:00Z"
+
+    # Synthetic digests (sha256 of labels), same style as fixture_digests().
+    def _digest(self, label: str) -> str:
+        return hashlib.sha256(label.encode()).hexdigest()
+
+    def _base_artifact(self, backend: str) -> dict:
+        artifact = {
+            "name": "llama.cpp",
+            "variant": "prebuilt-upstream-vulkan",
+            "upstream_version": "b13449",
+            "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+            "recipe_revision": 1,
+            "mode": "prebuilt",
+            "adapter": "llama-server",
+            "adapter_version": 1,
+            "executable": "llama-server",
+            "os": "linux",
+            "arch": "x86_64",
+            "backend": backend,
+            "linkage": "prebuilt-upstream",
+            "cpu_features": [],
+            "formats": ["gguf"],
+            "features": ["chat", "completions"],
+            "glibc_min": "2.35",
+            "archive_format": "tar.gz",
+            "executable_path": "llama-b13449-bin-ubuntu/bin/llama-server",
+            "sha256": self._digest("0b-test:pu:archive"),
+            "size": 29285949,
+            "executable_sha256": self._digest("0b-test:pu:exec"),
+            "urls": [
+                "https://github.com/ggml-org/llama.cpp/releases/download/"
+                "b13449/llama-b13449-bin-ubuntu-vulkan-x64.tar.gz"
+            ],
+            "provenance": {
+                "recipe_sha256": self._digest("0b-test:pu:recipe"),
+            },
+        }
+        if backend == "vulkan":
+            artifact["vulkan"] = {
+                "min_api_version": "1.2.0",
+                "loader_discovery": "linked",
+            }
+        elif backend == "cuda":
+            artifact["cuda"] = {
+                "toolkit_version": "12.4",
+                "min_driver_version": "525.60.13",
+                "sm_targets": ["75", "80", "86", "89", "90"],
+                "ptx_targets": [],
+            }
+        return artifact
+
+    @staticmethod
+    def _snapshot(artifact: dict) -> dict:
+        return {
+            "schema": 1,
+            "channel": "stable",
+            "snapshot": 1,
+            "published_at": "2026-12-17T00:00:00Z",
+            "expires": "2027-01-17T00:00:00Z",
+            "revoked_sha256": [],
+            "artifacts": [artifact],
+        }
+
+    def _run_snapshot(self, doc: dict) -> subprocess.CompletedProcess:
+        """Write, sign with a fresh ephemeral key, validate; cleanup is
+        automatic (the whole tempdir — including the private key — is
+        deleted when the context manager exits)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pub = tmp_path / "ephemeral-test.pub"
+            sec = tmp_path / "ephemeral-test.sec"
+            gen = subprocess.run(
+                ["minisign", "-GEW", "-f", "-p", str(pub), "-s", str(sec)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+            )
+            self.assertEqual(gen.returncode, 0, gen.stderr)
+            index = tmp_path / "snapshot.json"
+            index.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            sig = Path(str(index) + ".minisig")
+            sign = subprocess.run(
+                [
+                    "minisign", "-S", "-m", str(index), "-s", str(sec),
+                    "-x", str(sig),
+                    "-c", "llm-manager prebuilt-upstream unit-test signature",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(sign.returncode, 0, sign.stderr)
+            return run_validator(
+                "--index", str(index),
+                "--sig", str(sig),
+                "--pubkey", str(pub),
+                "--now", self.FIXED_NOW,
+            )
+
+    # -- valid cases ---------------------------------------------------------
+
+    def test_valid_prebuilt_upstream_without_sbom(self):
+        """mode=prebuilt + linkage=prebuilt-upstream + glibc_min, no SBOM:
+        the not-re-hosted case — sbom_sha256 may be omitted entirely."""
+        result = self._run_snapshot(
+            self._snapshot(self._base_artifact("vulkan"))
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = parse_summary(result.stdout)
+        self.assertEqual(summary["artifact_count"], 1)
+        self.assertEqual(summary["active_artifact_count"], 1)
+
+    def test_valid_prebuilt_upstream_sbom_explicit_null(self):
+        """Explicit sbom_sha256: null is valid for mode=prebuilt."""
+        artifact = self._base_artifact("vulkan")
+        artifact["provenance"]["sbom_sha256"] = None
+        result = self._run_snapshot(self._snapshot(artifact))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_valid_prebuilt_upstream_with_companion(self):
+        """Companion archives (split cudart-*.tar.gz) are valid for
+        mode=prebuilt; an SBOM auditing the upstream binary may still be
+        recorded."""
+        artifact = self._base_artifact("cuda")
+        artifact["variant"] = "prebuilt-upstream-cuda-companion"
+        artifact["executable_path"] = "llama-b13449-bin-ubuntu-cuda/bin/llama-server"
+        artifact["companions"] = [
+            {
+                "urls": [
+                    "https://github.com/ggml-org/llama.cpp/releases/download/"
+                    "b13449/cudart-ubuntu-cuda12-x64.tar.gz"
+                ],
+                "sha256": self._digest("0b-test:pu:cudart"),
+                "size": 104857600,
+                "archive_format": "tar.gz",
+            }
+        ]
+        artifact["provenance"]["sbom_sha256"] = self._digest("0b-test:pu:sbom")
+        result = self._run_snapshot(self._snapshot(artifact))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = parse_summary(result.stdout)
+        self.assertEqual(summary["artifact_count"], 1)
+
+    # -- invalid cases -------------------------------------------------------
+
+    def _expect_schema_invalid(self, doc: dict) -> None:
+        result = self._run_snapshot(doc)
+        self.assertEqual(result.returncode, 1, "expected rejection")
+        self.assertEqual(result.stdout, "")
+        self.assertIn("error: [SCHEMA_INVALID]", result.stderr)
+
+    def test_build_mode_with_prebuilt_upstream_rejected(self):
+        artifact = self._base_artifact("cuda")
+        artifact["mode"] = "build"
+        artifact["provenance"]["flake_lock_sha256"] = self._digest(
+            "0b-test:pu:flake"
+        )
+        artifact["provenance"]["sbom_sha256"] = self._digest("0b-test:pu:sbom")
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_prebuilt_upstream_missing_glibc_rejected(self):
+        artifact = self._base_artifact("vulkan")
+        del artifact["glibc_min"]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_companions_on_build_mode_rejected(self):
+        artifact = self._base_artifact("cuda")
+        artifact["mode"] = "build"
+        artifact["linkage"] = "fully-static"
+        del artifact["glibc_min"]
+        artifact["provenance"]["flake_lock_sha256"] = self._digest(
+            "0b-test:pu:flake"
+        )
+        artifact["provenance"]["sbom_sha256"] = self._digest("0b-test:pu:sbom")
+        artifact["companions"] = [
+            {
+                "urls": ["https://example.org/cudart.tar.gz"],
+                "sha256": self._digest("0b-test:pu:cudart"),
+                "size": 1024,
+                "archive_format": "tar.gz",
+            }
+        ]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_companion_raw_archive_format_rejected(self):
+        artifact = self._base_artifact("cuda")
+        artifact["companions"] = [
+            {
+                "urls": ["https://example.org/cudart.tar.gz"],
+                "sha256": self._digest("0b-test:pu:cudart"),
+                "size": 1024,
+                "archive_format": "raw",
+            }
+        ]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_companion_missing_size_rejected(self):
+        artifact = self._base_artifact("cuda")
+        artifact["companions"] = [
+            {
+                "urls": ["https://example.org/cudart.tar.gz"],
+                "sha256": self._digest("0b-test:pu:cudart"),
+                "archive_format": "tar.gz",
+            }
+        ]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_companion_non_https_url_rejected(self):
+        artifact = self._base_artifact("cuda")
+        artifact["companions"] = [
+            {
+                "urls": ["http://example.org/cudart.tar.gz"],
+                "sha256": self._digest("0b-test:pu:cudart"),
+                "size": 1024,
+                "archive_format": "tar.gz",
+            }
+        ]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_sbom_null_on_build_mode_rejected(self):
+        artifact = self._base_artifact("cuda")
+        artifact["mode"] = "build"
+        artifact["linkage"] = "fully-static"
+        del artifact["glibc_min"]
+        artifact["provenance"]["flake_lock_sha256"] = self._digest(
+            "0b-test:pu:flake"
+        )
+        artifact["provenance"]["sbom_sha256"] = None
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_prebuilt_with_flake_lock_still_rejected(self):
+        artifact = self._base_artifact("vulkan")
+        artifact["provenance"]["flake_lock_sha256"] = self._digest(
+            "0b-test:pu:flake"
+        )
+        self._expect_schema_invalid(self._snapshot(artifact))
 
 
 class TestSizeBounds(unittest.TestCase):

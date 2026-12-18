@@ -1,0 +1,30 @@
+# INVALID: linkage "prebuilt-upstream" with mode = "build" — the class
+# classifies a verified official upstream release binary and is only valid
+# with mode = "prebuilt" (owner-approved Option 1 amendment,
+# ARCHITECTURE.md §5). glibc_min is present so the mode mismatch is the
+# single violation.
+revision = 1
+variant = "cpu-generic"
+mode = "build"
+patches = []
+
+[build]
+driver = "cmake"
+toolchain = "nix:pkgsStatic"
+args = ["-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF"]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cpu"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

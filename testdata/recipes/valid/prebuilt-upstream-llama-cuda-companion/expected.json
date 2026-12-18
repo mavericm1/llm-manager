@@ -1,0 +1,64 @@
+{
+  "build": null,
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "cuda",
+    "cpu_features": [],
+    "cuda": {
+      "min_driver_version": "525.60.13",
+      "ptx_targets": [],
+      "sm_targets": [
+        "75",
+        "80",
+        "86",
+        "89",
+        "90"
+      ],
+      "toolkit_version": "12.4"
+    },
+    "formats": [
+      "gguf"
+    ],
+    "glibc_min": "2.35",
+    "linkage": "prebuilt-upstream",
+    "os": "linux"
+  },
+  "mode": "prebuilt",
+  "name": "llama.cpp",
+  "package": {
+    "adapter": "llama-server",
+    "adapter_version": 1,
+    "executable": "llama-server",
+    "license_files": [
+      "LICENSE"
+    ]
+  },
+  "patches": [],
+  "prebuilt": {
+    "archive_format": "tar.gz",
+    "companions": [
+      {
+        "archive_format": "tar.gz",
+        "sha256": "196fcbc746b367adb96267472f83b1ddbb7234f49f4a863d9f00b8ea7af51f0d",
+        "urls": [
+          "https://github.com/ggml-org/llama.cpp/releases/download/b13449/cudart-ubuntu-cuda12-x64.tar.gz"
+        ]
+      }
+    ],
+    "executable_path": "llama-b13449-bin-ubuntu-cuda-x64/bin/llama-server",
+    "sha256": "2b25c59ee69ecb775e1b1e0810fce62d835e2ee976dcc829eb2b09152be25c82",
+    "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13449/llama-b13449-bin-ubuntu-cuda-x64.tar.gz"
+    ]
+  },
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "dep": [],
+    "repo": "https://github.com/ggml-org/llama.cpp.git",
+    "submodules": [],
+    "upstream_version": "b13449"
+  },
+  "variant": "prebuilt-upstream-llama-cuda-companion"
+}

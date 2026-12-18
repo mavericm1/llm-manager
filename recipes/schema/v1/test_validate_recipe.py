@@ -90,6 +90,11 @@ INVALID_CASES = {
     "prebuilt-executable-traversal": "path traversal",
     "prebuilt-bad-archive-format": "'archive_format' must be one of",
     "prebuilt-bad-sha256": "'sha256' must be a 64-character lowercase hex digest",
+    # owner-approved Option 1 amendment: prebuilt-upstream linkage class
+    "build-with-prebuilt-upstream": "only valid with mode",
+    "prebuilt-upstream-missing-glibc": "requires 'glibc_min'",
+    "prebuilt-bad-companion-url": "must be an https:// URL without whitespace",
+    "prebuilt-no-license-or-upstream-license": "requires non-empty 'license_files'",
 }
 
 # Valid fixtures whose merged document must carry mode = "build" and a null
@@ -99,6 +104,9 @@ PREBUILT_MODE_FIXTURES = (
     "prebuilt-cpu-static",
     "prebuilt-cuda-driver-dependent",
     "prebuilt-raw-executable",
+    # owner-approved Option 1 amendment: prebuilt-upstream linkage class
+    "prebuilt-upstream-llama-vulkan",
+    "prebuilt-upstream-llama-cuda-companion",
 )
 
 
@@ -169,6 +177,23 @@ class TestValidFixtures(unittest.TestCase):
                 )
                 self.assertFalse(prebuilt["executable_path"].startswith("/"))
                 self.assertNotIn("..", prebuilt["executable_path"].split("/"))
+                # Owner-approved Option 1 amendment: the canonical merged
+                # JSON always carries "companions" (default []) for
+                # mode = "prebuilt" recipes.
+                self.assertIsInstance(prebuilt["companions"], list)
+                for companion in prebuilt["companions"]:
+                    self.assertTrue(companion["urls"])
+                    self.assertRegex(companion["sha256"], r"^[0-9a-f]{64}$")
+                    self.assertIn(
+                        companion["archive_format"],
+                        ("tar.gz", "tar.zst", "tar.xz", "zip"),
+                    )
+        # The companion fixture pins exactly one cudart-*.tar.gz companion.
+        fixture = VALID_DIR / "prebuilt-upstream-llama-cuda-companion"
+        proc = run_validator(str(variant_file(fixture)))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        merged = json.loads(proc.stdout)
+        self.assertEqual(len(merged["prebuilt"]["companions"]), 1)
 
 
 class TestValidatorCliModes(unittest.TestCase):
