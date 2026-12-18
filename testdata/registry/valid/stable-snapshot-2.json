@@ -1,0 +1,197 @@
+{
+  "artifacts": [
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.zst",
+      "backend": "cpu",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-server",
+      "executable_sha256": "d5efb39799e8217ca7877e2e85c15c2fac1530632fcffe525638cd88b66e85cf",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "fully-static",
+      "mode": "build",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "attestation_url": "https://github.com/llm-manager/llm-manager/attestations/s2:b1.intoto.jsonl",
+        "flake_lock_sha256": "bf6091641cc8e95d72d25659be283e2a6db2757752902cb7af321a48228ab01a",
+        "recipe_sha256": "086091993848e447d2fe963f93120d43fb78697c154777bc8f46e09914e1c999",
+        "sbom_sha256": "42f7d0e422bb9245de172721997f9f8e1a84979754b00a615a9260a9d24a69b4"
+      },
+      "recipe_revision": 2,
+      "sha256": "c956e2847aceaad8fb1aaffd7560ea72ee36f37ebfc525cd2c2069e3fa61f4f8",
+      "size": 47251456,
+      "supported_architectures": [
+        "llama",
+        "qwen2"
+      ],
+      "upstream_version": "b13449",
+      "urls": [
+        "https://github.com/llm-manager/llm-manager/releases/download/llama.cpp-b13449-r2/llama.cpp-b13449-cpu-generic-x86_64-r2.tar.zst",
+        "https://mirror.example.org/llm-manager/llama.cpp-b13449-cpu-generic-x86_64-r2.tar.zst"
+      ],
+      "variant": "cpu-generic"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.zst",
+      "backend": "cpu",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "cpu_features": [
+        "avx2",
+        "bmi1",
+        "bmi2",
+        "f16c",
+        "fma",
+        "sse4_2"
+      ],
+      "executable": "llama-server",
+      "executable_path": "llama-server",
+      "executable_sha256": "247b53885c68868bbb2fc1047044529c6a2e3d95e70c967e1b14f275d65b7c45",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "fully-static",
+      "mode": "build",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "flake_lock_sha256": "bf6091641cc8e95d72d25659be283e2a6db2757752902cb7af321a48228ab01a",
+        "recipe_sha256": "31a199e0d4cd8759b9e4727d0c0154d6242631c76707e7b40d42ef3db0749eb6",
+        "sbom_sha256": "f25c5d1772d88b88a7515ca89f2a7a187153780713ca0565d60120f393ce3d3c"
+      },
+      "recipe_revision": 2,
+      "sha256": "abf6543308dcaea7bd3263d3a7201950bf2c3d16e9b16e7cc41b08ada9cc1839",
+      "size": 49912832,
+      "supported_architectures": null,
+      "upstream_version": "b13449",
+      "urls": [
+        "https://github.com/llm-manager/llm-manager/releases/download/llama.cpp-b13449-r2/llama.cpp-b13449-cpu-avx2-x86_64-r2.tar.zst",
+        "https://mirror.example.org/llm-manager/llama.cpp-b13449-cpu-avx2-x86_64-r2.tar.zst"
+      ],
+      "variant": "cpu-avx2"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.zst",
+      "backend": "cuda",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [
+          "90"
+        ],
+        "sm_targets": [
+          "75",
+          "80",
+          "86",
+          "89",
+          "90"
+        ],
+        "toolkit_version": "12.4.1"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-server",
+      "executable_sha256": "a75a50fb10d6f6a7f8ce4c26b9561cecb7cffa513a0b39b90be5a1e01ca922e7",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.28",
+      "linkage": "driver-dependent",
+      "mode": "build",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "flake_lock_sha256": "bf6091641cc8e95d72d25659be283e2a6db2757752902cb7af321a48228ab01a",
+        "recipe_sha256": "40018840adae880c6a6a48dc079e0938bd3cc1fb3f5e3adf7daf1b68dbcf8c53",
+        "sbom_sha256": "93554b984571237603266914e6884a6f36e4426202a4dfa50550bd30e134111f"
+      },
+      "recipe_revision": 1,
+      "sha256": "0bea41c8f6f9f8fbdaf62e86725415f7af3090f3678e944235259e8d7ad7ed2a",
+      "size": 482344960,
+      "supported_architectures": null,
+      "upstream_version": "b13449",
+      "urls": [
+        "https://github.com/llm-manager/llm-manager/releases/download/llama.cpp-b13449-r1/llama.cpp-b13449-cuda12-x86_64-r1.tar.zst",
+        "https://mirror.example.org/llm-manager/llama.cpp-b13449-cuda12-x86_64-r1.tar.zst"
+      ],
+      "variant": "cuda12"
+    },
+    {
+      "adapter": "mistral-rs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "6d1f8d6748ce468c00a002a46331f8df8001524d",
+      "cpu_features": [],
+      "executable": "mistralrs-server",
+      "executable_path": "mistralrs-server",
+      "executable_sha256": "ec2641b1fefab367bd37a2a943dc0bfcbd17bde5ad8df0a98dc54e2e991d282f",
+      "features": [
+        "chat",
+        "completions",
+        "embeddings"
+      ],
+      "formats": [
+        "gguf",
+        "safetensors"
+      ],
+      "linkage": "fully-static",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "1b594eda8acecba3adf73d3f060965455208f0037d9eedc7ae16ad254f8bbb76",
+        "sbom_sha256": "493e61be040a649c86b82c679bc4a191096b511af0178061aba0a491eac6a3e3"
+      },
+      "recipe_revision": 1,
+      "sha256": "fa2da7956377c0d4c43246974bdf95c1715060467fbb1dfb09f0a8bde88885d2",
+      "size": 65011712,
+      "supported_architectures": [
+        "llama",
+        "qwen2",
+        "mistral"
+      ],
+      "upstream_version": "v0.3.15",
+      "urls": [
+        "https://github.com/EricCousineau/mistral.rs/releases/download/v0.3.15/mistralrs-server-linux-x86_64.tar.gz",
+        "https://mirror.example.org/mistral-rs/v0.3.15/mistralrs-server-linux-x86_64.tar.gz"
+      ],
+      "variant": "cpu-generic"
+    }
+  ],
+  "channel": "stable",
+  "expires": "2027-01-17T00:00:00Z",
+  "published_at": "2026-12-17T12:00:00Z",
+  "revoked_sha256": [
+    "48b023bb18ef9764f7cf6418f9299ba17689481a81d5c2d71b49f81c1b1561de",
+    "c956e2847aceaad8fb1aaffd7560ea72ee36f37ebfc525cd2c2069e3fa61f4f8",
+    "a75a50fb10d6f6a7f8ce4c26b9561cecb7cffa513a0b39b90be5a1e01ca922e7"
+  ],
+  "schema": 1,
+  "snapshot": 2
+}

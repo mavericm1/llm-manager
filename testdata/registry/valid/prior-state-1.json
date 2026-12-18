@@ -1,0 +1,12 @@
+{
+  "channels": {
+    "stable": {
+      "known_revoked_sha256": [
+        "ec2641b1fefab367bd37a2a943dc0bfcbd17bde5ad8df0a98dc54e2e991d282f"
+      ],
+      "last_sha256": "f9b49722e337e7d97370a1ad2d146967e5f2599f595727e4cf688d6928bb0583",
+      "last_snapshot": 1
+    }
+  },
+  "schema": 1
+}

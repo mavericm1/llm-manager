@@ -1,0 +1,357 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "llm-manager registry channel snapshot v1",
+  "description": "Frozen Registry Schema v1 (workstream 0B). A signed channel snapshot: the payload of a detached Minisign (Ed25519) signature published per channel (stable | experimental). Field semantics are defined in docs/contracts/registry-schema.md; this file is the declarative encoding of the same rules. Rules that pure JSON Schema cannot express (duplicate JSON object keys, strict integer-vs-float typing, cross-artifact uniqueness of (name, variant, commit, recipe_revision) and sha256, executable_path == executable when archive_format == \"raw\", expiry/monotonicity/revocation checks against persisted state) are enforced by registry/schema/v1/validate-registry.py, which is the authoritative implementation.",
+  "type": "object",
+  "required": [
+    "schema",
+    "channel",
+    "snapshot",
+    "published_at",
+    "expires",
+    "revoked_sha256",
+    "artifacts"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version. Must be exactly the integer 1. Booleans, non-integer numbers (e.g. 1.0) and unknown versions are rejected; the strict validator rejects them even where JSON Schema numeric typing would accept 1.0."
+    },
+    "channel": {
+      "enum": ["stable", "experimental"],
+      "description": "Registry channel. 'stable' is the validated default channel; 'experimental' requires opt-in (ARCHITECTURE.md section 6)."
+    },
+    "snapshot": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic snapshot version per channel, >= 1. Strictly increasing across accepted snapshots; rollback and same-number-different-content (equivocation) are rejected against persisted channel history."
+    },
+    "published_at": {
+      "$ref": "#/$defs/rfc3339Utc",
+      "description": "RFC 3339 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ) at which the snapshot was published."
+    },
+    "expires": {
+      "$ref": "#/$defs/rfc3339Utc",
+      "description": "RFC 3339 UTC timestamp; must be strictly after published_at. An expired snapshot cannot authorize new installations (ARCHITECTURE.md section 6)."
+    },
+    "revoked_sha256": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sha256Hex" },
+      "uniqueItems": true,
+      "description": "Unique 64-character lowercase hex SHA-256 digests that are revoked. Applies to BOTH artifact archive/asset 'sha256' and 'executable_sha256'. Unioned with persisted known revocations; matching artifacts are filtered before selection, installation, rollback and launch (including pinned installs)."
+    },
+    "artifacts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/artifact" },
+      "description": "Artifact objects. An empty array is allowed (e.g. a revocation-only refresh). Within one snapshot, duplicate (name, variant, commit, recipe_revision) tuples and duplicate sha256 values are rejected (enforced by validate-registry.py; not expressible in JSON Schema)."
+    }
+  },
+  "$defs": {
+    "rfc3339Utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "RFC 3339 UTC timestamp with exactly this shape; real-calendar validation is performed by the validator."
+    },
+    "sha256Hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "commitHex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "engineName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Engine family identifier (e.g. 'llama.cpp'); identical domain to recipe schema v1 'name'."
+    },
+    "variantSlug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "description": "Variant slug (e.g. 'cpu-generic', 'cuda12'); identical domain to recipe schema v1 'variant'."
+    },
+    "executableName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$",
+      "description": "Plain executable file name inside the package; no path separators (recipe schema v1 [package].executable)."
+    },
+    "adapterName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Adapter identifier (e.g. 'llama-server')."
+    },
+    "cpuFeature": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:_[a-z0-9]+)*$",
+      "description": "Lowercase Linux /proc/cpuinfo flag name (e.g. 'avx2', 'sse4_2')."
+    },
+    "formatString": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._+-]*$",
+      "description": "Model format string (e.g. 'gguf', 'safetensors')."
+    },
+    "featureSlug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Lowercase capability feature slug (e.g. 'chat', 'completions', 'embeddings')."
+    },
+    "modelArchitectureSlug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$",
+      "description": "Lowercase model architecture slug (GGUF general.architecture values, e.g. 'llama', 'qwen2')."
+    },
+    "httpsUrl": {
+      "type": "string",
+      "pattern": "^https://[^\\s]+$",
+      "description": "HTTPS URL without whitespace."
+    },
+    "safeRelativePath": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*\\s)(?!.*\\\\)(?!.*\\.\\.(?:/|$))[^\\s]+(?:/[^\\s]+)*$",
+      "description": "Safe relative path inside the archive: no leading '/', no '..' components, no empty components, no trailing '/', no whitespace, no NUL, no backslashes."
+    },
+    "glibcVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "Minimum host glibc symbol version requirement (e.g. '2.28')."
+    },
+    "smTarget": {
+      "type": "string",
+      "pattern": "^[0-9]+[a-z]?$",
+      "description": "CUDA SM/PTX target (e.g. '75', '90', '120a')."
+    },
+    "cuda": {
+      "type": "object",
+      "required": ["toolkit_version", "min_driver_version", "sm_targets", "ptx_targets"],
+      "additionalProperties": false,
+      "properties": {
+        "toolkit_version": { "type": "string", "pattern": "^\\S+$" },
+        "min_driver_version": { "type": "string", "pattern": "^\\S+$" },
+        "sm_targets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/smTarget" },
+          "uniqueItems": true
+        },
+        "ptx_targets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/smTarget" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "vulkan": {
+      "type": "object",
+      "required": ["min_api_version", "loader_discovery"],
+      "additionalProperties": false,
+      "properties": {
+        "min_api_version": { "type": "string", "pattern": "^\\S+$" },
+        "loader_discovery": { "enum": ["volk", "linked"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "description": "Provenance references (ARCHITECTURE.md section 4/6: rebuildable releases, SBOM and provenance published alongside the archive). recipe_sha256 is the digest of the canonical merged recipe JSON (recipe schema v1 section 9); sbom_sha256 the digest of the published SBOM. flake_lock_sha256 is REQUIRED iff mode == 'build' and MUST BE ABSENT for mode == 'prebuilt'; attestation_url is OPTIONAL (SLSA-style attestation).",
+      "required": ["recipe_sha256", "sbom_sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "recipe_sha256": { "$ref": "#/$defs/sha256Hex" },
+        "flake_lock_sha256": { "$ref": "#/$defs/sha256Hex" },
+        "sbom_sha256": { "$ref": "#/$defs/sha256Hex" },
+        "attestation_url": { "$ref": "#/$defs/httpsUrl" }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "description": "One signed registry artifact: an engine build or verified prebuilt upstream release asset. Identity and compatibility vocabulary is frozen-identical to recipe schema v1 section 8.",
+      "required": [
+        "name",
+        "variant",
+        "upstream_version",
+        "commit",
+        "recipe_revision",
+        "mode",
+        "adapter",
+        "adapter_version",
+        "executable",
+        "os",
+        "arch",
+        "backend",
+        "linkage",
+        "cpu_features",
+        "formats",
+        "features",
+        "archive_format",
+        "executable_path",
+        "sha256",
+        "size",
+        "executable_sha256",
+        "urls",
+        "provenance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "$ref": "#/$defs/engineName" },
+        "variant": { "$ref": "#/$defs/variantSlug" },
+        "upstream_version": {
+          "type": "string",
+          "pattern": "^\\S+$",
+          "description": "Upstream tag/release string (e.g. 'b13449'); identity is 'commit'."
+        },
+        "commit": { "$ref": "#/$defs/commitHex" },
+        "recipe_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The recipe's revision (>= 1)."
+        },
+        "mode": {
+          "enum": ["build", "prebuilt"],
+          "description": "How the executable is produced (prebuilt-first policy, ARCHITECTURE.md section 1/4): 'build' = compiled from pinned upstream source by this project; 'prebuilt' = verified upstream release asset consumed directly."
+        },
+        "adapter": { "$ref": "#/$defs/adapterName" },
+        "adapter_version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Adapter contract version; 1 in v1."
+        },
+        "executable": { "$ref": "#/$defs/executableName" },
+        "os": { "const": "linux" },
+        "arch": { "enum": ["x86_64", "aarch64"] },
+        "backend": { "enum": ["cpu", "cuda", "vulkan"] },
+        "linkage": {
+          "enum": ["fully-static", "driver-dependent"],
+          "description": "'external' is rejected: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md section 5)."
+        },
+        "cpu_features": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/cpuFeature" },
+          "uniqueItems": true,
+          "description": "Required CPU feature flags; empty array allowed. Never inferred from variant labels."
+        },
+        "formats": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/formatString" },
+          "uniqueItems": true
+        },
+        "supported_architectures": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/modelArchitectureSlug" },
+          "uniqueItems": true,
+          "description": "OPTIONAL/nullable. Omitted or explicit null = compatibility UNKNOWN (no tested model architectures reported). Empty array = tested, no model architectures verified as supported. Absent/null must not be conflated with empty."
+        },
+        "features": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/featureSlug" },
+          "uniqueItems": true,
+          "description": "Capability feature slugs (e.g. 'chat', 'completions', 'embeddings'); may be empty."
+        },
+        "glibc_min": { "$ref": "#/$defs/glibcVersion" },
+        "cuda": { "$ref": "#/$defs/cuda" },
+        "vulkan": { "$ref": "#/$defs/vulkan" },
+        "archive_format": {
+          "enum": ["tar.zst", "tar.gz", "tar.xz", "zip", "raw"],
+          "description": "'raw' means the asset is the bare executable (no archive); executable_path must then equal 'executable' (enforced by the validator)."
+        },
+        "executable_path": {
+          "$ref": "#/$defs/safeRelativePath",
+          "description": "Safe relative path of the executable inside the archive (or the asset path itself for 'raw')."
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256Hex",
+          "description": "SHA-256 of the archive/asset (or the raw executable when archive_format == 'raw')."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Archive/asset size in bytes."
+        },
+        "executable_sha256": {
+          "$ref": "#/$defs/sha256Hex",
+          "description": "SHA-256 of the executable binary. REQUIRED in the index (the index is published only after 0C/0G staging, when the digest is known), unlike the optional recipe-schema prebuilt.executable_sha256."
+        },
+        "urls": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/httpsUrl" },
+          "uniqueItems": true,
+          "description": "Non-empty list of unique https:// URLs serving identical bytes. mode == 'prebuilt': points directly at upstream release assets (optional mirror allowed). mode == 'build': project-hosted release archives/mirrors."
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["linkage"],
+            "properties": { "linkage": { "const": "driver-dependent" } }
+          },
+          "then": { "required": ["glibc_min"] }
+        },
+        {
+          "if": {
+            "required": ["linkage"],
+            "properties": { "linkage": { "const": "fully-static" } }
+          },
+          "then": { "not": { "required": ["glibc_min"] } }
+        },
+        {
+          "if": {
+            "required": ["backend"],
+            "properties": { "backend": { "const": "cuda" } }
+          },
+          "then": { "required": ["cuda"] }
+        },
+        {
+          "if": {
+            "required": ["backend"],
+            "properties": { "backend": { "const": "cpu" } }
+          },
+          "then": {
+            "allOf": [
+              { "not": { "required": ["cuda"] } },
+              { "not": { "required": ["vulkan"] } }
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": ["backend"],
+            "properties": { "backend": { "const": "vulkan" } }
+          },
+          "then": {
+            "allOf": [
+              { "required": ["vulkan"] },
+              { "not": { "required": ["cuda"] } }
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": ["mode"],
+            "properties": { "mode": { "const": "build" } }
+          },
+          "then": {
+            "properties": {
+              "provenance": { "required": ["flake_lock_sha256"] }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["mode"],
+            "properties": { "mode": { "const": "prebuilt" } }
+          },
+          "then": {
+            "properties": {
+              "provenance": {
+                "properties": { "flake_lock_sha256": false }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

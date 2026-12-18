@@ -1,0 +1,10 @@
+{
+  "channels": {
+    "stable": {
+      "known_revoked_sha256": [],
+      "last_sha256": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      "last_snapshot": 2
+    }
+  },
+  "schema": 1
+}

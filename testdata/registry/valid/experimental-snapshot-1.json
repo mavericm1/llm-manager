@@ -1,0 +1,49 @@
+{
+  "artifacts": [
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.zst",
+      "backend": "cpu",
+      "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-server",
+      "executable_sha256": "2c417bec5ea629494a7198659ad7606fbd2ba5b364eba4a1aa4f18951d46c8bb",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "fully-static",
+      "mode": "build",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "attestation_url": "https://github.com/llm-manager/llm-manager/attestations/s1:a1.intoto.jsonl",
+        "flake_lock_sha256": "bf6091641cc8e95d72d25659be283e2a6db2757752902cb7af321a48228ab01a",
+        "recipe_sha256": "d93c33ac05b744d2fd6b0bb264d07fda283feea3612b0044d1eefb29a861ee9e",
+        "sbom_sha256": "53a44cf3935b97ff07a67d182c62daa8f54f5dd96430cf6a978dab7a8b07947b"
+      },
+      "recipe_revision": 1,
+      "sha256": "f3519fba6e2fc6a002f794d4ce71607169ca381dab13b8c62ff7c02b2dbcb022",
+      "size": 47185920,
+      "supported_architectures": null,
+      "upstream_version": "b13449",
+      "urls": [
+        "https://github.com/llm-manager/llm-manager/releases/download/llama.cpp-b13449-r1/llama.cpp-b13449-cpu-generic-x86_64-r1.tar.zst",
+        "https://mirror.example.org/llm-manager/llama.cpp-b13449-cpu-generic-x86_64-r1.tar.zst"
+      ],
+      "variant": "cpu-generic"
+    }
+  ],
+  "channel": "experimental",
+  "expires": "2027-01-17T00:00:00Z",
+  "published_at": "2026-12-17T00:00:00Z",
+  "revoked_sha256": [],
+  "schema": 1,
+  "snapshot": 1
+}
