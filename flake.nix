@@ -64,8 +64,10 @@
           pkgs = pkgsFor system;
         in
         {
-          # Lightweight docs guard: required docs exist and contain no stale
-          # SQLite references; shellcheck any shell scripts when present.
+          # Docs guard: required docs exist and contain no stale SQLite
+          # references; the frozen markdown docs must match the owner-approved
+          # SHA-256 digests pinned below; shellcheck every shell script and
+          # the git pre-commit hook.
           docs = pkgs.runCommand "docs-check" { src = self; } ''
             test -f "$src/ARCHITECTURE.md" || { echo "missing ARCHITECTURE.md" >&2; exit 1; }
             test -f "$src/AGENTGUIDE.md" || { echo "missing AGENTGUIDE.md" >&2; exit 1; }
@@ -73,11 +75,22 @@
               echo "error: stale SQLite references found in docs" >&2
               exit 1
             fi
-            scripts=$(find "$src" -type f -name '*.sh')
-            if [ -n "$scripts" ]; then
-              # shellcheck disable=SC2086  # word-splitting is intentional here
-              ${pkgs.shellcheck}/bin/shellcheck $scripts
-            fi
+            # Frozen markdown guard: if either doc differs from its approved
+            # digest, stop and ask the project owner before changing the docs.
+            check_frozen_doc() {
+              local file="$1" expected="$2" actual
+              actual=$(${pkgs.coreutils}/bin/sha256sum "$src/$file" | cut -d ' ' -f 1)
+              if [ "$actual" != "$expected" ]; then
+                echo "ERROR: $file is frozen and differs from approved SHA-256 — ask the project owner before changing frozen markdown" >&2
+                echo "  expected: $expected" >&2
+                echo "  actual:   $actual" >&2
+                exit 1
+              fi
+            }
+            check_frozen_doc ARCHITECTURE.md c45fc0c928a6e6ab17ef21fc749025cdc75bf6da19f458e99011732975c3065b
+            check_frozen_doc AGENTGUIDE.md 0c9d67e047a83de28878e2426eeb5cf67cb09427b947af14978790d88e78ee87
+            find "$src" -type f -name '*.sh' -exec ${pkgs.shellcheck}/bin/shellcheck {} +
+            ${pkgs.shellcheck}/bin/shellcheck "$src/.githooks/pre-commit"
             touch "$out"
           '';
         }
