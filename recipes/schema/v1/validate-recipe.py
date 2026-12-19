@@ -82,9 +82,9 @@ RE_ADAPTER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # spellings; the value is whatever follows "=".
 RE_NATIVE_ON = re.compile(r"GGML_NATIVE\s*=\s*(?:ON|TRUE|YES|Y|1)\b", re.IGNORECASE)
 
-OS_VALUES = ("linux",)
+OS_VALUES = ("linux", "darwin")
 ARCH_VALUES = ("x86_64", "aarch64")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
 DRIVER_VALUES = ("cmake", "cargo")
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 # v1 recipes only build official artifacts; "external" is an import-side
@@ -888,6 +888,11 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
             f"{where}: 'backend' must be one of "
             f"{', '.join(repr(v) for v in BACKEND_VALUES)}, got '{backend}'",
         )
+    if backend == "metal" and os_value is not None and os_value != "darwin":
+        fail(
+            errors,
+            f"{where}: backend 'metal' requires os 'darwin', got '{os_value}'",
+        )
 
     cpu_features = check_str_list(
         compat,
@@ -942,11 +947,18 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
         "formats": formats,
     }
 
-    # glibc_min: REQUIRED iff linkage is "driver-dependent" or
+    # glibc_min: REQUIRED on Linux iff linkage is "driver-dependent" or
     # "prebuilt-upstream" (both run against the host glibc runtime);
-    # MUST BE ABSENT when linkage == "fully-static".
+    # MUST BE ABSENT on Darwin or when linkage == "fully-static".
+    requires_glibc = os_value == "linux" and linkage in GLIBC_REQUIRED_LINKAGES
     if "glibc_min" in compat:
-        if linkage not in GLIBC_REQUIRED_LINKAGES:
+        if os_value == "darwin":
+            fail(
+                errors,
+                f"{where}: 'glibc_min' must be omitted for os 'darwin' "
+                "(glibc is Linux-only)",
+            )
+        elif linkage not in GLIBC_REQUIRED_LINKAGES:
             fail(
                 errors,
                 f"{where}: 'glibc_min' must be omitted for linkage "
@@ -963,10 +975,10 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
                 )
             if glibc is not None:
                 result["glibc_min"] = glibc
-    elif linkage in GLIBC_REQUIRED_LINKAGES:
+    elif requires_glibc:
         fail(
             errors,
-            f"{where}: linkage '{linkage}' requires 'glibc_min' "
+            f"{where}: linkage '{linkage}' on linux requires 'glibc_min' "
             "(the minimum host glibc symbol version requirement)",
         )
 

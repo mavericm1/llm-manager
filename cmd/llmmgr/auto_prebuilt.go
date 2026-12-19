@@ -158,8 +158,8 @@ func gpuLayersBackendBlock(req workloadRequest, entry installer.RecipeEntry) (st
 		}
 		return "", false
 	}
-	if backend != "cuda" && backend != "vulkan" {
-		return fmt.Sprintf("--gpu-layers %d requires a GPU backend (cuda/vulkan) but the recipe is %q", *gl, backend), true
+	if backend != "cuda" && backend != "vulkan" && backend != "metal" {
+		return fmt.Sprintf("--gpu-layers %d requires a GPU backend (cuda/vulkan/metal) but the recipe is %q", *gl, backend), true
 	}
 	return "", false
 }
@@ -193,7 +193,7 @@ func sortEmbeddedRecipes(entries []installer.RecipeEntry, familyIsAuto bool) {
 // uses, ARCHITECTURE.md §8 step 3).
 func embeddedBackendRank(backend string) int {
 	switch backend {
-	case "cuda":
+	case "cuda", "metal":
 		return 3
 	case "vulkan":
 		return 2

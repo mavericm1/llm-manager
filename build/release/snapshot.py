@@ -72,8 +72,10 @@ RE_RFC3339_UTC = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9
 
 CHANNEL_VALUES = ("stable", "experimental")
 MODE_VALUES = ("build", "prebuilt")
-LINKAGE_VALUES = ("fully-static", "driver-dependent")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan")
+OS_VALUES = ("linux", "darwin")
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
 
 ARTIFACT_REQUIRED_KEYS = {
     "name", "variant", "upstream_version", "commit", "recipe_revision",
@@ -137,14 +139,16 @@ def load_artifact(path: Path) -> dict:
 
     if artifact["mode"] not in MODE_VALUES:
         fail(f"{where}: 'mode' must be one of {MODE_VALUES}, got {artifact['mode']!r}")
-    if artifact["os"] != "linux":
-        fail(f"{where}: 'os' must be 'linux' in schema v1, got {artifact['os']!r}")
+    if artifact["os"] not in OS_VALUES:
+        fail(f"{where}: 'os' must be one of {OS_VALUES} in schema v1, got {artifact['os']!r}")
     if artifact["arch"] not in ("x86_64", "aarch64"):
         fail(f"{where}: 'arch' must be 'x86_64' or 'aarch64', got {artifact['arch']!r}")
     if artifact["backend"] not in BACKEND_VALUES:
         fail(f"{where}: 'backend' invalid: {artifact['backend']!r}")
+    if artifact["backend"] == "metal" and artifact["os"] != "darwin":
+        fail(f"{where}: backend 'metal' requires os 'darwin', got '{artifact['os']}'")
     if artifact["linkage"] not in LINKAGE_VALUES:
-        fail(f"{where}: 'linkage' must be fully-static or driver-dependent, got {artifact['linkage']!r}")
+        fail(f"{where}: 'linkage' must be one of {LINKAGE_VALUES}, got {artifact['linkage']!r}")
     if not RE_COMMIT.match(str(artifact["commit"])):
         fail(f"{where}: 'commit' must be a full 40-hex SHA, got {artifact['commit']!r}")
     if type(artifact["recipe_revision"]) is not int or artifact["recipe_revision"] < 1:
@@ -159,12 +163,25 @@ def load_artifact(path: Path) -> dict:
         if not isinstance(artifact[key], list) or not all(isinstance(x, str) for x in artifact[key]):
             fail(f"{where}: '{key}' must be an array of strings")
 
-    # Conditional compatibility fields (registry-schema.md §4.2).
-    if artifact["linkage"] == "driver-dependent":
-        if "glibc_min" not in artifact:
-            fail(f"{where}: linkage 'driver-dependent' requires 'glibc_min'")
-    elif "glibc_min" in artifact:
-        fail(f"{where}: 'glibc_min' must be absent for linkage '{artifact['linkage']}'")
+    # Conditional compatibility fields (registry-schema.md §4.2), matching
+    # registry/schema/v1/validate-registry.py: glibc_min is REQUIRED on
+    # Linux iff linkage is "driver-dependent" or "prebuilt-upstream" (both
+    # run against the host glibc runtime) and MUST BE ABSENT on darwin or
+    # for linkage "fully-static".
+    if "glibc_min" in artifact:
+        if artifact["os"] == "darwin":
+            fail(f"{where}: 'glibc_min' must be omitted for os 'darwin' (glibc is Linux-only)")
+        elif artifact["linkage"] not in GLIBC_REQUIRED_LINKAGES:
+            fail(
+                f"{where}: 'glibc_min' must be omitted for linkage "
+                f"'{artifact['linkage']}' (required only for 'driver-dependent' and "
+                f"'prebuilt-upstream')"
+            )
+    elif artifact["os"] == "linux" and artifact["linkage"] in GLIBC_REQUIRED_LINKAGES:
+        fail(
+            f"{where}: linkage '{artifact['linkage']}' on linux requires 'glibc_min' "
+            "(the minimum host glibc symbol version requirement)"
+        )
     if artifact["backend"] == "cuda" and "cuda" not in artifact:
         fail(f"{where}: backend 'cuda' requires a 'cuda' object")
     if artifact["backend"] != "cuda" and "cuda" in artifact:

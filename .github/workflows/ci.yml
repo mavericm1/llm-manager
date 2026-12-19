@@ -1,19 +1,26 @@
 # .github/workflows/ci.yml — continuous integration for the llmmgr control
-# plane. Zero secrets required: the whole toolchain comes from the Nix flake.
+# plane. Zero secrets required: the whole toolchain comes from the Nix flake
+# (Linux) or the pinned Go toolchain (macOS).
 #
-# Gates (all hermetic, all via Nix — AGENTGUIDE.md §2):
+# Gates (all hermetic, all via Nix on Linux — AGENTGUIDE.md §2):
 #   1. nix flake check            — docs guard + frozen-doc SHA-256 pins,
 #                                   shellcheck, contract tests, go vet/test,
 #                                   static-binary gate
 #   2. golangci-lint              — Go lint (0 issues required)
 #   3. python3 -m unittest        — build/tests + recipes + registry suites
-#   4. package-llmmgr.sh smoke    — the release packaging pipeline stays
-#                                   green on every push/PR (static build +
-#                                   verify-elf gate + SHA256SUMS)
+#   4. package-llmmgr.sh smoke    — the multi-platform release packaging
+#                                   pipeline stays green on every push/PR
+#                                   (all 3 targets: static build + verify-elf
+#                                   / Mach-O gates + SHA256SUMS)
 #   5. Docker production image    — the Ubuntu 26.04 runtime image builds,
 #                                   --version works, the embedded recipe
 #                                   catalog lists, and the automatic /data
 #                                   volume is writable by non-root llmmgr
+#
+# Plus a native macOS Apple Silicon job (darwin/arm64): go vet + go test
+# (exercises the real Darwin hwdetect/proc/spawn code paths incl. the
+# SIGKILL watchdog), a native darwin/arm64 build, --version, and the
+# embedded recipe catalog listing llama.cpp/prebuilt-metal.
 
 name: CI
 
@@ -52,12 +59,21 @@ jobs:
       - name: Python tests (build/tests, recipes, registry)
         run: nix develop --command python3 -m unittest discover -s build/tests -v
 
-      - name: Release packaging smoke test
-        run: nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --out-dir /tmp/llmmgr-ci-dist
+      - name: Release packaging smoke test (all platforms)
+        run: nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --target all --out-dir /tmp/llmmgr-ci-dist
 
-      - name: Verify smoke-test checksums
+      - name: Verify smoke-test checksums (all 9 assets + manifest)
         run: |
+          set -euo pipefail
           cd /tmp/llmmgr-ci-dist
+          for target in linux-x86_64 linux-arm64 darwin-arm64; do
+            for suffix in ".tar.gz" ".tar.zst" ""; do
+              test -f "llmmgr-ci-smoke-${target}${suffix}" || {
+                echo "missing release asset: llmmgr-ci-smoke-${target}${suffix}" >&2
+                exit 1
+              }
+            done
+          done
           sha256sum -c SHA256SUMS.txt
 
       - name: Docker production image — build (default runtime target)
@@ -83,3 +99,35 @@ jobs:
 
       - name: Clean up CI image
         run: docker rmi llmmgr:ci-smoke
+
+  macos-arm64:
+    name: macOS Apple Silicon (darwin/arm64)
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test (real Darwin hwdetect / proc / spawn paths)
+        run: go test -count=1 ./...
+
+      - name: Build native darwin/arm64 binary
+        run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /tmp/llmmgr-darwin-arm64 ./cmd/llmmgr
+
+      - name: Native binary --version
+        run: /tmp/llmmgr-darwin-arm64 --version
+
+      - name: Embedded recipe catalog lists llama.cpp/prebuilt-metal
+        run: |
+          set -euo pipefail
+          /tmp/llmmgr-darwin-arm64 engine recipes --no-sync | tee /tmp/llmmgr-recipes.txt
+          grep -q "llama.cpp/prebuilt-metal" /tmp/llmmgr-recipes.txt

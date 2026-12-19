@@ -107,10 +107,25 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
 	}
+	useDarwin := runtime.GOOS == OSDarwin && p.ReadFile == nil
+	osName := OSName
+	if useDarwin {
+		osName = OSDarwin
+	}
 	snap := Snapshot{
-		OS:         OSName,
+		OS:         osName,
 		Arch:       normalizeArch(runtime.GOARCH),
 		CapturedAt: p.now(),
+	}
+	runner := p.commandRunner()
+	if useDarwin {
+		snap.CPU = ProbeDarwinCPU(ctx, runner)
+		snap.Memory = ProbeDarwinMemory(ctx, runner)
+		snap.Glibc = GlibcInfo{Confidence: ConfidenceUnknown, Notes: []string{"glibc not applicable on darwin"}}
+		snap.CUDA = CUDAInfo{Confidence: ConfidenceUnknown, Notes: []string{"CUDA not applicable on darwin"}}
+		snap.Vulkan = VulkanInfo{Confidence: ConfidenceUnknown, Notes: []string{"Vulkan not probed on darwin"}}
+		snap.Metal = ProbeMetal(ctx, runner)
+		return snap, nil
 	}
 
 	cpuData, err := p.readFile("/proc/cpuinfo")
@@ -125,10 +140,10 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.Memory.Notes = append(snap.Memory.Notes, fmt.Sprintf("read /proc/meminfo: %v", err))
 	}
 
-	runner := p.commandRunner()
 	snap.Glibc = ProbeGlibc(ctx, runner)
 	snap.CUDA = ProbeCUDA(ctx, runner)
 	snap.Vulkan = ProbeVulkan(ctx, runner, p.stat())
+	snap.Metal = MetalInfo{Confidence: ConfidenceUnknown, Notes: []string{"Metal not applicable on linux"}}
 	return snap, nil
 }
 

@@ -18,8 +18,11 @@ import (
 	"time"
 )
 
-// OSName is the only operating system supported in v1 (ARCHITECTURE.md §8).
-const OSName = "linux"
+// Operating system identifiers used in Snapshot.OS.
+const (
+	OSName   = "linux"
+	OSDarwin = "darwin"
+)
 
 // Confidence expresses how a snapshot section was established. Producers
 // must never report fabricated absence or fabricated support: a missing,
@@ -60,6 +63,8 @@ type Snapshot struct {
 	CUDA CUDAInfo `json:"cuda"`
 	// Vulkan is the Vulkan loader / device capability.
 	Vulkan VulkanInfo `json:"vulkan"`
+	// Metal is the Apple Metal GPU capability (macOS).
+	Metal MetalInfo `json:"metal"`
 }
 
 // clone returns a deep copy so a cached snapshot can be handed to callers
@@ -71,6 +76,7 @@ func (s Snapshot) clone() Snapshot {
 	out.Glibc.Notes = cloneStrings(s.Glibc.Notes)
 	out.CUDA = s.CUDA.clone()
 	out.Vulkan = s.Vulkan.clone()
+	out.Metal = s.Metal.clone()
 	return out
 }
 
@@ -245,6 +251,33 @@ func (v VulkanInfo) clone() VulkanInfo {
 		copy(out.Devices, v.Devices)
 	}
 	out.Notes = cloneStrings(v.Notes)
+	return out
+}
+
+// MetalInfo is the Apple Metal GPU capability section (macOS).
+type MetalInfo struct {
+	// Available reports verified Metal GPU availability. It is false both
+	// for verified absence and for unknown capability — check Confidence
+	// to distinguish.
+	Available bool `json:"available"`
+	// Confidence reports how the Metal section was established.
+	Confidence Confidence `json:"confidence"`
+	// DeviceName is the Apple GPU device name (e.g. "Apple M4 Pro").
+	DeviceName string `json:"device_name"`
+	// GPUCores is the reported GPU core count (0 when unknown).
+	GPUCores int `json:"gpu_cores,omitempty"`
+	// Family is the Metal GPU family identifier (e.g. "spdisplays_metal4").
+	Family string `json:"family,omitempty"`
+	// UnifiedMemory reports whether the GPU shares unified system memory
+	// with the CPU (true on Apple Silicon).
+	UnifiedMemory bool `json:"unified_memory"`
+	// Notes records probe caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (m MetalInfo) clone() MetalInfo {
+	out := m
+	out.Notes = cloneStrings(m.Notes)
 	return out
 }
 

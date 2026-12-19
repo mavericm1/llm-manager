@@ -187,7 +187,7 @@ func TestImportSplitShardMissingFails(t *testing.T) {
 // split GGUFs, auto-paired mmproj, skipped auxiliary files, hidden
 // directories, alias-collision disambiguation and safetensors snapshots.
 func TestScanDirectory(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 
 	// 1. Standalone GGUF with a header file_type (Q4_K_M = 15).
 	writeFile(t, filepath.Join(root, "single.gguf"), buildLLaMaGGUF(t, 15))

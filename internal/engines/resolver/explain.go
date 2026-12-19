@@ -28,9 +28,9 @@ func Resolve(req Request) (Decision, error) {
 		return Decision{}, fmt.Errorf("resolver: unknown channel %q", channel)
 	}
 	switch req.Backend {
-	case "", "cpu", "cuda", "vulkan":
+	case "", "cpu", "cuda", "vulkan", "metal":
 	default:
-		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\" or \"vulkan\")", req.Backend)
+		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\", \"vulkan\" or \"metal\")", req.Backend)
 	}
 	if !validOptimizeGoal(req.OptimizeGoal) {
 		return Decision{}, fmt.Errorf("resolver: unknown optimize goal %q (want \"\", \"balanced\", \"throughput\", \"latency\" or \"memory\")", req.OptimizeGoal)
@@ -136,6 +136,8 @@ func remediesFor(req Request, rejs []Rejection) []string {
 			add("verify the Vulkan loader and devices (vulkaninfo), or select a CPU engine")
 		case strings.Contains(reason, "Vulkan loader"):
 			add("install the Vulkan loader, or select an engine variant with volk-style loader discovery")
+		case strings.Contains(reason, "Metal capability unverified") || strings.Contains(reason, "no verified Apple Metal GPU"):
+			add("verify Apple Silicon Metal GPU availability (system_profiler SPDisplaysDataType), or select a CPU engine")
 		case strings.Contains(reason, "glibc"):
 			add("use a fully-static engine variant, or update the host glibc")
 		case strings.Contains(reason, "CPU features unverified") || strings.Contains(reason, "CPU missing required features"):
@@ -229,6 +231,19 @@ func hardwareEvidence(host hwdetect.Snapshot) []string {
 		}
 		ev = append(ev, fmt.Sprintf("vulkan: verified, %d device(s): %s (loader present: %t)",
 			len(host.Vulkan.Devices), strings.Join(devices, "; "), host.Vulkan.LoaderPresent))
+	}
+
+	// Metal (reported on Darwin or whenever verified Metal hardware is present).
+	if host.OS == hwdetect.OSDarwin || host.Metal.Available {
+		switch {
+		case host.Metal.Confidence != hwdetect.ConfidenceVerified:
+			ev = append(ev, fmt.Sprintf("metal: unverified (confidence %s; system_profiler missing, failed or timed out)", host.Metal.Confidence))
+		case !host.Metal.Available:
+			ev = append(ev, "metal: verified, no Apple Metal GPU available")
+		default:
+			ev = append(ev, fmt.Sprintf("metal: verified, %q (%d GPU cores, family %s, unified memory: %t)",
+				host.Metal.DeviceName, host.Metal.GPUCores, orUnknownSM(host.Metal.Family), host.Metal.UnifiedMemory))
+		}
 	}
 
 	return ev

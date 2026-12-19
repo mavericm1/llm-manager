@@ -878,8 +878,26 @@ def _flatten_companion(comp_extract: Path, pkg_root: Path, index: int) -> None:
 
 
 def _run_verify_elf(plan_entry: dict, exe_full: Path, pkg_root: Path) -> str:
-    """verify-elf with the recipe's OWN linkage class (build-engine.sh parity)."""
+    """verify-elf with the recipe's OWN linkage class (build-engine.sh parity).
+
+    Darwin (macOS) recipes carry Mach-O executables that the Linux-only
+    verify-elf ELF verifier cannot parse: for ``os == "darwin"`` the gate
+    instead validates the Mach-O 64-bit ARM64 magic header — the same
+    deterministic check ``scripts/package-llmmgr.sh`` applies to our own
+    darwin-arm64 release binaries.
+    """
     compat = plan_entry["doc"].get("compatibility") or {}
+    if compat.get("os") == "darwin":
+        with exe_full.open("rb") as handle:
+            magic = handle.read(8)
+        if magic != b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01":
+            raise UpdateError(
+                f"variant '{plan_entry['variant']}': darwin executable "
+                f"'{exe_full}' is not a Mach-O 64-bit ARM64 binary "
+                f"(first 8 bytes: {magic.hex()}, expected cf fa ed fe 0c 00 00 01); "
+                "refusing to write any recipe change"
+            )
+        return "darwin Mach-O 64-bit ARM64 magic OK"
     linkage = compat.get("linkage")
     arch = compat.get("arch")
     backend = compat.get("backend")

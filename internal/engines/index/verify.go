@@ -443,16 +443,19 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 	}
 
 	// Compatibility (§4.2, frozen-identical vocabulary).
-	if a.OS != "linux" {
-		return fmt.Errorf("%w: %s: 'os' must be %q in schema v1, got %q", ErrSchemaInvalid, where, "linux", a.OS)
+	if a.OS != "linux" && a.OS != "darwin" {
+		return fmt.Errorf("%w: %s: 'os' must be %q or %q in schema v1, got %q", ErrSchemaInvalid, where, "linux", "darwin", a.OS)
 	}
 	if a.Arch != "x86_64" && a.Arch != "aarch64" {
 		return fmt.Errorf("%w: %s: 'arch' must be %q or %q, got %q", ErrSchemaInvalid, where, "x86_64", "aarch64", a.Arch)
 	}
 	switch a.Backend {
-	case "cpu", "cuda", "vulkan":
+	case "cpu", "cuda", "vulkan", "metal":
 	default:
-		return fmt.Errorf("%w: %s: 'backend' must be \"cpu\", \"cuda\" or \"vulkan\", got %q", ErrSchemaInvalid, where, a.Backend)
+		return fmt.Errorf("%w: %s: 'backend' must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\", got %q", ErrSchemaInvalid, where, a.Backend)
+	}
+	if a.Backend == "metal" && a.OS != "darwin" {
+		return fmt.Errorf("%w: %s: backend 'metal' requires os 'darwin', got %q", ErrSchemaInvalid, where, a.OS)
 	}
 	switch a.Linkage {
 	case "fully-static", "driver-dependent":
@@ -504,10 +507,14 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 			archSeen[arch] = true
 		}
 	}
-	// glibc_min: REQUIRED iff linkage == "driver-dependent" or
+	// glibc_min: REQUIRED on Linux iff linkage == "driver-dependent" or
 	// "prebuilt-upstream" (both run against the host glibc runtime); MUST
-	// BE ABSENT otherwise.
+	// BE ABSENT on Darwin or for "fully-static".
+	requiresGlibc := a.OS == "linux" && (a.Linkage == "driver-dependent" || a.Linkage == "prebuilt-upstream")
 	if cond.GlibcMin != nil {
+		if a.OS == "darwin" {
+			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for os \"darwin\" (glibc is Linux-only)", ErrSchemaInvalid, where)
+		}
 		if a.Linkage != "driver-dependent" && a.Linkage != "prebuilt-upstream" {
 			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for linkage %q (required only for 'driver-dependent' and 'prebuilt-upstream')", ErrSchemaInvalid, where, a.Linkage)
 		}
@@ -515,8 +522,8 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 		if err := json.Unmarshal(cond.GlibcMin, &glibc); err != nil || !reGlibc.MatchString(glibc) {
 			return fmt.Errorf("%w: %s: 'glibc_min' must look like \"<major>.<minor>\" (e.g. \"2.28\"), got %s", ErrSchemaInvalid, where, strings.TrimSpace(string(cond.GlibcMin)))
 		}
-	} else if a.Linkage == "driver-dependent" || a.Linkage == "prebuilt-upstream" {
-		return fmt.Errorf("%w: %s: linkage %q requires 'glibc_min' (the minimum host glibc symbol version requirement)", ErrSchemaInvalid, where, a.Linkage)
+	} else if requiresGlibc {
+		return fmt.Errorf("%w: %s: linkage %q on linux requires 'glibc_min' (the minimum host glibc symbol version requirement)", ErrSchemaInvalid, where, a.Linkage)
 	}
 	// cuda: REQUIRED iff backend == "cuda"; MUST BE ABSENT otherwise.
 	if cond.CUDA != nil {

@@ -158,27 +158,36 @@ func (d *KnownRecipesDoc) Validate() error {
 
 // Validate checks the compatibility summary against the frozen vocabulary.
 func (c *CompatibilitySummary) Validate() error {
-	if c.OS != "linux" {
-		return fmt.Errorf("os %q must be \"linux\" in v1", c.OS)
+	if c.OS != "linux" && c.OS != "darwin" {
+		return fmt.Errorf("os %q must be \"linux\" or \"darwin\"", c.OS)
 	}
 	if c.Arch != "x86_64" && c.Arch != "aarch64" {
 		return fmt.Errorf("arch %q must be \"x86_64\" or \"aarch64\"", c.Arch)
 	}
 	switch c.Backend {
-	case "cpu", "cuda", "vulkan":
+	case "cpu", "cuda", "vulkan", "metal":
 	default:
-		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\" or \"vulkan\"", c.Backend)
+		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\"", c.Backend)
+	}
+	if c.Backend == "metal" && c.OS != "darwin" {
+		return fmt.Errorf("backend \"metal\" requires os \"darwin\", got %q", c.OS)
 	}
 	switch c.Linkage {
 	case LinkageFullyStatic, LinkageDriverDependent, LinkagePrebuiltUpstream:
 	default:
 		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\" or \"prebuilt-upstream\"", c.Linkage)
 	}
-	if c.Linkage == LinkageFullyStatic && c.GlibcMin != "" {
-		return fmt.Errorf("glibc_min must be absent for linkage \"fully-static\"")
-	}
-	if (c.Linkage == LinkageDriverDependent || c.Linkage == LinkagePrebuiltUpstream) && c.GlibcMin == "" {
-		return fmt.Errorf("glibc_min is required for linkage %q", c.Linkage)
+	if c.OS == "darwin" {
+		if c.GlibcMin != "" {
+			return fmt.Errorf("glibc_min must be absent for os \"darwin\"")
+		}
+	} else {
+		if c.Linkage == LinkageFullyStatic && c.GlibcMin != "" {
+			return fmt.Errorf("glibc_min must be absent for linkage \"fully-static\"")
+		}
+		if (c.Linkage == LinkageDriverDependent || c.Linkage == LinkagePrebuiltUpstream) && c.GlibcMin == "" {
+			return fmt.Errorf("glibc_min is required for linkage %q", c.Linkage)
+		}
 	}
 	if c.Backend == "cuda" && c.CUDA == nil {
 		return fmt.Errorf("cuda block is required for backend \"cuda\"")

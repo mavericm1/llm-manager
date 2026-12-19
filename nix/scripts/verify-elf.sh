@@ -8,7 +8,9 @@
 #                     header and no DT_RPATH/DT_RUNPATH.
 #
 #   driver-dependent  Official GPU builds. The ELF must use exactly the
-#                     standard /lib64/ld-linux-x86-64.so.2 interpreter, its
+#                     standard distro loader interpreter —
+#                     /lib64/ld-linux-x86-64.so.2 on x86_64,
+#                     /lib/ld-linux-aarch64.so.1 on aarch64/arm64 — its
 #                     DT_NEEDED entries must be a subset of the per-backend
 #                     allowlist (cuda or vulkan), and every required
 #                     GLIBC_<ver> symbol version must be <= the recorded
@@ -18,8 +20,10 @@
 #   prebuilt-upstream Official upstream Linux release binaries consumed
 #                     directly (mode = "prebuilt"; owner-approved Option 1
 #                     amendment, ARCHITECTURE.md §5). The ELF must use
-#                     exactly the standard /lib64/ld-linux-x86-64.so.2
-#                     interpreter; every RPATH/RUNPATH entry must be $ORIGIN
+#                     exactly the standard distro loader interpreter
+#                     (/lib64/ld-linux-x86-64.so.2 on x86_64,
+#                     /lib/ld-linux-aarch64.so.1 on aarch64/arm64); every
+#                     RPATH/RUNPATH entry must be $ORIGIN
 #                     or $ORIGIN/<safe-relative-subpath> (no "..", no
 #                     absolute host paths, no /nix/store); every DT_NEEDED
 #                     entry must be either in the host base + per-backend
@@ -59,12 +63,18 @@ Options:
   --class <class>      Linkage class to verify (required):
                          fully-static      zero DT_NEEDED, no PT_INTERP,
                                            no DT_RPATH/DT_RUNPATH.
-                         driver-dependent  standard /lib64/ld-linux-x86-64.so.2
-                                           interpreter, DT_NEEDED a subset of
-                                           the backend allowlist, and every
-                                           required GLIBC_<ver> <= --glibc-max.
-                         prebuilt-upstream standard /lib64/ld-linux-x86-64.so.2
-                                           interpreter, $ORIGIN-only
+                         driver-dependent  standard distro loader
+                                           interpreter (/lib64/ld-linux-
+                                           x86-64.so.2 on x86_64,
+                                           /lib/ld-linux-aarch64.so.1 on
+                                           aarch64/arm64), DT_NEEDED a
+                                           subset of the backend
+                                           allowlist, and every required
+                                           GLIBC_<ver> <= --glibc-max.
+                         prebuilt-upstream standard distro loader
+                                           interpreter (same per-arch
+                                           rule as driver-dependent),
+                                           $ORIGIN-only
                                            RPATH/RUNPATH, DT_NEEDED limited to
                                            the host base + backend driver
                                            allowlist or local .so files inside
@@ -85,7 +95,8 @@ Options:
                        for --class prebuilt-upstream (default: dirname
                        <binary>). Every resolved library must stay strictly
                        inside this directory.
-  --arch <arch>        Expected ELF machine architecture (default: x86_64).
+  --arch <arch>        Expected ELF machine architecture: x86_64 (default)
+                       or aarch64 / arm64.
   -h, --help           Print this help text and exit.
 
 Exit status:
@@ -184,9 +195,24 @@ if [ -n "$GLIBC_MAX" ]; then
   fi
 fi
 
+# Per-arch expectations: the ELF machine name readelf reports, the standard
+# distro dynamic loader (PT_INTERP) and the loader soname allowed in
+# DT_NEEDED. x86_64 behavior is unchanged from the original single-arch
+# verifier.
 case "$ARCH" in
-  x86_64) EXPECTED_MACHINE="Advanced Micro Devices X86-64" ;;
-  *) fail_usage "unsupported --arch '$ARCH' (only x86_64 is supported)" ;;
+  x86_64)
+    EXPECTED_MACHINE="Advanced Micro Devices X86-64"
+    EXPECTED_INTERP="/lib64/ld-linux-x86-64.so.2"
+    LOADER_SONAME="ld-linux-x86-64.so.2"
+    ;;
+  aarch64 | arm64)
+    EXPECTED_MACHINE="AArch64"
+    EXPECTED_INTERP="/lib/ld-linux-aarch64.so.1"
+    LOADER_SONAME="ld-linux-aarch64.so.1"
+    ;;
+  *)
+    fail_usage "unsupported --arch '$ARCH' (supported: x86_64, aarch64, arm64)"
+    ;;
 esac
 
 [ -n "$BINARY" ] || fail_usage "missing <binary> argument"
@@ -361,16 +387,16 @@ fi
 if [ "$CLASS" = "driver-dependent" ]; then
   if [ -z "$INTERP" ]; then
     err "driver-dependent binary must have a PT_INTERP program header"
-  elif [ "$INTERP" != "/lib64/ld-linux-x86-64.so.2" ]; then
-    err "PT_INTERP must be exactly /lib64/ld-linux-x86-64.so.2 (found: $INTERP)"
+  elif [ "$INTERP" != "$EXPECTED_INTERP" ]; then
+    err "PT_INTERP must be exactly $EXPECTED_INTERP (found: $INTERP)"
   fi
 
   case "$BACKEND" in
     cuda)
-      ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 ld-linux-x86-64.so.2 libcuda.so.1)
+      ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 "$LOADER_SONAME" libcuda.so.1)
       ;;
     vulkan)
-      ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 ld-linux-x86-64.so.2 libvulkan.so.1)
+      ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 "$LOADER_SONAME" libvulkan.so.1)
       ;;
     *)
       ALLOWLIST=() # unreachable: --backend validated above
@@ -396,19 +422,19 @@ if [ "$CLASS" = "driver-dependent" ]; then
 fi
 
 if [ "$CLASS" = "prebuilt-upstream" ]; then
-  # Interpreter: exactly the standard distro loader — no /nix/store, no
-  # custom interpreter paths (the global /nix/store leak check above also
-  # covers PT_INTERP/DT_RPATH/DT_RUNPATH for every class).
+  # Interpreter: exactly the standard distro loader for the expected arch —
+  # no /nix/store, no custom interpreter paths (the global /nix/store leak
+  # check above also covers PT_INTERP/DT_RPATH/DT_RUNPATH for every class).
   if [ -z "$INTERP" ]; then
     err "prebuilt-upstream binary must have a PT_INTERP program header"
-  elif [ "$INTERP" != "/lib64/ld-linux-x86-64.so.2" ]; then
-    err "PT_INTERP must be exactly /lib64/ld-linux-x86-64.so.2 (found: $INTERP)"
+  elif [ "$INTERP" != "$EXPECTED_INTERP" ]; then
+    err "PT_INTERP must be exactly $EXPECTED_INTERP (found: $INTERP)"
   fi
 
   # Host base runtime + per-backend GPU driver interface. Everything else
   # must resolve to a local .so file inside the immutable package root.
   ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1
-             ld-linux-x86-64.so.2 libstdc++.so.6 libgcc_s.so.1 libgomp.so.1)
+             "$LOADER_SONAME" libstdc++.so.6 libgcc_s.so.1 libgomp.so.1)
   case "$BACKEND" in
     cuda) ALLOWLIST+=(libcuda.so.1) ;;
     vulkan) ALLOWLIST+=(libvulkan.so.1) ;;

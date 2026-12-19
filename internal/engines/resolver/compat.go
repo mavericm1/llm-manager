@@ -273,6 +273,19 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		} else {
 			s.uncertainties = append(s.uncertainties, "host Vulkan state was not re-verified for the installed engine; device availability is inherited from install-time verification")
 		}
+	case "metal":
+		if cpuOnly {
+			return fail(StageCompatibility, "explicit CPU-only request (gpu_layers=0); GPU backends are excluded")
+		}
+		if !c.synthetic {
+			if note, ok := checkMetalBackend(req.Host); !ok {
+				return fail(StageCompatibility, "%s", note)
+			} else if note != "" {
+				s.notes = append(s.notes, note)
+			}
+		} else {
+			s.uncertainties = append(s.uncertainties, "host Metal state was not re-verified for the installed engine; GPU availability is inherited from install-time verification")
+		}
 	default:
 		return fail(StageCompatibility, "unknown backend %q", a.Backend)
 	}
@@ -321,6 +334,18 @@ func checkVulkanBackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note 
 	}
 	if a.Vulkan.LoaderDiscovery == "linked" && !host.Vulkan.LoaderPresent {
 		return "engine links the Vulkan loader but no Vulkan loader library was found on the host", false
+	}
+	return "", true
+}
+
+// checkMetalBackend validates one Apple Metal candidate against the host
+// snapshot.
+func checkMetalBackend(host hwdetect.Snapshot) (note string, ok bool) {
+	if host.Metal.Confidence != hwdetect.ConfidenceVerified {
+		return "Metal capability unverified (system_profiler missing, failed or timed out); GPU availability cannot be confirmed", false
+	}
+	if !host.Metal.Available {
+		return "no verified Apple Metal GPU available", false
 	}
 	return "", true
 }

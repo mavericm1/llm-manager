@@ -212,8 +212,20 @@ func TestEstimateWorkloadMemoryDriverContext(t *testing.T) {
 			t.Errorf("cuda notes must state the 400 MiB driver context, got %v", est.Notes)
 		}
 	})
-	t.Run("unknown-backend", func(t *testing.T) {
+	t.Run("metal", func(t *testing.T) {
 		est := EstimateWorkloadMemory(1_000_000_000, gqaMeta(), adapters.RuntimeOptions{}, "metal")
+		if est.Certainty != CertaintyEstimated {
+			t.Errorf("Certainty = %q, want %q for metal", est.Certainty, CertaintyEstimated)
+		}
+		if est.DriverContextBytes != metalDriverContextBytes {
+			t.Errorf("DriverContextBytes = %d, want %d for metal", est.DriverContextBytes, metalDriverContextBytes)
+		}
+		if !joinedNotesContain(est.Notes, "256 MiB") {
+			t.Errorf("metal notes must state the 256 MiB driver context, got %v", est.Notes)
+		}
+	})
+	t.Run("unknown-backend", func(t *testing.T) {
+		est := EstimateWorkloadMemory(1_000_000_000, gqaMeta(), adapters.RuntimeOptions{}, "opencl")
 		if est.Certainty != CertaintyUncertain {
 			t.Errorf("Certainty = %q, want %q for unknown backend", est.Certainty, CertaintyUncertain)
 		}

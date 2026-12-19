@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package supervisor
 
@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// ErrUnsupportedPlatform marks process supervision on platforms without the
-// Linux Pdeathsig/process-group semantics ARCHITECTURE.md §7 step 6 demands.
-var ErrUnsupportedPlatform = errors.New("supervisor: process supervision requires Linux (v1 target)")
+// ErrUnsupportedPlatform marks process supervision on platforms without
+// Linux Pdeathsig or Darwin watchdog process-group semantics.
+var ErrUnsupportedPlatform = errors.New("supervisor: process supervision requires Linux or Darwin")
 
 // startChild is the non-Linux stub: v1 targets Linux x86_64 only, and the
 // Pdeathsig guarantee cannot be approximated elsewhere, so every spawn

@@ -38,14 +38,18 @@ supervisor.
 
 ## Install
 
-One-line installer (Linux x86_64, installs to `~/.local/bin`, SHA-256 verified before extraction):
+One-line installer — auto-detects your platform: **Linux x86_64**,
+**Linux arm64** and **Apple Silicon macOS (darwin/arm64, native Metal
+GPU)** are supported; installs to `~/.local/bin`, SHA-256 verified before
+extraction:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
 ```
 
 Direct binary download from [GitHub Releases](https://github.com/mavericm1/llm-manager/releases)
-(fully static `llmmgr` — zero `DT_NEEDED`, no `PT_INTERP`, runs on any x86_64 Linux):
+(release targets: `linux-x86_64`, `linux-arm64`, `darwin-arm64`; the Linux
+binaries are fully static `llmmgr` — zero `DT_NEEDED`, no `PT_INTERP`):
 
 ```sh
 curl -fsSL -O https://github.com/mavericm1/llm-manager/releases/download/v0.1/llmmgr-v0.1-linux-x86_64.tar.gz
@@ -62,7 +66,9 @@ nix run github:mavericm1/llm-manager -- --help   # run the CLI directly
 nix build github:mavericm1/llm-manager#llmmgr    # → ./result/bin/llmmgr
 ```
 
-Docker (production runtime image, published automatically on every release):
+Docker (multi-arch production runtime image — **linux/amd64 + linux/arm64** —
+published automatically on every release; Docker pulls the image matching
+your host architecture automatically):
 
 ```sh
 docker pull ghcr.io/mavericm1/llm-manager:latest
@@ -149,6 +155,7 @@ Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 | `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official b13465 release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
 | `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official b13465 release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
 | `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13465 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official b13467 macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
 | `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
 | `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
 | `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.1 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |

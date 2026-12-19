@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -85,8 +86,16 @@ func TestLocalOnlyNoRegistryWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveWorkload on a local-only store: %v", err)
 	}
-	if elapsed >= 200*time.Millisecond {
-		t.Errorf("ResolveWorkload took %s (want < 200ms: local-only resolution must not touch the registry)", elapsed)
+	// On macOS, hardware probing spawns `system_profiler SPDisplaysDataType -json`
+	// (~250–500ms on a loaded CI VM), whereas an accidental DNS/HTTP dial to the
+	// unreachable default registry stalls for seconds. Keep 200ms on Linux and
+	// allow up to 2s on Darwin.
+	maxElapsed := 200 * time.Millisecond
+	if runtime.GOOS == "darwin" {
+		maxElapsed = 2 * time.Second
+	}
+	if elapsed >= maxElapsed {
+		t.Errorf("ResolveWorkload took %s (want < %s: local-only resolution must not touch the registry)", elapsed, maxElapsed)
 	}
 	if w.Engine.Origin != adapters.OriginLocalBuild {
 		t.Errorf("engine origin = %q, want %q", w.Engine.Origin, adapters.OriginLocalBuild)

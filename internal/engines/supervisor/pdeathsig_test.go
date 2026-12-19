@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -139,9 +141,11 @@ func TestSpawnProcessGroupAndPdeathsigWiring(t *testing.T) {
 	}
 }
 
-// procProcessGroupID reads the process group ID (field 5 of
-// /proc/<pid>/stat) for pid.
+// procProcessGroupID reads the process group ID for pid.
 func procProcessGroupID(pid int) (int, error) {
+	if runtime.GOOS != "linux" {
+		return syscall.Getpgid(pid)
+	}
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return 0, err

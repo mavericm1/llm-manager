@@ -36,6 +36,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -906,8 +907,21 @@ func buildEngineArchive(t *testing.T, engineBin []byte, variant string) []byte {
 	return zBuf.Bytes()
 }
 
+// testHostArch returns the running test host's normalized architecture
+// ("aarch64" on arm64, else "x86_64"), matching hwdetect's normalization so
+// registry artifacts fit the live host probe on every CI runner.
+func testHostArch() string {
+	if runtime.GOARCH == "arm64" {
+		return "aarch64"
+	}
+	return "x86_64"
+}
+
 // makeRegistryArtifact builds one schema-valid artifact record for the
-// archive bytes and engine binary, served from the mock registry.
+// archive bytes and engine binary, served from the mock registry. The
+// artifact targets the CURRENT test host (the resolver rejects artifacts
+// whose os/arch differ from the host probe), so the scenarios pass on both
+// linux/x86_64 and darwin/arm64 runners.
 func makeRegistryArtifact(variant string, cpuFeatures []string, archiveBytes, engineBin []byte, archivePath string, regURL string) store.RegistryArtifact {
 	if cpuFeatures == nil {
 		// The strict snapshot schema requires the cpu_features key; an
@@ -924,8 +938,8 @@ func makeRegistryArtifact(variant string, cpuFeatures []string, archiveBytes, en
 		Adapter:          "llama-server",
 		AdapterVersion:   1,
 		Executable:       "llama-server",
-		OS:               "linux",
-		Arch:             "x86_64",
+		OS:               runtime.GOOS,
+		Arch:             testHostArch(),
 		Backend:          "cpu",
 		Linkage:          "fully-static",
 		CPUFeatures:      cpuFeatures,
