@@ -117,6 +117,8 @@ jobs:
 
       - name: Magic Nix Cache
         uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
 
       - name: Validate inputs & trusted public key provisioning
         env:
@@ -227,31 +229,31 @@ jobs:
           if git fetch --depth=1 origin gh-pages 2>/dev/null; then
             if git show "FETCH_HEAD:registry/v1/${CHANNEL}/snapshot.json" > prior-snapshot.json 2>/dev/null; then
               python3 - "$CHANNEL" <<'PY'
-              import hashlib, json, sys
-              from pathlib import Path
+          import hashlib, json, sys
+          from pathlib import Path
 
-              channel = sys.argv[1]
-              raw = Path("prior-snapshot.json").read_bytes()
-              doc = json.loads(raw.decode("utf-8"))
-              state = {
-                  "schema": 1,
-                  "channels": {
-                      channel: {
-                          "last_snapshot": int(doc["snapshot"]),
-                          "last_sha256": hashlib.sha256(raw).hexdigest(),
-                          "known_revoked_sha256": list(doc.get("revoked_sha256") or []),
-                      }
-                  },
-              }
-              Path("prior-state.json").write_text(
-                  json.dumps(state, indent=2, sort_keys=True) + "\n",
-                  encoding="utf-8",
-              )
-              revokes = state["channels"][channel]["known_revoked_sha256"]
-              if revokes:
-                  Path("prior-revokes.txt").write_text("\n".join(revokes) + "\n", encoding="utf-8")
-              print(f"loaded prior gh-pages state for {channel}: last_snapshot={doc['snapshot']}, revocations={len(revokes)}")
-              PY
+          channel = sys.argv[1]
+          raw = Path("prior-snapshot.json").read_bytes()
+          doc = json.loads(raw.decode("utf-8"))
+          state = {
+              "schema": 1,
+              "channels": {
+                  channel: {
+                      "last_snapshot": int(doc["snapshot"]),
+                      "last_sha256": hashlib.sha256(raw).hexdigest(),
+                      "known_revoked_sha256": list(doc.get("revoked_sha256") or []),
+                  }
+              },
+          }
+          Path("prior-state.json").write_text(
+              json.dumps(state, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          revokes = state["channels"][channel]["known_revoked_sha256"]
+          if revokes:
+              Path("prior-revokes.txt").write_text("\n".join(revokes) + "\n", encoding="utf-8")
+          print(f"loaded prior gh-pages state for {channel}: last_snapshot={doc['snapshot']}, revocations={len(revokes)}")
+          PY
             else
               echo "gh-pages exists but has no prior registry/v1/${CHANNEL}/snapshot.json (first publish for channel)"
             fi
