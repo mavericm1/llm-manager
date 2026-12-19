@@ -1,0 +1,38 @@
+# recipes/prism-llama.cpp/source.toml — shared source identity for the
+# prebuilt-upstream prism-llama.cpp variant recipes (owner-approved
+# Option 1 amendment, ARCHITECTURE.md §1/§4/§5).
+#
+# prism-llama.cpp (github.com/PrismML-Eng/llama.cpp) is a llama.cpp fork
+# that publishes its own Linux/macOS release binaries. Its official release
+# assets are consumed directly under linkage = "prebuilt-upstream"
+# (mode = "prebuilt", zero compilation). The fork's binaries are llama.cpp
+# server builds: the live `llama-server --help` of the pinned x64 CPU
+# asset was compared flag by flag against the llama-server v1 adapter
+# (internal/engines/adapters/llama/adapter.go) — --model, --host, --port,
+# --ctx-size, --threads, --n-gpu-layers, --parallel, --batch-size,
+# --flash-attn [on|off|auto], --cache-type-k, --cache-type-v, --alias,
+# --mmproj, --embeddings, --no-webui are ALL present with identical
+# semantics — so the family reuses adapter = "llama-server" cleanly (no
+# separate adapter package).
+
+schema = 1
+name = "prism-llama.cpp"
+
+[source]
+repo = "https://github.com/PrismML-Eng/llama.cpp.git"
+# Pinned release tag prism-b12368-cefef7c — verified 2026-12-19 via the
+# GitHub API (repos/PrismML-Eng/llama.cpp/git/ref/tags/prism-b12368-cefef7c):
+# the tag is a LIGHTWEIGHT tag resolving directly to this commit SHA
+# (object type "commit", no annotated-tag peeling needed). Cross-verified
+# against the binary itself: the pinned x64 asset's llama-server
+# `--version` prints "version: 0.7.0-dev (build 12368, commit cefef7c9d)"
+# — the embedded commit matches the pinned SHA. Per ARCHITECTURE.md §4
+# the full commit is pinned even when tracking a tag.
+commit = "cefef7c9d1415814ef2d00ca721ee1b8a6984d55"
+upstream_version = "prism-b12368-cefef7c"
+# .gitmodules is empty at this commit (verified via the GitHub API
+# contents endpoint): there are no git submodules to pin.
+submodules = []
+# No dependency pins: a mode = "prebuilt" recipe consumes the verified
+# release ASSETS, never the source tree.
+dep = []

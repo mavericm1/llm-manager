@@ -158,7 +158,17 @@ Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 | `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official b13494 macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
 | `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
 | `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
-| `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.1 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |
+| `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.2 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-cpu-aarch64` | GGUF | `prebuilt-upstream` (official b13494 release, glibc ≥ 2.38) | none | any Linux ARM64 (Ubuntu 24.04-class) |
+| `llama.cpp/prebuilt-vulkan-aarch64` | GGUF | `prebuilt-upstream` (official b13494 release) | Vulkan loader + driver (`libvulkan.so.1`) | Linux ARM64 with a Vulkan ICD |
+| `llama.cpp/prebuilt-cuda13` | GGUF | `prebuilt-upstream` (official b13494 CUDA 13.5 release + cudart companion, glibc ≥ 2.38) | NVIDIA driver ≥ 580.65.06 (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 24.04-class distros |
+| `llama.cpp/prebuilt-cuda13-aarch64` | GGUF | `prebuilt-upstream` (official b13494 CUDA 13.5 release + cudart companion, glibc ≥ 2.38) | NVIDIA driver ≥ 580.65.06 (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 24.04-class distros (ARM64) |
+| `mistral.rs/prebuilt-metal` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 macOS ARM64 binary) | Apple Silicon Metal GPU (macOS system frameworks only) | Apple Silicon macOS (`darwin/aarch64`) |
+| `mistral.rs/prebuilt-cpu-aarch64` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any Linux ARM64 |
+| `mistral.rs/prebuilt-cuda128-sm80` … `sm120` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8, one asset per SM: 80 / 89 / 90 / 100 / 120) | NVIDIA driver (`libcuda.so.1`), matching-generation GPU | Ubuntu 22.04-class distros |
+| `mistral.rs/prebuilt-cuda129-sm121-aarch64` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.9 / SM 121) | NVIDIA driver (`libcuda.so.1`), SM 121 GPU (DGX Spark / GB10) | Ubuntu 22.04-class distros (ARM64) |
+| `prism-llama.cpp/prebuilt-cpu` (+ `-aarch64`), `prebuilt-vulkan` (+ `-aarch64`), `prebuilt-metal` | GGUF | `prebuilt-upstream` (official prism-llama.cpp `prism-b12368-cefef7c` release; x64 glibc ≥ 2.35, ARM64/macOS glibc ≥ 2.38) | none (CPU) / Vulkan loader / Apple Silicon Metal | x86_64 + ARM64 Linux, Apple Silicon macOS |
+| `llama-cpp-turboquant/prebuilt-cpu`, `prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official TurboQuant `tqp-v0.4.0` release, glibc ≥ 2.35) | none (CPU) / Vulkan loader + driver | any x86_64 Linux |
 
 Every engine is built from a pinned, commit-verified source recipe
 (Recipe Schema v1, [`docs/contracts/recipe-schema.md`](docs/contracts/recipe-schema.md))
@@ -178,13 +188,22 @@ that pass our exact linkage/runtime gates, we verify and use them directly
 found that **zero** upstream binaries passed the then-frozen `fully-static` /
 `driver-dependent` gates, so it authored nothing. The Option-1 amendment added
 the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
-**six** real upstream recipes now ship and pass it with zero compilation:
+**twenty-six** real upstream recipes now ship and pass it with zero
+compilation:
 
-- `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12` (release
-  `b13494`), `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
-  `v0.9.5`) and `llamAmpere/prebuilt-cuda12-sm86` (llamAmpere release
-  `v0.9.1.1`, the RTX 30-series / Ampere SM 86-specialized llama.cpp
-  fork) — install with `llmmgr engine install-prebuilt <recipe.toml>` or
+- `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12`,
+  `prebuilt-metal` (release `b13494`) plus the Tier-1 additions
+  `prebuilt-cpu-aarch64`, `prebuilt-vulkan-aarch64`, `prebuilt-cuda13` and
+  `prebuilt-cuda13-aarch64` (CUDA 13.5, driver floor 580.65.06);
+  `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release `v0.9.5`)
+  plus `prebuilt-metal`, `prebuilt-cpu-aarch64` and the SM fan-out
+  `prebuilt-cuda128-sm80/sm89/sm90/sm100/sm120` +
+  `prebuilt-cuda129-sm121-aarch64`; `llamAmpere/prebuilt-cuda12-sm86`
+  (llamAmpere release `v0.9.1.2`, the RTX 30-series / Ampere SM
+  86-specialized llama.cpp fork); the `prism-llama.cpp` family (CPU /
+  Vulkan / Metal, x86_64 + ARM64, release `prism-b12368-cefef7c`); and
+  the `llama-cpp-turboquant` family (CPU / Vulkan, release `tqp-v0.4.0`)
+  — install with `llmmgr engine install-prebuilt <recipe.toml>` or
   the embedded-catalog short name `llmmgr engine install-prebuilt
   llama.cpp/prebuilt-cpu --activate` (see below).
 
@@ -219,7 +238,7 @@ same licensing review.
 
 The recipe catalog is **embedded in the binary** (`//go:embed
 recipes/*/*.toml`, single source of truth — zero duplicated recipe
-files). The one static `llmmgr` binary therefore carries all 12 shipped
+files). The one static `llmmgr` binary therefore carries all 32 shipped
 recipes and the super-clean short-name UX works from ANY working directory
 on ANY Linux host with **no repository checkout at all**:
 

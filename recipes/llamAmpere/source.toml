@@ -16,17 +16,17 @@ name = "llamAmpere"
 
 [source]
 repo = "https://github.com/JakeATX/llamAmpere.git"
-# Pinned release tag v0.9.1.1 — verified 2026-12-18 via
-# `git ls-remote --tags ... refs/tags/v0.9.1.1 refs/tags/v0.9.1.1^{}`:
-# v0.9.1.1 is an ANNOTATED tag (tag object
-# 8937a3d08327b98457b0ad811fd53395249bf135) that dereferences to this
-# commit; the GitHub API (git/ref/tags/v0.9.1.1) confirms object type
+# Pinned release tag v0.9.1.2 — verified 2026-12-19 via
+# `git ls-remote --tags ... refs/tags/v0.9.1.2 refs/tags/v0.9.1.2^{}`:
+# v0.9.1.2 is an ANNOTATED tag (tag object
+# a94cb4dc5ee4f0471ea4cc389a7fbf814e157956) that dereferences to this
+# commit; the GitHub API (git/ref/tags/v0.9.1.2) confirms object type
 # "tag" for the ref, and the archive's own COMMIT file records
-# "18045cace8db0375cf79ba964064b924ecda79f1 v0.9.1.1" — all three agree.
+# "b28b4a0899f229143f2957a57367c45b089c4b55 v0.9.1.2" — all three agree.
 # Per ARCHITECTURE.md §4 the full commit is pinned even when tracking a
 # tag.
-commit = "18045cace8db0375cf79ba964064b924ecda79f1"
-upstream_version = "v0.9.1.1"
+commit = "b28b4a0899f229143f2957a57367c45b089c4b55"
+upstream_version = "v0.9.1.2"
 # .gitmodules is empty at this commit (0-byte blob e69de29..., verified
 # via the GitHub API contents endpoint at the pinned SHA): there are no
 # git submodules to pin.
