@@ -44,6 +44,7 @@ Commands:
   engine               Manage engine packages: list, install, install-prebuilt, recipes, update, pin, unpin, rollback, prune, build, export, import
   catalog              Manage the downloadable-model catalog: add, list, rm
   profile              Manage named runtime profiles: list, show, set, rm
+  tui                  Interactive terminal user interface: every llmmgr capability in one TUI
   help                 Print this help
 
 Options:
@@ -124,6 +125,8 @@ func dispatch(app *App, args []string) int {
 		return catalogCommand(app, args[1:])
 	case "profile":
 		return profileCommand(app, args[1:])
+	case "tui":
+		return tuiCommand(app, args[1:])
 	default:
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: unknown command %q\n\n", args[0])
 		_, _ = fmt.Fprint(app.Stderr, usageText)

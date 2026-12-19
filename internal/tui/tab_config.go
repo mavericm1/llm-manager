@@ -1,0 +1,152 @@
+package tui
+
+// Config tab: the `version` information (version, commit, build date),
+// the XDG path layout, the redacted secrets status, the interactive
+// config.toml editor (every field, validated + atomic) and the session
+// registry overrides (--registry-url / --channel / --pubkey equivalents).
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// refreshConfig is synchronous: the config document is in memory.
+func (m *Model) refreshConfig() tea.Cmd { return nil }
+
+// updateConfig routes the config tab keys.
+func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch key.String() {
+	case "e": // edit config.toml
+		return m, m.openConfigForm()
+	case "R": // session registry overrides
+		return m, m.openRegistryOverrideForm()
+	case "r": // refresh
+		return m, m.refreshTab()
+	}
+	return m, nil
+}
+
+// openConfigForm edits every config.toml field (validated + atomic save).
+func (m *Model) openConfigForm() tea.Cmd {
+	cfg := m.svc.GetConfig()
+	f := &formModal{
+		title: "Edit config.toml (validated, atomic)",
+		fields: []formField{
+			newTextField("router.bind", cfg.Router.Bind, "serve bind address, e.g. 127.0.0.1:8080"),
+			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
+			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
+			newTextField("router.api_key_env", cfg.Router.APIKeyEnv, "environment variable holding the router API key"),
+			newTextField("engine.channel", cfg.Engine.Channel, "registry channel: stable or experimental"),
+			newTextField("engine.registry_url", cfg.Engine.RegistryURL, "registry base URL"),
+			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "Hugging Face endpoint"),
+			newTextField("download.token_env", cfg.Download.TokenEnv, "environment variable holding the HF token"),
+			newTextField("download.concurrent", fmt.Sprintf("%d", cfg.Download.Concurrent), "concurrent file transfers"),
+		},
+		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+			next := cfg
+			var perr error
+			setInt := func(label string, dst *int) {
+				if perr != nil {
+					return
+				}
+				n, err := parseOptInt(label, values[label])
+				if err != nil {
+					perr = err
+					return
+				}
+				*dst = n
+			}
+			setInt("router.max_loaded", &next.Router.MaxLoaded)
+			setInt("router.idle_ttl_seconds", &next.Router.IdleTTLSeconds)
+			setInt("download.concurrent", &next.Download.Concurrent)
+			if perr != nil {
+				m.setStatusErr("%v", perr)
+				return nil
+			}
+			next.Router.Bind = strings.TrimSpace(values["router.bind"])
+			next.Router.APIKeyEnv = strings.TrimSpace(values["router.api_key_env"])
+			next.Engine.Channel = strings.TrimSpace(values["engine.channel"])
+			next.Engine.RegistryURL = strings.TrimSpace(values["engine.registry_url"])
+			next.Download.HFEndpoint = strings.TrimSpace(values["download.hf_endpoint"])
+			next.Download.TokenEnv = strings.TrimSpace(values["download.token_env"])
+			svc := m.svc
+			if err := svc.SaveConfig(&next); err != nil {
+				m.setStatusErr("config: %v", err)
+				return nil
+			}
+			m.setStatus("config.toml saved")
+			return nil
+		},
+	}
+	return m.openModal(f)
+}
+
+// openRegistryOverrideForm updates the session registry overrides (the
+// CLI's --registry-url / --channel / --pubkey flags).
+func (m *Model) openRegistryOverrideForm() tea.Cmd {
+	f := &formModal{
+		title: "Session registry overrides",
+		fields: []formField{
+			newTextField("registry-url", m.svc.ResolvedRegistryURL(), "registry base URL (empty keeps the current value)"),
+			newTextField("channel", m.svc.ChannelOrDefault(), "stable or experimental (empty keeps the current value)"),
+			newTextField("pubkeys", strings.Join(m.svc.pubkeysSnapshot(), ","), "trusted Minisign public keys, comma-separated (empty keeps the current set)"),
+		},
+		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+			m.svc.SetRegistryOverrides(values["registry-url"], values["channel"], parseCSV(values["pubkeys"]))
+			m.setStatus("registry overrides updated: %s (channel %s)", m.svc.ResolvedRegistryURL(), m.svc.ChannelOrDefault())
+			return nil
+		},
+	}
+	return m.openModal(f)
+}
+
+// viewConfig renders the version/about panel, paths, secrets and config.
+func (m *Model) viewConfig() string {
+	version, commit, date := m.svc.BuildInfo()
+	var b strings.Builder
+	fmt.Fprintf(&b, "version: llmmgr %s\ncommit:  %s\nbuilt:   %s\n\n", version, commit, date)
+
+	p := m.svc.Paths()
+	b.WriteString("paths (XDG):\n")
+	fmt.Fprintf(&b, "  config:  %s\n", p.ConfigFile())
+	fmt.Fprintf(&b, "  aliases: %s\n", p.AliasesFile())
+	fmt.Fprintf(&b, "  models:  %s\n", p.ModelsDir())
+	fmt.Fprintf(&b, "  engines: %s\n", p.EnginesDir())
+	fmt.Fprintf(&b, "  state:   %s\n", p.StateHome())
+	fmt.Fprintf(&b, "  logs:    %s\n", p.LogsDir())
+	fmt.Fprintf(&b, "  cache:   %s\n\n", p.CacheHome())
+
+	b.WriteString("secrets (never displayed):\n")
+	secrets := m.svc.RedactedSecrets()
+	names := make([]string, 0, len(secrets))
+	for name := range secrets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Fprintf(&b, "  %s: %s\n", name, secrets[name])
+	}
+	b.WriteString("\n")
+
+	cfg := m.svc.GetConfig()
+	b.WriteString("config.toml (e to edit):\n")
+	fmt.Fprintf(&b, "  router.bind:             %s\n", cfg.Router.Bind)
+	fmt.Fprintf(&b, "  router.max_loaded:       %d\n", cfg.Router.MaxLoaded)
+	fmt.Fprintf(&b, "  router.idle_ttl_seconds: %d\n", cfg.Router.IdleTTLSeconds)
+	fmt.Fprintf(&b, "  router.api_key_env:      %s\n", cfg.Router.APIKeyEnv)
+	fmt.Fprintf(&b, "  engine.channel:          %s\n", cfg.Engine.Channel)
+	fmt.Fprintf(&b, "  engine.registry_url:     %s\n", cfg.Engine.RegistryURL)
+	fmt.Fprintf(&b, "  download.hf_endpoint:    %s\n", cfg.Download.HFEndpoint)
+	fmt.Fprintf(&b, "  download.token_env:      %s\n", cfg.Download.TokenEnv)
+	fmt.Fprintf(&b, "  download.concurrent:     %d\n\n", cfg.Download.Concurrent)
+
+	b.WriteString("registry overrides (R to edit):\n")
+	fmt.Fprintf(&b, "  registry-url: %s\n", m.svc.ResolvedRegistryURL())
+	fmt.Fprintf(&b, "  channel:      %s\n", m.svc.ChannelOrDefault())
+	fmt.Fprintf(&b, "  pubkeys:      %d key(s)\n", len(m.svc.pubkeysSnapshot()))
+
+	return pane("Config & About (version)", true, b.String(), m.width, m.height-6)
+}

@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/tui"
+)
+
+// tuiCommand implements `llmmgr tui`: the built-in Terminal User
+// Interface — the full llmmgr control plane (serve, run, models, hub,
+// engines, catalog, aliases, profiles, bench, optimize, logs, config) in
+// a Bubble Tea application over the exact same internal packages and
+// invariants as the CLI.
+func tuiCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	tabName := fs.String("tab", "dashboard", "initial tab: dashboard, models, hub, engines, catalog, aliases, profiles, logs, bench or config")
+	// The common registry flags of every other networked command, so
+	// `llmmgr tui --registry-url ... --channel ... --pubkey ...` behaves
+	// exactly like the CLI commands.
+	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(app.Stdout, `usage: llmmgr tui [options]
+
+Start the interactive terminal user interface.
+
+options:
+  --tab             initial tab (default "dashboard")
+  --registry-url    registry base URL (overrides config engine.registry_url)
+  --channel         registry channel: stable (default) or experimental
+  --pubkey          trusted Minisign public key file or inline key (repeatable)
+  -h                print this help
+`)
+	}
+	if _, err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+	startTab, ok := tui.TabFromName(*tabName)
+	if !ok {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
+		return 2
+	}
+	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName))
+}
+
+// runTUI builds the TUI service over the App wiring, runs the Bubble Tea
+// program and guarantees a clean shutdown on EVERY exit path: the router
+// server, direct runs and every supervised engine are stopped, so zero
+// orphan engine processes survive the TUI.
+func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
+	// Non-fatal service warnings are routed into the TUI activity feed
+	// (never stderr — the alternate screen owns it). The buffered channel
+	// is drained by the model's tick; a full sink drops warnings instead
+	// of blocking the producer.
+	warnCh := make(chan string, 64)
+	svc, err := tui.NewService(tui.ServiceConfig{
+		Paths:                 app.Paths,
+		Config:                app.Config,
+		Aliases:               app.Aliases,
+		Version:               app.Version,
+		Commit:                app.Commit,
+		Date:                  app.Date,
+		RegistryURL:           app.RegistryURL,
+		Channel:               app.Channel,
+		Pubkeys:               app.Pubkeys,
+		RecipesFS:             app.RecipesFS,
+		RecipesRoot:           app.RecipesRoot,
+		AllowInsecureLoopback: app.AllowInsecureLoopback,
+		LoaderOverride:        app.loaderOverride,
+		Warn: func(format string, args ...any) {
+			select {
+			case warnCh <- "warning: " + fmt.Sprintf(format, args...):
+			default: // sink full: dropping a warning beats blocking.
+			}
+		},
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: %v\n", err)
+		return 1
+	}
+
+	rt := tui.NewRuntimeManager(svc)
+	model := tui.New(svc, rt, startTab)
+	model.AttachWarningSink(warnCh)
+	if profilesView {
+		model.SetAliasesProfilesView(1) // --tab profiles opens the profiles sub-view
+	}
+	program := tea.NewProgram(model,
+		tea.WithAltScreen(),
+		tea.WithMouseCellMotion(),
+		tea.WithInput(app.Stdin),
+		tea.WithOutput(app.Stdout),
+	)
+	if _, runErr := program.Run(); runErr != nil {
+		// Still shut everything down before reporting the failure.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if serr := rt.ShutdownAll(shutdownCtx); serr != nil {
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: shutdown: %v\n", serr)
+		}
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: tui: %v\n", runErr)
+		return 1
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := rt.ShutdownAll(shutdownCtx); err != nil {
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: shutdown: %v\n", err)
+		return 1
+	}
+	return 0
+}

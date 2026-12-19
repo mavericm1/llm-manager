@@ -1,0 +1,452 @@
+package tui
+
+// Dashboard tab: the live server control panel (start/stop/hot-reload,
+// metrics snapshot, /healthz + /v1/models probes), the unified instance
+// table (TUI runs, router residents, external leases — the `ps` surface)
+// with clean stop actions, direct model runs (`run`) and the activity feed.
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mavericm1/llm-manager/internal/router"
+)
+
+// dashboardState is the dashboard tab state.
+type dashboardState struct {
+	cursor int
+	probe  string
+}
+
+// refreshDashboard reloads nothing async: the instance table and server
+// status are refreshed globally by the tick.
+func (m *Model) refreshDashboard() tea.Cmd { return nil }
+
+// updateDashboard routes the dashboard keys.
+func (m *Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch key.String() {
+	case "j":
+		if m.dash.cursor < len(m.instances)-1 {
+			m.dash.cursor++
+		}
+		return m, nil
+	case "k":
+		if m.dash.cursor > 0 {
+			m.dash.cursor--
+		}
+		return m, nil
+	case "down":
+		if m.dash.cursor < len(m.instances)-1 {
+			m.dash.cursor++
+		}
+		return m, nil
+	case "up":
+		if m.dash.cursor > 0 {
+			m.dash.cursor--
+		}
+		return m, nil
+	}
+	switch key.String() {
+	case "s": // quick start with configured defaults
+		return m, m.startServer(ServerStartOpts{})
+	case "S": // configure & start
+		return m, m.openServeForm()
+	case "x": // stop server
+		return m, m.stopServer()
+	case "R": // hot-reload the running server catalog
+		return m, m.reloadServerCatalog()
+	case "t": // probe the running server (/healthz then /v1/models)
+		return m, m.probeServer()
+	case "n": // direct model run
+		prefill := ""
+		if inst, ok := m.selectedInstance(); ok && inst.Source == "tui-run" {
+			prefill = inst.ModelLabel
+		}
+		return m, m.openRunForm(prefill)
+	case "X": // stop the selected instance
+		return m, m.stopSelectedInstance()
+	case "l": // open the logs tab for the selected instance
+		if inst, ok := m.selectedInstance(); ok {
+			m.tab = TabLogs
+			m.logs.openedID = inst.InstanceID
+			m.logs.cursor = 0
+			return m, m.refreshLogs()
+		}
+		return m, nil
+	case "m": // metrics snapshot viewer
+		return m, m.showMetrics()
+	case "r": // refresh
+		return m, m.refreshTab()
+	}
+	return m, nil
+}
+
+// selectedInstance returns the cursor-selected instance.
+func (m *Model) selectedInstance() (InstanceInfo, bool) {
+	if m.dash.cursor >= len(m.instances) {
+		return InstanceInfo{}, false
+	}
+	return m.instances[m.dash.cursor], true
+}
+
+// startServer starts the router server as a job.
+func (m *Model) startServer(opts ServerStartOpts) tea.Cmd {
+	if m.server.Running {
+		m.setStatusErr("the router server is already running")
+		return nil
+	}
+	rt := m.rt
+	return m.startJob("serve", func(ctx context.Context, emit jobEmitter) (any, error) {
+		emit("starting", "resolving catalog", -1, 0, 0)
+		return nil, rt.StartServer(ctx, opts)
+	}, func(_ any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("serve: %v", err)
+			return nil
+		}
+		st := rt.ServerStatus()
+		m.setStatus("server listening on http://%s (auth %s)", st.Address, yesNo(st.AuthEnabled))
+		return m.refreshInstances()
+	})
+}
+
+// openServeForm opens the full serve configuration form (every `llmmgr
+// serve` flag). The API key field is NEVER echoed: its value is used for
+// the request auth only and only its presence is displayed afterwards.
+func (m *Model) openServeForm() tea.Cmd {
+	cfg := m.svc.GetConfig()
+	host, _ := splitBind(cfg.Router.Bind)
+	f := &formModal{
+		title: "Start router server — every llmmgr serve flag",
+		fields: []formField{
+			newTextField("host", host, "bind host (config router.bind)"),
+			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
+			newPasswordField("api-key", "", "bearer API key — masked, NEVER logged or rendered (empty = LLMMGR_API_KEY / configured env)"),
+			newTextField("idle-ttl", "", "unload idle engines after, e.g. 30s, 5m (empty = config)"),
+			newTextField("load-timeout", "", "cold-load wait bound per request, e.g. 60s (empty = default)"),
+			newTextField("min-residency", "", "minimum resident time before a switch, e.g. 10s (empty = default)"),
+			newTextField("max-queue", "", "maximum queued waiters (empty = default 32)"),
+			newTextField("max-body-mb", "", "per-request body limit in MiB (empty = default 16)"),
+			newTextField("max-loaded", "", "concurrently resident models, >= 1 (empty = config)"),
+			newChoiceField("placement-policy", []string{"default", "single-first", "tensor-split", "cpu-only"}, 0),
+		},
+		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+			opts := ServerStartOpts{
+				Host:            strings.TrimSpace(values["host"]),
+				APIKey:          strings.TrimSpace(values["api-key"]),
+				PlacementPolicy: placementPolicyFromForm(values["placement-policy"]),
+			}
+			// Tri-state port: "" / "-1" = the configured port (nil),
+			// "0" = ephemeral (&0), any other N = explicit (&N).
+			if p := strings.TrimSpace(values["port"]); p != "" && p != "-1" {
+				n, err := parseOptInt("port", p)
+				if err != nil {
+					m.setStatusErr("%v", err)
+					return nil
+				}
+				opts.Port = &n
+			}
+			var derr error
+			if v := strings.TrimSpace(values["idle-ttl"]); v != "" {
+				d, err := time.ParseDuration(v)
+				if err != nil {
+					derr = fmt.Errorf("idle-ttl: %w", err)
+				} else {
+					opts.IdleTTL = d
+				}
+			}
+			if v := strings.TrimSpace(values["load-timeout"]); v != "" && derr == nil {
+				d, err := time.ParseDuration(v)
+				if err != nil {
+					derr = fmt.Errorf("load-timeout: %w", err)
+				} else {
+					opts.LoadTimeout = d
+				}
+			}
+			if v := strings.TrimSpace(values["min-residency"]); v != "" && derr == nil {
+				d, err := time.ParseDuration(v)
+				if err != nil {
+					derr = fmt.Errorf("min-residency: %w", err)
+				} else {
+					opts.MinResidency = d
+				}
+			}
+			if v := strings.TrimSpace(values["max-queue"]); v != "" && derr == nil {
+				n, err := parseOptInt("max-queue", v)
+				if err != nil {
+					derr = err
+				} else {
+					opts.MaxQueue = n
+				}
+			}
+			if v := strings.TrimSpace(values["max-body-mb"]); v != "" && derr == nil {
+				n, err := parseOptInt("max-body-mb", v)
+				if err != nil {
+					derr = err
+				} else {
+					opts.MaxBodyMB = n
+				}
+			}
+			if v := strings.TrimSpace(values["max-loaded"]); v != "" && derr == nil {
+				n, err := parseOptInt("max-loaded", v)
+				if err != nil {
+					derr = err
+				} else {
+					opts.MaxLoaded = n
+				}
+			}
+			if derr != nil {
+				m.setStatusErr("%v", derr)
+				return nil
+			}
+			return m.startServer(opts)
+		},
+	}
+	return m.openModal(f)
+}
+
+func placementPolicyFromForm(v string) string {
+	if v == "" || v == "default" {
+		return ""
+	}
+	return v
+}
+
+// stopServer stops the running router server.
+func (m *Model) stopServer() tea.Cmd {
+	if !m.server.Running {
+		m.setStatusErr("the router server is not running")
+		return nil
+	}
+	rt := m.rt
+	return m.startJob("stop server", func(ctx context.Context, _ jobEmitter) (any, error) {
+		return nil, rt.StopServer(ctx)
+	}, func(_ any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("stop: %v", err)
+			return nil
+		}
+		m.setStatus("server stopped")
+		return m.refreshInstances()
+	})
+}
+
+// reloadServerCatalog hot-reloads the running server catalog (the SIGHUP
+// equivalent).
+func (m *Model) reloadServerCatalog() tea.Cmd {
+	if !m.server.Running {
+		m.setStatusErr("the router server is not running")
+		return nil
+	}
+	rt := m.rt
+	return m.startJob("catalog reload", func(ctx context.Context, _ jobEmitter) (any, error) {
+		total, prov, err := rt.ReloadServerCatalog(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return fmt.Sprintf("%d model(s), %d provisioned", total, prov), nil
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("reload: %v", err)
+			return nil
+		}
+		m.setStatus("catalog reloaded: %v", value)
+		return nil
+	})
+}
+
+// probeServer probes the running server's /healthz and /v1/models.
+func (m *Model) probeServer() tea.Cmd {
+	if !m.server.Running {
+		m.setStatusErr("the router server is not running")
+		return nil
+	}
+	rt := m.rt
+	return m.startJob("probe", func(ctx context.Context, _ jobEmitter) (any, error) {
+		health, herr := rt.ProbeServer(ctx, "/healthz")
+		models, merr := rt.ProbeServer(ctx, "/v1/models")
+		parts := []string{"healthz: " + health}
+		if merr != nil {
+			parts = append(parts, "models: "+merr.Error())
+		} else {
+			parts = append(parts, "models: "+models)
+		}
+		if herr != nil {
+			return nil, herr
+		}
+		return strings.Join(parts, "\n"), nil
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("probe: %v", err)
+			return nil
+		}
+		m.dash.probe, _ = value.(string)
+		m.setStatus("probe ok")
+		return nil
+	})
+}
+
+// stopSelectedInstance cleanly stops the selected TUI-managed instance or
+// signals a verified external lease.
+func (m *Model) stopSelectedInstance() tea.Cmd {
+	inst, ok := m.selectedInstance()
+	if !ok {
+		m.setStatusErr("no instance selected")
+		return nil
+	}
+	if inst.Source == "tui-router" {
+		return m.stopServer()
+	}
+	rt := m.rt
+	lease := inst.Lease
+	managed := inst.Managed
+	id := inst.InstanceID
+	return m.startJob("stop "+id, func(ctx context.Context, _ jobEmitter) (any, error) {
+		if managed {
+			return nil, rt.StopInstance(ctx, id)
+		}
+		if lease == nil {
+			return nil, fmt.Errorf("instance %s has no lease record", id)
+		}
+		return nil, rt.StopExternalLease(ctx, *lease)
+	}, func(_ any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("stop: %v", err)
+			return nil
+		}
+		m.setStatus("stopped %s", id)
+		return m.refreshInstances()
+	})
+}
+
+// showMetrics renders the live /metrics snapshot as a viewer report.
+func (m *Model) showMetrics() tea.Cmd {
+	st := m.rt.ServerStatus()
+	if !st.Running {
+		m.setStatusErr("the router server is not running")
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "router server: http://%s\nauth: %s\nstarted: %s\n\n", st.Address, yesNo(st.AuthEnabled), st.StartedAt.Format("2006-01-02 15:04:05"))
+	b.WriteString(renderMetricsSnapshot(st.Metrics))
+	if st.LastError != "" {
+		fmt.Fprintf(&b, "\nlast error: %s\n", st.LastError)
+	}
+	m.openModal(newViewerModal("Router Metrics", b.String(), m.width, m.height))
+	return nil
+}
+
+// renderMetricsSnapshot formats the router telemetry snapshot.
+func renderMetricsSnapshot(snap router.MetricsSnapshot) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "requests:        total %d · ok %d · failed %d\n", snap.RequestsTotal, snap.RequestsSucceeded, snap.RequestsFailed)
+	fmt.Fprintf(&b, "loads:           cold %d · failed %d\n", snap.ColdLoadsTotal, snap.LoadFailuresTotal)
+	fmt.Fprintf(&b, "evictions:       %d · queue rejects: %d · catalog reloads: %d\n", snap.EvictionsTotal, snap.QueueRejectsTotal, snap.CatalogReloadsTotal)
+	fmt.Fprintf(&b, "slots:           %d/%d resident · %d loading · %d stopping\n", snap.ActiveResidents, snap.MaxLoaded, snap.LoadingSlots, snap.StoppingSlots)
+	fmt.Fprintf(&b, "in-flight:       %d · queued waiters: %d\n", snap.InFlightRequests, snap.QueuedWaiters)
+	fmt.Fprintf(&b, "catalog:         %d model(s), %d provisioned\n", snap.CatalogModelsTotal, snap.CatalogModelsProvisioned)
+	if len(snap.Devices) > 0 {
+		b.WriteString("\ndevices:\n")
+		for _, d := range snap.Devices {
+			fmt.Fprintf(&b, "  %s (%s): %s reserved of %s\n", d.Device, d.Kind,
+				HumanBytes(int64(d.ReservedBytes)), HumanBytes(int64(d.TotalBytes)))
+		}
+	}
+	return b.String()
+}
+
+// yesNo renders a boolean presence flag.
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// viewDashboard renders the dashboard layout: the server panel and the
+// instance table side by side at full height on wide terminals (≥ 96
+// columns, stacked on narrow ones), the activity feed below.
+func (m *Model) viewDashboard() string {
+	// Server panel.
+	var serverLines []string
+	if m.server.Running {
+		serverLines = append(serverLines,
+			"status:  "+badge("ok", "running")+"  address: "+m.server.Address,
+			"auth:    "+yesNo(m.server.AuthEnabled)+"  (key never displayed)",
+			"catalog: "+fmt.Sprintf("%d entries, %d provisioned", m.server.TotalCatalogCount, m.server.ProvisionedCount),
+		)
+		mt := m.server.Metrics
+		serverLines = append(serverLines, fmt.Sprintf("metrics: %d/%d resident · %d in-flight · %d queued · %d requests",
+			mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests, mt.QueuedWaiters, mt.RequestsTotal))
+		if m.dash.probe != "" {
+			serverLines = append(serverLines, "probe:\n"+m.dash.probe)
+		}
+	} else {
+		serverLines = append(serverLines, "status: "+badge("muted", "stopped")+"  press S to configure & start, s for defaults")
+	}
+	if m.server.LastError != "" {
+		serverLines = append(serverLines, errStyle.Render("last error: "+m.server.LastError))
+	}
+
+	// Height budget: View() reserves header (2) + tabs (1) + footer (1).
+	bodyHeight := m.height - 4
+	if bodyHeight < 8 {
+		bodyHeight = 8
+	}
+	activityHeight := 8
+	if activityHeight*2 > bodyHeight {
+		activityHeight = bodyHeight / 2
+	}
+	topHeight := bodyHeight - activityHeight
+	leftWidth := m.width / 2
+	rightWidth := m.width - leftWidth
+
+	// Instance table (the ps surface).
+	rows := make([][]string, 0, len(m.instances))
+	for _, inst := range m.instances {
+		rows = append(rows, []string{
+			inst.InstanceID,
+			inst.Source,
+			badge(statusClass(inst.State), inst.State),
+			fmt.Sprintf("%d", inst.PID),
+			inst.ModelLabel,
+			inst.EngineLabel,
+			inst.Endpoint,
+		})
+	}
+	instanceHeaders := []string{"instance", "source", "state", "pid", "model", "engine", "endpoint"}
+
+	// Wide terminals show both panes side by side at the FULL top
+	// height; narrow ones stack them (split heights) so neither is
+	// squeezed into an unreadable column.
+	var top string
+	if m.width >= 96 {
+		serverPane := pane("Router Server", true, strings.Join(serverLines, "\n"), leftWidth, topHeight)
+		instancePane := pane("Instances (ps)", false,
+			renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4), rightWidth, topHeight)
+		top = lipgloss.JoinHorizontal(lipgloss.Top, serverPane, instancePane)
+	} else {
+		leftHeight := topHeight / 2
+		if leftHeight < 4 {
+			leftHeight = 4
+		}
+		rightHeight := topHeight - leftHeight
+		serverPane := pane("Router Server", true, strings.Join(serverLines, "\n"), m.width, leftHeight)
+		instancePane := pane("Instances (ps)", false,
+			renderTable(instanceHeaders, rows, m.dash.cursor, rightHeight-4), m.width, rightHeight)
+		top = lipgloss.JoinVertical(lipgloss.Left, serverPane, instancePane)
+	}
+
+	// Activity feed under the instance pane(s).
+	activity := m.activity
+	if len(activity) > activityHeight-2 {
+		activity = activity[:max(activityHeight-2, 1)]
+	}
+	activityPane := pane("Activity", false, mutedStyle.Render(strings.Join(activity, "\n")), m.width, activityHeight)
+
+	return lipgloss.JoinVertical(lipgloss.Left, top, activityPane)
+}

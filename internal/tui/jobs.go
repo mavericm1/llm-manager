@@ -1,0 +1,176 @@
+package tui
+
+// Background job system: every long-running operation (pull, install,
+// update, build, import, search, quants, bench, optimize, bulk import)
+// runs asynchronously in a goroutine and reports back through tea.Msg, so
+// the TUI stays 100% responsive and renders live progress, percentages,
+// bytes transferred and error notifications.
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// jobProgress is one live progress snapshot of a running job (read by the
+// app tick for the header indicator and the job detail pane).
+type jobProgress struct {
+	// Label is the job label.
+	Label string
+	// Phase is the current phase ("resolving", "downloading", ...).
+	Phase string
+	// Detail is a free-form detail line (member path, recipe key, ...).
+	Detail string
+	// Percent is the completion percentage in [0,100], or -1 when
+	// unknown.
+	Percent float64
+	// BytesTransferred / TotalBytes drive the byte counters.
+	BytesTransferred int64
+	TotalBytes       int64
+	// StartedAt is when the job started.
+	StartedAt time.Time
+	// Done marks the job finished (kept briefly for the summary).
+	Done bool
+	// Err is the terminal error, when any.
+	Err string
+}
+
+// jobResult is the terminal message of one job.
+type jobResult struct {
+	// ID is the job ID.
+	ID int
+	// Label is the job label.
+	Label string
+	// Value is the operation result (typed per action; nil for
+	// fire-and-forget actions).
+	Value any
+	// Err is the terminal error, when any.
+	Err error
+	// At is when the job finished.
+	At time.Time
+}
+
+// jobEmitter is the progress callback handed to every job function.
+type jobEmitter func(phase, detail string, percent float64, bytesDone, bytesTotal int64)
+
+// jobRunner owns the live job registry (thread-safe).
+type jobRunner struct {
+	mu    sync.Mutex
+	jobs  map[int]*jobProgress
+	seq   atomic.Int64
+	order []int
+}
+
+func newJobRunner() *jobRunner {
+	return &jobRunner{jobs: map[int]*jobProgress{}}
+}
+
+// start launches fn in a goroutine with a cancellable context and returns
+// the tea.Cmd delivering the terminal jobResult message.
+func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmitter) (any, error)) (int, tea.Cmd) {
+	id := int(r.seq.Add(1))
+	ctx, cancel := context.WithCancel(context.Background())
+	r.mu.Lock()
+	r.jobs[id] = &jobProgress{Label: label, StartedAt: time.Now(), Percent: -1}
+	r.order = append(r.order, id)
+	// Keep the registry bounded: drop the oldest jobs beyond 32.
+	for len(r.order) > 32 {
+		oldest := r.order[0]
+		r.order = r.order[1:]
+		delete(r.jobs, oldest)
+	}
+	r.mu.Unlock()
+
+	emit := func(phase, detail string, percent float64, bytesDone, bytesTotal int64) {
+		r.mu.Lock()
+		if j, ok := r.jobs[id]; ok && !j.Done {
+			j.Phase = phase
+			j.Detail = detail
+			if percent >= 0 {
+				j.Percent = percent
+			}
+			j.BytesTransferred = bytesDone
+			j.TotalBytes = bytesTotal
+		}
+		r.mu.Unlock()
+	}
+
+	return id, func() tea.Msg {
+		value, err := fn(ctx, emit)
+		r.mu.Lock()
+		if j, ok := r.jobs[id]; ok {
+			j.Done = true
+			if err != nil {
+				j.Err = err.Error()
+			}
+		}
+		r.mu.Unlock()
+		cancel()
+		return jobResult{ID: id, Label: label, Value: value, Err: err, At: time.Now()}
+	}
+}
+
+// snapshot returns a consistent copy of the live job table (newest first).
+func (r *jobRunner) snapshot() []jobProgress {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]jobProgress, 0, len(r.jobs))
+	for i := len(r.order) - 1; i >= 0; i-- {
+		id := r.order[i]
+		if j, ok := r.jobs[id]; ok {
+			out = append(out, *j)
+		}
+	}
+	return out
+}
+
+// formatProgress renders one job's progress line for the header.
+func formatProgress(j jobProgress) string {
+	elapsed := time.Since(j.StartedAt).Round(time.Second)
+	base := fmt.Sprintf("%s [%s] %s", j.Label, j.Phase, elapsed)
+	if j.Detail != "" {
+		base += " · " + j.Detail
+	}
+	if j.TotalBytes > 0 {
+		base += fmt.Sprintf(" · %s/%s", HumanBytes(j.BytesTransferred), HumanBytes(j.TotalBytes))
+	}
+	if j.Percent >= 0 {
+		base += fmt.Sprintf(" · %.0f%%", j.Percent)
+	}
+	return base
+}
+
+// progressBar renders a compact text progress bar.
+func progressBar(percent float64, width int) string {
+	if width <= 0 {
+		width = 20
+	}
+	if percent < 0 {
+		return mutedStyle.Render(repeat("░", width))
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	filled := int(percent / 100 * float64(width))
+	if filled > width {
+		filled = width
+	}
+	bar := repeat("█", filled) + repeat("░", width-filled)
+	return lipgloss.NewStyle().Foreground(colorCyan).Render(bar)
+}
+
+func repeat(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	out := make([]byte, 0, n*len(s))
+	for i := 0; i < n; i++ {
+		out = append(out, s...)
+	}
+	return string(out)
+}
