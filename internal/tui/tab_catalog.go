@@ -134,6 +134,14 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.catalog.cursor--
 		}
 		return m, nil
+	case "g":
+		m.catalog.cursor = 0
+		return m, nil
+	case "G":
+		if count > 0 {
+			m.catalog.cursor = count - 1
+		}
+		return m, nil
 	case "n", "a": // add
 		return m, m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
 	case "/":
@@ -143,8 +151,19 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "R": // hot-reload the running server catalog
 		return m, m.reloadServerCatalog()
-	case "r": // refresh
-		return m, m.refreshTab()
+	case "enter": // full catalog-entry detail viewer
+		row, ok := m.selectedCatalogRow()
+		if !ok {
+			return m, nil
+		}
+		return m, m.openModal(newViewerModal("Catalog — "+row.Model.ID, formatCatalogEntryDetail(row.Model, row.Status), m.width, m.height))
+	case "r": // run the selected entry pre-filled (F5 refreshes instead)
+		row, ok := m.selectedCatalogRow()
+		if !ok {
+			m.setStatusErr("no catalog entry selected")
+			return m, nil
+		}
+		return m, m.openRunFormFromCatalog(row.Model)
 	}
 	row, ok := m.selectedCatalogRow()
 	if !ok {
@@ -411,6 +430,40 @@ func (m *Model) submitCatalogForm(existing bool, values map[string]string, check
 	})
 }
 
+// formatCatalogEntryDetail renders the full catalog-entry record: identity,
+// reference, policy, capabilities, description and every parsed runtime
+// option (context_size, extra_args, … — the exact persisted values). The
+// status line carries the live provisioning status of one CatalogRow (or a
+// pointer to it when rendered outside Tab 5).
+func formatCatalogEntryDetail(mm store.DownloadableModel, status string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "id:             %s\n", mm.ID)
+	fmt.Fprintf(&b, "hf_ref:         %s\n", mm.HFRef)
+	fmt.Fprintf(&b, "quant:          %s\n", orDash(mm.Quant))
+	fmt.Fprintf(&b, "revision:       %s\n", orDash(mm.Revision))
+	fmt.Fprintf(&b, "engine_policy:  %s\n", orDash(mm.EnginePolicy))
+	fmt.Fprintf(&b, "router_exposed: %s\n", yesNo(mm.RouterExposed))
+	if status != "" {
+		fmt.Fprintf(&b, "status:         %s\n", status)
+	}
+	fmt.Fprintf(&b, "capabilities:   %s\n", orDash(strings.Join(mm.Capabilities, ", ")))
+	fmt.Fprintf(&b, "description:    %s\n", orDash(mm.Description))
+	fmt.Fprintf(&b, "updated:        %s\n", orDash(mm.UpdatedAt))
+	fmt.Fprintf(&b, "model query:    %s\n", CatalogModelRef(mm))
+	b.WriteString("\nruntime_options:\n")
+	if mm.RuntimeOptions == nil {
+		b.WriteString("  (none — engine defaults)\n")
+		return b.String()
+	}
+	opts, err := profiles.FromMap(mm.RuntimeOptions)
+	if err != nil {
+		fmt.Fprintf(&b, "  (unparseable: %v)\n", err)
+		return b.String()
+	}
+	b.WriteString(formatRuntimeOptions(opts))
+	return b.String()
+}
+
 // viewCatalog renders the catalog table with live status.
 func (m *Model) viewCatalog() string {
 	header := ""
@@ -438,5 +491,5 @@ func (m *Model) viewCatalog() string {
 	}
 	return pane("Catalog (catalog list — live provisioning status)", true, header+renderTable(
 		[]string{"id", "ref", "quant", "policy", "router", "status"},
-		rows, m.catalog.cursor, m.height-10), m.width, m.height-6)
+		rows, m.catalog.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
 }

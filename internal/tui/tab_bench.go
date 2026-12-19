@@ -64,6 +64,14 @@ func (m *Model) updateBench(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.bench.cursor--
 		}
 		return m, nil
+	case "g":
+		m.bench.cursor = 0
+		return m, nil
+	case "G":
+		if count > 0 {
+			m.bench.cursor = count - 1
+		}
+		return m, nil
 	case "/":
 		m.inputMode = "filter bench records"
 		m.input.SetValue(m.bench.filter)
@@ -392,5 +400,5 @@ func (m *Model) viewBench() string {
 	}
 	return pane("Benchmarks (bench list — b run · o optimize · c import-community)", true, header+renderTable(
 		[]string{"model", "engine", "backend", "gen tok/s", "prefill tok/s", "ttft ms", "method", "profile", "measured"},
-		rows, m.bench.cursor, m.height-10), m.width, m.height-6)
+		rows, m.bench.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
 }

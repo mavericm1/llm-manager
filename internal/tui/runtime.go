@@ -34,7 +34,6 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -342,7 +341,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		routerCfg.MaxRequestBodyBytes, routerCfg.MaxConcurrentBodyBytes = serveBodyLimits(opts.MaxBodyMB)
 	}
 	if maxLoaded > 1 {
-		snap, derr := hwdetect.NewProber().Detect(ctx)
+		snap, derr := r.svc.DetectHardware(ctx)
 		if derr != nil {
 			r.setLastError(derr.Error())
 			return fmt.Errorf("tui: hardware probe for multi-model residency: %w", derr)

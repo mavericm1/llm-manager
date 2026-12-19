@@ -45,7 +45,9 @@ llmmgr 0.4.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
   background-job indicator: spinner, label, phase, percent and a progress
   bar. Percentages are **byte-based** whenever a transfer total is known
   (`BytesTransferred/TotalBytes`), with a member-count fallback otherwise.
-- **Tab strip** — nine tabs, `[1]`–`[9]` digits jump directly.
+- **Tab strip** — nine tabs, `[1]`–`[9]` digits jump directly. On narrow
+  terminals (100–120 columns) the strip automatically switches to compact
+  `1:Dash … 9:Config` labels so **every** tab stays visible on one line.
 - **Footer** — the last status (`✓`/`✗`) or contextual key hints; while a
   `/` filter is active the footer becomes the inline filter bar.
 - **Command palette** — `:` or `Ctrl+P` opens a filterable list of every
@@ -125,8 +127,8 @@ recycled PID is never signalled.
 | Key | Action |
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
-| `/` | filter the model list |
-| `Enter` / `s` | inspect (members, hashes, metadata, aliases, lease) |
+| `/` | filter the model list — matches the display ID, set digest, model-set aliases **and the linked catalog IDs** (typing `ct256` finds every set with a `…-ct256k` catalog entry) |
+| `Enter` / `s` | inspect (members, hashes, metadata, aliases, **catalog ids**, lease) |
 | `r` | run the selected model (every run flag) |
 | `e` | explain engine selection (read-only, no side effects) |
 | `a` | set model-set aliases (`modelInventory.json`) |
@@ -137,6 +139,11 @@ recycled PID is never signalled.
 | `b` | benchmark the selected model |
 | `o` | optimize the selected model |
 | `d` | remove the selected model (confirm; lease-safe) |
+
+The **aliases / catalog** column combines the set's recorded aliases with
+every `downloadableModels.json` ID that resolves to the set (each catalog
+entry is mapped back to its local set via `CatalogModelRef`), so linked
+router IDs are visible and searchable right where the files live.
 
 ### 3. Hub — Hugging Face search & quant browser
 
@@ -197,34 +204,67 @@ good; revoked wins; staged fallback).
 
 | Key | Action |
 | --- | --- |
-| `j`/`k` | move the entries |
+| `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by id / ref / quant / description / status |
+| `Enter` | full catalog-entry detail viewer (id, hf_ref, quant, revision, engine policy, router flag, status, capabilities, description and **every parsed runtime option** — `context_size`, `extra_args`, …) |
 | `n` / `a` | add an entry (full runtime options + optional profile persistence) |
 | `e` | edit the selected entry |
 | `t` | toggle router-exposed |
 | `d` | remove the selected entry |
 | `R` | hot-reload the **running** server catalog |
 | `p` | pull a missing HF model |
+| `r` | run the selected entry **pre-filled** (model ref, engine policy, alias and every persisted runtime option) — `F5` refreshes |
 
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
 
-### 6. Aliases & Profiles — `aliases.toml` + `profiles.toml`
+### 6. Aliases & Profiles — unified aliases + `profiles.toml`
 
-`v` / `[` / `]` switch views; `n`/`a` add, `e` edit, `d` delete (confirm).
+The **Aliases** sub-view is a single unified, filterable table of **every
+alias across all three sources**:
 
-- **Aliases**: `p` pull, `q` quants of the alias' repo, `r` run, `Enter`
-  quants. Edits that rename an alias are applied **atomically** (one save —
-  a failed validation never loses the old alias).
-- **Profiles**: `Enter`/`s` open the detail viewer (fingerprint + tri-state
-  runtime options). Renames are atomic the same way, and a rename onto an
-  existing name is refused.
+| Source | Record | Badge |
+| --- | --- | --- |
+| `catalog` | every `downloadableModels.json` entry (quant, engine policy, `ctx=<N>` and `router=no` summarized in the details column) | green `catalog` |
+| `model` | every per-set alias recorded in `modelInventory.json` (one row per alias × set, digest + format in details) | cyan `model` |
+| `global` | every `aliases.toml` entry (quant + description in details) | magenta `global` |
+
+Rows are sorted by name (then source); refreshing (tab switch, `v` toggle
+or `F5`) reloads `aliases.toml`, `modelInventory.json`,
+`downloadableModels.json` and `profiles.toml`, so the table is fresh after
+every edit or delete — even when `aliases.toml` does not exist.
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom |
+| `v` / `[` / `]` | switch aliases ↔ profiles |
+| `f` | cycle the source filter: `all` → `catalog` → `model` → `global` |
+| `/` | case-insensitive filter over name / source / target / details (typing `ct256` immediately finds `qwen4-atx-4.6bpw-ct256k`) |
+| `n` / `a` | add a **global** alias (`aliases.toml`) |
+| `C` | add a **catalog** entry (`downloadableModels.json`) |
+| `e` / `d` | edit / delete the selected row (source-aware — see below) |
+
+Context-aware row actions:
+
+- **global rows**: `e` edit (renames are applied **atomically** — one save,
+  a failed validation never loses the old alias), `d` delete (confirm),
+  `p` pull, `q` / `Enter` quants of the alias' repo, `r` run.
+- **model rows**: `e` edit the set's aliases (`modelInventory.json`),
+  `Enter` inspect the set, `r` run, `c` add the set to the catalog.
+- **catalog rows**: `e` edit the entry, `d` remove (confirm; model files
+  are never touched), `Enter` the full detail viewer, `r` run pre-filled,
+  `t` toggle router-exposed, `p` pull.
+
+**Profiles** sub-view: `n`/`a` add, `e` edit, `d` delete (confirm), `r`
+refresh, `Enter`/`s` open the detail viewer (fingerprint + tri-state
+runtime options). Profile renames are atomic the same way, and a rename
+onto an existing name is refused.
 
 ### 7. Logs — instance logs & the activity feed
 
 | Key | Action |
 | --- | --- |
-| `j`/`k` | move the instance list |
+| `j`/`k`, `g`/`G` | move / top / bottom |
 | `Enter` | open the selected log in the viewer |
 | `f` | follow-tail toggle |
 | `+` / `=` / `-` | grow / shrink the tail size (default 64 KiB) |
@@ -239,7 +279,7 @@ without leaving the TUI.
 
 | Key | Action |
 | --- | --- |
-| `j`/`k` | move the benchmark records |
+| `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by model |
 | `b` | run a benchmark: server-API or `llama-bench` kernel mode, every bench flag (backend, engine/variant/bin, profile, runtime options, prompt/gen tokens, runs, warmup, `--no-save`) |
 | `o` | run optimize: goal (`balanced`/`throughput`/`latency`/`memory`), candidate profiles, tokens/runs/warmup, `--save-profile`, `--force` → ranked comparison report |
@@ -265,10 +305,10 @@ Every CLI subcommand is reachable from the TUI:
 | CLI command | TUI tab | Keys |
 | --- | --- | --- |
 | `llmmgr version` | Config | view |
-| `llmmgr run <ref>` | Models / Dashboard | `r` / `n` (full run form) |
+| `llmmgr run <ref>` | Models / Dashboard / Catalog / Aliases | `r` / `n` / `r` (full run form) / `r` |
 | `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
 | `llmmgr search <query>` | Hub | `s` / `/` |
-| `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` |
+| `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
 | `llmmgr pull <ref>` | Models / Hub / Catalog / Aliases | `p` |
 | `llmmgr import <file\|dir>` | Models | `i` |
 | `llmmgr import --scan <dir>` | Models | `I` (dry-run preview → bulk import) |
@@ -286,13 +326,13 @@ Every CLI subcommand is reachable from the TUI:
 | `llmmgr engine prune` | Engines | `P` |
 | `llmmgr engine build` | Engines | `B` (recipe file or `--staged-dir`) |
 | `llmmgr engine export` / `import` | Engines | `x` / `m` |
-| `llmmgr catalog add` / `list` / `rm` | Catalog | `n` / view / `d` (+ `e`, `t`) |
+| `llmmgr catalog add` / `list` / `rm` | Catalog / Aliases | `n` / view / `d` (+ `e`, `t`, `Enter`, `r`) / `C`, `e`, `d`, `Enter`, `r`, `t` on `catalog` rows |
 | `llmmgr profile list` / `show` / `set` / `rm` | Aliases & Profiles | profiles view: view / `Enter`, `n`+`e`, `d` |
 | `llmmgr bench` (run, list) | Bench | `b`, view |
 | `llmmgr bench import-community` | Bench | `c` |
 | `llmmgr optimize <model>` | Bench / Models | `o` |
 | `config.toml` editing | Config | `e` |
-| `aliases.toml` CRUD | Aliases & Profiles | aliases view |
+| `aliases.toml` CRUD | Aliases & Profiles | aliases view (`global` rows: `n`, `e`, `d`) |
 | registry overrides (`--registry-url` etc.) | Config | `R` |
 
 ## Architecture, state & security guarantees

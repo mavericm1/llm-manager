@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -26,12 +27,26 @@ var backendOptions = []string{"(any)", "cpu", "cuda", "vulkan", "metal"}
 // flashAttentionOptions is the tri-state flash-attention vocabulary.
 var flashAttentionOptions = []string{"engine default", "on", "off"}
 
+// tableMinColWidth is the hard floor of a shrunken table column; a second,
+// lower floor (tableMinColWidthTight) applies when the table is still too
+// wide after every column hit the first floor.
+const (
+	tableMinColWidth     = 6
+	tableMinColWidthTight = 4
+)
+
 // renderTable renders a fixed-column table with a selection cursor. Rows
 // are rendered with at most maxRows entries (the cursor is always kept
 // visible by scrolling the window). Column widths are computed ONCE across
 // the header and the visible rows, so every line is aligned; over-long
 // cells are ANSI-safe clipped to their column width.
-func renderTable(headers []string, rows [][]string, cursor, maxRows int) string {
+//
+// maxWidth is the exact inner-width budget of the enclosing pane (<= 0
+// disables clamping): while the total rendered width exceeds maxWidth the
+// widest shrinkable column is decremented by one, so EVERY rendered line
+// satisfies lipgloss.Width(line) <= maxWidth and NO row ever wraps onto a
+// second line inside the pane border.
+func renderTable(headers []string, rows [][]string, cursor, maxRows, maxWidth int) string {
 	if maxRows <= 0 {
 		maxRows = 10
 	}
@@ -70,6 +85,7 @@ func renderTable(headers []string, rows [][]string, cursor, maxRows int) string 
 	for _, row := range visible {
 		measure(row)
 	}
+	clampColumnWidths(widths, maxWidth)
 
 	// formatCells pads every cell to the shared widths (clipping
 	// over-long cells), so header and rows align exactly.
@@ -109,8 +125,62 @@ func renderTable(headers []string, rows [][]string, cursor, maxRows int) string 
 	return b.String()
 }
 
+// tableTotalWidth is the rendered width of one table line: the 2-column
+// cursor prefix ("› " / "  ") + every column + the 2-space separators.
+func tableTotalWidth(widths []int) int {
+	total := 2
+	for _, w := range widths {
+		total += w
+	}
+	if len(widths) > 1 {
+		total += 2 * (len(widths) - 1)
+	}
+	return total
+}
+
+// clampColumnWidths shrinks the widest shrinkable columns (one decrement
+// per pass, always the widest above the floor) until the total rendered
+// table width fits maxWidth. maxWidth <= 0 disables clamping.
+func clampColumnWidths(widths []int, maxWidth int) {
+	if maxWidth <= 0 || len(widths) == 0 {
+		return
+	}
+	// First pass at the readable floor, then the tight floor.
+	for _, floor := range []int{tableMinColWidth, tableMinColWidthTight} {
+		for tableTotalWidth(widths) > maxWidth {
+			widest, widestAt := -1, -1
+			for i, w := range widths {
+				if w > floor && w > widest {
+					widest, widestAt = w, i
+				}
+			}
+			if widestAt < 0 {
+				break // every column is at the floor: stop shrinking
+			}
+			widths[widestAt]--
+		}
+		if tableTotalWidth(widths) <= maxWidth {
+			return
+		}
+	}
+}
+
+// paneTableWidth returns the exact inner-width budget of a full-width pane
+// (rounded border = 2 columns + horizontal padding = 2 columns), clamped
+// to a usable minimum so a narrow terminal still renders one table line.
+func (m *Model) paneTableWidth() int {
+	w := m.width - 4
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
 // clipCellANSI truncates a rendered cell to at most width display columns,
 // preserving ANSI SGR escape sequences (lipgloss badges/pills) intact.
+// When clipping occurs on a styled cell the truncation ALWAYS resets the
+// SGR state ("\x1b[0m" after "…") so the styling never bleeds into the
+// adjacent columns.
 func clipCellANSI(s string, width int) string {
 	if width <= 0 || lipglossWidth(s) <= width {
 		return s
@@ -118,6 +188,7 @@ func clipCellANSI(s string, width int) string {
 	var b strings.Builder
 	col := 0
 	runes := []rune(s)
+	styled := strings.Contains(s, "\x1b[")
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		if r == 0x1b { // ANSI escape: consume through the terminating byte.
@@ -135,6 +206,9 @@ func clipCellANSI(s string, width int) string {
 		}
 		b.WriteRune(r)
 		col++
+	}
+	if styled {
+		return b.String() + "…" + "\x1b[0m"
 	}
 	return b.String() + "…"
 }
@@ -335,6 +409,47 @@ func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) 
 		m.setStatus("running %s — instance %s at %s", info.ModelLabel, info.InstanceID, info.Endpoint)
 		return m.refreshInstances()
 	})
+}
+
+// openRunFormFromCatalog opens the full run form pre-filled from one
+// downloadableModels.json entry: model ref = CatalogModelRef(entry),
+// engine family = entry.EnginePolicy, alias = entry.ID, quant =
+// entry.Quant and every persisted runtime option (ctx, threads,
+// gpu-layers, …, extra-arg) via applyPresetToForm. Bound on Tab 5
+// (Catalog) "r" and on "catalog" rows in Tab 6.
+func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
+	engineFamily := strings.TrimSpace(entry.EnginePolicy)
+	if engineFamily == "" || engineFamily == "auto" {
+		engineFamily = "auto"
+	}
+	fields := []formField{
+		newRequiredTextField("model ref", CatalogModelRef(entry), "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
+		newTextField("engine family", engineFamily, "auto or an explicit name (e.g. llama.cpp)"),
+		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
+		newChoiceField("backend", backendOptions, 0),
+		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
+		newTextField("quant", entry.Quant, "quantization override for the pull fallback"),
+		newTextField("alias", entry.ID, "router-facing public model ID (default: derived)"),
+		newTextField("profile", "", "named runtime profile (explicit fields override it)"),
+	}
+	fields = append(fields, runtimeFormFields()...)
+	fields = append(fields,
+		newBoolField("pull if missing", true),
+		newBoolField("explain only", false),
+	)
+	if entry.RuntimeOptions != nil {
+		if opts, err := profiles.FromMap(entry.RuntimeOptions); err == nil {
+			applyPresetToForm(fields, presetOptionsFrom(opts))
+		}
+	}
+	f := &formModal{
+		title:  "Run model — catalog entry " + entry.ID,
+		fields: fields,
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+			return m.submitRunForm(values, checks)
+		},
+	}
+	return m.openModal(f)
 }
 
 // openPullForm opens the full pull form (every `llmmgr pull` flag) with

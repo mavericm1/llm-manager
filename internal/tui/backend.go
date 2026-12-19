@@ -89,6 +89,13 @@ type Service struct {
 	cfg    ServiceConfig
 	stores *store.Manager
 
+	// prober is the SINGLE shared hardware prober (hwdetect.Prober caches
+	// each snapshot for its TTL): every Service probe — the header badge,
+	// the quant browser, the resolver, the serve ledger and every catalog
+	// entry resolution — coalesces onto one probe instead of spawning one
+	// nvidia-smi/vulkaninfo per catalog entry.
+	prober *hwdetect.Prober
+
 	// mu guards the mutable in-memory Config and Aliases documents
 	// (SetAlias / SaveConfig reload them after an atomic save).
 	mu sync.RWMutex
@@ -107,7 +114,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Aliases == nil {
 		cfg.Aliases = config.DefaultAliases()
 	}
-	return &Service{cfg: cfg, stores: store.NewManager(cfg.Paths)}, nil
+	return &Service{cfg: cfg, stores: store.NewManager(cfg.Paths), prober: hwdetect.NewProber()}, nil
 }
 
 // Paths returns the resolved XDG layout.
@@ -357,7 +364,8 @@ func (s *Service) NewSupervisor(onState func(adapters.StateEvent)) (*supervisor.
 	})
 }
 
-// DetectHardware probes the host hardware snapshot (ARCHITECTURE.md §8).
+// DetectHardware probes the host hardware snapshot (ARCHITECTURE.md §8)
+// through the shared cached prober.
 func (s *Service) DetectHardware(ctx context.Context) (hwdetect.Snapshot, error) {
-	return hwdetect.NewProber().Detect(ctx)
+	return s.prober.Detect(ctx)
 }

@@ -8,6 +8,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -21,9 +22,23 @@ type modelsState struct {
 	cursor int
 	filter string
 	loaded bool
+
+	// catalogIDs maps a model-set digest to the sorted IDs of every
+	// downloadableModels.json entry that resolves to that set (the
+	// linked catalog IDs shown and searched alongside the set aliases).
+	catalogIDs map[string][]string
 }
 
-// refreshModels reloads the model inventory (filtered).
+// modelsLoadResult bundles one inventory load with the catalog-ID link map.
+type modelsLoadResult struct {
+	sets       []store.ModelSet
+	catalogIDs map[string][]string
+}
+
+// refreshModels reloads the model inventory (filtered) and the linked
+// catalog IDs: every downloadableModels.json entry is resolved back to its
+// local set (models.Lookup(CatalogModelRef(m))) so the Models tab shows
+// AND filters by the catalog IDs pointing at each set.
 func (m *Model) refreshModels() tea.Cmd {
 	svc := m.svc
 	filter := m.models.filter
@@ -32,30 +47,63 @@ func (m *Model) refreshModels() tea.Cmd {
 		if err != nil {
 			return nil, err
 		}
+		catalogIDs := map[string][]string{}
+		if doc, derr := svc.Stores().DownloadableModels().Read(ctx); derr == nil && len(doc.Models) > 0 {
+			if models, merr := svc.ModelManager(); merr == nil {
+				for _, id := range sortedCatalogIDs(doc) {
+					set, lerr := models.Lookup(ctx, CatalogModelRef(doc.Models[id]))
+					if lerr != nil {
+						continue // unresolved catalog entry: not linked
+					}
+					catalogIDs[set.SetDigest] = append(catalogIDs[set.SetDigest], id)
+				}
+				for digest := range catalogIDs {
+					sort.Strings(catalogIDs[digest])
+				}
+			}
+		}
 		if q := strings.ToLower(strings.TrimSpace(filter)); q != "" {
 			filtered := make([]store.ModelSet, 0, len(sets))
 			for _, s := range sets {
 				if strings.Contains(strings.ToLower(ModelDisplayID(s)), q) ||
 					strings.Contains(strings.ToLower(strings.Join(s.Aliases, " ")), q) ||
+					strings.Contains(strings.ToLower(strings.Join(catalogIDs[s.SetDigest], " ")), q) ||
 					strings.Contains(s.SetDigest, q) {
 					filtered = append(filtered, s)
 				}
 			}
 			sets = filtered
 		}
-		return sets, nil
+		return modelsLoadResult{sets: sets, catalogIDs: catalogIDs}, nil
 	}, func(value any, err error) tea.Cmd {
 		if err != nil {
 			m.setStatusErr("models: %v", err)
 			return nil
 		}
-		m.models.sets, _ = value.([]store.ModelSet)
+		res, _ := value.(modelsLoadResult)
+		m.models.sets = res.sets
+		m.models.catalogIDs = res.catalogIDs
 		m.models.loaded = true
 		if m.models.cursor >= len(m.models.sets) {
 			m.models.cursor = max(0, len(m.models.sets)-1)
 		}
 		return nil
 	})
+}
+
+// sortedCatalogIDs returns the catalog IDs of one document, sorted.
+func sortedCatalogIDs(doc *store.DownloadableModelsDoc) []string {
+	ids := make([]string, 0, len(doc.Models))
+	for id := range doc.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// catalogIDsFor returns the linked catalog IDs of one model set.
+func (st modelsState) catalogIDsFor(set store.ModelSet) []string {
+	return st.catalogIDs[set.SetDigest]
 }
 
 // selectedModel returns the cursor-selected model set.
@@ -185,12 +233,13 @@ func (m *Model) inspectModel(set store.ModelSet) tea.Cmd {
 			return nil
 		}
 		report, _ := value.(modelstore.InspectReport)
-		return m.openModal(newViewerModal("Inspect — "+ModelDisplayID(set), formatInspectReport(report), m.width, m.height))
+		return m.openModal(newViewerModal("Inspect — "+ModelDisplayID(set), formatInspectReport(report, m.models.catalogIDsFor(set)), m.width, m.height))
 	})
 }
 
-// formatInspectReport renders the full inspection report.
-func formatInspectReport(r modelstore.InspectReport) string {
+// formatInspectReport renders the full inspection report; catalogIDs lists
+// the linked downloadableModels.json IDs ("" = none) of the inspected set.
+func formatInspectReport(r modelstore.InspectReport, catalogIDs []string) string {
 	var b strings.Builder
 	s := r.Set
 	fmt.Fprintf(&b, "model:      %s\n", ModelDisplayID(s))
@@ -202,6 +251,9 @@ func formatInspectReport(r modelstore.InspectReport) string {
 	fmt.Fprintf(&b, "last used:  %s\n", orDash(s.LastUsedAt))
 	if len(s.Aliases) > 0 {
 		fmt.Fprintf(&b, "aliases:    %s\n", strings.Join(s.Aliases, ", "))
+	}
+	if len(catalogIDs) > 0 {
+		fmt.Fprintf(&b, "catalog ids: %s\n", strings.Join(catalogIDs, ", "))
 	}
 	fmt.Fprintf(&b, "lease:      %s\n\n", map[bool]string{true: "ACTIVE", false: "none"}[r.ActiveLease])
 	meta := s.Metadata
@@ -395,7 +447,27 @@ func orDash(s string) string {
 	return s
 }
 
-// viewModels renders the models list with per-set metadata.
+// unionStrings returns the concatenation of a and b without duplicates
+// (order: a first, then the new values of b).
+func unionStrings(a, b []string) []string {
+	out := make([]string, 0, len(a)+len(b))
+	seen := make(map[string]bool, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, v := range list {
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// viewModels renders the models list with per-set metadata. The
+// "aliases / catalog" column combines the set's recorded aliases AND the
+// linked catalog IDs pointing at the set (compact, width-clamped to one
+// line).
 func (m *Model) viewModels() string {
 	header := ""
 	if m.models.filter != "" {
@@ -407,10 +479,7 @@ func (m *Model) viewModels() string {
 		for _, mem := range s.Members {
 			total += mem.Size
 		}
-		aliases := ""
-		if len(s.Aliases) > 0 {
-			aliases = strings.Join(s.Aliases, ",")
-		}
+		aliases := strings.Join(unionStrings(s.Aliases, m.models.catalogIDsFor(s)), ", ")
 		rows = append(rows, []string{
 			ModelDisplayID(s),
 			ShortDigest(s.SetDigest),
@@ -422,8 +491,8 @@ func (m *Model) viewModels() string {
 		})
 	}
 	body := header + renderTable(
-		[]string{"model", "digest", "format", "size", "members", "aliases", "last used"},
-		rows, m.models.cursor, m.height-10)
+		[]string{"model", "digest", "format", "size", "members", "aliases / catalog", "last used"},
+		rows, m.models.cursor, m.height-12, m.paneTableWidth())
 	if !m.models.loaded {
 		body += mutedStyle.Render("\nloading…")
 	}

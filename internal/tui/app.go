@@ -212,10 +212,11 @@ func (m *Model) Init() tea.Cmd {
 	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances())
 }
 
-// loadHardware probes the host asynchronously.
+// loadHardware probes the host asynchronously through the shared cached
+// service prober.
 func (m *Model) loadHardware() tea.Cmd {
 	return func() tea.Msg {
-		snap, err := hwdetect.NewProber().Detect(context.Background())
+		snap, err := m.svc.DetectHardware(context.Background())
 		return hardwareMsg{snap: snap, err: err}
 	}
 }
@@ -502,6 +503,12 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 		m.catalog.filter = value
 		m.catalog.cursor = 0
 		return nil
+	case TabAliasesProfiles:
+		if m.aliasesProfiles.view == 0 {
+			m.aliasesProfiles.filter = value
+			m.aliasesProfiles.cursor = 0
+		}
+		return nil
 	case TabBench:
 		m.bench.filter = value
 		return m.refreshBench()
@@ -635,16 +642,53 @@ func (m *Model) viewHeader() string {
 	return line
 }
 
-// viewTabs renders the tab strip.
+// compactTabNames are the compact tab labels used when the full-width tab
+// strip does not fit the terminal (100–120 column terminals keep every tab
+// visible, Config included).
+var compactTabNames = []string{
+	"Dash", "Models", "Hub", "Engines", "Catalog", "Aliases", "Logs", "Bench", "Config",
+}
+
+// viewTabs renders the tab strip: the full "[n] Name" labels while they
+// fit the terminal width, otherwise the compact "n:Name" labels with zero
+// padding so all nine tabs (Config included) stay on one line.
 func (m *Model) viewTabs() string {
+	full := m.renderTabStrip(false)
+	if m.width <= 0 || lipglossWidth(full) <= m.width {
+		return full
+	}
+	compact := m.renderTabStrip(true)
+	if m.width > 0 && lipglossWidth(compact) > m.width {
+		return truncateLine(compact, m.width)
+	}
+	return compact
+}
+
+// renderTabStrip renders one tab strip; compact selects the "n:Name"
+// labels with zero padding.
+func (m *Model) renderTabStrip(compact bool) string {
+	normal := tabStyle
+	active := activeTabStyle
+	if compact {
+		normal = tabStyle.Padding(0, 0)
+		active = activeTabStyle.Padding(0, 0)
+	}
 	var b strings.Builder
-	for i, name := range tabNames {
-		if Tab(i) == m.tab {
-			b.WriteString(activeTabStyle.Render(fmt.Sprintf("[%d] %s", i+1, name)))
-		} else {
-			b.WriteString(tabStyle.Render(fmt.Sprintf("[%d] %s", i+1, name)))
+	for i := range tabNames {
+		label := fmt.Sprintf("[%d] %s", i+1, tabNames[i])
+		if compact {
+			label = fmt.Sprintf("%d:%s", i+1, compactTabNames[i])
 		}
-		b.WriteString(" ")
+		if Tab(i) == m.tab {
+			b.WriteString(active.Render(label))
+		} else {
+			b.WriteString(normal.Render(label))
+		}
+		if !compact {
+			b.WriteString(" ")
+		} else if i < len(tabNames)-1 {
+			b.WriteString(" ")
+		}
 	}
 	return b.String()
 }
@@ -681,7 +725,7 @@ func (m *Model) tabHint() string {
 	case TabDashboard:
 		return "s start · S configure · x stop · R reload · t probe · n run · X stop instance · l logs · ? help · : palette · q quit"
 	case TabModels:
-		return "enter inspect · r run · i import · I scan-import · p pull · a aliases · c catalog · e explain · b bench · o optimize · d remove · / filter · ? help"
+		return "enter inspect · r run · i import · I scan-import · p pull · a aliases · c catalog · e explain · b bench · o optimize · d remove · g/G top/bottom · / filter · ? help"
 	case TabHub:
 		if m.hub.inQuants {
 			return "j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back"
@@ -693,9 +737,12 @@ func (m *Model) tabHint() string {
 		}
 		return "v switch view · A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync"
 	case TabCatalog:
-		return "n add · e edit · t toggle router · d remove · R reload server · p pull missing · / filter"
+		return "Enter detail · r run · n add · e edit · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:
-		return "v switch view · n add · e edit · d delete · p pull · q quants · r run"
+		if m.aliasesProfiles.view == 0 {
+			return "f source filter · / filter · g/G top/bottom · e edit · d delete · p pull · q quants · r run · Enter detail · c catalog · t router · n add global · C add catalog · v profiles"
+		}
+		return "v switch view · n add · e edit · d delete · r refresh · g/G top/bottom · Enter/s show"
 	case TabLogs:
 		return "Enter open · f follow · / filter · g/G top/bottom · c clear activity · r refresh"
 	case TabBench:

@@ -163,7 +163,7 @@ func (s *Service) resolveEngineRef(ctx context.Context, req WorkloadRequest) (ad
 		}
 	}
 
-	host, err := hwdetect.NewProber().Detect(ctx)
+	host, err := s.prober.Detect(ctx)
 	if err != nil {
 		return adapters.EngineRef{}, fmt.Errorf("tui: detect hardware: %w", err)
 	}
@@ -260,7 +260,7 @@ func (s *Service) resolveDecision(ctx context.Context, req WorkloadRequest, expl
 	if err != nil {
 		return resolver.Decision{}, fmt.Errorf("tui: read registry candidates: %w", err)
 	}
-	host, err := hwdetect.NewProber().Detect(ctx)
+	host, err := s.prober.Detect(ctx)
 	if err != nil {
 		return resolver.Decision{}, fmt.Errorf("tui: detect hardware: %w", err)
 	}
@@ -495,7 +495,7 @@ func embeddedAutoInstallExplain(s *Service, decision resolver.Decision, req Work
 		fmt.Fprintf(&b, "  (recipe catalog unavailable: %v)\n", err)
 		return b.String()
 	}
-	host, herr := hwdetect.NewProber().Detect(context.Background())
+	host, herr := s.prober.Detect(context.Background())
 	if herr != nil {
 		fmt.Fprintf(&b, "  (hardware probe failed: %v)\n", herr)
 		return b.String()

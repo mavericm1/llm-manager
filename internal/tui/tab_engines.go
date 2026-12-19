@@ -113,6 +113,18 @@ func (m *Model) updateEngines(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		m.moveEngineCursor(-1)
 		return m, nil
+	case "g":
+		m.engines.cursor = 0
+		return m, nil
+	case "G":
+		count := len(m.engines.installed)
+		if m.engines.view == 1 {
+			count = len(m.engines.recipes)
+		}
+		if count > 0 {
+			m.engines.cursor = count - 1
+		}
+		return m, nil
 	case "v", "[", "]": // switch installed <-> recipes
 		m.engines.view = 1 - m.engines.view
 		m.engines.cursor = 0
@@ -684,7 +696,7 @@ func (m *Model) viewEngines() string {
 		header := mutedStyle.Render("A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync recipes · v recipes") + "\n"
 		return pane("Installed Engines (engine list)", true, header+renderTable(
 			[]string{"name", "variant", "version", "adapter", "backend", "linkage", "status", "digest", "installed"},
-			rows, m.engines.cursor, m.height-10), m.width, m.height-6)
+			rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
 	}
 	rows := make([][]string, 0, len(m.engines.recipes))
 	for _, v := range m.engines.recipes {
@@ -702,5 +714,5 @@ func (m *Model) viewEngines() string {
 		orDash(m.engines.modeFilter), yesNo(m.engines.compatOnly))) + "\n"
 	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
-		rows, m.engines.cursor, m.height-10), m.width, m.height-6)
+		rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -329,5 +330,103 @@ func TestServiceSetRegistryOverrides(t *testing.T) {
 	svc.SetRegistryOverrides("", "", nil)
 	if svc.ResolvedRegistryURL() != "https://example.invalid/v1" {
 		t.Errorf("empty override clobbered URL")
+	}
+}
+
+func TestClampColumnWidths(t *testing.T) {
+	// maxWidth <= 0 disables clamping.
+	w := []int{50, 50}
+	clampColumnWidths(w, 0)
+	if w[0] != 50 || w[1] != 50 {
+		t.Errorf("maxWidth 0 clamped: %v", w)
+	}
+	// A table already within budget is untouched.
+	w = []int{10, 10}
+	clampColumnWidths(w, 40)
+	if w[0] != 10 || w[1] != 10 {
+		t.Errorf("fitting table was clamped: %v", w)
+	}
+	// Shrinking always takes from the widest column above the floor and
+	// keeps the total within the budget (one decrement per pass: 94 → 85
+	// shaves exactly 9 off the widest column).
+	w = []int{80, 10}
+	clampColumnWidths(w, 85)
+	if w[0] != 71 || w[1] != 10 {
+		t.Errorf("widths = %v, want [71 10]", w)
+	}
+	// A heavily over-budget table lands within the budget without any
+	// column dropping below the floor.
+	w = []int{80, 7, 9}
+	clampColumnWidths(w, 30)
+	if total := tableTotalWidth(w); total > 30 {
+		t.Errorf("total %d still exceeds 30 (widths %v)", total, w)
+	}
+	for _, x := range w {
+		if x < tableMinColWidthTight {
+			t.Errorf("column shrank below the tight floor: %v", w)
+		}
+	}
+	// The tight floor kicks in when the readable floor still overflows.
+	w = []int{100, 8, 8, 8, 8}
+	clampColumnWidths(w, 30)
+	if total := tableTotalWidth(w); total > 30 {
+		t.Errorf("tight-floor total %d still exceeds 30 (widths %v)", total, w)
+	}
+	for _, x := range w {
+		if x < tableMinColWidthTight {
+			t.Errorf("column shrank below the tight floor: %v", w)
+		}
+	}
+}
+
+func TestClipCellANSIResetsStyle(t *testing.T) {
+	styled := "\x1b[32mcatalog\x1b[0m " + strings.Repeat("y", 40)
+	got := clipCellANSI(styled, 12)
+	if w := lipglossWidth(got); w != 12 {
+		t.Errorf("clipped width = %d, want 12", w)
+	}
+	if !strings.HasSuffix(got, "…\x1b[0m") {
+		t.Errorf("clipped styled cell does not reset ANSI after the ellipsis: %q", got)
+	}
+	plain := strings.Repeat("y", 40)
+	got = clipCellANSI(plain, 12)
+	if w := lipglossWidth(got); w != 12 {
+		t.Errorf("plain clipped width = %d, want 12", w)
+	}
+	if strings.Contains(got, "\x1b[") {
+		t.Error("plain cell gained ANSI styling")
+	}
+}
+
+func TestFormatCatalogEntryDetail(t *testing.T) {
+	entry := store.DownloadableModel{
+		ID:            "qwen4-atx-4.6bpw-ct256k",
+		HFRef:         "hf:org/repo",
+		Quant:         "4.6bpw",
+		EnginePolicy:  "llamAmpere",
+		RouterExposed: true,
+		Capabilities:  []string{"chat"},
+		Description:   "desc",
+		RuntimeOptions: map[string]any{
+			profiles.KeyContextSize: 256000,
+			profiles.KeyExtraArgs:   []string{"--ple", "/tmp/ple.gguf"},
+		},
+	}
+	out := formatCatalogEntryDetail(entry, "provisioned")
+	for _, want := range []string{
+		"id:             qwen4-atx-4.6bpw-ct256k",
+		"hf_ref:         hf:org/repo",
+		"quant:          4.6bpw",
+		"engine_policy:  llamAmpere",
+		"router_exposed: yes",
+		"status:         provisioned",
+		"capabilities:   chat",
+		"description:    desc",
+		"ctx:             256000",
+		"extra-arg:       --ple /tmp/ple.gguf",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("detail missing %q:\n%s", want, out)
+		}
 	}
 }

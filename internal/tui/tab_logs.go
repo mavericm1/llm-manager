@@ -133,6 +133,14 @@ func (m *Model) updateLogs(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.logs.cursor--
 		}
 		return m, nil
+	case "g":
+		m.logs.cursor = 0
+		return m, nil
+	case "G":
+		if len(ids) > 0 {
+			m.logs.cursor = len(ids) - 1
+		}
+		return m, nil
 	case "enter":
 		m.readLog()
 		return m, nil
@@ -181,7 +189,7 @@ func (m *Model) viewLogs() string {
 	}
 	leftWidth := m.width / 2
 	rightWidth := m.width - leftWidth
-	left := pane("Instance Logs (logs)", true, header+renderTable([]string{"instance"}, rows, m.logs.cursor, bodyHeight-4), leftWidth, bodyHeight)
+	left := pane("Instance Logs (logs)", true, header+renderTable([]string{"instance"}, rows, m.logs.cursor, bodyHeight-4, leftWidth-4), leftWidth, bodyHeight)
 	activity := m.activity
 	if len(activity) > bodyHeight-4 {
 		activity = activity[:max(bodyHeight-4, 1)]

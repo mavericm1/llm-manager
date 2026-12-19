@@ -427,7 +427,7 @@ func (m *Model) viewDashboard() string {
 	if m.width >= 96 {
 		serverPane := pane("Router Server", true, strings.Join(serverLines, "\n"), leftWidth, topHeight)
 		instancePane := pane("Instances (ps)", false,
-			renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4), rightWidth, topHeight)
+			renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4, rightWidth-4), rightWidth, topHeight)
 		top = lipgloss.JoinHorizontal(lipgloss.Top, serverPane, instancePane)
 	} else {
 		leftHeight := topHeight / 2
@@ -437,7 +437,7 @@ func (m *Model) viewDashboard() string {
 		rightHeight := topHeight - leftHeight
 		serverPane := pane("Router Server", true, strings.Join(serverLines, "\n"), m.width, leftHeight)
 		instancePane := pane("Instances (ps)", false,
-			renderTable(instanceHeaders, rows, m.dash.cursor, rightHeight-4), m.width, rightHeight)
+			renderTable(instanceHeaders, rows, m.dash.cursor, rightHeight-4, m.width-4), m.width, rightHeight)
 		top = lipgloss.JoinVertical(lipgloss.Left, serverPane, instancePane)
 	}
 

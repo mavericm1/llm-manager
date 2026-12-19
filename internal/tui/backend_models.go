@@ -325,7 +325,7 @@ func (s *Service) ListRepoQuants(ctx context.Context, input string) (QuantListin
 	if err != nil {
 		return QuantListing{}, err
 	}
-	snap, err := hwdetect.NewProber().Detect(ctx)
+	snap, err := s.prober.Detect(ctx)
 	if err != nil {
 		return QuantListing{}, fmt.Errorf("quants: hardware probe: %w", err)
 	}

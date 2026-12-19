@@ -9,6 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -589,5 +591,255 @@ func TestServeFormPasswordFieldMasked(t *testing.T) {
 	}
 	if !strings.Contains(m.View(), "•") {
 		t.Error("password mask not rendered in the serve form frame")
+	}
+}
+// ---------------------------------------------------------------------------
+// Fix 2: strict single-line table width clamping + compact tab strip.
+// ---------------------------------------------------------------------------
+
+func TestRenderTableClampsWidthSingleLine(t *testing.T) {
+	headers := []string{"model", "digest", "format", "size", "members", "aliases / catalog", "last used"}
+	longName := strings.Repeat("x", 80)
+	rows := [][]string{
+		{
+			longName,
+			strings.Repeat("ab", 6),
+			"gguf",
+			"20.5 GiB",
+			"3",
+			badge("ok", "catalog") + " " + longName + "-atx-4.6bpw-ct256k-extra-long-suffix",
+			"2026-12-19T10:00:00Z",
+		},
+		{
+			longName + "-second",
+			strings.Repeat("cd", 6),
+			"gguf",
+			"1.0 GiB",
+			"1",
+			badge("active", "model") + " my-alias " + badge("pinned", "global"),
+			"2026-12-18T09:30:00Z",
+		},
+	}
+	for _, maxWidth := range []int{80, 116} {
+		out := renderTable(headers, rows, 1, 10, maxWidth)
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		// Header + 2 rows: NO row may wrap onto a second line.
+		if len(lines) != 3 {
+			t.Errorf("maxWidth %d: rendered %d lines, want 3 (header + 2 single-line rows)", maxWidth, len(lines))
+		}
+		for i, line := range lines {
+			if w := lipglossWidth(line); w > maxWidth {
+				t.Errorf("maxWidth %d: line %d is %d columns wide (want <= %d): %q", maxWidth, i, w, maxWidth, line)
+			}
+		}
+	}
+
+	// The scroll footer also stays within the budget.
+	many := make([][]string, 0, 29)
+	for range 29 {
+		many = append(many, []string{longName, badge("ok", "catalog")})
+	}
+	out := renderTable([]string{"model", "source"}, many, 28, 10, 80)
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	// Header + 10 rows + "19-29 of 29" scroll indicator.
+	if len(lines) != 12 {
+		t.Errorf("scroll render = %d lines, want 12 (header + 10 rows + indicator)", len(lines))
+	}
+	for i, line := range lines {
+		if w := lipglossWidth(line); w > 80 {
+			t.Errorf("scroll line %d is %d columns wide (want <= 80)", i, w)
+		}
+	}
+}
+
+func TestViewTabsFitsNarrowWidth(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	for _, width := range []int{100, 120} {
+		m.width = width
+		strip := m.viewTabs()
+		if strings.Contains(strip, "\n") {
+			t.Errorf("width %d: tab strip rendered multiple lines", width)
+		}
+		if w := lipglossWidth(strip); w > width {
+			t.Errorf("width %d: tab strip is %d columns wide", width, w)
+		}
+		// Every tab — Config included — must stay visible (not clipped).
+		if !strings.Contains(strip, "Config") {
+			t.Errorf("width %d: tab strip clips [9] Config: %q", width, strip)
+		}
+		for _, name := range []string{"Dash", "Models", "Hub", "Engines", "Catalog", "Aliases", "Logs", "Bench"} {
+			if !strings.Contains(strip, name) {
+				t.Errorf("width %d: tab strip missing %q", width, name)
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Fix 1 + Fix 3: unified alias sources and the Models ↔ catalog link.
+// ---------------------------------------------------------------------------
+
+func TestUnifiedAliasesAndModelsCatalogLink(t *testing.T) {
+	paths := config.PathsFromRoot(t.TempDir())
+	svc, err := NewService(ServiceConfig{Paths: paths})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ctx := context.Background()
+
+	// Seed ONE local model set with an alias. NO aliases.toml exists.
+	members := []store.FileMember{{Role: "primary", RelativePath: "model.gguf", Size: 1234, SHA256: strings.Repeat("ab", 32)}}
+	digest, err := store.ComputeSetDigest(members)
+	if err != nil {
+		t.Fatalf("ComputeSetDigest: %v", err)
+	}
+	set := store.ModelSet{
+		SetDigest: digest,
+		Source:    "local:qwen4",
+		Org:       "jakeatx",
+		Repo:      "qwen4-35b-a3b-atx-24gb",
+		Quant:     "4.6bpw",
+		Format:    "gguf",
+		Origin:    store.OriginImportSymlink,
+		Members:   members,
+		Aliases:   []string{"jakeatx-qwen4-alias"},
+	}
+	if err := svc.Stores().ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
+		d.Sets[digest] = set
+		return nil
+	}); err != nil {
+		t.Fatalf("seed inventory: %v", err)
+	}
+
+	// Seed the catalog entry pointing at that set (sha256: ref form).
+	entry := store.DownloadableModel{
+		ID:            "qwen4-atx-4.6bpw-ct256k",
+		HFRef:         store.RefPrefixSetDigest + digest,
+		Quant:         "4.6bpw",
+		EnginePolicy:  "llamAmpere",
+		RouterExposed: true,
+		RuntimeOptions: map[string]any{
+			profiles.KeyContextSize: 256000,
+			profiles.KeyExtraArgs:   []string{"--ple", "/tmp/ple.gguf"},
+		},
+	}
+	if err := svc.UpsertCatalogEntry(ctx, entry); err != nil {
+		t.Fatalf("seed catalog: %v", err)
+	}
+
+	m := New(svc, NewRuntimeManager(svc), TabAliasesProfiles)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	m = updated.(*Model)
+	m.refreshAliasesProfiles()
+
+	// Tab 6 shows BOTH the model alias AND the catalog entry (no
+	// aliases.toml anywhere).
+	var sawModel, sawCatalog bool
+	for _, row := range m.aliasesProfiles.unified {
+		switch row.Name {
+		case "jakeatx-qwen4-alias":
+			sawModel = row.Source == aliasSourceModel && row.HasSet && row.Target == ModelDisplayID(set)
+		case "qwen4-atx-4.6bpw-ct256k":
+			sawCatalog = row.Source == aliasSourceCatalog && row.HasModel &&
+				row.Details != "" && strings.Contains(row.Details, "ctx=256000")
+		}
+	}
+	if !sawModel {
+		t.Error("unified alias table misses the model-set alias row")
+	}
+	if !sawCatalog {
+		t.Error("unified alias table misses the catalog entry row (with ctx detail)")
+	}
+
+	// "/" filter "ct256" (wired through submitFilter) matches the catalog
+	// entry only.
+	m.Update(key('/'))
+	if m.inputMode == "" {
+		t.Fatal("'/' did not open the inline filter on Tab 6")
+	}
+	for _, r := range "ct256" {
+		m.Update(key(r))
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(*Model)
+	filtered := m.aliasesProfiles.filteredUnified()
+	if len(filtered) != 1 || filtered[0].Name != "qwen4-atx-4.6bpw-ct256k" {
+		t.Errorf("filter ct256 = %+v, want exactly the ct256k catalog entry", filtered)
+	}
+
+	// Clear the filter and cycle the source filter: all → catalog →
+	// model → global → all.
+	m.aliasesProfiles.filter = ""
+	wantCycle := []string{"catalog", "model", "global", "all"}
+	for _, want := range wantCycle {
+		m.Update(key('f'))
+		if m.aliasesProfiles.sourceFilter != want {
+			t.Errorf("source filter = %q, want %q", m.aliasesProfiles.sourceFilter, want)
+		}
+	}
+	// The catalog filter shows only catalog rows.
+	m.Update(key('f')) // → catalog
+	for _, row := range m.aliasesProfiles.filteredUnified() {
+		if row.Source != aliasSourceCatalog {
+			t.Errorf("source=catalog filter kept a %q row", row.Source)
+		}
+	}
+	m.aliasesProfiles.sourceFilter = "all"
+	m.aliasesProfiles.cursor = 0
+
+	// Tab 2 (Models) links the catalog ID to the set and filters by it.
+	m.tab = TabModels
+	msg := m.refreshModels()()
+	m.Update(msg)
+	got := m.models.catalogIDs[digest]
+	if len(got) != 1 || got[0] != "qwen4-atx-4.6bpw-ct256k" {
+		t.Errorf("catalogIDs[%s] = %v, want [qwen4-atx-4.6bpw-ct256k]", ShortDigest(digest), got)
+	}
+	m.models.filter = "ct256"
+	msg = m.refreshModels()()
+	m.Update(msg)
+	if len(m.models.sets) != 1 || m.models.sets[0].SetDigest != digest {
+		t.Errorf("Models /ct256 filter = %+v, want the linked set", m.models.sets)
+	}
+	// The Models view shows the linked catalog ID in the combined
+	// "aliases / catalog" column (wide enough that nothing is clipped).
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	m = updated.(*Model)
+	if view := m.viewModels(); !strings.Contains(view, "qwen4-atx-4.6bpw-ct256k") {
+		t.Error("Models view does not show the linked catalog ID")
+	}
+	// The inspect report lists the catalog IDs.
+	report := formatInspectReport(modelstore.InspectReport{Set: set}, got)
+	if !strings.Contains(report, "catalog ids: qwen4-atx-4.6bpw-ct256k") {
+		t.Error("inspect report misses the 'catalog ids' line")
+	}
+
+	// openRunFormFromCatalog pre-fills every persisted field.
+	m.models.filter = ""
+	m.openRunFormFromCatalog(entry)
+	f, ok := m.modal.(*formModal)
+	if !ok {
+		t.Fatalf("modal = %T, want *formModal", m.modal)
+	}
+	values := map[string]string{}
+	for i := range f.fields {
+		if f.fields[i].Kind == fieldText {
+			values[f.fields[i].Label] = f.fields[i].text()
+		}
+	}
+	if values["model ref"] != CatalogModelRef(entry) {
+		t.Errorf("model ref = %q, want %q", values["model ref"], CatalogModelRef(entry))
+	}
+	if values["alias"] != "qwen4-atx-4.6bpw-ct256k" {
+		t.Errorf("alias = %q", values["alias"])
+	}
+	if values["engine family"] != "llamAmpere" {
+		t.Errorf("engine family = %q, want llamAmpere", values["engine family"])
+	}
+	if values["ctx"] != "256000" {
+		t.Errorf("ctx = %q, want 256000", values["ctx"])
+	}
+	if values["extra-arg"] != "--ple,/tmp/ple.gguf" {
+		t.Errorf("extra-arg = %q, want --ple,/tmp/ple.gguf", values["extra-arg"])
 	}
 }
