@@ -37,6 +37,9 @@ const (
 	// vulkanDriverContextBytes is the rough Vulkan driver context
 	// overhead.
 	vulkanDriverContextBytes = 256 << 20 // ~256 MiB
+	// metalDriverContextBytes is the rough Metal command-queue / shader
+	// context overhead on Apple Silicon unified memory.
+	metalDriverContextBytes = 256 << 20 // ~256 MiB
 )
 
 // kvScale is the denominator of the exact bytes-per-element table below:
@@ -140,6 +143,9 @@ func EstimateWorkloadMemory(weightsBytes uint64, meta store.GGUFMetadata, opts a
 	case "vulkan":
 		est.DriverContextBytes = vulkanDriverContextBytes
 		*notes = append(*notes, "Vulkan driver context estimated at ~256 MiB (highly variable)")
+	case "metal":
+		est.DriverContextBytes = metalDriverContextBytes
+		*notes = append(*notes, "Metal driver context estimated at ~256 MiB (unified memory, highly variable)")
 	case "cpu":
 		est.DriverContextBytes = 0
 	default:

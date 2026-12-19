@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -17,8 +18,8 @@ func TestDetectLiveSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Detect: %v", err)
 	}
-	if snap.OS != "linux" {
-		t.Errorf("OS = %q, want linux", snap.OS)
+	if snap.OS != runtime.GOOS {
+		t.Errorf("OS = %q, want %q", snap.OS, runtime.GOOS)
 	}
 	if snap.Arch != "x86_64" && snap.Arch != "aarch64" {
 		t.Errorf("Arch = %q, want x86_64 or aarch64", snap.Arch)
@@ -32,6 +33,7 @@ func TestDetectLiveSmoke(t *testing.T) {
 		"glibc":  snap.Glibc.Confidence,
 		"cuda":   snap.CUDA.Confidence,
 		"vulkan": snap.Vulkan.Confidence,
+		"metal":  snap.Metal.Confidence,
 	} {
 		switch c {
 		case ConfidenceVerified, ConfidenceInferred, ConfidenceUnknown:

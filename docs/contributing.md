@@ -44,6 +44,10 @@ docker compose run --rm dev   # → nix develop: Go, linters, cmake, ninja, ...
 ```
 
 Inside the shell you have the exact same toolchain as native `nix develop`.
+On Apple Silicon, Docker runs the `aarch64-linux` shell in a Linux VM; it
+cannot build or exercise the native macOS Metal backend. The native
+`aarch64-darwin` shell omits Linux-only ELF and tracing tools. Engine packages
+and release checks remain supported on `x86_64-linux` only.
 
 ### One-off commands
 
@@ -113,7 +117,8 @@ the cache.
 
 ## 2. Developing with native Nix / NixOS
 
-On NixOS (or any Linux with Nix installed), from the repo root:
+On a supported Linux host or Apple Silicon macOS with Nix installed, from
+the repo root (`nix build` and `nix flake check` currently target x86-64 Linux):
 
 ```sh
 nix develop                                   # dev shell (same tools as Docker)

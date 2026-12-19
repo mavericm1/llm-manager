@@ -3,13 +3,16 @@ package supervisor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -465,10 +468,22 @@ func findLease(leases []store.ProcessLease, leaseID string) *store.ProcessLease 
 	return nil
 }
 
-// processGone reports whether pid is gone: no /proc entry, or a zombie
-// (already dead, awaiting reaping by its new parent). The zombie case still
-// proves the kernel delivered the signal — that is what Test 6 verifies.
+// processGone reports whether pid is gone: no /proc entry (or ESRCH on
+// Darwin), or a zombie (already dead, awaiting reaping by its new parent).
+// The zombie case still proves the kernel/watchdog delivered the signal —
+// that is what Test 6 verifies.
 func processGone(pid int) bool {
+	if runtime.GOOS == "darwin" {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return true
+		}
+		out, err := exec.Command("/bin/ps", "-o", "state=", "-p", strconv.Itoa(pid)).Output()
+		if err != nil {
+			return true
+		}
+		st := strings.TrimSpace(string(out))
+		return st == "" || strings.HasPrefix(st, "Z")
+	}
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return true

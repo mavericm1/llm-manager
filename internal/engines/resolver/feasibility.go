@@ -53,6 +53,8 @@ func checkFeasibility(req Request, s survivor) (feasible, *Rejection) {
 		return f.cudaFit(req, weights)
 	case "vulkan":
 		return f.vulkanFit(req, weights)
+	case "metal":
+		return f.metalFit(req, weights)
 	default:
 		// Stage 1 already rejects unknown backends; this is defensive.
 		f.fit = FitUncertain
@@ -224,6 +226,54 @@ func (f *feasible) vulkanFit(req Request, weights uint64) (feasible, *Rejection)
 	}
 	f.fit = FitUncertain
 	f.notes = append(f.notes, "vulkaninfo --summary does not reliably report free VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
+	return *f, nil
+}
+
+// metalFit classifies an Apple Metal candidate against Apple Silicon unified
+// system memory. When the estimate fits available unified memory and
+// GPULayers is unset, it defaults to full Metal offload (gpu_layers=-1).
+func (f *feasible) metalFit(req Request, weights uint64) (feasible, *Rejection) {
+	mem := req.Host.Memory
+	verifiedRAM := mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0
+	rej := func(format string, args ...any) *Rejection {
+		return &Rejection{
+			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
+			Stage:  StageFeasibility,
+			Reason: fmt.Sprintf(format, args...),
+		}
+	}
+	switch {
+	case verifiedRAM && weights > mem.TotalBytes:
+		f.fit = FitImpossible
+		return *f, rej("model weights %s exceed unified host memory %s", humanBytes(weights), humanBytes(mem.TotalBytes))
+	case estUncertain(f.est) || mem.AvailableBytes == 0:
+		f.fit = FitUncertain
+		if req.Options.GPULayers == nil {
+			all := -1
+			f.effective.GPULayers = &all
+		}
+		f.notes = append(f.notes, "unified memory fit uncertain: available memory or estimate dimensions are not fully known; the estimate is advisory (ARCHITECTURE.md §8)")
+	case f.est.TotalBytes <= mem.AvailableBytes:
+		f.fit = FitFull
+		if req.Options.GPULayers == nil {
+			all := -1
+			f.effective.GPULayers = &all
+			f.notes = append(f.notes, fmt.Sprintf("estimated %s fits in %s available unified memory; offloading all layers to Metal (gpu_layers=-1)", humanBytes(f.est.TotalBytes), humanBytes(mem.AvailableBytes)))
+		} else {
+			f.notes = append(f.notes, fmt.Sprintf("estimated %s fits in %s available unified memory with explicit gpu_layers=%d", humanBytes(f.est.TotalBytes), humanBytes(mem.AvailableBytes), *req.Options.GPULayers))
+		}
+	case verifiedRAM && f.est.TotalBytes > mem.TotalBytes:
+		f.fit = FitImpossible
+		return *f, rej("estimated memory %s (weights %s + KV cache + buffers) exceeds unified host memory %s", humanBytes(f.est.TotalBytes), humanBytes(weights), humanBytes(mem.TotalBytes))
+	default:
+		f.fit = FitUncertain
+		if req.Options.GPULayers == nil {
+			all := -1
+			f.effective.GPULayers = &all
+		}
+		f.notes = append(f.notes, fmt.Sprintf("tight unified memory: estimated %s fits total host memory %s but exceeds the %s currently available snapshot; the estimate is advisory",
+			humanBytes(f.est.TotalBytes), humanBytes(mem.TotalBytes), humanBytes(mem.AvailableBytes)))
+	}
 	return *f, nil
 }
 

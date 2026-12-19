@@ -87,7 +87,8 @@ MODE_VALUES = ("build", "prebuilt")
 # rejected: external binaries are an import-side classification.
 LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
 GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan")
+OS_VALUES = ("linux", "darwin")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
 ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw")
 # Companion archives (split upstream runtime bundles, e.g. llama.cpp's
 # cudart-*.tar.gz) are always real archives — never "raw".
@@ -616,10 +617,11 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
             )
 
     os_value = require_nonempty_str(artifact, "os", where, errors)
-    if os_value is not None and os_value != "linux":
+    if os_value is not None and os_value not in OS_VALUES:
         fail(
             errors,
-            f"{where}: 'os' must be 'linux' in schema v1, got '{os_value}'",
+            f"{where}: 'os' must be one of "
+            f"{', '.join(repr(v) for v in OS_VALUES)} in schema v1, got '{os_value}'",
         )
 
     arch = require_nonempty_str(artifact, "arch", where, errors)
@@ -635,6 +637,11 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
             errors,
             f"{where}: 'backend' must be one of "
             f"{', '.join(repr(v) for v in BACKEND_VALUES)}, got '{backend}'",
+        )
+    if backend == "metal" and os_value is not None and os_value != "darwin":
+        fail(
+            errors,
+            f"{where}: backend 'metal' requires os 'darwin', got '{os_value}'",
         )
 
     linkage = require_nonempty_str(artifact, "linkage", where, errors)
@@ -721,11 +728,18 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
         nonempty=False, pattern=RE_FEATURE_SLUG, dedupe=True,
     )
 
-    # glibc_min: REQUIRED iff linkage is "driver-dependent" or
+    # glibc_min: REQUIRED on Linux iff linkage is "driver-dependent" or
     # "prebuilt-upstream" (both run against the host glibc runtime);
-    # MUST BE ABSENT when linkage == "fully-static".
+    # MUST BE ABSENT on Darwin or when linkage == "fully-static".
+    requires_glibc = os_value == "linux" and linkage in GLIBC_REQUIRED_LINKAGES
     if "glibc_min" in artifact:
-        if linkage not in GLIBC_REQUIRED_LINKAGES:
+        if os_value == "darwin":
+            fail(
+                errors,
+                f"{where}: 'glibc_min' must be omitted for os 'darwin' "
+                "(glibc is Linux-only)",
+            )
+        elif linkage not in GLIBC_REQUIRED_LINKAGES:
             fail(
                 errors,
                 f"{where}: 'glibc_min' must be omitted for linkage "
@@ -740,10 +754,10 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
                     f"{where}: 'glibc_min' must look like \"<major>.<minor>\" "
                     f"(e.g. \"2.28\"), got '{glibc}'",
                 )
-    elif linkage in GLIBC_REQUIRED_LINKAGES:
+    elif requires_glibc:
         fail(
             errors,
-            f"{where}: linkage '{linkage}' requires 'glibc_min' "
+            f"{where}: linkage '{linkage}' on linux requires 'glibc_min' "
             "(the minimum host glibc symbol version requirement)",
         )
 

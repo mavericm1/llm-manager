@@ -320,9 +320,9 @@ func (e EngineRef) validate() error {
 	}
 	if e.Origin != OriginExternal {
 		switch e.Backend {
-		case "cpu", "cuda", "vulkan":
+		case "cpu", "cuda", "vulkan", "metal":
 		default:
-			return fmt.Errorf("backend %q must be \"cpu\", \"cuda\" or \"vulkan\" for origin %q", e.Backend, e.Origin)
+			return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\" for origin %q", e.Backend, e.Origin)
 		}
 	}
 	if hasControlChars(e.Name) || hasControlChars(e.Variant) || hasControlChars(e.Version) {

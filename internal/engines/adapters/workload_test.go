@@ -104,7 +104,7 @@ func TestWorkloadValidate_Invalid(t *testing.T) {
 		{"zero adapter version", func(w *Workload) { w.Engine.AdapterVersion = 0 }},
 		{"bad origin", func(w *Workload) { w.Engine.Origin = "mystery" }},
 		{"bad linkage", func(w *Workload) { w.Engine.Linkage = "dynamic" }},
-		{"bad backend for registry origin", func(w *Workload) { w.Engine.Backend = "metal" }},
+		{"bad backend for registry origin", func(w *Workload) { w.Engine.Backend = "opencl" }},
 		{"empty backend allowed for external", func(w *Workload) {
 			w.Engine.Origin = OriginExternal
 			w.Engine.Linkage = LinkageExternal

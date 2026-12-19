@@ -14,6 +14,8 @@
     let
       systems = [ "x86_64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      devSystems = systems ++ [ "aarch64-linux" "aarch64-darwin" ];
+      forDevSystems = nixpkgs.lib.genAttrs devSystems;
       pkgsFor = system: import nixpkgs { inherit system; };
 
       # Phase-0 Nix library modules (nix/): verify-elf, pkgsStatic musl CPU
@@ -68,14 +70,14 @@
             "main.date=${mainDate}"
           ];
           doCheck = false; # tests run hermetically in checks.go-test
-          postInstall = ''
+          postInstall = pkgs.lib.optionalString (system == "x86_64-linux") ''
             ${nix.verifyElf}/bin/verify-elf --class fully-static --arch x86_64 $out/bin/llmmgr
           '';
           meta.mainProgram = "llmmgr";
         };
     in
     {
-      devShells = forAllSystems (
+      devShells = forDevSystems (
         system:
         let
           pkgs = pkgsFor system;
@@ -96,14 +98,10 @@
               pkg-config
 
               # Verification & packaging
-              binutils # readelf, objdump
-              patchelf # NixOS-local CUDA restaging (scripts/stage-nixos-cuda-local.sh)
               file
-              strace
               zstd
               gnutar
               minisign
-              nix.verifyElf # ELF linkage-class verifier (nix/scripts/verify-elf.sh)
 
               # General utilities
               git
@@ -114,9 +112,14 @@
               bash
               coreutils
               taplo # TOML lint/format for recipes and config
+            ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              binutils # readelf, objdump
+              patchelf # NixOS-local CUDA restaging
+              strace
+              nix.verifyElf
             ];
           };
-
+        } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           # Hermetic pkgsStatic (musl) CPU build shell for 0C
           # (scripts/build-engine.sh): static C/C++ toolchain + cmake/ninja +
           # verify-elf. See nix/static-cpu.nix.
@@ -124,14 +127,17 @@
         }
       );
 
-      packages = forAllSystems (
+      packages = forDevSystems (
         system:
         let
+          pkgs = pkgsFor system;
           nix = nixFor system;
         in
         {
-          verify-elf = nix.verifyElf;
           llmmgr = mkLLMmgr system;
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          verify-elf = nix.verifyElf;
         }
       );
 
@@ -149,27 +155,34 @@
       #   - NIX_GCC_LIB / NIX_GLIBC_LIB / NIX_VULKAN_LIB point at the
       #     deterministic Nix store runtime dirs the patch discovery reads
       #     (caller-provided values win via ${VAR:-default}).
-      apps = forAllSystems (
+      apps = forDevSystems (
         system:
         let
           pkgs = pkgsFor system;
-          llmmgrApp = pkgs.writeShellScriptBin "llmmgr-app" ''
-            export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin"
-            export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.gcc-unwrapped.lib}/lib}"
-            export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
-            export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"
-            exec ${mkLLMmgr system}/bin/llmmgr "$@"
-          '';
+          llmmgrPkg = mkLLMmgr system;
+          llmmgrProgram =
+            if pkgs.stdenv.hostPlatform.isLinux then
+              "${
+                pkgs.writeShellScriptBin "llmmgr-app" ''
+                  export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin"
+                  export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.gcc-unwrapped.lib}/lib}"
+                  export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
+                  export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"
+                  exec ${llmmgrPkg}/bin/llmmgr "$@"
+                ''
+              }/bin/llmmgr-app"
+            else
+              "${llmmgrPkg}/bin/llmmgr";
         in
         {
           llmmgr = {
             type = "app";
-            program = "${llmmgrApp}/bin/llmmgr-app";
-            meta.description = "llm-manager (llmmgr) CLI with patchelf/binutils available for the NixOS prebuilt compatibility patch";
+            program = llmmgrProgram;
+            meta.description = "llm-manager (llmmgr) CLI";
           };
           default = {
             type = "app";
-            program = "${llmmgrApp}/bin/llmmgr-app";
+            program = llmmgrProgram;
             meta.description = "llm-manager (llmmgr) CLI (default app)";
           };
         }
@@ -217,7 +230,7 @@
                 exit 1
               fi
             }
-            check_frozen_doc ARCHITECTURE.md fbd2a3b77cd47fba500d211de7137f6eb395cd7d7319e635a9e013bad4edcf0b
+            check_frozen_doc ARCHITECTURE.md fdbf20d3949741270cb1b2c35feae748249ecda321a758ccf81b0dcbf5570fc4
             check_frozen_doc AGENTGUIDE.md f9a1bc1c6836e34493311f848883949605587e26fa64ff3a3dbc80ff8374c2da
             find "$src" -type f -name '*.sh' -exec ${pkgs.shellcheck}/bin/shellcheck {} +
             ${pkgs.shellcheck}/bin/shellcheck "$src/.githooks/pre-commit"

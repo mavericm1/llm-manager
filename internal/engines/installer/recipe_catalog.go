@@ -478,6 +478,13 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 		if c.Vulkan.LoaderDiscovery == "linked" && !host.Vulkan.LoaderPresent {
 			return false, "engine links the Vulkan loader but no Vulkan loader library was found on the host"
 		}
+	case "metal":
+		if host.Metal.Confidence != hwdetect.ConfidenceVerified {
+			return false, "Metal capability unverified (system_profiler missing, failed or timed out)"
+		}
+		if !host.Metal.Available {
+			return false, "no verified Apple Metal GPU available"
+		}
 	default:
 		return false, fmt.Sprintf("unknown backend %q", orUnknown(c.Backend))
 	}

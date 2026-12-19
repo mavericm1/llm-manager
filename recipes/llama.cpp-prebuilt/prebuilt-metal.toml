@@ -1,0 +1,48 @@
+# recipes/llama.cpp-prebuilt/prebuilt-metal.toml — zero-compile Apple Silicon
+# Metal variant from the official upstream llama.cpp b13467 GitHub Release.
+#
+# Verified 2026-12-18 against b13467 on Apple Silicon macOS (darwin/aarch64):
+#
+#   - asset llama-b13467-bin-macos-arm64.tar.gz: self-contained Mach-O arm64
+#     bundle under llama-b13467/ holding llama-server + bundled @rpath dylibs
+#     (libllama-server-impl.dylib, libggml-metal.1.dylib, libggml-blas.1.dylib,
+#     libggml-cpu.1.dylib, ...) + LICENSE;
+#   - links only macOS system frameworks/libraries (CoreFoundation, Security,
+#     libc++.1.dylib, libSystem.B.dylib, weak librdma.dylib) and bundled @rpath
+#     dylibs inside the immutable install directory — zero Python, zero Homebrew
+#     or external runtime dependencies;
+#   - native Apple Silicon Metal execution verified (`llama-server --version`).
+
+revision = 1
+variant = "prebuilt-metal"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13467/llama-b13467-bin-macos-arm64.tar.gz",
+]
+# Measured 2026-12-18: sha256sum of the downloaded official GitHub release
+# asset, matching the GitHub release API digest.
+sha256 = "222cafe2982f0f5b51a3337e1fc2b88d4f314cb67a0616746c043ef41032e522"
+archive_format = "tar.gz"
+executable_path = "llama-b13467/llama-server"
+# Pinned executable digest: the exact Mach-O arm64 llama-server inside the
+# verified archive (re-checked at install time against the extracted file).
+executable_sha256 = "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f"
+
+[compatibility]
+os = "darwin"
+arch = "aarch64"
+backend = "metal"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-b13467/LICENSE",
+]

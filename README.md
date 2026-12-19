@@ -149,6 +149,7 @@ Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 | `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official b13465 release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
 | `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official b13465 release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
 | `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13465 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official b13467 macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
 | `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
 | `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
 | `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.1 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |

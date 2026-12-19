@@ -246,9 +246,9 @@
           "description": "Adapter contract version; 1 in v1."
         },
         "executable": { "$ref": "#/$defs/executableName" },
-        "os": { "const": "linux" },
+        "os": { "enum": ["linux", "darwin"] },
         "arch": { "enum": ["x86_64", "aarch64"] },
-        "backend": { "enum": ["cpu", "cuda", "vulkan"] },
+        "backend": { "enum": ["cpu", "cuda", "vulkan", "metal"] },
         "linkage": {
           "enum": ["fully-static", "driver-dependent", "prebuilt-upstream"],
           "description": "'external' is rejected: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md section 5). 'prebuilt-upstream' (owner-approved Option 1 amendment) classifies a verified official upstream Linux release binary: only valid with mode == 'prebuilt' and requires glibc_min; mode == 'build' artifacts must be 'fully-static' or 'driver-dependent' (enforced by the validator)."
@@ -319,10 +319,20 @@
       "allOf": [
         {
           "if": {
-            "required": ["linkage"],
-            "properties": { "linkage": { "const": "driver-dependent" } }
+            "required": ["os", "linkage"],
+            "properties": {
+              "os": { "const": "linux" },
+              "linkage": { "const": "driver-dependent" }
+            }
           },
           "then": { "required": ["glibc_min"] }
+        },
+        {
+          "if": {
+            "required": ["os"],
+            "properties": { "os": { "const": "darwin" } }
+          },
+          "then": { "not": { "required": ["glibc_min"] } }
         },
         {
           "if": {
@@ -337,13 +347,31 @@
             "properties": { "linkage": { "const": "prebuilt-upstream" } }
           },
           "then": {
+            "properties": {
+              "mode": { "const": "prebuilt" }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["os", "linkage"],
+            "properties": {
+              "os": { "const": "linux" },
+              "linkage": { "const": "prebuilt-upstream" }
+            }
+          },
+          "then": { "required": ["glibc_min"] }
+        },
+        {
+          "if": {
+            "required": ["backend"],
+            "properties": { "backend": { "const": "metal" } }
+          },
+          "then": {
             "allOf": [
-              { "required": ["glibc_min"] },
-              {
-                "properties": {
-                  "mode": { "const": "prebuilt" }
-                }
-              }
+              { "properties": { "os": { "const": "darwin" } } },
+              { "not": { "required": ["cuda"] } },
+              { "not": { "required": ["vulkan"] } }
             ]
           }
         },
