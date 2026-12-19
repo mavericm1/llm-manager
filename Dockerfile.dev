@@ -1,0 +1,43 @@
+# Dockerfile.dev — unprivileged Nix dev-environment image for llm-manager.
+#
+# Everything a contributor needs (Go, golangci-lint, shellcheck, cmake,
+# ninja, verify-elf, taplo, minisign, ...) comes from the pinned flake at
+# runtime via `nix develop` — the image itself is just Nix + a smart
+# entrypoint. See docs/contributing.md.
+#
+# Build/run via docker-compose.yml (recommended) or plain Docker:
+#   docker build -f Dockerfile.dev -t llm-manager-dev:local .
+#   docker run --rm -it -v "$PWD:/workspace" llm-manager-dev:local
+
+ARG NIX_IMAGE=nixos/nix:latest
+FROM ${NIX_IMAGE}
+
+# Unprivileged-Docker-compatible Nix configuration:
+#   - experimental-features: nix-command + flakes (required for this repo).
+#   - filter-syscalls = false: Nix's seccomp syscall filter breaks inside
+#     Docker's default seccomp profile; disabling it avoids spurious
+#     "Operation not permitted" failures.
+#   - sandbox = false: no --privileged needed in Docker. NOTE: native Nix
+#     (host/NixOS/CI) runs with the FULL sandbox — this only relaxes Nix
+#     inside the container. See docs/contributing.md.
+#   - accept-flake-config = false: never honor untrusted .config/nix paths.
+RUN mkdir -p /etc/nix && cat > /etc/nix/nix.conf <<'EOF'
+experimental-features = nix-command flakes
+filter-syscalls = false
+sandbox = false
+accept-flake-config = false
+EOF
+
+# The repo is bind-mounted from the host at /workspace; the host UID/GUID
+# never matches the container root, so Git would refuse it ("dubious
+# ownership"). Mark the mount point safe for every user.
+RUN git config --system --add safe.directory /workspace
+
+COPY docker/dev-entrypoint.sh /usr/local/bin/dev-entrypoint
+RUN chmod 0755 /usr/local/bin/dev-entrypoint
+
+WORKDIR /workspace
+
+# No arguments → interactive `nix develop`; `nix ...` → raw passthrough;
+# anything else → `nix develop --command ...` (see the entrypoint script).
+ENTRYPOINT ["/usr/local/bin/dev-entrypoint"]

@@ -1,0 +1,9 @@
+# Keep the Docker build context tiny — the dev image only needs
+# docker/dev-entrypoint.sh at build time; the repo itself is bind-mounted
+# into /workspace at runtime by docker-compose.yml.
+.git/
+build/out/
+dist/
+result
+result-*
+.vscode/

@@ -72,9 +72,30 @@ nix flake check               # docs guard + frozen-doc SHA-256, shellcheck,
                               # contract tests, go vet/test, static-binary gate
 ```
 
-Contributors: `nix develop` for the dev shell, then read
-[`AGENTGUIDE.md`](AGENTGUIDE.md) (mandatory onboarding) before touching
-anything.
+## Contributing
+
+Full guide: **[docs/contributing.md](docs/contributing.md)** — read
+[`AGENTGUIDE.md`](AGENTGUIDE.md) (mandatory onboarding, frozen) first.
+
+**Docker-first (no Nix installation required):**
+
+```sh
+docker compose run --rm dev              # interactive Nix dev shell (first run caches the Nix store)
+docker compose run --rm dev go test ./...
+docker compose run --rm dev nix flake check
+```
+
+**Native Nix / NixOS:**
+
+```sh
+nix develop                              # dev shell
+nix build .#llmmgr && nix flake check    # build + full verification gate
+```
+
+Essential rules: `git add` new files **before** any Nix command;
+`ARCHITECTURE.md` & `AGENTGUIDE.md` are frozen (discuss changes in an
+issue/PR first); activate the pre-commit guard with
+`git config core.hooksPath .githooks`.
 
 ## CLI (every command verified against `--help`)
 
@@ -270,6 +291,7 @@ in `state/logs/`.
 ## Documentation map
 
 - **[docs/quickstart.md](docs/quickstart.md)** — verified turnkey local guide (build → engines → models → run → serve → profiles → state → other hosts)
+- **[docs/contributing.md](docs/contributing.md)** — contributor guide: Docker/Compose dev environment (no Nix needed), native Nix workflow, repo rules, recipe workflow, PR checklist
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — the design (frozen spec; owner-approved)
 - **[AGENTGUIDE.md](AGENTGUIDE.md)** — mandatory onboarding for contributors & agents (frozen)
 - **Frozen contracts** — [`docs/contracts/recipe-schema.md`](docs/contracts/recipe-schema.md),

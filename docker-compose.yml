@@ -1,0 +1,57 @@
+# docker-compose.yml — Docker-based Nix dev environment for llm-manager.
+#
+# No Nix installation required on the host: the dev image ships Nix, and
+# every tool (Go, golangci-lint, shellcheck, cmake, ninja, verify-elf, ...)
+# comes from the pinned flake inside the container. Full guide:
+# docs/contributing.md.
+#
+#   docker compose run --rm dev                    # interactive dev shell
+#   docker compose run --rm dev go test ./...      # one-off command
+#   docker compose run --rm dev nix flake check    # full flake verification
+#   docker compose up --service-ports dev          # `llmmgr serve` on :8080
+
+services:
+  dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    image: llm-manager-dev:local
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    # Run with tini as PID 1: reaps orphaned zombie processes (e.g. engine
+    # children reparented after a SIGKILLed manager in acceptance tests).
+    init: true
+    volumes:
+      # The repo itself (bind mount; entrypoint works from /workspace).
+      - .:/workspace
+      # Persist the Nix store so the first-run download is a one-time cost:
+      # subsequent `docker compose run --rm dev ...` calls start in <1s.
+      - nix-store:/nix
+      - nix-cache:/root/.cache/nix
+      # Persist Go module + build caches across container runs.
+      - go-mod-cache:/root/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+    # Only published with `docker compose up --service-ports` (or `up`);
+    # plain `docker compose run --rm dev ...` never conflicts with a host
+    # service on port 8080. Bound to loopback only.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Optional NVIDIA GPU passthrough for contributors testing CUDA builds /
+    # inference inside Docker (requires nvidia-container-toolkit on the
+    # host). Uncomment to always grant GPUs:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    # ...or per-run without editing this file:
+    #   docker compose run --rm --gpus all dev nix develop --command ...
+
+volumes:
+  nix-store:
+  nix-cache:
+  go-mod-cache:
+  go-build-cache:

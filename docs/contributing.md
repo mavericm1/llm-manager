@@ -1,0 +1,228 @@
+# Contributing to llm-manager
+
+Welcome! This guide covers everything you need to build, test and verify
+`llmmgr` — either entirely in **Docker** (no Nix installation required) or
+with **native Nix / NixOS**.
+
+Before you touch anything, read the two mandatory documents:
+
+1. [`AGENTGUIDE.md`](../AGENTGUIDE.md) — mandatory onboarding & workflow rules
+   (frozen).
+2. [`ARCHITECTURE.md`](../ARCHITECTURE.md) — the design (frozen spec).
+
+---
+
+## 1. Developing with Docker (no Nix installation required)
+
+### Prerequisites
+
+- **Docker** (any recent version) and **Docker Compose v2**
+  (`docker compose version` should print `Docker Compose version v2.x` or
+  newer).
+- That's it. The dev image ships Nix; every tool (Go, `golangci-lint`,
+  `shellcheck`, `cmake`, `ninja`, `verify-elf`, `taplo`, `minisign`, …) comes
+  from the pinned `flake.lock` inside the container.
+
+### How it works
+
+`docker-compose.yml` builds `Dockerfile.dev` (base: `nixos/nix`) into
+`llm-manager-dev:local` and bind-mounts this repo at `/workspace`. The
+entrypoint (`docker/dev-entrypoint.sh`) dispatches:
+
+| You run | Entrypoint executes |
+| --- | --- |
+| `docker compose run --rm dev` (no args) | `nix develop` — interactive dev shell |
+| `docker compose run --rm dev nix flake check` | `nix flake check` (raw Nix passthrough) |
+| `docker compose run --rm dev go test ./...` | `nix develop --command go test ./...` |
+| `docker compose run --rm dev bash` | `nix develop --command bash` (shell inside the dev shell) |
+
+### Interactive dev shell
+
+```sh
+docker compose build          # first time only (~1 min; Nix itself is cached)
+docker compose run --rm dev   # → nix develop: Go, linters, cmake, ninja, ...
+```
+
+Inside the shell you have the exact same toolchain as native `nix develop`.
+
+### One-off commands
+
+```sh
+docker compose run --rm dev go test ./...
+docker compose run --rm dev golangci-lint run
+docker compose run --rm dev nix flake check
+docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.1
+docker compose run --rm dev python3 -m unittest discover -s build/tests -v
+docker compose run --rm dev nix build .#llmmgr
+docker compose run --rm dev nix run .#llmmgr -- --version
+```
+
+**First-run note:** the first `nix develop` / `nix flake check` downloads the
+whole Nix store closure (Go toolchain, linters, nixpkgs, …) into the named
+volume `nix-store` — this can take several minutes. It is a **one-time** cost:
+the volumes (`nix-store`, `nix-cache`, `go-mod-cache`, `go-build-cache`)
+persist across container runs, so every subsequent
+`docker compose run --rm dev ...` starts in under a second.
+
+### Sandbox caveat (Docker vs native Nix)
+
+Inside the container, `Dockerfile.dev` configures Nix with `sandbox = false`
+(and `filter-syscalls = false`) so it runs **unprivileged** — no
+`--privileged` needed. **Native Nix (host, NixOS, CI) always runs with the
+full sandbox.** Nothing you do differently in Docker is a substitute for the
+hermetic native verification below; treat `nix flake check` results from
+either environment as equivalent gates.
+
+### Testing `llmmgr serve` with published ports
+
+Port `8080` is published on `127.0.0.1` only when the service is started with
+ports (`up` / `--service-ports`); plain `docker compose run --rm dev ...`
+never touches host port 8080:
+
+```sh
+docker compose run --rm --service-ports dev \
+  nix develop --command llmmgr serve --host 0.0.0.0 --port 8080
+# from the host:
+curl -s http://127.0.0.1:8080/v1/models
+```
+
+### Optional: NVIDIA GPU passthrough
+
+To test CUDA builds / GPU inference inside the container (host needs
+`nvidia-container-toolkit`):
+
+```sh
+docker compose run --rm --gpus all dev
+```
+
+or uncomment the `deploy.resources.reservations.devices` snippet in
+`docker-compose.yml` to always grant GPUs to the `dev` service.
+
+### Cleanup
+
+```sh
+docker compose down -v            # removes containers + named volumes (Nix store cache!)
+docker rmi llm-manager-dev:local  # optional: drop the dev image
+```
+
+`down -v` deletes the cached Nix store — the next run re-downloads it. Use
+plain `docker compose down` when you just want to stop containers and keep
+the cache.
+
+---
+
+## 2. Developing with native Nix / NixOS
+
+On NixOS (or any Linux with Nix installed), from the repo root:
+
+```sh
+nix develop                                   # dev shell (same tools as Docker)
+nix build .#llmmgr                            # → ./result/bin/llmmgr (fully static)
+nix run .#llmmgr -- --help                    # run straight from the flake
+nix flake check                               # the full verification gate
+```
+
+Native Nix runs with the **full sandbox** — this is the authoritative
+verification path (and what CI runs).
+
+---
+
+## 3. Essential repo rules
+
+- **Always `git add` new files BEFORE running Nix commands.** Nix flakes only
+  see git-tracked files; an untracked file is invisible and you'll get stale
+  or confusing results.
+- **Five JSON state files, no SQLite.** All local state lives in five
+  dedicated, schema-versioned (`"schema": 1`) JSON files under
+  `~/.local/state/llm-manager/` (see `AGENTGUIDE.md` §3 and
+  [`docs/contracts/store-layout.md`](contracts/store-layout.md)). Never add
+  an embedded database or SQLite driver.
+- **Activate the pre-commit hook** (guards the frozen docs):
+
+  ```sh
+  git config core.hooksPath .githooks
+  ```
+
+- **`ARCHITECTURE.md` and `AGENTGUIDE.md` are FROZEN.** They are protected by
+  a SHA-256 pin in `flake.nix`, the pre-commit hook, and read-only file
+  permissions. Never edit them; if reality conflicts with them, raise it in
+  an issue/PR and wait for owner approval (see `AGENTGUIDE.md` §4).
+- **Keep `flake.lock` and `go.sum` tracked and committed.** They are part of
+  reproducibility — never git-ignore them.
+- **Go standards:** `CGO_ENABLED=0` always, explicit error wrapping
+  (`%w`), `context.Context` propagated through every layer, no `sh -c`
+  shell-outs, strict path-traversal validation, never log secrets.
+
+---
+
+## 4. Adding or updating engine recipes
+
+The project policy is **prebuilt-first**: when upstream ships release
+binaries that pass our exact linkage/runtime gates, we verify and use them
+directly (`mode = "prebuilt"`, zero self-compilation, zero re-hosting)
+instead of recompiling. From-source recipes remain the pinned fallback.
+
+Workflow for adding/updating a recipe family:
+
+1. **Check for drift / new upstream releases:**
+
+   ```sh
+   nix develop --command ./scripts/check-upstream-releases.sh          # human report
+   nix develop --command ./scripts/check-upstream-releases.sh --json   # machine-readable
+   ```
+
+2. **For prebuilt families, bump in place** with the automated updater
+   (downloads + SHA-256-verifies every pinned asset, recomputes executable
+   hashes, re-validates every recipe through the frozen schema validator
+   before any write):
+
+   ```sh
+   nix develop --command ./scripts/update-prebuilt-recipe.sh <recipe.toml> --dry-run  # planned diff
+   nix develop --command ./scripts/update-prebuilt-recipe.sh <recipe.toml> --verify-elf
+   ```
+
+3. **Validate any recipe against the frozen schema v1:**
+
+   ```sh
+   nix develop --command python3 recipes/schema/v1/validate-recipe.py <recipe.toml>
+   ```
+
+4. **Verify ELF linkage of any produced/downloaded binary** with the
+   mandatory `verify-elf` gate (choose the class matching the recipe:
+   `fully-static` for musl CPU builds, `driver-dependent` for CUDA,
+   `prebuilt-upstream` for verified upstream release binaries):
+
+   ```sh
+   nix run .#verify-elf -- --class fully-static --arch x86_64 <binary>
+   nix run .#verify-elf -- --class prebuilt-upstream --arch x86_64 <package-root>
+   ```
+
+Recipe Schema v1 is a **frozen contract**
+([`docs/contracts/recipe-schema.md`](contracts/recipe-schema.md)) — do not
+extend or fork it yourself; raise schema changes to the project owner.
+
+---
+
+## 5. PR verification checklist
+
+Before opening a PR, run (natively or via Docker — see §1 for the
+`docker compose run --rm dev ...` equivalents). These are the exact gates CI
+runs (`.github/workflows/ci.yml`):
+
+```sh
+git add -A                                # Nix only sees tracked files!
+nix flake check                           # docs guard + frozen-doc SHA-256, shellcheck,
+                                          # contract tests, go vet/test, static-binary gate
+nix develop --command golangci-lint run   # Go lint — 0 issues required
+nix develop --command python3 -m unittest discover -s build/tests -v
+nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --out-dir /tmp/llmmgr-ci-dist
+(cd /tmp/llmmgr-ci-dist && sha256sum -c SHA256SUMS.txt)
+```
+
+Plus:
+
+- [ ] Unit tests + fixtures added for your change (`go test ./...` green).
+- [ ] ELF linkage verified for any built binary (`verify-elf`, `readelf -d` /
+      `readelf -l`).
+- [ ] `ARCHITECTURE.md` / `AGENTGUIDE.md` untouched (frozen).
+- [ ] `flake.lock` / `go.sum` committed, no secrets or binaries committed.
