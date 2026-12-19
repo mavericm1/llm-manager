@@ -426,6 +426,9 @@ func (m *Model) submitCatalogForm(existing bool, values map[string]string, check
 			return nil
 		}
 		m.setStatus("catalog %s saved (%s)", id, entry.HFRef)
+		if m.tab == TabAliasesProfiles {
+			return tea.Batch(m.refreshCatalog(), m.refreshAliasesProfiles())
+		}
 		return m.refreshCatalog()
 	})
 }

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -147,6 +146,7 @@ func (s *Service) ListAliases() []AliasRow {
 // HFRef is rejected by the document validation.
 func (s *Service) SetAlias(name string, entry config.AliasEntry) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := *s.cfg.Aliases
 	entries := make(map[string]config.AliasEntry, len(next.Entries)+1)
 	for k, v := range next.Entries {
@@ -154,24 +154,21 @@ func (s *Service) SetAlias(name string, entry config.AliasEntry) error {
 	}
 	entries[name] = entry
 	next.Entries = entries
-	s.mu.Unlock()
 
 	doc := next
 	if err := config.SaveAliases(s.cfg.Paths.AliasesFile(), &doc); err != nil {
 		return err
 	}
-	s.mu.Lock()
 	s.cfg.Aliases = &doc
-	s.mu.Unlock()
 	return nil
 }
 
 // DeleteAlias removes one alias entry (atomic save + reload).
 func (s *Service) DeleteAlias(name string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := *s.cfg.Aliases
 	if _, ok := next.Entries[name]; !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("config: alias %q is not configured", name)
 	}
 	entries := make(map[string]config.AliasEntry, len(next.Entries))
@@ -182,15 +179,12 @@ func (s *Service) DeleteAlias(name string) error {
 		entries[k] = v
 	}
 	next.Entries = entries
-	s.mu.Unlock()
 
 	doc := next
 	if err := config.SaveAliases(s.cfg.Paths.AliasesFile(), &doc); err != nil {
 		return err
 	}
-	s.mu.Lock()
 	s.cfg.Aliases = &doc
-	s.mu.Unlock()
 	return nil
 }
 
@@ -203,9 +197,9 @@ func (s *Service) RenameAlias(oldName, newName string, entry config.AliasEntry) 
 		return s.SetAlias(oldName, entry)
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := *s.cfg.Aliases
 	if _, ok := next.Entries[oldName]; !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("config: alias %q is not configured", oldName)
 	}
 	entries := make(map[string]config.AliasEntry, len(next.Entries))
@@ -217,15 +211,12 @@ func (s *Service) RenameAlias(oldName, newName string, entry config.AliasEntry) 
 	}
 	entries[newName] = entry
 	next.Entries = entries
-	s.mu.Unlock()
 
 	doc := next
 	if err := config.SaveAliases(s.cfg.Paths.AliasesFile(), &doc); err != nil {
 		return err
 	}
-	s.mu.Lock()
 	s.cfg.Aliases = &doc
-	s.mu.Unlock()
 	return nil
 }
 
@@ -783,7 +774,11 @@ func (s *Service) ReadLog(instanceID string, maxBytes int) (string, error) {
 	if err := config.ValidateSegment(instanceID); err != nil {
 		return "", fmt.Errorf("tui: invalid instance id %q: %w", instanceID, err)
 	}
-	path := filepath.Join(s.cfg.Paths.LogsDir(), instanceID+".log")
+	// Enforce both path-traversal and symlink-escape containment inside LogsDir.
+	path, err := config.SafeJoin(s.cfg.Paths.LogsDir(), instanceID+".log")
+	if err != nil {
+		return "", fmt.Errorf("tui: invalid log path for %q: %w", instanceID, err)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {

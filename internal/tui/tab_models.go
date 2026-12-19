@@ -213,6 +213,9 @@ func (m *Model) openSetAliasesForm(set store.ModelSet) tea.Cmd {
 					return nil
 				}
 				m.setStatus("aliases updated")
+				if m.tab == TabAliasesProfiles {
+					return tea.Batch(m.refreshModels(), m.refreshAliasesProfiles())
+				}
 				return m.refreshModels()
 			})
 		},

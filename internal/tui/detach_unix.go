@@ -18,3 +18,13 @@ func configureDetachedCmd(cmd *exec.Cmd) {
 func signalProcess(pid int, sig syscall.Signal) error {
 	return syscall.Kill(pid, sig)
 }
+
+// signalProcessGroup delivers sig to the detached child's process group
+// (-pid, since Setsid: true places the child in pgid == pid), falling back
+// to pid directly if the group no longer exists.
+func signalProcessGroup(pid int, sig syscall.Signal) error {
+	if err := syscall.Kill(-pid, sig); err != nil {
+		return syscall.Kill(pid, sig)
+	}
+	return nil
+}

@@ -180,21 +180,27 @@ func (m *Model) openBenchForm(prefill string) tea.Cmd {
 			}
 			opts.Options = rtOpts
 			for _, spec := range []struct {
-				label string
-				dst   *int
-				def   int
+				label     string
+				dst       *int
+				def       int
+				allowZero bool
 			}{
-				{"prompt-tokens", &opts.PromptTokens, bench.DefaultPromptTokens},
-				{"gen-tokens", &opts.GenTokens, bench.DefaultGenTokens},
-				{"runs", &opts.Runs, bench.DefaultRuns},
-				{"warmup", &opts.Warmup, bench.DefaultWarmup},
+				{"prompt-tokens", &opts.PromptTokens, bench.DefaultPromptTokens, false},
+				{"gen-tokens", &opts.GenTokens, bench.DefaultGenTokens, false},
+				{"runs", &opts.Runs, bench.DefaultRuns, false},
+				{"warmup", &opts.Warmup, bench.DefaultWarmup, true},
 			} {
-				n, perr := parseOptInt(spec.label, values[spec.label])
+				raw := strings.TrimSpace(values[spec.label])
+				if raw == "" {
+					*spec.dst = spec.def
+					continue
+				}
+				n, perr := parseOptInt(spec.label, raw)
 				if perr != nil {
 					m.setStatusErr("%v", perr)
 					return nil
 				}
-				if n == 0 {
+				if n == 0 && !spec.allowZero {
 					n = spec.def
 				}
 				*spec.dst = n

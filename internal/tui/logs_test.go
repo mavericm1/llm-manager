@@ -248,6 +248,27 @@ func TestReadLogSeeksTailOnLargeFile(t *testing.T) {
 	}
 }
 
+// TestReadLogBlocksSymlinkEscape verifies ReadLog rejects symlinks inside
+// LogsDir that escape outside LogsDir (AGENTGUIDE.md §4 / SafeJoin).
+func TestReadLogBlocksSymlinkEscape(t *testing.T) {
+	svc, _ := newTestRuntime(t)
+	logsDir := svc.Paths().LogsDir()
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("top-secret\n"), 0o600); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	linkPath := filepath.Join(logsDir, "escape.log")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := svc.ReadLog("escape", 4096); err == nil {
+		t.Fatal("ReadLog read through escaping symlink; want path-escape error")
+	}
+}
+
 // TestLogsTabLiveFilterPreviewAndActivityToggle verifies the upgraded TabLogs
 // UI: LIVE highlighting, inline right-pane tail preview, live-only filter
 // (`a`), preview <-> activity toggle (`v`), PID/source search filter (`/`),

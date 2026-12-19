@@ -287,9 +287,11 @@ func (r *RuntimeManager) startDetachedServer(
 
 	boundAddr, readyErr := waitDetachedServeReady(ctx, logPath, bindHost, bindPort, waitCh)
 	if readyErr != nil {
-		// Abort any still-living child cleanly on timeout/cancel.
-		if stErr == nil && isSessionAlive(DetachedSession{PID: pid, ProcStartTime: startTime}) {
-			_ = signalProcess(pid, syscall.SIGTERM)
+		// Abort any still-living child process group cleanly (SIGTERM -> SIGKILL).
+		if stErr == nil {
+			abortCtx, abortCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = stopVerifiedProcess(abortCtx, DetachedSession{PID: pid, ProcStartTime: startTime})
+			abortCancel()
 		}
 		r.setLastError(readyErr.Error())
 		return readyErr
@@ -384,9 +386,9 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 		case werr := <-waitCh:
 			tail := readTailString(logPath, 2048)
 			if tail != "" {
-				return "", fmt.Errorf("tui: detached serve exited before ready (%v): %s", werr, strings.TrimSpace(tail))
+				return "", fmt.Errorf("tui: detached serve exited before ready (%w): %s", werr, strings.TrimSpace(tail))
 			}
-			return "", fmt.Errorf("tui: detached serve exited before ready: %v", werr)
+			return "", fmt.Errorf("tui: detached serve exited before ready: %w", werr)
 		case <-ctx.Done():
 			return "", fmt.Errorf("tui: detached serve startup canceled: %w", ctx.Err())
 		case <-deadline.C:
@@ -396,8 +398,8 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 			}
 			return "", errors.New("tui: detached serve timed out waiting for readiness")
 		case <-ticker.C:
-			if data, err := os.ReadFile(logPath); err == nil {
-				if addr := parseServeBoundAddr(string(data)); addr != "" {
+			if tail := readTailString(logPath, 64*1024); tail != "" {
+				if addr := parseServeBoundAddr(tail); addr != "" {
 					boundAddr = addr
 				}
 			}
@@ -530,8 +532,10 @@ func (r *RuntimeManager) startDetachedRun(ctx context.Context, selfBin string, o
 
 	parsed, readyErr := waitDetachedRunReady(ctx, logPath, opts.StartupTimeout, waitCh)
 	if readyErr != nil {
-		if stErr == nil && isSessionAlive(DetachedSession{PID: pid, ProcStartTime: startTime}) {
-			_ = signalProcess(pid, syscall.SIGTERM)
+		if stErr == nil {
+			abortCtx, abortCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = stopVerifiedProcess(abortCtx, DetachedSession{PID: pid, ProcStartTime: startTime})
+			abortCancel()
 		}
 		return InstanceInfo{}, readyErr
 	}
@@ -700,9 +704,9 @@ func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout ti
 		case werr := <-waitCh:
 			tail := readTailString(logPath, 4096)
 			if tail != "" {
-				return parsedRunReady{}, fmt.Errorf("tui: detached run exited before ready (%v): %s", werr, strings.TrimSpace(tail))
+				return parsedRunReady{}, fmt.Errorf("tui: detached run exited before ready (%w): %s", werr, strings.TrimSpace(tail))
 			}
-			return parsedRunReady{}, fmt.Errorf("tui: detached run exited before ready: %v", werr)
+			return parsedRunReady{}, fmt.Errorf("tui: detached run exited before ready: %w", werr)
 		case <-ctx.Done():
 			return parsedRunReady{}, fmt.Errorf("tui: detached run startup canceled: %w", ctx.Err())
 		case <-deadline.C:
@@ -712,8 +716,8 @@ func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout ti
 			}
 			return parsedRunReady{}, errors.New("tui: detached run timed out waiting for readiness")
 		case <-ticker.C:
-			if data, err := os.ReadFile(logPath); err == nil {
-				if parsed, ok := parseRunReadyLog(string(data)); ok {
+			if tail := readTailString(logPath, 64*1024); tail != "" {
+				if parsed, ok := parseRunReadyLog(tail); ok {
 					return parsed, nil
 				}
 			}
@@ -796,7 +800,18 @@ func setOrReplaceEnv(env []string, key, val string) []string {
 }
 
 func readTailString(path string, maxBytes int) string {
-	data, err := os.ReadFile(path)
+	if maxBytes <= 0 {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if info, serr := f.Stat(); serr == nil && info.Size() > int64(maxBytes) {
+		_, _ = f.Seek(info.Size()-int64(maxBytes), io.SeekStart)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+4096))
 	if err != nil {
 		return ""
 	}
@@ -806,21 +821,22 @@ func readTailString(path string, maxBytes int) string {
 	return string(data)
 }
 
-// stopVerifiedProcess sends SIGTERM to sess.PID ONLY after verifying that
-// ProcStartTime still matches (never signalling a recycled PID), then waits
-// up to 15s for the process to exit.
+// stopVerifiedProcess sends SIGTERM to sess.PID's process group ONLY after
+// verifying that ProcStartTime still matches (never signalling a recycled
+// PID), waits a bounded grace period (10s), and if the verified process is
+// still alive escalates to SIGKILL before returning (ARCHITECTURE.md §7).
 func stopVerifiedProcess(ctx context.Context, sess DetachedSession) error {
 	if !isSessionAlive(sess) {
 		return nil // already exited
 	}
-	if err := signalProcess(sess.PID, syscall.SIGTERM); err != nil {
+	if err := signalProcessGroup(sess.PID, syscall.SIGTERM); err != nil {
 		if !isSessionAlive(sess) {
 			return nil
 		}
 		return fmt.Errorf("tui: signal pid %d: %w", sess.PID, err)
 	}
-	deadline := time.NewTimer(15 * time.Second)
-	defer deadline.Stop()
+	grace := time.NewTimer(10 * time.Second)
+	defer grace.Stop()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -829,9 +845,30 @@ func stopVerifiedProcess(ctx context.Context, sess DetachedSession) error {
 		}
 		select {
 		case <-ctx.Done():
+			// Re-verify identity before escalating on context expiry.
+			if isSessionAlive(sess) {
+				_ = signalProcessGroup(sess.PID, syscall.SIGKILL)
+			}
 			return fmt.Errorf("tui: stop pid %d: %w", sess.PID, ctx.Err())
-		case <-deadline.C:
-			return fmt.Errorf("tui: timed out waiting for pid %d to stop", sess.PID)
+		case <-grace.C:
+			if !isSessionAlive(sess) {
+				return nil
+			}
+			if err := signalProcessGroup(sess.PID, syscall.SIGKILL); err != nil && isSessionAlive(sess) {
+				return fmt.Errorf("tui: sigkill pid %d: %w", sess.PID, err)
+			}
+			killWait := time.NewTimer(3 * time.Second)
+			defer killWait.Stop()
+			for {
+				if !isSessionAlive(sess) {
+					return nil
+				}
+				select {
+				case <-killWait.C:
+					return fmt.Errorf("tui: timed out waiting for pid %d to exit after SIGKILL", sess.PID)
+				case <-ticker.C:
+				}
+			}
 		case <-ticker.C:
 		}
 	}

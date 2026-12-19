@@ -206,6 +206,10 @@ func (m *Model) Detached() bool { return m.detached }
 // running after a detach exit.
 func (m *Model) DetachedSummary() string { return m.rt.ActiveSummary() }
 
+// CancelJobs cancels every in-flight background job context (called on TUI
+// exit so background goroutines terminate cleanly).
+func (m *Model) CancelJobs() { m.jobs.CancelAll() }
+
 // NotifyReattached seeds the model state and status banner when `llmmgr
 // tui` automatically reattaches to detached sessions on startup.
 func (m *Model) NotifyReattached(summary ReattachSummary) {
@@ -437,6 +441,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	}
 
+	// Terminal-native copy/selection: ignore Shift-modified mouse events on
+	// BOTH modals and the root screen (docs/tui.md).
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok && mouseMsg.Shift {
+		return m, nil
+	}
+
 	// Modal routing has priority (modals handle their own mouse events).
 	if m.modal != nil {
 		cmd, closed := m.modal.update(m, msg)
@@ -495,6 +505,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.setTab(Tab(prev))
 		case keyMsg.Type == tea.KeyF5:
 			return m, m.refreshTab()
+		case keyMsg.Type == tea.KeyEsc:
+			if cmd, cleared := m.clearActiveFilter(); cleared {
+				return m, cmd
+			}
 		}
 		if keyMsg.Type == tea.KeyRunes && len(keyMsg.Runes) == 1 {
 			d := keyMsg.Runes[0]
@@ -591,6 +605,50 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 		return m.loadSelectedLogPreview()
 	}
 	return nil
+}
+
+// clearActiveFilter clears the active tab's inline filter when non-empty
+// (bound to Esc on root screens so "Esc clears" works across every filtered
+// tab). Returns (cmd, true) when a filter was cleared.
+func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
+	switch m.tab {
+	case TabModels:
+		if m.models.filter != "" {
+			m.models.filter = ""
+			m.models.cursor = 0
+			m.setStatus("filter cleared")
+			return m.refreshModels(), true
+		}
+	case TabCatalog:
+		if m.catalog.filter != "" {
+			m.catalog.filter = ""
+			m.catalog.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
+		}
+	case TabAliasesProfiles:
+		if m.aliasesProfiles.view == 0 && m.aliasesProfiles.filter != "" {
+			m.aliasesProfiles.filter = ""
+			m.aliasesProfiles.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
+		}
+	case TabLogs:
+		if m.logs.filter != "" {
+			m.logs.filter = ""
+			m.logs.cursor = 0
+			m.setStatus("filter cleared")
+			return m.loadSelectedLogPreview(), true
+		}
+	case TabBench:
+		if m.bench.filter != "" {
+			m.bench.filter = ""
+			m.bench.cursor = 0
+			m.setStatus("filter cleared")
+			return m.refreshBench(), true
+		}
+	}
+	return nil, false
 }
 
 // updateTab routes a key message to the active tab's handler.

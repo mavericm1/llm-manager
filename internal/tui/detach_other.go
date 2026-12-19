@@ -19,3 +19,8 @@ func signalProcess(pid int, sig syscall.Signal) error {
 	}
 	return proc.Signal(sig)
 }
+
+// signalProcessGroup falls back to signalProcess on non-POSIX hosts.
+func signalProcessGroup(pid int, sig syscall.Signal) error {
+	return signalProcess(pid, sig)
+}

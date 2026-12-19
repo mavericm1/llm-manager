@@ -13,8 +13,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// refreshConfig is synchronous: the config document is in memory.
-func (m *Model) refreshConfig() tea.Cmd { return nil }
+// refreshConfig reloads config.toml from disk so external CLI edits appear
+// on tab switch / F5.
+func (m *Model) refreshConfig() tea.Cmd {
+	if err := m.svc.ReloadConfig(); err != nil {
+		m.setStatusErr("config: %v", err)
+	}
+	return nil
+}
 
 // updateConfig routes the config tab keys.
 func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {

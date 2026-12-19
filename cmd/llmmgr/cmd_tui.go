@@ -107,9 +107,14 @@ func runTUI(app *App, startTab tui.Tab, profilesView, noMouse bool) int {
 	}
 
 	rt := tui.NewRuntimeManager(svc)
-	reattached := rt.Reattach(context.Background())
+	cmdCtx, cmdCancel := app.commandContext()
+	defer cmdCancel()
+	reattachCtx, reattachCancel := context.WithTimeout(cmdCtx, 5*time.Second)
+	reattached := rt.Reattach(reattachCtx)
+	reattachCancel()
 
 	model := tui.New(svc, rt, startTab)
+	defer model.CancelJobs()
 	model.AttachWarningSink(warnCh)
 	model.NotifyReattached(reattached)
 	if profilesView {

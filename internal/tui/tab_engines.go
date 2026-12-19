@@ -13,6 +13,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -320,8 +321,9 @@ func (m *Model) installSelectedRecipe(activate bool) tea.Cmd {
 }
 
 // openBuildForRecipe prefills the build form (Mode B) with the selected
-// recipe's catalog file. The file is only reachable on disk when a
-// recipes-dir is configured (the embedded catalog has no FS path).
+// recipe's catalog file. It prefers a configured recipes-dir, falls back to
+// a local ./recipes checkout when present, and otherwise opens the build
+// form directly so the user can supply a local <recipe.toml> or --staged-dir.
 func (m *Model) openBuildForRecipe() tea.Cmd {
 	view, ok := m.selectedRecipe()
 	if !ok {
@@ -329,12 +331,16 @@ func (m *Model) openBuildForRecipe() tea.Cmd {
 		return nil
 	}
 	dir := strings.TrimSpace(m.engines.recipesDir)
-	if dir == "" {
-		m.setStatusErr("build: the selected recipe resolves from the embedded catalog; set a recipes-dir (I form or the recipes job) to build from its file")
-		return nil
+	if dir != "" {
+		return m.openBuildForm(filepath.Join(dir, filepath.FromSlash(view.Entry.VariantPath)))
 	}
-	recipeFile := filepath.Join(dir, filepath.FromSlash(view.Entry.VariantPath))
-	return m.openBuildForm(recipeFile)
+	if candidate := filepath.Join("recipes", filepath.FromSlash(view.Entry.VariantPath)); candidate != "" {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return m.openBuildForm(candidate)
+		}
+	}
+	m.setStatus("embedded recipe %s has no on-disk path — enter a local <recipe.toml> or --staged-dir", view.Entry.Key())
+	return m.openBuildForm("")
 }
 
 // formatRecipeDetails renders the full recipe record.
@@ -404,6 +410,9 @@ func (m *Model) openPrebuiltForm(entry installer.RecipeEntry) tea.Cmd {
 				CompanionPaths: parseCSV(values["companions"]),
 				SkipNixOSPatch: checks["no-nixos-patch"],
 				RecipesDir:     strings.TrimSpace(values["recipes-dir"]),
+			}
+			if opts.RecipesDir != "" {
+				m.engines.recipesDir = opts.RecipesDir
 			}
 			svc := m.svc
 			if recipeFile := strings.TrimSpace(values["recipe file"]); recipeFile != "" {

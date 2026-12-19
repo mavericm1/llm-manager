@@ -161,10 +161,11 @@ stderr (the alternate screen owns it).
 
 The serve form covers every `serve` flag: host, **tri-state port**
 (`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key,
-idle TTL, load timeout, min residency, max queue, max body MB (the global
-concurrent body budget follows the CLI's 4× rule), max loaded and
-placement policy. The run form covers every `run` flag including the
-tri-state `--gpu-layers` / `--flash-attention` (unset = engine default).
+idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
+max queue, max body MB (the global concurrent body budget follows the
+CLI's 4× rule), max loaded and placement policy. The run form covers every
+`run` flag including `--startup-timeout` and the tri-state `--gpu-layers` /
+`--flash-attention` (unset = engine default).
 
 The **Instances (ps)** table unifies three sources: TUI-run engines, the
 router server itself and **external leased processes**. Stopping an

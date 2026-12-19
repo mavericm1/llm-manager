@@ -169,6 +169,33 @@ func (s *Service) SaveConfig(cfg *config.Config) error {
 	return nil
 }
 
+// ReloadConfig re-reads config.toml from disk into the in-memory document
+// (falling back to defaults if absent) so external CLI edits appear on F5
+// or tab refresh.
+func (s *Service) ReloadConfig() error {
+	cfg, err := config.LoadConfig(s.cfg.Paths.ConfigFile())
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cfg.Config = cfg
+	s.mu.Unlock()
+	return nil
+}
+
+// ReloadAliases re-reads aliases.toml from disk into the in-memory document
+// (empty document if absent) so external CLI edits appear on tab refresh.
+func (s *Service) ReloadAliases() error {
+	al, err := config.LoadAliases(s.cfg.Paths.AliasesFile())
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cfg.Aliases = al
+	s.mu.Unlock()
+	return nil
+}
+
 // SetRegistryOverrides updates the session registry overrides (the
 // --registry-url / --channel / --pubkey equivalents). Empty values never
 // clobber existing ones.

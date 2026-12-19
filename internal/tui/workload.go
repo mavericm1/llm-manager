@@ -124,7 +124,7 @@ func (s *Service) ExplainWorkload(ctx context.Context, req WorkloadRequest) (str
 	var b strings.Builder
 	b.WriteString(resolver.FormatExplain(decision))
 	if len(decision.Rejections) == 0 && decision.Selected == nil {
-		b.WriteString(embeddedAutoInstallExplain(s, decision, req))
+		b.WriteString(embeddedAutoInstallExplain(ctx, s, decision, req))
 	}
 	return b.String(), nil
 }
@@ -479,7 +479,7 @@ func embeddedPolicyBlocked(decision resolver.Decision) bool {
 
 // embeddedAutoInstallExplain renders the cold-start auto-install report
 // (hardware evidence, rejected recipes, selection) for the explain view.
-func embeddedAutoInstallExplain(s *Service, decision resolver.Decision, req WorkloadRequest) string {
+func embeddedAutoInstallExplain(ctx context.Context, s *Service, decision resolver.Decision, req WorkloadRequest) string {
 	var b strings.Builder
 	b.WriteString("\nembedded prebuilt auto-install:\n")
 	fsys := s.cfg.RecipesFS
@@ -495,7 +495,7 @@ func embeddedAutoInstallExplain(s *Service, decision resolver.Decision, req Work
 		fmt.Fprintf(&b, "  (recipe catalog unavailable: %v)\n", err)
 		return b.String()
 	}
-	host, herr := s.prober.Detect(context.Background())
+	host, herr := s.prober.Detect(ctx)
 	if herr != nil {
 		fmt.Fprintf(&b, "  (hardware probe failed: %v)\n", herr)
 		return b.String()

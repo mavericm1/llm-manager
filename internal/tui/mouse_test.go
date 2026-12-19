@@ -580,6 +580,45 @@ func TestNarrowHeadersNeverDriftTableRows(t *testing.T) {
 	}
 }
 
+// TestShiftMouseIgnoredHelpToggleAndEscClearsFilter verifies three spec
+// contracts: Shift-modified mouse events are ignored (native copy), '?'
+// toggles the Help viewer closed, and Esc clears an active tab filter.
+func TestShiftMouseIgnoredHelpToggleAndEscClearsFilter(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	spans := m.tabSpans()
+	modelsSpan := spans[TabModels]
+	shiftClick := mousePress((modelsSpan.startX+modelsSpan.endX)/2, 1)
+	shiftClick.Shift = true
+	m = updateMouse(t, m, shiftClick)
+	if m.tab != TabDashboard {
+		t.Fatalf("Shift+click switched tab to %v, want TabDashboard", m.tab)
+	}
+
+	// '?' opens Help, second '?' toggles it closed.
+	_, _ = m.Update(keyMsgFromString("?"))
+	if _, ok := m.modal.(*viewerModal); !ok {
+		t.Fatalf("first '?' opened %T, want *viewerModal", m.modal)
+	}
+	_, _ = m.Update(keyMsgFromString("?"))
+	if m.modal != nil {
+		t.Fatalf("second '?' left modal open: %T", m.modal)
+	}
+
+	// Esc clears an active filter on TabModels and TabLogs.
+	m.tab = TabModels
+	m.models.filter = "qwen"
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.models.filter != "" {
+		t.Errorf("Esc did not clear Models filter: %q", m.models.filter)
+	}
+	m.tab = TabLogs
+	m.logs.filter = "serve"
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.logs.filter != "" {
+		t.Errorf("Esc did not clear Logs filter: %q", m.logs.filter)
+	}
+}
+
 // TestFormModalScrollsLongFormWithWheel verifies the wheel scrolls a long
 // form through the cursor window.
 func TestFormModalScrollsLongFormWithWheel(t *testing.T) {

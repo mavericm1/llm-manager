@@ -77,11 +77,17 @@ type aliasesProfilesState struct {
 // modelInventory.json, downloadableModels.json, profiles.toml) with
 // lightweight synchronous reads so the unified table is fresh after every
 // edit/delete.
+// refreshAliasesProfiles reloads all four backing sources from disk
+// (aliases.toml, downloadableModels.json, modelInventory.json and
+// profiles.toml).
 func (m *Model) refreshAliasesProfiles() tea.Cmd {
 	st := &m.aliasesProfiles
 	ctx := context.Background()
 
-	// Global aliases (the in-memory aliases.toml document).
+	// Reload aliases.toml from disk so CLI edits appear on tab switch / F5.
+	if err := m.svc.ReloadAliases(); err != nil {
+		m.setStatusErr("aliases: %v", err)
+	}
 	st.aliases = m.svc.ListAliases()
 
 	// Catalog entries (downloadableModels.json, sorted by ID).
@@ -639,7 +645,7 @@ func (m *Model) openEditProfileForm() tea.Cmd {
 	}
 	fields := []formField{
 		newRequiredTextField("name", p.Name, "profile name"),
-		newTextField("description", "", "human-readable description (optional)"),
+		newTextField("description", p.Description, "human-readable description (optional)"),
 	}
 	rtFields := runtimeFormFields()
 	applyPresetToForm(rtFields, presetOptionsFrom(p.Options))

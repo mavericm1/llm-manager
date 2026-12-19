@@ -113,6 +113,11 @@ func ReconcileSessions(paths config.Paths) ([]DetachedSession, error) {
 	return alive, nil
 }
 
+// errUnsupportedSessionSchema marks a tui-sessions.json written by an
+// unrecognized newer schema version so UpsertSession fails loudly instead
+// of silently overwriting it (AGENTGUIDE.md §3).
+var errUnsupportedSessionSchema = errors.New("unsupported sessions schema")
+
 // UpsertSession atomically records or updates one detached session in
 // <CacheHome>/tui-sessions.json.
 func UpsertSession(paths config.Paths, sess DetachedSession) error {
@@ -122,6 +127,9 @@ func UpsertSession(paths config.Paths, sess DetachedSession) error {
 	path := sessionsFilePath(paths)
 	doc, _, err := readSessionsDocLocked(path)
 	if err != nil {
+		if errors.Is(err, errUnsupportedSessionSchema) {
+			return err
+		}
 		// A corrupt disposable cache file is replaced cleanly.
 		doc = sessionsDoc{Schema: sessionFileSchema}
 	}
@@ -184,7 +192,7 @@ func readSessionsDocLocked(path string) (sessionsDoc, bool, error) {
 		return sessionsDoc{}, true, fmt.Errorf("tui: parse sessions %s: %w", path, err)
 	}
 	if doc.Schema != sessionFileSchema {
-		return sessionsDoc{}, true, fmt.Errorf("tui: unsupported sessions schema %d", doc.Schema)
+		return sessionsDoc{}, true, fmt.Errorf("tui: %w %d", errUnsupportedSessionSchema, doc.Schema)
 	}
 	return doc, true, nil
 }
@@ -224,8 +232,14 @@ func writeSessionsDocLocked(path string, doc sessionsDoc) error {
 		return fmt.Errorf("tui: rename sessions file: %w", err)
 	}
 	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
+		syncErr := d.Sync()
+		closeErr := d.Close()
+		if syncErr != nil {
+			return fmt.Errorf("tui: sync sessions dir: %w", syncErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("tui: close sessions dir: %w", closeErr)
+		}
 	}
 	return nil
 }

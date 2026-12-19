@@ -737,7 +737,7 @@ func (v *viewerModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	switch {
-	case keyMsg.Type == tea.KeyEsc || keyRune(keyMsg) == "q":
+	case keyMsg.Type == tea.KeyEsc || keyRune(keyMsg) == "q" || (keyRune(keyMsg) == "?" && v.title == "Keyboard Shortcuts"):
 		if v.onClose != nil {
 			v.onClose(m)
 		}

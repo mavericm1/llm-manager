@@ -60,14 +60,33 @@ type jobEmitter func(phase, detail string, percent float64, bytesDone, bytesTota
 
 // jobRunner owns the live job registry (thread-safe).
 type jobRunner struct {
-	mu    sync.Mutex
-	jobs  map[int]*jobProgress
-	seq   atomic.Int64
-	order []int
+	mu      sync.Mutex
+	jobs    map[int]*jobProgress
+	cancels map[int]context.CancelFunc
+	seq     atomic.Int64
+	order   []int
 }
 
 func newJobRunner() *jobRunner {
-	return &jobRunner{jobs: map[int]*jobProgress{}}
+	return &jobRunner{
+		jobs:    map[int]*jobProgress{},
+		cancels: map[int]context.CancelFunc{},
+	}
+}
+
+// CancelAll cancels every currently running background job context (called
+// on TUI exit so background goroutines terminate cleanly).
+func (r *jobRunner) CancelAll() {
+	r.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(r.cancels))
+	for id, fn := range r.cancels {
+		cancels = append(cancels, fn)
+		delete(r.cancels, id)
+	}
+	r.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
 }
 
 // start launches fn in a goroutine with a cancellable context and returns
@@ -77,6 +96,7 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 	ctx, cancel := context.WithCancel(context.Background())
 	r.mu.Lock()
 	r.jobs[id] = &jobProgress{Label: label, StartedAt: time.Now(), Percent: -1}
+	r.cancels[id] = cancel
 	r.order = append(r.order, id)
 	// Keep the registry bounded: drop the oldest jobs beyond 32.
 	for len(r.order) > 32 {
@@ -101,6 +121,12 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 	}
 
 	return id, func() tea.Msg {
+		defer func() {
+			r.mu.Lock()
+			delete(r.cancels, id)
+			r.mu.Unlock()
+			cancel()
+		}()
 		value, err := fn(ctx, emit)
 		r.mu.Lock()
 		if j, ok := r.jobs[id]; ok {
