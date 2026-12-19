@@ -1,0 +1,1116 @@
+{
+  "artifacts": [
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar",
+      "backend": "cuda",
+      "commit": "b28b4a0899f229143f2957a57367c45b089c4b55",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "550.54.14",
+        "ptx_targets": [],
+        "sm_targets": [
+          "86"
+        ],
+        "toolkit_version": "12.4"
+      },
+      "executable": "llama-server",
+      "executable_path": "llamampere-v0.9.1.2-linux-x86_64-cuda12-server/llama-server",
+      "executable_sha256": "551793b43b8523d4b942c87a645cb304d7014d155e2d4ec02f99d26aebc74724",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llamAmpere",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "963b30e6519f73ab4cb360998b9c809d85b4f7b9e9515f3bf2f9c1fc55d0ec87"
+      },
+      "recipe_revision": 1,
+      "sha256": "182edb455f38ca7fe056eaa0f2250a56863bfc1f69b6adf6d861673f1ef85e80",
+      "size": 1956700160,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.1.2",
+      "urls": [
+        "https://github.com/JakeATX/llamAmpere/releases/download/v0.9.1.2/llamampere-v0.9.1.2-linux-x86_64-cuda12-server.tar"
+      ],
+      "variant": "prebuilt-cuda12-sm86"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "bcb85fc3ae85efa0f5f392c6c880dfc524923860",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "turboquant-plus-tqp-v0.4.0/llama-server",
+      "executable_sha256": "107a454ee7a7f5092e2523356059f08a97b8180ddcb65c94d0dafd398a2c6b61",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama-cpp-turboquant",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "25db0e798af41b3001fdff53abecad3555f8273fb5f38a0e2b0036cc0853f591"
+      },
+      "recipe_revision": 1,
+      "sha256": "f9f55bcc7b7baa5eb7f0e8768d96e9e46bdb7df5705418d50ab2f6cb737a5920",
+      "size": 16699617,
+      "supported_architectures": null,
+      "upstream_version": "tqp-v0.4.0",
+      "urls": [
+        "https://github.com/TheTom/llama-cpp-turboquant/releases/download/tqp-v0.4.0/turboquant-plus-tqp-v0.4.0-linux-x64-cpu.tar.gz"
+      ],
+      "variant": "prebuilt-cpu"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "bcb85fc3ae85efa0f5f392c6c880dfc524923860",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "turboquant-plus-tqp-v0.4.0/llama-server",
+      "executable_sha256": "107a454ee7a7f5092e2523356059f08a97b8180ddcb65c94d0dafd398a2c6b61",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama-cpp-turboquant",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "ecbd3c2853c8470553a80b3dc20ba986d2338f4306ee01d493de152b2bab19c8"
+      },
+      "recipe_revision": 1,
+      "sha256": "6b9c8929c9f509b843c401e8eb532ed8a28031bd6acf6c925458011db5d9d9d5",
+      "size": 33639068,
+      "supported_architectures": null,
+      "upstream_version": "tqp-v0.4.0",
+      "urls": [
+        "https://github.com/TheTom/llama-cpp-turboquant/releases/download/tqp-v0.4.0/turboquant-plus-tqp-v0.4.0-linux-x64-vulkan.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "bc9fb120c4c7d5e28e3cfdd5f6aac8dd3a0d4b10e2b8e646900c9585596083c0",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "acd5125c0674515194c6cae1e275e1eb43205c3dc2cf8f9ece737d5c85811366"
+      },
+      "recipe_revision": 1,
+      "sha256": "915b07b75f909bde5609a7632738b19c3beff3f802b0af9cf014d39669248cb1",
+      "size": 24789697,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "047d408e09c67e1479608dca3bbc0f6a37eb1e8ebc9ef836fa1d6131d15a60e9",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "f1829a817da9ffc63fd3cd58eedbb9947d4dfeab89fedcbcdd7d76870b6d340e"
+      },
+      "recipe_revision": 1,
+      "sha256": "179c2aaeb235d3831b5f15a227c6a8adefcece5e9a95059697d8b1503719ce4e",
+      "size": 20201873,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-aarch64"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "c772979a0a63b34178b93a1b073ac85d5fd0679f27d05b3a33c021dd42080908",
+          "size": 594379301,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13494/cudart-llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [
+          "50",
+          "61",
+          "70",
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "120a"
+        ],
+        "toolkit_version": "12.8.2"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "bdfb0e90cc5e2994cbff57e696be571bb6059cc83145e8cc63fdf6ea4f0facf5",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "23e64f24715808b37fd79617fac8237e257792963f55db1fd9144443352b8f29"
+      },
+      "recipe_revision": 1,
+      "sha256": "61188948e25ae88fb22334c82de41ef35598121f562ccccae15a93f0f92a5b4f",
+      "size": 253896585,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda12"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "f614e7aa7bd2924fd92f0373f0c376432390e8efd5b4365fa7bd32c517310167",
+          "size": 444080284,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13494/cudart-llama-b13494-bin-ubuntu-cuda-13.5-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "bdfb0e90cc5e2994cbff57e696be571bb6059cc83145e8cc63fdf6ea4f0facf5",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "c88a5999312997e15ef5dd8792d6bbf56f575de5f4dabf61237046508073e278"
+      },
+      "recipe_revision": 1,
+      "sha256": "24f9759b71a07a7e4b3a1f410a58f224202a06fddb6de5d69bed42dd1464fa52",
+      "size": 238046326,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-cuda-13.5-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda13"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "b7adfe34b6866298f3b3440132122023256ade92734a1cab06e4168e712276d7",
+          "size": 559873925,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13494/cudart-llama-b13494-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "047d408e09c67e1479608dca3bbc0f6a37eb1e8ebc9ef836fa1d6131d15a60e9",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "ec0ef5bd411b11517673810623b55e7857010acc5185e6201b3d853dfd4fc719"
+      },
+      "recipe_revision": 1,
+      "sha256": "be49e03709879d92e2ef76b22827f6b50f8af7df2c32cf051499a36a93ae4b90",
+      "size": 233269276,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda13-aarch64"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "90b78792b77eb1a9a5e2e9f757db8def91586de26d9f1e07c766ef2304edda6f"
+      },
+      "recipe_revision": 1,
+      "sha256": "053381b49aa55299ff5027523268c7b7f9ead1b5be71856a2ba221b5f4ee2318",
+      "size": 17850180,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-macos-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-metal"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "bc9fb120c4c7d5e28e3cfdd5f6aac8dd3a0d4b10e2b8e646900c9585596083c0",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "88111fae097080e195a46e2cda98652f345d4d331dfa89b9eb80669c2646ebd5"
+      },
+      "recipe_revision": 1,
+      "sha256": "02f80114263ec5af6f4f63a2d981d592a878aba49e28a331ba198afcb650f2a2",
+      "size": 29358883,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-vulkan-x64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13494/llama-server",
+      "executable_sha256": "047d408e09c67e1479608dca3bbc0f6a37eb1e8ebc9ef836fa1d6131d15a60e9",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "42cccf5d3f4d16e67f2ba16a5922c485645e9833d088b101fa0f6789675fcb25"
+      },
+      "recipe_revision": 1,
+      "sha256": "52319e4a8e89c91e90c314a7c5daac521d016ef74fb9172c6470ccd6a94c00ec",
+      "size": 24749739,
+      "supported_architectures": null,
+      "upstream_version": "b13494",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-vulkan-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan-aarch64",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "16dd96005ef8e663104512c033a295b5cd3dc71ab3cb5c31bfebe353f4c11ab8",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "e8c8ceaea8e1c9f113d03c7a7b992aeeb692c049691fa193eee32063e00aa4d4"
+      },
+      "recipe_revision": 1,
+      "sha256": "9b542da90b6541abd599ff275e3246fa6e144885bdcd67d1f0aefdba1729f7b5",
+      "size": 36346799,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cpu-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cpu"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "da95ec42ad9c54ef227f17e9a0e00df276b56d54f1a8fe6f901adc35c21b194a",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "df0a23205d27c39cdc96cf3564a48f455230235ceef8e70d30369652f121e270"
+      },
+      "recipe_revision": 1,
+      "sha256": "760f10bf201a1b26ce6b1caa6cd9f09b091f7ba3252af40493975ab50312ec1a",
+      "size": 36234428,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cpu-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-aarch64"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "100"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "2c22844ce5bdefd50bc24f52e30d04df8cdc3461b94f50e86badef0a6ec565fb",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "0888c73bde2eb17a5cfa3231bbd2fbf9d791c54fe43723bc03864e0b4b0e1f59"
+      },
+      "recipe_revision": 1,
+      "sha256": "55332a462d755951e6d5e298182d78df768e80b608853cf4350f83ca17b696a8",
+      "size": 1121140220,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda128-sm100-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda128-sm100"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "120"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "a16de4eb28585321008e02f1f1867107e02ffeca7c1bf9c69f9de83ce1f9d0db",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "b078c408cd68aa6a70a608f078981455eebdcaddaca1aadc9ef10db57149aa79"
+      },
+      "recipe_revision": 1,
+      "sha256": "748bace041e639576a2b034cc38e8d536de7135de96d34de6600cebc4bbd9cad",
+      "size": 1118113102,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda128-sm120-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda128-sm120"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "80"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "2d9dc7d7e35263c7f7479fd3eedfb21daa92b9dd0de90de1e843c1b5b7573bab",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "c161cfed147b502adf382f6d74a92d2019eb00f55aa81a01438cc61acb588e84"
+      },
+      "recipe_revision": 1,
+      "sha256": "c27d7b94d981349866453e0048187cc770cbdd40dd3d21e81229601c95ba667a",
+      "size": 1118932624,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda128-sm80-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda128-sm80"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "86"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "943ecf3c6795165c98576f0362d708f0ee9d1b097250fc1a6270998e0b398940",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "65da1a555f3f3a57293c91594d48fb0230fd3b3eb1eb34403f68999b06b52ab7"
+      },
+      "recipe_revision": 1,
+      "sha256": "b41878c584d55b3eaa84fee519b8a5bcb88836a602674a62d2931272470875f4",
+      "size": 1118171934,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda128-sm86-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda128-sm86"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "89"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "a2cf9f550898e380d38518b537a8b2dec46b7de2e4384fb4ea060b2ec5621548",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "bade2959a11d98112dbddc7e345d3c7a767e02d9b63618e3e0f1bfb4ca18879f"
+      },
+      "recipe_revision": 1,
+      "sha256": "17141ed28b8e4467852e5aa8d5ed829cfffe7cb1a03849bf0faee47e03e6a342",
+      "size": 1095777871,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda128-sm89-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda128-sm89"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "90"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "195512502ed1dfb6bd54979d9411def0d2d7a3be8f1609d01ec18abebc9801c3",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "be7fcdee455232b0990df38a3093a4965c8423d899f5ad226744ebd8cf960ff3"
+      },
+      "recipe_revision": 1,
+      "sha256": "91b32d81fc94fc340307986ab426fe64310812487b855c6c244cd68fcc5ce1dc",
+      "size": 1103591704,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda128-sm90-x86_64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda128-sm90"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "121"
+        ],
+        "toolkit_version": "12.9"
+      },
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "6418b8a3e310da9155f1f92c0dbf3db1cbaff476babdf94437ba7a0e9780930c",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "a61359c217aa4565f41dd6523a1f1e3d831281fb94e12009933c77e6e1732181"
+      },
+      "recipe_revision": 1,
+      "sha256": "e340ef815d68834e35137641385dbf0a02e65b08fc3011e21f96050f683e18a6",
+      "size": 1176294182,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda129-sm121-aarch64-unknown-linux-gnu.tar.gz"
+      ],
+      "variant": "prebuilt-cuda129-sm121-aarch64"
+    },
+    {
+      "adapter": "mistralrs",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "465191d0b0a7e2432d327b0de06204ab3f94d3a2",
+      "cpu_features": [],
+      "executable": "mistralrs",
+      "executable_path": "mistralrs",
+      "executable_sha256": "63980ead69a65963cdd988e392d6bab8d63a3e6dce63ecf4ad18d45821eb6a61",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "safetensors",
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "mistral.rs",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "bc102f666ddf97b6198449cb7abb0196a367837b0338127fafa54d971e82b065"
+      },
+      "recipe_revision": 1,
+      "sha256": "dcfb2e6c43692e391e3bfa8a0f1e3140447a492d5af0ae00731476eb67641815",
+      "size": 50526033,
+      "supported_architectures": null,
+      "upstream_version": "v0.9.5",
+      "urls": [
+        "https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-metal-aarch64-apple-darwin.tar.gz"
+      ],
+      "variant": "prebuilt-metal"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "cefef7c9d1415814ef2d00ca721ee1b8a6984d55",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-prism-b12368-cefef7c/llama-server",
+      "executable_sha256": "932f98749ecdf084f49496ba8a954dc5519580018cdb3a9ff8366bcd573965be",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "prism-llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "942e89da080d348ea1a47976044d07371af7bb780fae6701eda37eb1b3795d29"
+      },
+      "recipe_revision": 1,
+      "sha256": "3b6238f2f1b439ee5e717b0849d53de5fc6dff55a0b03bbe353931e57857b212",
+      "size": 19841839,
+      "supported_architectures": null,
+      "upstream_version": "prism-b12368-cefef7c",
+      "urls": [
+        "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12368-cefef7c/llama-prism-b12368-cefef7c-bin-ubuntu-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "cefef7c9d1415814ef2d00ca721ee1b8a6984d55",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-prism-b12368-cefef7c/llama-server",
+      "executable_sha256": "291fa6910bfe4ab8df3bcb3f1ae57a52c0d1bd08e2ccdd2f74097d578983d53d",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "prism-llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "ba7f908a2b7a3a58a9344f862b723512e1105e221dfff6a0b3e97856a381085a"
+      },
+      "recipe_revision": 1,
+      "sha256": "bf53506a2707c4c29cbd6b6a1c42c4f6d5d36abb6484eebad6c3ae6013fc324c",
+      "size": 15100781,
+      "supported_architectures": null,
+      "upstream_version": "prism-b12368-cefef7c",
+      "urls": [
+        "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12368-cefef7c/llama-prism-b12368-cefef7c-bin-ubuntu-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-aarch64"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "cefef7c9d1415814ef2d00ca721ee1b8a6984d55",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-prism-b12368-cefef7c/llama-server",
+      "executable_sha256": "196c3b5844ecefbed5fb9062cb708e4910e826b18e74e2531e6aedf7ae16ca55",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "prism-llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "c75d6a9fbb7bfb303399d529094179a267fd9f083113fb857245e8c9b780b165"
+      },
+      "recipe_revision": 1,
+      "sha256": "374fed1bdc94e078476e3c4eb9d83a2747cec2c132e591d41292141a8da80a6f",
+      "size": 13241355,
+      "supported_architectures": null,
+      "upstream_version": "prism-b12368-cefef7c",
+      "urls": [
+        "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12368-cefef7c/llama-prism-b12368-cefef7c-bin-macos-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-metal"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "cefef7c9d1415814ef2d00ca721ee1b8a6984d55",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-prism-b12368-cefef7c/llama-server",
+      "executable_sha256": "932f98749ecdf084f49496ba8a954dc5519580018cdb3a9ff8366bcd573965be",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "prism-llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "e94ed3ec1b91b4dd2a220cca59322f654399f40ac8ac0242570684cdc04de637"
+      },
+      "recipe_revision": 1,
+      "sha256": "5be4dcf4ead3296da7f404bba6f1ba838298a88a87fe45c3b536006ef4fd3b53",
+      "size": 34019813,
+      "supported_architectures": null,
+      "upstream_version": "prism-b12368-cefef7c",
+      "urls": [
+        "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12368-cefef7c/llama-prism-b12368-cefef7c-bin-ubuntu-vulkan-x64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "cefef7c9d1415814ef2d00ca721ee1b8a6984d55",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-prism-b12368-cefef7c/llama-server",
+      "executable_sha256": "291fa6910bfe4ab8df3bcb3f1ae57a52c0d1bd08e2ccdd2f74097d578983d53d",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "prism-llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "494aae0bbcfe5535fa9b82b8cd26e1b9d45d114bdecd8fdcbfd31c64b01f8bd5"
+      },
+      "recipe_revision": 1,
+      "sha256": "ce486effc333cbb107ab38c0a770b4eb3d983684220785d9e9a53ff18f4569b3",
+      "size": 26243532,
+      "supported_architectures": null,
+      "upstream_version": "prism-b12368-cefef7c",
+      "urls": [
+        "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12368-cefef7c/llama-prism-b12368-cefef7c-bin-ubuntu-vulkan-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan-aarch64",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    }
+  ],
+  "channel": "stable",
+  "expires": "2027-01-18T20:44:42Z",
+  "published_at": "2026-12-19T20:44:42Z",
+  "revoked_sha256": [],
+  "schema": 1,
+  "snapshot": 1
+}
