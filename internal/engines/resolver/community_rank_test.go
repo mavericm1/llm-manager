@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the workstream 3H gate for the tier-2 trusted community

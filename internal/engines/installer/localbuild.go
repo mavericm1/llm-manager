@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file implements workstream 2B: local staged build ingestion

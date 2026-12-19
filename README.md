@@ -36,6 +36,32 @@ supervisor.
   container (Ubuntu 22.04 baseline) against the host NVIDIA driver only —
   never a `/nix/store` interpreter, RPATH or RUNPATH.
 
+## Install
+
+One-line installer (Linux x86_64, installs to `~/.local/bin`, SHA-256 verified before extraction):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
+```
+
+Direct binary download from [GitHub Releases](https://github.com/mavericm1/llm-manager/releases)
+(fully static `llmmgr` — zero `DT_NEEDED`, no `PT_INTERP`, runs on any x86_64 Linux):
+
+```sh
+curl -fsSL -O https://github.com/mavericm1/llm-manager/releases/download/v0.1/llmmgr-v0.1-linux-x86_64.tar.gz
+curl -fsSL -O https://github.com/mavericm1/llm-manager/releases/download/v0.1/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt   # verifies every asset
+tar -xzf llmmgr-v0.1-linux-x86_64.tar.gz
+./llmmgr --version
+```
+
+Nix (builds or runs straight from the flake — no install step):
+
+```sh
+nix run github:mavericm1/llm-manager -- --help   # run the CLI directly
+nix build github:mavericm1/llm-manager#llmmgr    # → ./result/bin/llmmgr
+```
+
 ## Quick build & verify
 
 ```sh

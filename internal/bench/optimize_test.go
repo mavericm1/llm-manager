@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the workstream 2D gate for the optimizer: comparable

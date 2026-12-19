@@ -11,12 +11,12 @@ import (
 	// (//go:embed recipes/*/*.toml): the cold-start auto-install selects a
 	// matching recipe from the catalog embedded in this binary, so a fresh
 	// machine bootstraps an engine with ZERO checkout and ZERO registry.
-	llmmanager "github.com/llm-manager/llm-manager"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/installer"
-	"github.com/llm-manager/llm-manager/internal/engines/resolver"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	llmmanager "github.com/mavericm1/llm-manager"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/engines/resolver"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file implements the cold-start AUTO-INSTALL of a matching embedded

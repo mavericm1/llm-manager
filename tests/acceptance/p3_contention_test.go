@@ -18,16 +18,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/ikllama"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/mistralrs"
-	"github.com/llm-manager/llm-manager/internal/engines/supervisor"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/router"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/router"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // Workstream 3G: the Phase-3 mixed-engine acceptance proofs

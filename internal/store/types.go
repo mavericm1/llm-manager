@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // This file defines the exact five typed documents persisted under

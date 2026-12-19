@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // Residency defaults (ARCHITECTURE.md §9: "Default max-loaded=1 in v1",

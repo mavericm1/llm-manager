@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	llmmanager "github.com/llm-manager/llm-manager"
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	llmmanager "github.com/mavericm1/llm-manager"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // ---------------------------------------------------------------------------

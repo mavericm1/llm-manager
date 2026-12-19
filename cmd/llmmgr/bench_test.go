@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/bench"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
-	"github.com/llm-manager/llm-manager/internal/modelstore"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the workstream 2C CLI gate: `llmmgr bench` (both the

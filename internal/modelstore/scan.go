@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
-	"github.com/llm-manager/llm-manager/internal/gguf"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 )
 
 // ScannedCandidate is one discovered importable model set: a single GGUF

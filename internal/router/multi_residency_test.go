@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // Workstream 3E: reservation-backed multi-model residency. Every test here

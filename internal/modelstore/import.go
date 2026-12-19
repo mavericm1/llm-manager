@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
-	"github.com/llm-manager/llm-manager/internal/gguf"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/gguf"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // shardFileNamePattern matches split GGUF shard naming anchored at the end

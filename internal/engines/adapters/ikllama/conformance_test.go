@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/supervisor"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the ARCHITECTURE.md §7 conformance gate for the

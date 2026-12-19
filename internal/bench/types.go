@@ -40,8 +40,8 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // ProtocolVersion is the benchmark protocol version carried by every

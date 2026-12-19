@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // DefaultRingBytes is the default capacity of the bounded diagnostic ring

@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // Manager coordinates the five state stores over one XDG layout: typed

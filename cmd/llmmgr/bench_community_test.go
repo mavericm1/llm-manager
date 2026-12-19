@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/bench"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/index"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/profiles"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the workstream 3H CLI gate: `llmmgr bench import-community`

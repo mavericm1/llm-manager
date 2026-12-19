@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // ModelStatus is the availability status a catalog entry reports on

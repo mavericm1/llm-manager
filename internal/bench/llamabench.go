@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 )
 
 // DefaultLlamaBenchTimeout bounds one llama-bench invocation.

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the Step A CLI gate:

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // symlinkVerifyCacheThreshold is the size at or above which an

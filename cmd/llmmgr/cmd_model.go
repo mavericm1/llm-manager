@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
-	"github.com/llm-manager/llm-manager/internal/modelstore"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // pullCommand implements `llmmgr pull <model-ref>` (ARCHITECTURE.md §2):

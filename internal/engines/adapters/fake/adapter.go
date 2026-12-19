@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // Compile-time proof that Adapter satisfies the frozen contract.

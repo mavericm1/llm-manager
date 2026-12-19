@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // Compile-time proof that the fake loader and handle satisfy the frozen

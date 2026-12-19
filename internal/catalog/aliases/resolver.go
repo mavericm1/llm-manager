@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/safetensors"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/safetensors"
 )
 
 // Resolver combines the full phase-1 reference resolution pipeline

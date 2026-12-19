@@ -17,11 +17,11 @@ import (
 	// The module-root package carries the embedded recipe catalog
 	// (//go:embed recipes/*/*.toml): the selector tests drive the REAL
 	// embedded catalog against synthetic host snapshots.
-	llmmanager "github.com/llm-manager/llm-manager"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/installer"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	llmmanager "github.com/mavericm1/llm-manager"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the cold-start auto-install gate: when `llmmgr run` resolves

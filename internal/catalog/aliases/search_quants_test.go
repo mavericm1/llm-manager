@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // ---------------------------------------------------------------------------

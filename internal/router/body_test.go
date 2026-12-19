@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 )
 
 func TestExtractModel(t *testing.T) {

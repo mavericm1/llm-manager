@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // TestAcceptanceS5ServeSingleFlight drives the router's cold-start

@@ -9,10 +9,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // List returns every published model set, deterministically sorted by

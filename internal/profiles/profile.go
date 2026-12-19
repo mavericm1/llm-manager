@@ -32,7 +32,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // fingerprintVersion tags the canonical fingerprint encoding. Bumping it

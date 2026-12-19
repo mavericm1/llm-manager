@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 )
 
 // ---------------------------------------------------------------------------

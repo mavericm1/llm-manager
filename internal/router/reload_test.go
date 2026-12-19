@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 )
 
 // provisionedEntry builds a routable catalog entry over the fake engine.

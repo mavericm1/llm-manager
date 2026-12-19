@@ -1,0 +1,57 @@
+# .github/workflows/ci.yml — continuous integration for the llmmgr control
+# plane. Zero secrets required: the whole toolchain comes from the Nix flake.
+#
+# Gates (all hermetic, all via Nix — AGENTGUIDE.md §2):
+#   1. nix flake check            — docs guard + frozen-doc SHA-256 pins,
+#                                   shellcheck, contract tests, go vet/test,
+#                                   static-binary gate
+#   2. golangci-lint              — Go lint (0 issues required)
+#   3. python3 -m unittest        — build/tests + recipes + registry suites
+#   4. package-llmmgr.sh smoke    — the release packaging pipeline stays
+#                                   green on every push/PR (static build +
+#                                   verify-elf gate + SHA256SUMS)
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: flake check + lint + tests + release smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v16
+
+      - name: Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+
+      - name: Nix flake check
+        run: nix flake check
+
+      - name: golangci-lint
+        run: nix develop --command golangci-lint run
+
+      - name: Python tests (build/tests, recipes, registry)
+        run: nix develop --command python3 -m unittest discover -s build/tests -v
+
+      - name: Release packaging smoke test
+        run: nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --out-dir /tmp/llmmgr-ci-dist
+
+      - name: Verify smoke-test checksums
+        run: |
+          cd /tmp/llmmgr-ci-dist
+          sha256sum -c SHA256SUMS.txt

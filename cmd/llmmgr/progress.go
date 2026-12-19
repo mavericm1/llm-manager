@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/download"
 )
 
 // This file implements the single-line TTY download progress renderer and

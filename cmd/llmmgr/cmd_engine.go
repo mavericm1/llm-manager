@@ -15,10 +15,10 @@ import (
 	// The module-root package carries the embedded recipe catalog
 	// (//go:embed recipes/*/*.toml): the single static binary IS the
 	// recipe catalog, so the short-name UX works with zero checkout.
-	llmmanager "github.com/llm-manager/llm-manager"
-	"github.com/llm-manager/llm-manager/internal/engines/installer"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	llmmanager "github.com/mavericm1/llm-manager"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // parentHelpRequested reports whether a parent subcommand's argument list

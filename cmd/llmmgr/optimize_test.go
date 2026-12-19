@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/bench"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 )
 
 // This file is the workstream 2D CLI gate: `llmmgr optimize` over the

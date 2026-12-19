@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // psCommand implements `llmmgr ps` (ARCHITECTURE.md §2: "shows managed

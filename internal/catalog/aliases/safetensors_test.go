@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/safetensors"
+	"github.com/mavericm1/llm-manager/internal/safetensors"
 )
 
 // ---------------------------------------------------------------------------

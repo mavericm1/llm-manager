@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 )
 
 func TestHealthzIndependentOfColdModelState(t *testing.T) {

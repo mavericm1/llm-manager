@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/index"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // ---------------------------------------------------------------------------

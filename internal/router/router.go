@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // Router is the OpenAI-compatible HTTP surface: GET /healthz (always open,

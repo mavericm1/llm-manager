@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // Pinned-repository quant & projector inventory (manager-assigned workstream:

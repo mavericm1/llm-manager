@@ -26,34 +26,26 @@
 #
 # Signing happens only in .github/workflows/release-engines.yml
 # (environment: release-signing).
+#
+# TRIGGER POLICY (v0.1, prebuilt-first): engine source builds are now
+# MANUAL ON-DEMAND (workflow_dispatch only), never blocking every `main`
+# push. Per the Option-1 prebuilt-first policy (ARCHITECTURE.md §5,
+# README "Prebuilt-first policy"), the shipping engine releases are
+# verified upstream binaries consumed directly — free GitHub runners have
+# no GPU and must not attempt CUDA/Cargo source compiles on ordinary
+# pushes. Trigger this workflow manually when you actually need to rebuild
+# an engine from source; use the optional `recipe` input to build a single
+# engine family (e.g. "llama.cpp").
 
 name: build engines
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "recipes/**"
-      - "build/**"
-      - "nix/**"
-      - "scripts/**"
-      - "docs/licensing/publish-status.json"
-      - "testdata/models/**"
-      - "flake.nix"
-      - "flake.lock"
-      - ".github/workflows/build-engines.yml"
-  pull_request:
-    paths:
-      - "recipes/**"
-      - "build/**"
-      - "nix/**"
-      - "scripts/**"
-      - "docs/licensing/publish-status.json"
-      - "testdata/models/**"
-      - "flake.nix"
-      - "flake.lock"
-      - ".github/workflows/build-engines.yml"
   workflow_dispatch:
+    inputs:
+      recipe:
+        description: 'Optional engine filter: build only this engine family (e.g. "llama.cpp", "mistral.rs"). Empty builds all discovered recipes.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -87,6 +79,7 @@ jobs:
         id: discover
         env:
           PUBLISH_STATUS: docs/licensing/publish-status.json
+          RECIPE_FILTER: ${{ inputs.recipe }}
         run: |
           set -euo pipefail
           entries="[]"
@@ -94,6 +87,12 @@ jobs:
           for variant_toml in recipes/*/*.toml; do
             base=$(basename -- "$variant_toml")
             [ "$base" = "source.toml" ] && continue
+            engine=$(dirname -- "$variant_toml" | xargs basename)
+            # Optional manual filter: skip engine families outside it.
+            if [ -n "$RECIPE_FILTER" ] && [ "$engine" != "$RECIPE_FILTER" ]; then
+              echo "skipping $engine (filtered by recipe input: $RECIPE_FILTER)"
+              continue
+            fi
             found=1
             # Validation precedes everything (frozen recipe-schema.md §9).
             merged=$(nix develop --command python3 \
@@ -105,7 +104,7 @@ jobs:
             publish_status=$(jq -r --arg target "$name/$variant" \
               '.targets[$target].status // "UNLISTED"' "$PUBLISH_STATUS")
             entries=$(jq -c \
-              --arg engine "$(dirname -- "$variant_toml" | xargs basename)" \
+              --arg engine "$engine" \
               --arg variant "$variant" \
               --arg recipe "$variant_toml" \
               --arg upstream "$upstream" \
@@ -117,7 +116,7 @@ jobs:
             echo "discovered $name/$variant (publish status: $publish_status)"
           done
           if [ "$found" -eq 0 ]; then
-            echo "::error::no variant recipes found under recipes/*/" >&2
+            echo "::error::no variant recipes matched (filter: '${RECIPE_FILTER:-<none>}') under recipes/*/" >&2
             exit 1
           fi
           echo "matrix={\"include\":$entries}" >> "$GITHUB_OUTPUT"

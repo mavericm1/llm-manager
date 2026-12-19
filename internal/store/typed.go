@@ -10,7 +10,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/llm-manager/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // Store is the typed, deadlock-free wrapper around one schema-versioned

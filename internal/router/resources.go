@@ -32,7 +32,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // DefaultHeadroomPercent is the default safety headroom applied by

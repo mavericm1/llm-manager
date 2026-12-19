@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // maxRegistryRedirects bounds redirect following for registry fetches.

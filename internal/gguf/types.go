@@ -17,7 +17,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // Magic is the GGUF file magic ("GGUF", first 4 bytes of every file).

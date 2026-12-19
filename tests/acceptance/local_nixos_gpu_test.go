@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // The two tests of this file are the workstream "Local NixOS RTX 3090 CUDA

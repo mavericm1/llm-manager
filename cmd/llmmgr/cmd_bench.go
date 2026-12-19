@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/bench"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/modelstore"
-	"github.com/llm-manager/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 )
 
 // benchHelpText is the structured `llmmgr bench --help` usage printed to

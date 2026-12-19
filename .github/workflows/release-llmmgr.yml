@@ -1,0 +1,107 @@
+# .github/workflows/release-llmmgr.yml — v0.1+ binary release pipeline for
+# the llmmgr control-plane binary.
+#
+# ZERO manual secrets required: everything uses the built-in GITHUB_TOKEN
+# and GitHub's OIDC attestation. Flow:
+#   1. nix flake check gate (frozen docs, contract tests, go vet/test);
+#   2. deterministic static packaging (scripts/package-llmmgr.sh) producing
+#      .tar.gz + .tar.zst + raw binary + SHA256SUMS.txt;
+#   3. sha256sum -c verification of every asset;
+#   4. SLSA-style build provenance attestation (actions/attest-build-provenance);
+#   5. GitHub Release creation with the one-line install instructions.
+
+name: release llmmgr
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write # create the GitHub Release and upload assets
+  id-token: write # actions/attest-build-provenance (OIDC)
+  attestations: write # actions/attest-build-provenance
+
+jobs:
+  release:
+    name: package + attest + publish llmmgr
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history + the tagged commit: package-llmmgr.sh reads
+          # `git rev-parse` / `git show` for commit & date defaults.
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v16
+
+      - name: Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+
+      - name: Nix flake check (release gate)
+        run: nix flake check
+
+      - name: Package deterministic release assets
+        run: nix develop --command ./scripts/package-llmmgr.sh --version "${{ steps.tag.outputs.tag }}" --out-dir dist/release
+
+      - name: Verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist/release
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/release/llmmgr-*-linux-x86_64.tar.gz
+            dist/release/llmmgr-*-linux-x86_64.tar.zst
+            dist/release/llmmgr-*-linux-x86_64
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## Install (one line)
+
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
+          \`\`\`
+
+          Or download any asset below and verify it:
+
+          \`\`\`sh
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+
+          The .tar.gz / .tar.zst archives contain the fully static llmmgr
+          binary (zero DT_NEEDED, no PT_INTERP, runs on any x86_64 Linux),
+          README.md and LICENSE. The raw llmmgr-<version>-linux-x86_64 file
+          is the bare executable.
+          EOF
+          gh release create "$TAG" dist/release/* \
+            --title "llmmgr $TAG" \
+            --notes-file release-notes.md

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/modelstore"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // This file is the workstream 1L real-binary gate: it drives the REAL

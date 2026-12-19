@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // ---------------------------------------------------------------------------

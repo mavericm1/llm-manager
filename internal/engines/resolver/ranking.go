@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // rankBest sorts the feasible candidates by the v1 static preference order

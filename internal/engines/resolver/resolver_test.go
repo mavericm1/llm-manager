@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // Scenario 1: RTX 3090 host (SM 8.6, 24 GiB VRAM, AVX2 CPU, glibc 2.39)

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/profiles"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // catalogHelpText is the structured `llmmgr catalog --help` usage printed

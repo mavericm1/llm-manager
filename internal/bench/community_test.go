@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
 )
 
 // This file is the workstream 3H gate for signed community benchmark

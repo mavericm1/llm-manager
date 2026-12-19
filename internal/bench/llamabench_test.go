@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // realisticLlamaBenchJSON is the JSON array "llama-bench -o json" emits:

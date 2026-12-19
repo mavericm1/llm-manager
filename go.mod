@@ -1,4 +1,4 @@
-module github.com/llm-manager/llm-manager
+module github.com/mavericm1/llm-manager
 
 go 1.27.0
 

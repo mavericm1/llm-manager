@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/ikllama"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/llama"
-	"github.com/llm-manager/llm-manager/internal/engines/adapters/mistralrs"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // est builds a minimal memory estimate carrying TotalBytes.

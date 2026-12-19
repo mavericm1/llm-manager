@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // hex64 returns a deterministic 64-char lowercase hex digest from a seed.

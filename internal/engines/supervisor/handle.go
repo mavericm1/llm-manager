@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // Handle is the supervisor's adapters.ProcessHandle over one running engine

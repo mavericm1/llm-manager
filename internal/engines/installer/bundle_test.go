@@ -19,10 +19,10 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/download"
-	"github.com/llm-manager/llm-manager/internal/engines/index"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // ---------------------------------------------------------------------------

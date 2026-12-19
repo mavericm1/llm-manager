@@ -24,6 +24,7 @@ __pycache__/
 *.pyc
 
 # Editor / OS cruft
+.vscode/
 *.swp
 *~
 .DS_Store

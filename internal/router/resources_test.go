@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 const (

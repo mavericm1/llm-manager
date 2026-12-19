@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/llm-manager/llm-manager/internal/config"
-	"github.com/llm-manager/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // lockRetryInterval is how often a blocking flock acquisition re-checks

@@ -4,8 +4,8 @@ import (
 	"flag"
 	"fmt"
 
-	"github.com/llm-manager/llm-manager/internal/catalog/aliases"
-	"github.com/llm-manager/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 // Hugging Face model search & quant browser (manager-assigned workstream):
