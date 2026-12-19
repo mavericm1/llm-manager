@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "source": "docs/licensing/redistribution-review.md",
-  "generated": "2026-12-17",
-  "note": "Machine-readable publish/hold gate derived directly from docs/licensing/redistribution-review.md §1 (publish/hold table) and §8.3 (hard gate). 0H packaging (scripts/package-engine.sh) and snapshot signing (build/release/snapshot.py) must refuse to package or sign any target whose status is not exactly PUBLISH.",
+  "generated": "2026-12-19",
+  "note": "Machine-readable publish/hold gate derived directly from docs/licensing/redistribution-review.md §1 (publish/hold table) and §8.3 (hard gate). 0H packaging (scripts/package-engine.sh) and snapshot signing (build/release/snapshot.py) must refuse to package or sign any target whose status is not exactly PUBLISH. mode == \"prebuilt\" targets point directly at verified official upstream release URLs with zero re-hosting or redistribution (ARCHITECTURE.md §1/§4/§5 Option 1 amendment).",
   "targets": {
     "llama.cpp/cpu-generic": {
       "status": "PUBLISH"
@@ -18,6 +18,110 @@
     },
     "testdata/models/stories260K-f32.gguf": {
       "status": "PUBLISH"
+    },
+    "llama.cpp/prebuilt-cpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cpu-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm80": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm86": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm89": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm90": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm100": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm120": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda129-sm121-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-metal": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llamAmpere/prebuilt-cuda12-sm86": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama-cpp-turboquant/prebuilt-cpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama-cpp-turboquant/prebuilt-vulkan": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
     }
   }
 }

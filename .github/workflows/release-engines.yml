@@ -1,5 +1,5 @@
-# .github/workflows/release-engines.yml — restricted release signing job
-# (workstream 0H, Phase 0).
+# .github/workflows/release-engines.yml — restricted release signing & GitHub
+# Pages registry publishing job (workstream 0H / GitHub-hosted registry).
 #
 # ARCHITECTURE.md §6: "Build workers produce unsigned artifacts and
 # attestations. A separate restricted release job verifies gates and signs
@@ -13,24 +13,26 @@
 # committed.
 #
 # Pipeline:
-#   1. download the UNSIGNED candidate artifacts of a given build run
-#      (actions/download-artifact, run-id);
-#   2. re-verify independently (fail closed): every candidate's 0G gate
-#      report must carry passed == true, and every artifact target must be
-#      PUBLISH in docs/licensing/publish-status.json (0F §8.3 — a HOLD
-#      target must never appear in a signed snapshot, even as
-#      experimental);
-#   3. assemble the canonical Registry Schema v1 channel snapshot with
-#      scripts/sign-snapshot.sh (build/release/snapshot.py): multi-mirror
-#      --url-base URLs for mode == "build" artifacts, verified upstream
-#      URLs preserved for mode == "prebuilt" (prebuilt-first policy);
-#   4. sign with the isolated MINISIGN_SECRET_KEY
-#      (minisign -S -s <key> -m <snapshot> -x <snapshot>.minisig) and
-#      validate with the frozen 0B validator
-#      (registry/schema/v1/validate-registry.py) against the repository's
-#      trusted public key — the workflow fails if validation is not exit 0;
-#   5. publish the immutable GitHub Release engines-<channel>-s<N>
-#      (refuses to overwrite an existing tag: releases are create-once).
+#   1. gather candidate .artifact.json entries according to `source`:
+#        - prebuilt (default): emit from validated mode == "prebuilt" recipes
+#          under recipes/ via scripts/prebuilt-artifacts.sh (upstream URLs,
+#          zero re-hosting, PUBLISH gate enforced);
+#        - build_run: download UNSIGNED candidate artifacts of `build_run_id`
+#          and independently re-verify every 0G gate report + publish-status;
+#        - both: combine both sets into one channel snapshot;
+#   2. if `gh-pages` already carries registry/v1/<channel>/snapshot.json,
+#      extract its persisted channel state (last_snapshot, last_sha256,
+#      known_revoked_sha256) so monotonic snapshot validation and revocation
+#      preservation are enforced automatically;
+#   3. assemble, sign with the isolated MINISIGN_SECRET_KEY and validate with
+#      the frozen 0B validator (registry/schema/v1/validate-registry.py)
+#      against registry/keys/*.pub — fails closed on any non-zero exit;
+#   4. publish the immutable GitHub Release engines-<channel>-s<N>
+#      (refuses to overwrite an existing tag: releases are create-once);
+#   5. update the `gh-pages` branch with exact raw bytes at
+#      registry/v1/<channel>/snapshot.json and .minisig (preserving the other
+#      channel untouched) so llmmgr fetches from:
+#      https://mavericm1.github.io/llm-manager/registry/v1/<channel>/snapshot.json
 #
 # Required repository setup (owner):
 #   - Environment `release-signing` with required reviewers and the
@@ -38,6 +40,7 @@
 #     contents, Ed25519, unencrypted).
 #   - registry/keys/release-trusted.pub — the trusted Minisign Ed25519
 #     public key embedded in llmmgr (ARCHITECTURE.md §6 key rotation).
+#   - GitHub Pages enabled from the `gh-pages` branch (root `/`).
 
 name: release engines
 
@@ -52,13 +55,25 @@ on:
           - experimental
         default: stable
       snapshot:
-        description: Monotonic per-channel snapshot number (>= 1; must increase — rollback is rejected)
+        description: Monotonic per-channel snapshot number (>= 1; must strictly increase — rollback is rejected)
         type: string
         required: true
+      source:
+        description: Artifact source for this snapshot
+        type: choice
+        options:
+          - prebuilt
+          - build_run
+          - both
+        default: prebuilt
       build_run_id:
-        description: GitHub Actions build-run id whose unsigned candidate artifacts to sign
+        description: GitHub Actions build-run id whose unsigned candidate artifacts to sign (required when source is build_run or both)
         type: string
-        required: true
+        default: ""
+      prebuilt_filter:
+        description: Optional comma-separated recipe filter for prebuilt artifacts (e.g. "llama.cpp,mistral.rs"; empty = all PUBLISH prebuilt recipes)
+        type: string
+        default: ""
       url_base:
         description: >-
           Comma-separated HTTPS base URLs for mode == "build" archives
@@ -71,13 +86,17 @@ on:
         type: string
         default: "30"
       revoke:
-        description: Comma-separated SHA-256 digests to list in revoked_sha256 (optional)
+        description: Comma-separated SHA-256 digests to add to revoked_sha256 (optional; prior channel revocations are preserved automatically)
         type: string
         default: ""
+      publish_pages:
+        description: Publish <channel>/snapshot.json[.minisig] to the gh-pages branch (GitHub Pages registry)
+        type: boolean
+        default: true
 
 permissions:
-  contents: write # create the immutable GitHub Release
-  actions: read # download candidate artifacts from the build run
+  contents: write # create immutable GitHub Release + push gh-pages branch
+  actions: read # download candidate artifacts from build_run_id
 
 # Never run two releases at once; a queued run waits for the current one.
 concurrency:
@@ -94,28 +113,47 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v12
+        uses: DeterminateSystems/nix-installer-action@v16
 
-      - name: Check the trusted release public key is provisioned
+      - name: Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
+
+      - name: Validate inputs & trusted public key provisioning
+        env:
+          SOURCE: ${{ inputs.source }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
         run: |
           set -euo pipefail
           if [ ! -f registry/keys/release-trusted.pub ]; then
             echo "::error::registry/keys/release-trusted.pub is missing. The project owner must provision the trusted Minisign Ed25519 public key (ARCHITECTURE.md §6) before the first release; refusing to sign unverified." >&2
             exit 1
           fi
+          if ! [[ "$SNAPSHOT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::snapshot must be a positive integer >= 1, got '$SNAPSHOT'" >&2
+            exit 1
+          fi
+          if [ "$SOURCE" != "prebuilt" ] && [ -z "$BUILD_RUN_ID" ]; then
+            echo "::error::build_run_id is required when source is '$SOURCE'" >&2
+            exit 1
+          fi
 
       - name: Download unsigned candidate artifacts from the build run
+        if: inputs.source == 'build_run' || inputs.source == 'both'
         uses: actions/download-artifact@v4
         with:
           run-id: ${{ inputs.build_run_id }}
-          path: candidates
+          path: candidates/build
 
       # Independent re-verification (defense in depth — package-engine.sh
-      # already enforced both gates at build time): every packaged
+      # already enforced both gates at build time): every packaged build
       # candidate must carry a passed 0G gate report and a PUBLISH target
       # in docs/licensing/publish-status.json. HOLD build reports carry no
       # .artifact.json and are skipped (they were never packaged).
-      - name: Verify gate reports + publish status (fail closed)
+      - name: Verify build gate reports + publish status (fail closed)
+        if: inputs.source == 'build_run' || inputs.source == 'both'
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -127,9 +165,9 @@ jobs:
           if pub.get("schema") != 1 or not isinstance(pub.get("targets"), dict):
               sys.exit("refusing: docs/licensing/publish-status.json is malformed")
 
-          candidates_root = Path("candidates")
+          candidates_root = Path("candidates/build")
           if not candidates_root.is_dir():
-              sys.exit("refusing: no candidate artifacts directory (build run had no artifacts?)")
+              sys.exit("refusing: no build candidate artifacts directory (build run had no artifacts?)")
 
           verified = 0
           for candidate_dir in sorted(p for p in candidates_root.iterdir() if p.is_dir()):
@@ -157,9 +195,71 @@ jobs:
                       sys.exit(f"refusing: gate report digest mismatch for {target}")
                   verified += 1
           if verified == 0:
-              sys.exit("refusing: no packaged candidates found (all targets HOLD/unlisted?)")
-          print(f"verified {verified} packaged candidate(s): gate reports passed, targets PUBLISH")
+              sys.exit("refusing: no packaged build candidates found (all targets HOLD/unlisted?)")
+          print(f"verified {verified} packaged build candidate(s): gate reports passed, targets PUBLISH")
           PY
+
+      - name: Emit prebuilt artifact entries from validated recipes
+        if: inputs.source == 'prebuilt' || inputs.source == 'both'
+        env:
+          PREBUILT_FILTER: ${{ inputs.prebuilt_filter }}
+        run: |
+          set -euo pipefail
+          filter_args=()
+          if [ -n "$PREBUILT_FILTER" ]; then
+            IFS=',' read -ra filters <<<"$PREBUILT_FILTER"
+            for f in "${filters[@]}"; do
+              f="${f// /}"
+              [ -n "$f" ] && filter_args+=(--filter "$f")
+            done
+          fi
+          nix develop --command ./scripts/prebuilt-artifacts.sh \
+            --out-dir candidates/prebuilt \
+            "${filter_args[@]}"
+
+      # Extract prior channel state from gh-pages (when already published) so
+      # sign-snapshot.sh enforces strict monotonicity (snapshot > last_snapshot)
+      # and carries forward any previously published revocations.
+      - name: Load prior channel state from gh-pages (if present)
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          rm -f prior-state.json prior-revokes.txt
+          if git fetch --depth=1 origin gh-pages 2>/dev/null; then
+            if git show "FETCH_HEAD:registry/v1/${CHANNEL}/snapshot.json" > prior-snapshot.json 2>/dev/null; then
+              python3 - "$CHANNEL" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+
+          channel = sys.argv[1]
+          raw = Path("prior-snapshot.json").read_bytes()
+          doc = json.loads(raw.decode("utf-8"))
+          state = {
+              "schema": 1,
+              "channels": {
+                  channel: {
+                      "last_snapshot": int(doc["snapshot"]),
+                      "last_sha256": hashlib.sha256(raw).hexdigest(),
+                      "known_revoked_sha256": list(doc.get("revoked_sha256") or []),
+                  }
+              },
+          }
+          Path("prior-state.json").write_text(
+              json.dumps(state, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          revokes = state["channels"][channel]["known_revoked_sha256"]
+          if revokes:
+              Path("prior-revokes.txt").write_text("\n".join(revokes) + "\n", encoding="utf-8")
+          print(f"loaded prior gh-pages state for {channel}: last_snapshot={doc['snapshot']}, revocations={len(revokes)}")
+          PY
+            else
+              echo "gh-pages exists but has no prior registry/v1/${CHANNEL}/snapshot.json (first publish for channel)"
+            fi
+          else
+            echo "gh-pages branch does not exist yet (first registry publish)"
+          fi
 
       - name: Assemble, sign & validate the channel snapshot
         env:
@@ -200,12 +300,31 @@ jobs:
           done
 
           revoke_args=()
+          if [ -f prior-revokes.txt ]; then
+            while IFS= read -r r; do
+              [ -n "$r" ] && revoke_args+=(--revoke "$r")
+            done < prior-revokes.txt
+          fi
           if [ -n "$REVOKE" ]; then
             IFS=',' read -ra revs <<<"$REVOKE"
             for r in "${revs[@]}"; do
               r="${r// /}"
               [ -n "$r" ] && revoke_args+=(--revoke "$r")
             done
+          fi
+
+          pubkey_args=()
+          for pub in registry/keys/*.pub; do
+            [ -f "$pub" ] && pubkey_args+=(--pubkey "$pub")
+          done
+          if [ "${#pubkey_args[@]}" -eq 0 ]; then
+            echo "::error::no registry/keys/*.pub files found" >&2
+            exit 1
+          fi
+
+          state_args=()
+          if [ -f prior-state.json ]; then
+            state_args+=(--state prior-state.json)
           fi
 
           mapfile -t artifacts < <(find candidates -type f -name '*.artifact.json' | sort)
@@ -216,7 +335,7 @@ jobs:
 
           # snapshot.py signs (minisign -S, Ed25519 default — never -E) and
           # validates with the frozen 0B validator against the repository's
-          # trusted public key; it fails if validation is not exit 0.
+          # trusted public key(s); it fails if validation is not exit 0.
           nix develop --command ./scripts/sign-snapshot.sh \
             --channel "$CHANNEL" \
             --snapshot "$SNAPSHOT" \
@@ -225,7 +344,8 @@ jobs:
             "${revoke_args[@]}" \
             --ttl-days "$TTL_DAYS" \
             --secret-key "$key_file" \
-            --pubkey registry/keys/release-trusted.pub \
+            "${pubkey_args[@]}" \
+            "${state_args[@]}" \
             "${artifacts[@]}"
 
       - name: Publish immutable GitHub Release
@@ -252,3 +372,38 @@ jobs:
           gh release create "$TAG" "${assets[@]}" \
             --title "engines ${TAG}" \
             --notes "Signed llm-manager engine snapshot ${TAG} (channel ${CHANNEL}, snapshot ${SNAPSHOT}). Verify with: minisign -V -p registry/keys/release-trusted.pub -m ${TAG}.json -x ${TAG}.json.minisig"
+
+      - name: Publish static snapshot to GitHub Pages (gh-pages branch)
+        if: inputs.publish_pages
+        env:
+          TAG: engines-${{ inputs.channel }}-s${{ inputs.snapshot }}
+          CHANNEL: ${{ inputs.channel }}
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: |
+          set -euo pipefail
+          pages_dir=$(mktemp -d "${TMPDIR:-/tmp}/gh-pages-publish.XXXXXX")
+          trap 'git worktree remove --force "$pages_dir" 2>/dev/null || rm -rf "$pages_dir"' EXIT
+
+          if git fetch --depth=1 origin gh-pages 2>/dev/null; then
+            git worktree add --detach "$pages_dir" FETCH_HEAD
+          else
+            git worktree add --orphan -b gh-pages "$pages_dir"
+            find "$pages_dir" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          fi
+
+          # Copy exact signed bytes (never re-encode JSON: signature covers raw bytes).
+          touch "$pages_dir/.nojekyll"
+          mkdir -p "$pages_dir/registry/v1/${CHANNEL}" "$pages_dir/registry/v1/keys"
+          cp "${TAG}.json" "$pages_dir/registry/v1/${CHANNEL}/snapshot.json"
+          cp "${TAG}.json.minisig" "$pages_dir/registry/v1/${CHANNEL}/snapshot.json.minisig"
+          cp registry/keys/*.pub "$pages_dir/registry/v1/keys/"
+
+          git -C "$pages_dir" config user.name "github-actions[bot]"
+          git -C "$pages_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$pages_dir" add .nojekyll "registry/v1/${CHANNEL}/snapshot.json" "registry/v1/${CHANNEL}/snapshot.json.minisig" "registry/v1/keys/"
+          if git -C "$pages_dir" diff --cached --quiet; then
+            echo "gh-pages already has identical snapshot bytes for ${CHANNEL}; nothing to commit"
+          else
+            git -C "$pages_dir" commit -m "registry: publish ${CHANNEL} snapshot ${SNAPSHOT} (${TAG})"
+            git -C "$pages_dir" push origin HEAD:refs/heads/gh-pages
+          fi

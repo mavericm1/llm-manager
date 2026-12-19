@@ -76,6 +76,8 @@ OS_VALUES = ("linux", "darwin")
 LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
 GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
 BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
+COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
+COMPANION_KEYS = {"urls", "sha256", "size", "archive_format"}
 
 ARTIFACT_REQUIRED_KEYS = {
     "name", "variant", "upstream_version", "commit", "recipe_revision",
@@ -195,13 +197,49 @@ def load_artifact(path: Path) -> dict:
     if not isinstance(provenance, dict):
         fail(f"{where}: 'provenance' must be an object")
     require_hex64(provenance.get("recipe_sha256"), where, "provenance.recipe_sha256")
-    require_hex64(provenance.get("sbom_sha256"), where, "provenance.sbom_sha256")
     if artifact["mode"] == "build":
+        require_hex64(provenance.get("sbom_sha256"), where, "provenance.sbom_sha256")
         require_hex64(
             provenance.get("flake_lock_sha256"), where, "provenance.flake_lock_sha256"
         )
-    elif "flake_lock_sha256" in provenance:
-        fail(f"{where}: mode 'prebuilt' must not carry provenance.flake_lock_sha256")
+    else:
+        # Owner-approved Option 1 amendment (registry-schema.md §5):
+        # sbom_sha256 is optional (omitted or null) for mode == "prebuilt";
+        # flake_lock_sha256 must be absent.
+        if "sbom_sha256" in provenance and provenance["sbom_sha256"] is not None:
+            require_hex64(provenance["sbom_sha256"], where, "provenance.sbom_sha256")
+        if "flake_lock_sha256" in provenance:
+            fail(f"{where}: mode 'prebuilt' must not carry provenance.flake_lock_sha256")
+
+    if "companions" in artifact:
+        if artifact["mode"] != "prebuilt":
+            fail(f"{where}: 'companions' is only valid when mode == 'prebuilt'")
+        companions = artifact["companions"]
+        if not isinstance(companions, list):
+            fail(f"{where}: 'companions' must be an array of objects")
+        for idx, comp in enumerate(companions):
+            cwhere = f"{where}: companions[{idx}]"
+            if not isinstance(comp, dict):
+                fail(f"{cwhere} must be an object")
+            unknown = set(comp) - COMPANION_KEYS
+            if unknown:
+                fail(f"{cwhere}: unknown keys: {', '.join(sorted(unknown))}")
+            missing_c = COMPANION_KEYS - set(comp)
+            if missing_c:
+                fail(f"{cwhere}: missing required keys: {', '.join(sorted(missing_c))}")
+            comp_urls = comp["urls"]
+            if not isinstance(comp_urls, list) or not comp_urls:
+                fail(f"{cwhere}: 'urls' must be a non-empty array")
+            for u in comp_urls:
+                require_https_url(u, cwhere, "urls")
+            require_hex64(comp["sha256"], cwhere, "sha256")
+            if type(comp["size"]) is not int or comp["size"] < 1:
+                fail(f"{cwhere}: 'size' must be an integer >= 1")
+            if comp["archive_format"] not in COMPANION_ARCHIVE_FORMAT_VALUES:
+                fail(
+                    f"{cwhere}: 'archive_format' must be one of "
+                    f"{COMPANION_ARCHIVE_FORMAT_VALUES}, got {comp['archive_format']!r}"
+                )
 
     if artifact["mode"] == "prebuilt":
         urls = artifact.get("urls")
@@ -276,8 +314,9 @@ def minisign_sign(secret_key: Path, message: Path, sig_path: Path) -> None:
         fail(f"minisign signing failed: {(proc.stderr or proc.stdout).strip()}")
 
 
-def validate_snapshot(snapshot_path: Path, sig_path: Path, pubkey: Path,
-                      channel: str, now: str | None) -> str:
+def validate_snapshot(snapshot_path: Path, sig_path: Path, pubkeys: list[Path],
+                      channel: str, now: str | None,
+                      state: Path | None = None) -> str:
     """Run the frozen 0B validator; return its stdout summary. Fails loudly
     on any non-zero exit."""
     if not VALIDATE_REGISTRY.is_file():
@@ -286,9 +325,12 @@ def validate_snapshot(snapshot_path: Path, sig_path: Path, pubkey: Path,
         sys.executable, str(VALIDATE_REGISTRY),
         "--index", str(snapshot_path),
         "--sig", str(sig_path),
-        "--pubkey", str(pubkey),
         "--channel", channel,
     ]
+    for pubkey in pubkeys:
+        argv += ["--pubkey", str(pubkey)]
+    if state is not None:
+        argv += ["--state", str(state)]
     if now is not None:
         argv += ["--now", now]
     proc = subprocess.run(argv, capture_output=True, text=True)
@@ -368,12 +410,14 @@ def assemble(artifact_paths: list[Path], channel: str, snapshot_number: int,
             # Prebuilt-first: preserve the verified upstream URLs verbatim.
             urls = list(artifact["urls"])
 
-        provenance = {
+        provenance: dict[str, object] = {
             "recipe_sha256": artifact["provenance"]["recipe_sha256"],
-            "sbom_sha256": artifact["provenance"]["sbom_sha256"],
         }
         if artifact["mode"] == "build":
+            provenance["sbom_sha256"] = artifact["provenance"]["sbom_sha256"]
             provenance["flake_lock_sha256"] = artifact["provenance"]["flake_lock_sha256"]
+        elif artifact["provenance"].get("sbom_sha256") is not None:
+            provenance["sbom_sha256"] = artifact["provenance"]["sbom_sha256"]
         if "attestation_url" in artifact["provenance"]:
             provenance["attestation_url"] = artifact["provenance"]["attestation_url"]
 
@@ -410,6 +454,16 @@ def assemble(artifact_paths: list[Path], channel: str, snapshot_number: int,
             entry["cuda"] = artifact["cuda"]
         if "vulkan" in artifact:
             entry["vulkan"] = artifact["vulkan"]
+        if artifact.get("companions"):
+            entry["companions"] = [
+                {
+                    "urls": list(c["urls"]),
+                    "sha256": c["sha256"],
+                    "size": c["size"],
+                    "archive_format": c["archive_format"],
+                }
+                for c in artifact["companions"]
+            ]
         snapshot_artifacts.append(entry)
 
     return {
@@ -444,7 +498,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--revoke", action="append", default=[],
                         help="SHA-256 digest to list in revoked_sha256 (repeatable)")
     parser.add_argument("--secret-key", help="Minisign secret key file (signing; release jobs only)")
-    parser.add_argument("--pubkey", help="trusted Minisign public key (validate after writing)")
+    parser.add_argument("--pubkey", action="append", default=[],
+                        help="trusted Minisign public key (repeatable; validate after writing)")
+    parser.add_argument("--state", help="prior-state JSON for monotonic snapshot validation")
     parser.add_argument("--now", help="RFC 3339 UTC timestamp override (deterministic tests)")
     parser.add_argument("--publish-status", default=str(DEFAULT_PUBLISH_STATUS),
                         help="publish/hold registry (default: docs/licensing/publish-status.json)")
@@ -493,8 +549,14 @@ def main(argv: list[str] | None = None) -> int:
             signed = True
             print(f"snapshot: signed {out_path} -> {sig_path}", file=sys.stderr)
         if args.pubkey:
-            summary = validate_snapshot(out_path, sig_path, Path(args.pubkey),
-                                        args.channel, args.now)
+            summary = validate_snapshot(
+                out_path,
+                sig_path,
+                [Path(p) for p in args.pubkey],
+                args.channel,
+                args.now,
+                Path(args.state) if args.state else None,
+            )
             sys.stdout.write(summary)
             print(f"snapshot: validated with validate-registry.py (exit 0)", file=sys.stderr)
 

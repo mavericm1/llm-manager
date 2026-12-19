@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
@@ -99,6 +101,12 @@ type App struct {
 	// auto-installs regardless (its AllowAcquire is false).
 	DisableEmbeddedAutoInstall bool
 
+	// DisableEmbeddedKeys omits the production public keys embedded in
+	// registry/keys/*.pub from TrustedKeys(). Production always leaves it
+	// false; unit tests set it true so hermetic test Apps never dial the
+	// live registry or depend on whether a production key is provisioned.
+	DisableEmbeddedKeys bool
+
 	// stores is the lazily built 1A store manager (shared by all
 	// components so every command sees one consistent state view).
 	stores *store.Manager
@@ -175,26 +183,63 @@ func (a *App) ChannelOrDefault() string {
 	return store.ChannelStable
 }
 
+// embeddedTrustedKeysPattern is the glob inside EmbeddedRegistryKeys that
+// selects every trusted Minisign Ed25519 public key embedded in llmmgr
+// (overlapping key rotation: docs/contracts/registry-schema.md §10).
+const embeddedTrustedKeysPattern = "registry/keys/*.pub"
+
+// parseEmbeddedTrustedKeys parses every Minisign Ed25519 public key file
+// matching pattern inside fsys in deterministic lexical path order. An
+// empty match set returns nil (fail closed); a malformed .pub file returns
+// an error.
+func parseEmbeddedTrustedKeys(fsys fs.FS, pattern string) ([]index.PublicKey, error) {
+	matches, err := fs.Glob(fsys, pattern)
+	if err != nil {
+		return nil, fmt.Errorf("llmmgr: glob embedded public keys (%s): %w", pattern, err)
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	sort.Strings(matches)
+	keys := make([]index.PublicKey, 0, len(matches))
+	for _, path := range matches {
+		data, rerr := fs.ReadFile(fsys, path)
+		if rerr != nil {
+			return nil, fmt.Errorf("llmmgr: read embedded public key %s: %w", path, rerr)
+		}
+		k, perr := index.ParsePublicKey(data)
+		if perr != nil {
+			return nil, fmt.Errorf("llmmgr: parse embedded public key %s: %w", path, perr)
+		}
+		keys = append(keys, k)
+	}
+	return keys, nil
+}
+
 // embeddedTrustedKeys returns the production trusted Minisign public keys
-// embedded in the binary (ARCHITECTURE.md §6 step 1: "Embed trusted
-// Ed25519 public keys in llmmgr").
+// embedded in the binary from registry/keys/*.pub (ARCHITECTURE.md §6 step
+// 1: "Embed trusted Ed25519 public keys in llmmgr").
 //
-// PLACEHOLDER HOOK (v1): the production signing keys are owned by
-// workstreams 0H/0I (isolated release signing); until those keys are
-// generated and embedded here, this hook returns nil and operators must
-// supply trusted keys explicitly via --pubkey or LLMMGR_TRUSTED_PUBKEY.
-// An empty embedded set fails closed: an unkeyed index authenticates
-// nothing, so registry commands report a clear "no trusted keys" error
-// instead of accepting unsigned state.
+// When no .pub file has been provisioned yet, this returns nil and fails
+// closed (operators must supply --pubkey or LLMMGR_TRUSTED_PUBKEY). Once
+// registry/keys/release-trusted.pub (and any overlapping rotation *.pub
+// files) are committed, they are automatically embedded and verified here.
 func embeddedTrustedKeys() []index.PublicKey {
-	return nil
+	keys, err := parseEmbeddedTrustedKeys(llmmanager.EmbeddedRegistryKeys, embeddedTrustedKeysPattern)
+	if err != nil {
+		// Unreachable unless a malformed .pub file is committed to
+		// registry/keys/; panic loudly rather than silently dropping trust.
+		panic(err.Error())
+	}
+	return keys
 }
 
 // TrustedKeys resolves the trusted Minisign public key set, in precedence
 // order: --pubkey flags, then the LLMMGR_TRUSTED_PUBKEY environment
 // variable (a key file path or inline key content), then the embedded
-// production keys (placeholder hook above). Every value is parsed with
-// index.ParsePublicKey; malformed keys are rejected loudly.
+// production keys from registry/keys/*.pub (unless DisableEmbeddedKeys is
+// set for hermetic tests). Every value is parsed with index.ParsePublicKey;
+// malformed keys are rejected loudly.
 func (a *App) TrustedKeys() ([]index.PublicKey, error) {
 	var keys []index.PublicKey
 	appendKey := func(raw string) error {
@@ -229,7 +274,10 @@ func (a *App) TrustedKeys() ([]index.PublicKey, error) {
 			return nil, err
 		}
 	}
-	return append(keys, embeddedTrustedKeys()...), nil
+	if !a.DisableEmbeddedKeys {
+		keys = append(keys, embeddedTrustedKeys()...)
+	}
+	return keys, nil
 }
 
 // IndexClient builds the signed registry index client over the shared

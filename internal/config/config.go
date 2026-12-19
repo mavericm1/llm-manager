@@ -23,6 +23,11 @@ const DefaultRouterAPIKeyEnv = "LLMGR_ROUTER_API_KEY"
 // Face token when config.toml does not override it.
 const DefaultHFTokenEnv = "HF_TOKEN"
 
+// DefaultRegistryURL is the default HTTPS base URL for the GitHub-hosted
+// signed engine registry (GitHub Pages serving static Minisign-signed
+// channel snapshots at <DefaultRegistryURL>/<channel>/snapshot.json[.minisig]).
+const DefaultRegistryURL = "https://mavericm1.github.io/llm-manager/registry/v1"
+
 // Config is the global configuration document (<config>/config.toml).
 //
 // It intentionally carries NO secrets: HF_TOKEN and the router bearer API
@@ -70,7 +75,7 @@ func DefaultConfig() *Config {
 		},
 		Engine: EngineConfig{
 			Channel:     "stable",
-			RegistryURL: "https://registry.llm-manager.example/v1",
+			RegistryURL: DefaultRegistryURL,
 		},
 		Download: DownloadConfig{
 			HFEndpoint: "https://huggingface.co",
