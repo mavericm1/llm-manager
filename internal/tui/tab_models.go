@@ -471,7 +471,7 @@ func unionStrings(a, b []string) []string {
 func (m *Model) viewModels() string {
 	header := ""
 	if m.models.filter != "" {
-		header = mutedStyle.Render("filter: "+m.models.filter+"  (/ to edit, Esc clears)") + "\n"
+		header = mutedStyle.Render(truncateLine("filter: "+m.models.filter+"  (/ to edit, Esc clears)", m.paneTableWidth())) + "\n"
 	}
 	rows := make([][]string, 0, len(m.models.sets))
 	for _, s := range m.models.sets {
@@ -496,5 +496,5 @@ func (m *Model) viewModels() string {
 	if !m.models.loaded {
 		body += mutedStyle.Render("\nloading…")
 	}
-	return pane("Local Models (list)", true, body, m.width, m.height-6)
+	return pane("Local Models (list)", true, body, m.width, m.bodyBudget())
 }

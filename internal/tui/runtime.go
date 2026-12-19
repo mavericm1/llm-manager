@@ -79,6 +79,11 @@ type ServerStartOpts struct {
 	IdleTTL time.Duration
 	// LoadTimeout bounds cold-load waiting per request (0 = default).
 	LoadTimeout time.Duration
+	// StartupTimeout bounds engine startup readiness (0 = default).
+	StartupTimeout time.Duration
+	// OrphanLoadGrace keeps an in-flight cold load alive for retries after
+	// its last waiter leaves (0 = default 30s; <0 disables).
+	OrphanLoadGrace time.Duration
 	// MinResidency is the minimum resident time before a switch (0 = default).
 	MinResidency time.Duration
 	// MaxQueue caps queued waiters (0 = default).
@@ -128,6 +133,8 @@ type RunModelOpts struct {
 	Options adapters.RuntimeOptions
 	// PublicModelID overrides the derived router-facing model ID.
 	PublicModelID string
+	// StartupTimeout bounds engine startup readiness (0 = default).
+	StartupTimeout time.Duration
 	// AllowPull permits pulling the model when it is not local (the CLI
 	// run default). False makes an unknown ref fail instead.
 	AllowPull bool
@@ -332,7 +339,20 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return err
 	}
 
-	sup, err := r.supervisor()
+	effectiveStartupTimeout := opts.StartupTimeout
+	if opts.LoadTimeout > 0 && (effectiveStartupTimeout == 0 || opts.LoadTimeout > effectiveStartupTimeout) {
+		if opts.LoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
+			effectiveStartupTimeout = opts.LoadTimeout
+		}
+	}
+	var sup *supervisor.Supervisor
+	if effectiveStartupTimeout > 0 {
+		sup, err = r.svc.NewSupervisorWithTimeout(effectiveStartupTimeout, func(e adapters.StateEvent) {
+			r.emit(EventState, fmt.Sprintf("%s → %s: %s", e.InstanceID, e.State, e.Message), e.InstanceID)
+		})
+	} else {
+		sup, err = r.supervisor()
+	}
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
@@ -341,6 +361,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	routerCfg := router.Config{
 		MaxLoaded:       maxLoaded,
 		IdleTTL:         idleTTL,
+		OrphanLoadGrace: opts.OrphanLoadGrace,
 		APIKey:          key,
 		Host:            bindHost,
 		PlacementPolicy: policy,
@@ -752,7 +773,14 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 		return InstanceInfo{}, err
 	}
 
-	sup, err := r.supervisor()
+	var sup *supervisor.Supervisor
+	if opts.StartupTimeout > 0 {
+		sup, err = r.svc.NewSupervisorWithTimeout(opts.StartupTimeout, func(e adapters.StateEvent) {
+			r.emit(EventState, fmt.Sprintf("%s → %s: %s", e.InstanceID, e.State, e.Message), e.InstanceID)
+		})
+	} else {
+		sup, err = r.supervisor()
+	}
 	if err != nil {
 		return InstanceInfo{}, err
 	}

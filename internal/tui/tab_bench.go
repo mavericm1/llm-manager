@@ -379,7 +379,7 @@ func (m *Model) openCommunityImportForm() tea.Cmd {
 func (m *Model) viewBench() string {
 	header := ""
 	if m.bench.filter != "" {
-		header = mutedStyle.Render("filter: "+m.bench.filter+"  (/ to edit)") + "\n"
+		header = mutedStyle.Render(truncateLine("filter: "+m.bench.filter+"  (/ to edit)", m.paneTableWidth())) + "\n"
 	}
 	rows := make([][]string, 0, len(m.bench.records))
 	for _, rec := range m.bench.records {
@@ -396,9 +396,9 @@ func (m *Model) viewBench() string {
 		})
 	}
 	if !m.bench.loaded {
-		return pane("Benchmarks", true, header+mutedStyle.Render("  loading…"), m.width, m.height-6)
+		return pane("Benchmarks", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
 	return pane("Benchmarks (bench list — b run · o optimize · c import-community)", true, header+renderTable(
 		[]string{"model", "engine", "backend", "gen tok/s", "prefill tok/s", "ttft ms", "method", "profile", "measured"},
-		rows, m.bench.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+		rows, m.bench.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }

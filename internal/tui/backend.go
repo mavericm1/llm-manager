@@ -21,6 +21,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -363,11 +364,18 @@ func (s *Service) AdapterRegistry() *adapters.Registry {
 // NewSupervisor builds a supervisor over the shared stores with the given
 // state-change callback (the RuntimeManager wires the TUI event channel).
 func (s *Service) NewSupervisor(onState func(adapters.StateEvent)) (*supervisor.Supervisor, error) {
+	return s.NewSupervisorWithTimeout(0, onState)
+}
+
+// NewSupervisorWithTimeout builds a supervisor with an explicit startup
+// readiness timeout (0 selects supervisor.DefaultStartupTimeout).
+func (s *Service) NewSupervisorWithTimeout(startupTimeout time.Duration, onState func(adapters.StateEvent)) (*supervisor.Supervisor, error) {
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:         s.cfg.Paths,
-		Store:         s.stores,
-		Registry:      s.AdapterRegistry(),
-		OnStateChange: onState,
+		Paths:          s.cfg.Paths,
+		Store:          s.stores,
+		Registry:       s.AdapterRegistry(),
+		StartupTimeout: startupTimeout,
+		OnStateChange:  onState,
 	})
 }
 

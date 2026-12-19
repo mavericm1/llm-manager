@@ -693,10 +693,10 @@ func (m *Model) viewEngines() string {
 				in.Backend, in.Linkage, state, ShortDigest(in.Digest), in.InstalledAt,
 			})
 		}
-		header := mutedStyle.Render("A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync recipes · v recipes") + "\n"
+		header := mutedStyle.Render(truncateLine("A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync recipes · v recipes", m.paneTableWidth())) + "\n"
 		return pane("Installed Engines (engine list)", true, header+renderTable(
 			[]string{"name", "variant", "version", "adapter", "backend", "linkage", "status", "digest", "installed"},
-			rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+			rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 	}
 	rows := make([][]string, 0, len(m.engines.recipes))
 	for _, v := range m.engines.recipes {
@@ -710,9 +710,10 @@ func (m *Model) viewEngines() string {
 			e.UpstreamVersion, fmt.Sprintf("%d", e.Revision), compat,
 		})
 	}
-	header := mutedStyle.Render(fmt.Sprintf("mode: %s · compat-only: %v · Enter/a install+activate · i install · I advanced · B build · D details · m mode · f compat · S sync · v installed",
-		orDash(m.engines.modeFilter), yesNo(m.engines.compatOnly))) + "\n"
+	headerText := fmt.Sprintf("mode: %s · compat-only: %v · Enter/a install+activate · i install · I advanced · B build · D details · m mode · f compat · S sync · v installed",
+		orDash(m.engines.modeFilter), yesNo(m.engines.compatOnly))
+	header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
 	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
-		rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+		rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }

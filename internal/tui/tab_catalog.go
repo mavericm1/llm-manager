@@ -468,7 +468,7 @@ func formatCatalogEntryDetail(mm store.DownloadableModel, status string) string 
 func (m *Model) viewCatalog() string {
 	header := ""
 	if m.catalog.filter != "" {
-		header = mutedStyle.Render("filter: "+m.catalog.filter+"  (/ to edit)") + "\n"
+		header = mutedStyle.Render(truncateLine("filter: "+m.catalog.filter+"  (/ to edit)", m.paneTableWidth())) + "\n"
 	}
 	filtered := m.catalog.filteredRows()
 	rows := make([][]string, 0, len(filtered))
@@ -487,9 +487,9 @@ func (m *Model) viewCatalog() string {
 		})
 	}
 	if !m.catalog.loaded {
-		return pane("Catalog", true, header+mutedStyle.Render("  loading…"), m.width, m.height-6)
+		return pane("Catalog", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
 	return pane("Catalog (catalog list — live provisioning status)", true, header+renderTable(
 		[]string{"id", "ref", "quant", "policy", "router", "status"},
-		rows, m.catalog.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+		rows, m.catalog.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }

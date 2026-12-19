@@ -394,45 +394,52 @@ func TestButtonBarRenderedAndClickable(t *testing.T) {
 }
 
 // TestFooterQuickButtons verifies the [? Help] / [: Palette] footer buttons
-// render right-aligned and open the right modals; the filter bar suppresses
-// them.
+// render right-aligned on the exact bottom terminal row (m.height-1) across
+// ALL 9 tabs and open the right modals; the filter bar suppresses them.
 func TestFooterQuickButtons(t *testing.T) {
-	m := newTestModel(t, TabDashboard)
-	view := m.View()
-	footer := strings.Split(view, "\n")[m.height-1]
-	plainFooter := ansiSGR.ReplaceAllString(footer, "")
-	if !strings.Contains(plainFooter, "[? Help]") || !strings.Contains(plainFooter, "[: Palette]") {
-		t.Fatalf("footer missing quick buttons: %q", plainFooter)
-	}
+	for i, name := range tabNames {
+		tab := Tab(i)
+		t.Run(name, func(t *testing.T) {
+			m := newTestModel(t, tab)
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != m.height {
+				t.Fatalf("tab %s rendered %d lines, want %d", name, len(lines), m.height)
+			}
+			plainFooter := ansiSGR.ReplaceAllString(lines[m.height-1], "")
+			if !strings.Contains(plainFooter, "[? Help]") || !strings.Contains(plainFooter, "[: Palette]") {
+				t.Fatalf("tab %s bottom row missing quick buttons: %q", name, plainFooter)
+			}
 
-	_, spans := m.layoutFooter()
-	if len(spans) != 2 {
-		t.Fatalf("footer spans = %d, want 2", len(spans))
-	}
-	var help, palette buttonSpan
-	for _, s := range spans {
-		switch s.Key {
-		case "?":
-			help = s
-		case ":":
-			palette = s
-		}
-	}
-	// Click Help.
-	m = updateMouse(t, m, mousePress((help.startX+help.endX)/2, m.height-1))
-	vm, ok := m.modal.(*viewerModal)
-	if !ok {
-		t.Fatalf("click [? Help] opened %T, want *viewerModal", m.modal)
-	}
-	if vm.title != "Keyboard Shortcuts" {
-		t.Errorf("help modal title = %q", vm.title)
-	}
+			_, spans := m.layoutFooter()
+			if len(spans) != 2 {
+				t.Fatalf("footer spans = %d, want 2", len(spans))
+			}
+			var help, palette buttonSpan
+			for _, s := range spans {
+				switch s.Key {
+				case "?":
+					help = s
+				case ":":
+					palette = s
+				}
+			}
+			// Click Help.
+			m = updateMouse(t, m, mousePress((help.startX+help.endX)/2, m.height-1))
+			vm, ok := m.modal.(*viewerModal)
+			if !ok {
+				t.Fatalf("tab %s: click [? Help] opened %T, want *viewerModal", name, m.modal)
+			}
+			if vm.title != "Keyboard Shortcuts" {
+				t.Errorf("tab %s: help modal title = %q", name, vm.title)
+			}
 
-	// Click Palette (fresh model: the help modal is open).
-	m2 := newTestModel(t, TabDashboard)
-	m2 = updateMouse(t, m2, mousePress((palette.startX+palette.endX)/2, m2.height-1))
-	if _, ok := m2.modal.(*paletteModal); !ok {
-		t.Errorf("click [: Palette] opened %T, want *paletteModal", m2.modal)
+			// Click Palette (fresh model: the help modal is open).
+			m2 := newTestModel(t, tab)
+			m2 = updateMouse(t, m2, mousePress((palette.startX+palette.endX)/2, m2.height-1))
+			if _, ok := m2.modal.(*paletteModal); !ok {
+				t.Errorf("tab %s: click [: Palette] opened %T, want *paletteModal", name, m2.modal)
+			}
+		})
 	}
 
 	// While the filter bar is active there are no footer buttons.
@@ -516,9 +523,57 @@ func TestFormModalMouse(t *testing.T) {
 	box2 := f2.formBox(m2)
 	boxX2, boxY2, _, _ := modalBoxOrigin(box2, m2.width, m2.height)
 	// Rows: 0 title, 1 blank, 2 field, 3 blank, 4 submit ("  Submit  Cancel").
-	m2 = updateMouse(t, m2, mousePress(boxX2+3+12, boxY2+2+4))
+	// Clicking the 2-space gap between Submit [2..10) and Cancel [12..20)
+	// must NOT dismiss the modal.
+	m2 = updateMouse(t, m2, mousePress(boxX2+3+10, boxY2+2+4))
+	if m2.modal == nil {
+		t.Error("clicking gap between Submit and Cancel unexpectedly closed the form")
+	}
+	// Clicking the right half of " Cancel " (col 18) must close the form.
+	m2 = updateMouse(t, m2, mousePress(boxX2+3+18, boxY2+2+4))
 	if m2.modal != nil {
-		t.Error("Cancel click did not close the form")
+		t.Error("Cancel click at right end of button did not close the form")
+	}
+}
+
+// TestNarrowHeadersNeverDriftTableRows verifies that long pane sub-headers
+// on Logs, Engines, Aliases/Profiles and Catalog are truncated to a single
+// line so tableGeometry().firstRowY stays pinned to the actual rendered
+// "›" row even on 100-column terminals.
+func TestNarrowHeadersNeverDriftTableRows(t *testing.T) {
+	for _, width := range []int{100, 120} {
+		// TabLogs: left pane is width/2 (50–60 cols) — long header would
+		// wrap if not clamped.
+		ml := newTestModel(t, TabLogs)
+		ml.width = width
+		ml.logs.ids = []string{"tui-serve-1", "tui-serve-2"}
+		geom := ml.tableGeometry()
+		if geom == nil {
+			t.Fatalf("width=%d logs: nil tableGeometry", width)
+		}
+		if y := selectedRowY(t, ml.View(), "tui-serve-1"); y != geom.firstRowY {
+			t.Errorf("width=%d logs: rendered row Y=%d, geom.firstRowY=%d", width, y, geom.firstRowY)
+		}
+		ml = updateMouse(t, ml, mousePress(4, geom.firstRowY+1))
+		if ml.logs.cursor != 1 {
+			t.Errorf("width=%d logs: click row 1 set cursor=%d, want 1", width, ml.logs.cursor)
+		}
+
+		// TabAliasesProfiles: long unified-alias header line.
+		ma := newTestModel(t, TabAliasesProfiles)
+		ma.width = width
+		ma.aliasesProfiles.unified = []unifiedAliasRow{
+			{Name: "alias-a", Source: aliasSourceCatalog, Target: "local:a"},
+			{Name: "alias-b", Source: aliasSourceGlobal, Target: "hf:org/b"},
+		}
+		ageom := ma.tableGeometry()
+		if y := selectedRowY(t, ma.View(), "alias-a"); y != ageom.firstRowY {
+			t.Errorf("width=%d aliases: rendered row Y=%d, geom.firstRowY=%d", width, y, ageom.firstRowY)
+		}
+		ma = updateMouse(t, ma, mousePress(4, ageom.firstRowY+1))
+		if ma.aliasesProfiles.cursor != 1 {
+			t.Errorf("width=%d aliases: click row 1 set cursor=%d, want 1", width, ma.aliasesProfiles.cursor)
+		}
 	}
 }
 

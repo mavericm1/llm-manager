@@ -361,10 +361,11 @@ func (m *Model) viewHub() string {
 	if m.hub.inQuants {
 		return m.viewHubQuants()
 	}
-	header := mutedStyle.Render(fmt.Sprintf("format: %s · sort: %s · limit: %d  (s search · f format · o sort · Enter quants · q free ref)",
-		m.hub.format, m.hub.sort, m.hub.limit)) + "\n"
+	headerText := fmt.Sprintf("format: %s · sort: %s · limit: %d  (s search · f format · o sort · Enter quants · q free ref)",
+		m.hub.format, m.hub.sort, m.hub.limit)
+	header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
 	if !m.hub.loaded {
-		return pane("Hugging Face Hub", true, header+mutedStyle.Render("  press s to search"), m.width, m.height-6)
+		return pane("Hugging Face Hub", true, header+mutedStyle.Render("  press s to search"), m.width, m.bodyBudget())
 	}
 	rows := make([][]string, 0, len(m.hub.results))
 	for _, r := range m.hub.results {
@@ -382,7 +383,7 @@ func (m *Model) viewHub() string {
 	}
 	return pane("Search Results", true, header+renderTable(
 		[]string{"repository", "format", "downloads", "likes", "gating"},
-		rows, m.hub.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+		rows, m.hub.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }
 
 // viewHubQuants renders the interactive quant browser: pinned commit,
@@ -391,19 +392,20 @@ func (m *Model) viewHub() string {
 func (m *Model) viewHubQuants() string {
 	l := m.hub.quants
 	if l == nil {
-		return pane("Quant Browser", true, mutedStyle.Render("  loading…"), m.width, m.height-6)
+		return pane("Quant Browser", true, mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
 	r := l.Report
+	innerW := m.paneTableWidth()
 	var b strings.Builder
-	fmt.Fprintf(&b, "reference:  %s\n", r.InputSpelling)
-	fmt.Fprintf(&b, "canonical:  %s\n", r.CanonicalRef)
-	fmt.Fprintf(&b, "commit:     %s (pinned)\n", orDash(r.ResolvedCommit))
-	fmt.Fprintf(&b, "format:     %s\n", r.Format)
-	fmt.Fprintf(&b, "host:       GPU VRAM %s · RAM %s\n",
-		humanBytesOrUnknown(int64(l.GPUVRAMBytes)), humanBytesOrUnknown(int64(l.HostRAMBytes)))
-	fmt.Fprintf(&b, "j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back\n")
+	b.WriteString(truncateLine(fmt.Sprintf("reference:  %s", r.InputSpelling), innerW) + "\n")
+	b.WriteString(truncateLine(fmt.Sprintf("canonical:  %s", r.CanonicalRef), innerW) + "\n")
+	b.WriteString(truncateLine(fmt.Sprintf("commit:     %s (pinned)", orDash(r.ResolvedCommit)), innerW) + "\n")
+	b.WriteString(truncateLine(fmt.Sprintf("format:     %s", r.Format), innerW) + "\n")
+	b.WriteString(truncateLine(fmt.Sprintf("host:       GPU VRAM %s · RAM %s",
+		humanBytesOrUnknown(int64(l.GPUVRAMBytes)), humanBytesOrUnknown(int64(l.HostRAMBytes))), innerW) + "\n")
+	b.WriteString(truncateLine("j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back", innerW) + "\n")
 	if len(r.Notes) > 0 {
-		b.WriteString(mutedStyle.Render("notes: "+strings.Join(r.Notes, "; ")) + "\n")
+		b.WriteString(mutedStyle.Render(truncateLine("notes: "+strings.Join(r.Notes, "; "), innerW)) + "\n")
 	}
 	b.WriteString("\n")
 	rows := make([][]string, 0, len(r.Quants))
@@ -419,12 +421,12 @@ func (m *Model) viewHubQuants() string {
 			badge(fitClass(fit), "HOST FIT "+orDash(fit)),
 		})
 	}
-	table := renderTable([]string{"quant", "size", "shards", "fit"}, rows, m.hub.quantCursor, m.height-16, m.paneTableWidth())
+	table := renderTable([]string{"quant", "size", "shards", "fit"}, rows, m.hub.quantCursor, m.height-16, innerW)
 	if len(r.Projectors) > 0 {
 		table += "\n" + mutedStyle.Render("vision projectors (mmproj):") + "\n"
 		for _, p := range r.Projectors {
 			table += mutedStyle.Render(fmt.Sprintf("  %s (%s)", p.RelativePath, HumanBytes(p.Size))) + "\n"
 		}
 	}
-	return pane("Quant Browser — "+r.Org+"/"+r.Repo, true, b.String()+table, m.width, m.height-6)
+	return pane("Quant Browser — "+r.Org+"/"+r.Repo, true, b.String()+table, m.width, m.bodyBudget())
 }

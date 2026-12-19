@@ -641,8 +641,9 @@ func (m *Model) View() string {
 	footer := m.viewFooter()
 
 	// Reserve 4 lines: header (1) + tabs (1) + action bar (1) + footer
-	// (1); the tab body fills the rest.
-	body = truncateToHeight(body, m.bodyBudget())
+	// (1); the tab body fills the exact remaining height so the footer
+	// always sits on row m.height-1 across every tab and terminal size.
+	body = fitToHeight(body, m.bodyBudget())
 
 	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")
 	if m.modal != nil {
@@ -728,33 +729,11 @@ func (m *Model) viewTabs() string {
 	return compact
 }
 
-// renderTabStrip renders one tab strip; compact selects the "n:Name"
-// labels with zero padding.
+// renderTabStrip renders one tab strip via the shared layoutTabStrip
+// helper so rendering and mouse hit-testing can never drift.
 func (m *Model) renderTabStrip(compact bool) string {
-	normal := tabStyle
-	active := activeTabStyle
-	if compact {
-		normal = tabStyle.Padding(0, 0)
-		active = activeTabStyle.Padding(0, 0)
-	}
-	var b strings.Builder
-	for i := range tabNames {
-		label := fmt.Sprintf("[%d] %s", i+1, tabNames[i])
-		if compact {
-			label = fmt.Sprintf("%d:%s", i+1, compactTabNames[i])
-		}
-		if Tab(i) == m.tab {
-			b.WriteString(active.Render(label))
-		} else {
-			b.WriteString(normal.Render(label))
-		}
-		if !compact {
-			b.WriteString(" ")
-		} else if i < len(tabNames)-1 {
-			b.WriteString(" ")
-		}
-	}
-	return b.String()
+	_, strip := m.layoutTabStrip(compact)
+	return strip
 }
 
 // viewFooter renders the status line, key hints and the clickable quick
@@ -812,11 +791,18 @@ func (m *Model) refreshInstances() tea.Cmd {
 // instancesMsg carries the instance table refresh.
 type instancesMsg []InstanceInfo
 
-// truncateToHeight bounds a rendered string to at most n lines.
-func truncateToHeight(s string, n int) string {
-	lines := strings.Split(s, "\n")
-	if len(lines) <= n {
-		return s
+// fitToHeight pads or truncates a rendered string to EXACTLY n lines so
+// the footer row always lands on terminal row m.height-1.
+func fitToHeight(s string, n int) string {
+	if n <= 0 {
+		return ""
 	}
-	return strings.Join(lines[:n], "\n")
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		return strings.Join(lines[:n], "\n")
+	}
+	for len(lines) < n {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines, "\n")
 }

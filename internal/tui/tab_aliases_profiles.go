@@ -764,12 +764,13 @@ func (m *Model) viewAliasesProfiles() string {
 		if srcLabel == "" {
 			srcLabel = "all"
 		}
-		header := mutedStyle.Render(fmt.Sprintf(
+		headerText := fmt.Sprintf(
 			"source: %s · filter: %s  (f source · / filter · n add global · C add catalog · e edit · d delete · p pull · q quants · r/Enter run · c catalog · t router · g/G top/bottom · v profiles)",
-			srcLabel, orDash(st.filter))) + "\n"
+			srcLabel, orDash(st.filter))
+		header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
 		return pane("Aliases (unified: catalog + model + global)", true, header+renderTable(
 			[]string{"name", "source", "target", "details"},
-			rows, st.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+			rows, st.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 	}
 	rows := make([][]string, 0, len(m.aliasesProfiles.profiles))
 	for _, p := range m.aliasesProfiles.profiles {
@@ -780,8 +781,8 @@ func (m *Model) viewAliasesProfiles() string {
 			orDash(p.UpdatedAt),
 		})
 	}
-	header := mutedStyle.Render("n add · e edit · d delete · r refresh · Enter/s show (options + fingerprint) · g/G top/bottom · v aliases") + "\n"
+	header := mutedStyle.Render(truncateLine("n add · e edit · d delete · r refresh · Enter/s show (options + fingerprint) · g/G top/bottom · v aliases", m.paneTableWidth())) + "\n"
 	return pane("Runtime Profiles (profile list)", true, header+renderTable(
 		[]string{"name", "description", "fingerprint", "updated"},
-		rows, m.aliasesProfiles.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)
+		rows, m.aliasesProfiles.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }

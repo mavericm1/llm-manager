@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -332,6 +333,7 @@ func (m *Model) openRunForm(prefillRef string) tea.Cmd {
 		newTextField("quant", "", "quantization override for the pull fallback"),
 		newTextField("alias", "", "router-facing public model ID (default: derived)"),
 		newTextField("profile", "", "named runtime profile (explicit fields override it)"),
+		newTextField("startup-timeout", "", "engine startup readiness timeout, e.g. 5m (empty = default 5m)"),
 	}
 	fields = append(fields, runtimeFormFields()...)
 	fields = append(fields,
@@ -359,17 +361,27 @@ func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) 
 	if backend == "(any)" {
 		backend = ""
 	}
+	var startupTimeout time.Duration
+	if v := strings.TrimSpace(values["startup-timeout"]); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			m.setStatusErr("startup-timeout: %v", err)
+			return nil
+		}
+		startupTimeout = d
+	}
 	runOpts := RunModelOpts{
-		Ref:           values["model ref"],
-		Quant:         strings.TrimSpace(values["quant"]),
-		EngineBin:     strings.TrimSpace(values["engine-bin"]),
-		EngineFamily:  strings.TrimSpace(values["engine family"]),
-		Variant:       strings.TrimSpace(values["variant"]),
-		Backend:       backend,
-		ProfileName:   strings.TrimSpace(values["profile"]),
-		Options:       opts,
-		PublicModelID: strings.TrimSpace(values["alias"]),
-		AllowPull:     checks["pull if missing"],
+		Ref:            values["model ref"],
+		Quant:          strings.TrimSpace(values["quant"]),
+		EngineBin:      strings.TrimSpace(values["engine-bin"]),
+		EngineFamily:   strings.TrimSpace(values["engine family"]),
+		Variant:        strings.TrimSpace(values["variant"]),
+		Backend:        backend,
+		ProfileName:    strings.TrimSpace(values["profile"]),
+		Options:        opts,
+		PublicModelID:  strings.TrimSpace(values["alias"]),
+		StartupTimeout: startupTimeout,
+		AllowPull:      checks["pull if missing"],
 	}
 	if runOpts.EngineFamily == "" {
 		runOpts.EngineFamily = "auto"
@@ -425,6 +437,7 @@ func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
 		newTextField("quant", entry.Quant, "quantization override for the pull fallback"),
 		newTextField("alias", entry.ID, "router-facing public model ID (default: derived)"),
 		newTextField("profile", "", "named runtime profile (explicit fields override it)"),
+		newTextField("startup-timeout", "", "engine startup readiness timeout, e.g. 5m (empty = default 5m)"),
 	}
 	fields = append(fields, runtimeFormFields()...)
 	fields = append(fields,

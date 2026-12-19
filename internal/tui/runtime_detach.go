@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -235,6 +236,12 @@ func (r *RuntimeManager) startDetachedServer(
 	}
 	if opts.LoadTimeout > 0 {
 		args = append(args, "--load-timeout", opts.LoadTimeout.String())
+	}
+	if opts.StartupTimeout > 0 {
+		args = append(args, "--startup-timeout", opts.StartupTimeout.String())
+	}
+	if opts.OrphanLoadGrace != 0 {
+		args = append(args, "--orphan-load-grace", opts.OrphanLoadGrace.String())
 	}
 	if opts.MinResidency > 0 {
 		args = append(args, "--min-residency", opts.MinResidency.String())
@@ -521,7 +528,7 @@ func (r *RuntimeManager) startDetachedRun(ctx context.Context, selfBin string, o
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 
-	parsed, readyErr := waitDetachedRunReady(ctx, logPath, waitCh)
+	parsed, readyErr := waitDetachedRunReady(ctx, logPath, opts.StartupTimeout, waitCh)
 	if readyErr != nil {
 		if stErr == nil && isSessionAlive(DetachedSession{PID: pid, ProcStartTime: startTime}) {
 			_ = signalProcess(pid, syscall.SIGTERM)
@@ -610,6 +617,9 @@ func buildDetachedRunArgs(ref string, opts RunModelOpts, registryArgs []string) 
 	if v := strings.TrimSpace(opts.ProfileName); v != "" {
 		args = append(args, "--profile", v)
 	}
+	if opts.StartupTimeout > 0 {
+		args = append(args, "--startup-timeout", opts.StartupTimeout.String())
+	}
 	ro := opts.Options
 	if ro.ContextSize > 0 {
 		args = append(args, "--ctx", strconv.Itoa(ro.ContextSize))
@@ -675,8 +685,12 @@ func parseRunReadyLog(logText string) (parsedRunReady, bool) {
 	return out, out.endpoint != ""
 }
 
-func waitDetachedRunReady(ctx context.Context, logPath string, waitCh <-chan error) (parsedRunReady, error) {
-	deadline := time.NewTimer(120 * time.Second)
+func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout time.Duration, waitCh <-chan error) (parsedRunReady, error) {
+	wait := supervisor.DefaultStartupTimeout
+	if startupTimeout > wait {
+		wait = startupTimeout
+	}
+	deadline := time.NewTimer(wait + 30*time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()

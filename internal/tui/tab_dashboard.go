@@ -131,7 +131,9 @@ func (m *Model) openServeForm() tea.Cmd {
 			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
 			newPasswordField("api-key", "", "bearer API key — masked, NEVER logged or rendered (empty = LLMMGR_API_KEY / configured env)"),
 			newTextField("idle-ttl", "", "unload idle engines after, e.g. 30s, 5m (empty = config)"),
-			newTextField("load-timeout", "", "cold-load wait bound per request, e.g. 60s (empty = default)"),
+			newTextField("load-timeout", "", "cold-load wait bound per request, e.g. 3m (empty = default 3m)"),
+			newTextField("startup-timeout", "", "engine startup readiness bound, e.g. 5m (empty = max(5m, load-timeout))"),
+			newTextField("orphan-load-grace", "", "keep orphaned cold load alive for retries, e.g. 30s; -1s disables"),
 			newTextField("min-residency", "", "minimum resident time before a switch, e.g. 10s (empty = default)"),
 			newTextField("max-queue", "", "maximum queued waiters (empty = default 32)"),
 			newTextField("max-body-mb", "", "per-request body limit in MiB (empty = default 16)"),
@@ -169,6 +171,22 @@ func (m *Model) openServeForm() tea.Cmd {
 					derr = fmt.Errorf("load-timeout: %w", err)
 				} else {
 					opts.LoadTimeout = d
+				}
+			}
+			if v := strings.TrimSpace(values["startup-timeout"]); v != "" && derr == nil {
+				d, err := time.ParseDuration(v)
+				if err != nil {
+					derr = fmt.Errorf("startup-timeout: %w", err)
+				} else {
+					opts.StartupTimeout = d
+				}
+			}
+			if v := strings.TrimSpace(values["orphan-load-grace"]); v != "" && derr == nil {
+				d, err := time.ParseDuration(v)
+				if err != nil {
+					derr = fmt.Errorf("orphan-load-grace: %w", err)
+				} else {
+					opts.OrphanLoadGrace = d
 				}
 			}
 			if v := strings.TrimSpace(values["min-residency"]); v != "" && derr == nil {

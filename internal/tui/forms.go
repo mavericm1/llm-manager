@@ -504,12 +504,12 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	if r != want {
 		return nil, false
 	}
-	// Submit row: "  " + " Submit "(8) + "  " + " Cancel "(8) + hints.
+	// Submit row: "  " (0..1) + " Submit " (2..9) + "  " (10..11) + " Cancel " (12..19).
 	switch {
 	case col >= 2 && col < 10:
 		f.cursor = n
 		return f.submitForm(m)
-	case col >= 10 && col < 18:
+	case col >= 12 && col < 20:
 		f.blurAll()
 		return nil, true
 	}

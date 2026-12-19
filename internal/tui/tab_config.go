@@ -148,5 +148,5 @@ func (m *Model) viewConfig() string {
 	fmt.Fprintf(&b, "  channel:      %s\n", m.svc.ChannelOrDefault())
 	fmt.Fprintf(&b, "  pubkeys:      %d key(s)\n", len(m.svc.pubkeysSnapshot()))
 
-	return pane("Config & About (version)", true, b.String(), m.width, m.height-6)
+	return pane("Config & About (version)", true, b.String(), m.width, m.bodyBudget())
 }

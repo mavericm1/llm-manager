@@ -469,6 +469,16 @@ func (m *Model) logsPaneHeight() int {
 	return h
 }
 
+// logsTableMaxRows returns the visible row count of the Logs left-pane
+// table (shared by viewLogs and tableGeometry).
+func (m *Model) logsTableMaxRows() int {
+	rows := m.logsPaneHeight() - 6 - boolInt(m.logs.filter != "")
+	if rows < 3 {
+		rows = 3
+	}
+	return rows
+}
+
 // ---------------------------------------------------------------------------
 // Table row geometry & scrolling.
 // ---------------------------------------------------------------------------
@@ -585,7 +595,7 @@ func (m *Model) tableGeometry() *tableGeom {
 			// The always-present header line sits at row 5, the
 			// optional filter line at row 6, then the table header.
 			firstRowY: 7 + boolInt(m.logs.filter != ""),
-			maxRows:   m.logsPaneHeight() - 4,
+			maxRows:   m.logsTableMaxRows(),
 			total:     len(m.filteredLogIDs()),
 			minX:      0, maxX: m.width / 2, // left pane only
 		}

@@ -173,20 +173,22 @@ func (m *Model) updateLogs(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // viewLogs renders the log list plus the activity feed.
 func (m *Model) viewLogs() string {
-	header := mutedStyle.Render(fmt.Sprintf("tail: %s · follow: %v  (Enter open · f follow · +/- tail size · / filter · c clear activity)",
-		HumanBytes(int64(m.logs.tailBytes)), yesNo(m.logs.follow))) + "\n"
+	bodyHeight := m.logsPaneHeight()
+	leftWidth := m.width / 2
+	rightWidth := m.width - leftWidth
+	leftInnerW := leftWidth - 4
+	headerLine := fmt.Sprintf("tail: %s · follow: %v  (Enter open · f follow · +/- tail · / filter)",
+		HumanBytes(int64(m.logs.tailBytes)), yesNo(m.logs.follow))
+	header := mutedStyle.Render(truncateLine(headerLine, leftInnerW)) + "\n"
 	if m.logs.filter != "" {
-		header += mutedStyle.Render("filter: "+m.logs.filter+"  (/ to edit)") + "\n"
+		header += mutedStyle.Render(truncateLine("filter: "+m.logs.filter+"  (/ to edit)", leftInnerW)) + "\n"
 	}
 	ids := m.filteredLogIDs()
 	rows := make([][]string, 0, len(ids))
 	for _, id := range ids {
 		rows = append(rows, []string{id})
 	}
-	bodyHeight := m.logsPaneHeight()
-	leftWidth := m.width / 2
-	rightWidth := m.width - leftWidth
-	left := pane("Instance Logs (logs)", true, header+renderTable([]string{"instance"}, rows, m.logs.cursor, bodyHeight-4, leftWidth-4), leftWidth, bodyHeight)
+	left := pane("Instance Logs (logs)", true, header+renderTable([]string{"instance"}, rows, m.logs.cursor, m.logsTableMaxRows(), leftInnerW), leftWidth, bodyHeight)
 	activity := m.activity
 	if len(activity) > bodyHeight-4 {
 		activity = activity[:max(bodyHeight-4, 1)]
