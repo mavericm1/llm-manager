@@ -21,6 +21,12 @@ func TestLoadConfigDefaultsWhenMissing(t *testing.T) {
 	if cfg.Engine.Channel != "stable" {
 		t.Errorf("default channel = %q", cfg.Engine.Channel)
 	}
+	if cfg.Engine.RegistryURL != DefaultRegistryURL {
+		t.Errorf("default registry_url = %q, want %q", cfg.Engine.RegistryURL, DefaultRegistryURL)
+	}
+	if cfg.Engine.RegistryURL != "https://mavericm1.github.io/llm-manager/registry/v1" {
+		t.Errorf("DefaultRegistryURL = %q, want GitHub Pages v1 URL", cfg.Engine.RegistryURL)
+	}
 }
 
 func TestLoadConfigValid(t *testing.T) {

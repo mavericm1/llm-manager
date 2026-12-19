@@ -58,9 +58,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Source + embedded recipe catalog (recipes_embed.go //go:embed recipes/*/*.toml).
-COPY recipes_embed.go ./
+# Source + embedded recipe catalog (recipes_embed.go //go:embed recipes/*/*.toml)
+# + embedded trusted registry public keys (registry_keys_embed.go //go:embed registry/keys).
+COPY recipes_embed.go registry_keys_embed.go ./
 COPY recipes ./recipes
+COPY registry/keys ./registry/keys
 COPY cmd ./cmd
 COPY internal ./internal
 

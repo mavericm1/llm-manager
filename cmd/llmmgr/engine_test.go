@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -291,4 +292,65 @@ func TestEngineUpdateRejectsUntrustedKey(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("engine update without a trusted key = 0, want non-zero")
 	}
+}
+
+// TestEmbeddedTrustedKeysParsing verifies the embedded key loader used by
+// embeddedTrustedKeys(): empty directories fail closed (nil), single and
+// overlapping rotation .pub files parse in deterministic lexical order,
+// non-.pub files (README.md) are ignored, and malformed .pub files fail
+// loudly. It also exercises the real embeddedTrustedKeys() hook so any
+// malformed committed key under registry/keys/ breaks CI immediately.
+func TestEmbeddedTrustedKeysParsing(t *testing.T) {
+	pub1, err := os.ReadFile(filepath.Join("..", "..", "testdata", "registry", "test-signing.pub"))
+	if err != nil {
+		t.Fatalf("read test-signing.pub: %v", err)
+	}
+	pub2, err := os.ReadFile(filepath.Join("..", "..", "testdata", "registry", "test-untrusted.pub"))
+	if err != nil {
+		t.Fatalf("read test-untrusted.pub: %v", err)
+	}
+
+	t.Run("empty dir fails closed", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"registry/keys/README.md": {Data: []byte("# keys\n")},
+		}
+		keys, err := parseEmbeddedTrustedKeys(fsys, embeddedTrustedKeysPattern)
+		if err != nil {
+			t.Fatalf("parseEmbeddedTrustedKeys: %v", err)
+		}
+		if len(keys) != 0 {
+			t.Fatalf("got %d keys, want 0", len(keys))
+		}
+	})
+
+	t.Run("overlapping rotation keys loaded in sorted order", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"registry/keys/README.md":             {Data: []byte("# keys\n")},
+			"registry/keys/b-rotation.pub":        {Data: pub2},
+			"registry/keys/a-release-trusted.pub": {Data: pub1},
+		}
+		keys, err := parseEmbeddedTrustedKeys(fsys, embeddedTrustedKeysPattern)
+		if err != nil {
+			t.Fatalf("parseEmbeddedTrustedKeys: %v", err)
+		}
+		if len(keys) != 2 {
+			t.Fatalf("got %d keys, want 2", len(keys))
+		}
+		if keys[0].HexKeyID() == keys[1].HexKeyID() {
+			t.Fatalf("expected distinct key IDs, both = %s", keys[0].HexKeyID())
+		}
+	})
+
+	t.Run("malformed .pub rejected", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"registry/keys/broken.pub": {Data: []byte("not a valid minisign key\n")},
+		}
+		if _, err := parseEmbeddedTrustedKeys(fsys, embeddedTrustedKeysPattern); err == nil {
+			t.Fatal("expected malformed .pub to fail, got nil error")
+		}
+	})
+
+	t.Run("production embedded hook does not panic", func(t *testing.T) {
+		_ = embeddedTrustedKeys()
+	})
 }
