@@ -1,0 +1,99 @@
+//go:build linux
+
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// logWriterInfo describes an OS process that currently holds a log file open
+// for writing.
+type logWriterInfo struct {
+	PID     int
+	Process string
+}
+
+// findOpenLogWriters inspects /proc/<pid>/fd for processes owned by the
+// current user that hold any direct `<logsDir>/<stem>.log` file open with
+// write permission (O_WRONLY or O_RDWR, reflected by the 0o200 bit on the
+// Linux procfs fd symlink mode). Read-only readers (tail, less, ReadLog)
+// are excluded so only active writers are marked LIVE.
+func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
+	if strings.TrimSpace(logsDir) == "" {
+		return nil
+	}
+	canonicalDir := filepath.Clean(logsDir)
+	if resolved, err := filepath.EvalSymlinks(canonicalDir); err == nil {
+		canonicalDir = resolved
+	}
+	prefix := canonicalDir + string(os.PathSeparator)
+
+	procEntries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	selfPID := os.Getpid()
+	writers := map[string]logWriterInfo{}
+
+	for _, pe := range procEntries {
+		if !pe.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(pe.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		fdDir := filepath.Join("/proc", pe.Name(), "fd")
+		fds, err := os.ReadDir(fdDir)
+		if err != nil {
+			continue // EACCES for other users or process exited
+		}
+		var procName string
+		procLoaded := false
+		for _, fd := range fds {
+			fdPath := filepath.Join(fdDir, fd.Name())
+			info, err := os.Lstat(fdPath)
+			if err != nil {
+				continue
+			}
+			// On Linux procfs, /proc/<pid>/fd/<n> symlink mode encodes the
+			// open flags: 0o200 is set iff opened with O_WRONLY or O_RDWR.
+			if info.Mode()&0o200 == 0 {
+				continue
+			}
+			target, err := os.Readlink(fdPath)
+			if err != nil || strings.HasSuffix(target, " (deleted)") {
+				continue
+			}
+			if !strings.HasPrefix(target, prefix) {
+				continue
+			}
+			rel := strings.TrimPrefix(target, prefix)
+			if strings.ContainsRune(rel, os.PathSeparator) || !strings.HasSuffix(rel, ".log") {
+				continue
+			}
+			stem := strings.TrimSuffix(rel, ".log")
+			if !procLoaded {
+				procName = readProcComm(pid)
+				procLoaded = true
+			}
+			// Prefer external child/daemon PIDs over selfPID if both happen
+			// to hold the descriptor momentarily during spawn.
+			if existing, ok := writers[stem]; !ok || (existing.PID == selfPID && pid != selfPID) {
+				writers[stem] = logWriterInfo{PID: pid, Process: procName}
+			}
+		}
+	}
+	return writers
+}
+
+func readProcComm(pid int) string {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}

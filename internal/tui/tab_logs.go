@@ -1,0 +1,508 @@
+package tui
+
+// Logs tab: the `llmmgr logs` surface — every instance & server log
+// (including failed starts), live open-writer highlighting (`● LIVE` with
+// writer PID/process and resolved model/engine source), live-only filtering,
+// an auto-updating inline tail preview pane, full-screen scrollable viewer,
+// configurable tail size, follow-tail and toggleable activity feed.
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// logsState is the logs tab state.
+type logsState struct {
+	entries        []LogEntry
+	cursor         int
+	filter         string
+	liveOnly       bool
+	follow         bool
+	showActivity   bool
+	tailBytes      int
+	content        string
+	openedID       string
+	previewID      string
+	previewContent string
+	previewErr     string
+	loaded         bool
+}
+
+// logEntriesMsg carries an asynchronous refresh of the enriched log table.
+type logEntriesMsg struct {
+	entries []LogEntry
+	err     error
+}
+
+// logPreviewMsg carries an asynchronous inline tail preview load.
+type logPreviewMsg struct {
+	id      string
+	content string
+	err     string
+}
+
+// logContentMsg carries a follow-tail re-read for an open full-screen viewer.
+type logContentMsg struct {
+	id      string
+	content string
+	err     string
+}
+
+// refreshLogs reloads the enriched instance log list (including live
+// open-writer detection) asynchronously without flashing the header job
+// indicator on periodic polls.
+func (m *Model) refreshLogs() tea.Cmd {
+	svc := m.svc
+	instances := append([]InstanceInfo(nil), m.instances...)
+	return func() tea.Msg {
+		entries, err := svc.ListLogEntries(context.Background(), instances)
+		return logEntriesMsg{entries: entries, err: err}
+	}
+}
+
+// applyLogEntries updates the log list while preserving selection on the
+// currently highlighted log ID across refreshes.
+func (m *Model) applyLogEntries(entries []LogEntry) tea.Cmd {
+	prevID := ""
+	if cur, ok := m.selectedLogEntry(); ok {
+		prevID = cur.ID
+	}
+	m.logs.entries = entries
+	m.logs.loaded = true
+
+	// Auto-open a specific log requested from Dashboard ("l").
+	if target := m.logs.openedID; target != "" && m.modal == nil {
+		m.logs.liveOnly = false
+		filtered := m.filteredLogEntries()
+		for i, e := range filtered {
+			if e.ID == target {
+				m.logs.cursor = i
+				break
+			}
+		}
+		m.logs.openedID = ""
+		m.readLog()
+		return m.loadSelectedLogPreview()
+	}
+
+	filtered := m.filteredLogEntries()
+	if prevID != "" {
+		found := false
+		for i, e := range filtered {
+			if e.ID == prevID {
+				m.logs.cursor = i
+				found = true
+				break
+			}
+		}
+		if !found && m.logs.cursor >= len(filtered) {
+			m.logs.cursor = max(0, len(filtered)-1)
+		}
+	} else if m.logs.cursor >= len(filtered) {
+		m.logs.cursor = max(0, len(filtered)-1)
+	}
+	return m.loadSelectedLogPreview()
+}
+
+// loadSelectedLogPreview asynchronously loads the tail of the currently
+// selected log for the inline right-hand preview pane.
+func (m *Model) loadSelectedLogPreview() tea.Cmd {
+	if m.logs.showActivity {
+		return nil
+	}
+	entry, ok := m.selectedLogEntry()
+	if !ok {
+		m.logs.previewID = ""
+		m.logs.previewContent = ""
+		m.logs.previewErr = ""
+		return nil
+	}
+	svc := m.svc
+	id := entry.ID
+	tailBytes := m.logs.tailBytes
+	if tailBytes <= 0 || tailBytes > 64*1024 {
+		// Inline preview only displays the bottom ~30 lines; cap its read
+		// to 32 KiB for snappy cursor movement even when full viewer tail
+		// is configured to megabytes.
+		tailBytes = 32 * 1024
+	}
+	return func() tea.Msg {
+		content, err := svc.ReadLog(id, tailBytes)
+		if err != nil {
+			return logPreviewMsg{id: id, err: err.Error()}
+		}
+		return logPreviewMsg{id: id, content: content}
+	}
+}
+
+// readLog loads the selected log into the full-screen scrollable viewer modal.
+func (m *Model) readLog() {
+	svc := m.svc
+	entry, ok := m.selectedLogEntry()
+	if !ok {
+		return
+	}
+	content, err := svc.ReadLog(entry.ID, m.logs.tailBytes)
+	if err != nil {
+		m.setStatusErr("%v", err)
+		return
+	}
+	m.logs.content = content
+	m.logs.openedID = entry.ID
+	title := "Log — " + entry.ID
+	if entry.Active {
+		title = "● LIVE Log — " + entry.ID
+		if entry.WriterPID > 0 {
+			title += fmt.Sprintf(" (pid %d)", entry.WriterPID)
+		}
+	}
+	vm := newViewerModal(title, content, m.width, m.height)
+	vm.vp.GotoBottom()
+	vm.onClose = func(m *Model) {
+		m.logs.openedID = ""
+	}
+	m.openModal(vm)
+}
+
+// selectedLogEntry returns the cursor-selected log entry (after filters).
+func (m *Model) selectedLogEntry() (LogEntry, bool) {
+	entries := m.filteredLogEntries()
+	if m.logs.cursor < 0 || m.logs.cursor >= len(entries) {
+		return LogEntry{}, false
+	}
+	return entries[m.logs.cursor], true
+}
+
+// filteredLogEntries applies the live-only toggle and substring search
+// filter (matching ID, source, writer process, or PID).
+func (m *Model) filteredLogEntries() []LogEntry {
+	q := strings.ToLower(strings.TrimSpace(m.logs.filter))
+	if q == "" && !m.logs.liveOnly {
+		return m.logs.entries
+	}
+	out := make([]LogEntry, 0, len(m.logs.entries))
+	for _, e := range m.logs.entries {
+		if m.logs.liveOnly && !e.Active {
+			continue
+		}
+		if q != "" {
+			pidStr := ""
+			if e.WriterPID > 0 {
+				pidStr = strconv.Itoa(e.WriterPID)
+			}
+			hay := strings.ToLower(e.ID + " " + e.Source + " " + e.WriterProc + " " + pidStr)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// activeLogCount reports how many logs are currently being written to by
+// open processes.
+func (m *Model) activeLogCount() int {
+	n := 0
+	for _, e := range m.logs.entries {
+		if e.Active {
+			n++
+		}
+	}
+	return n
+}
+
+// tickLogs drives live follow-tail updates for an open full-screen log
+// viewer and (when on TabLogs) periodic live-writer & inline-preview refresh.
+func (m *Model) tickLogs() tea.Cmd {
+	var cmds []tea.Cmd
+	if m.logs.follow && m.logs.openedID != "" {
+		svc := m.svc
+		id := m.logs.openedID
+		tailBytes := m.logs.tailBytes
+		cmds = append(cmds, func() tea.Msg {
+			content, err := svc.ReadLog(id, tailBytes)
+			if err != nil {
+				return logContentMsg{id: id, err: err.Error()}
+			}
+			return logContentMsg{id: id, content: content}
+		})
+	}
+	if m.tab == TabLogs {
+		// Refresh the log directory & open-writer PIDs every ~1.2s (3 ticks)
+		// so newly started or stopped processes highlight automatically.
+		if m.tickCount%3 == 0 {
+			cmds = append(cmds, m.refreshLogs())
+		} else if m.logs.follow && !m.logs.showActivity {
+			// Stream the inline preview smoothly on intermediate ticks when
+			// inspecting an active log.
+			if cur, ok := m.selectedLogEntry(); ok && cur.Active {
+				cmds = append(cmds, m.loadSelectedLogPreview())
+			}
+		}
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
+}
+
+// updateLogs routes the logs tab keys.
+func (m *Model) updateLogs(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	entries := m.filteredLogEntries()
+	switch key.String() {
+	case "j", "down":
+		if m.logs.cursor < len(entries)-1 {
+			m.logs.cursor++
+			return m, m.loadSelectedLogPreview()
+		}
+		return m, nil
+	case "k", "up":
+		if m.logs.cursor > 0 {
+			m.logs.cursor--
+			return m, m.loadSelectedLogPreview()
+		}
+		return m, nil
+	case "g":
+		if m.logs.cursor != 0 {
+			m.logs.cursor = 0
+			return m, m.loadSelectedLogPreview()
+		}
+		return m, nil
+	case "G":
+		if len(entries) > 0 && m.logs.cursor != len(entries)-1 {
+			m.logs.cursor = len(entries) - 1
+			return m, m.loadSelectedLogPreview()
+		}
+		return m, nil
+	case "enter":
+		m.readLog()
+		return m, nil
+	case "a": // toggle live-only filter
+		m.logs.liveOnly = !m.logs.liveOnly
+		m.logs.cursor = 0
+		if m.logs.liveOnly {
+			m.setStatus("showing only LIVE logs (%d active)", m.activeLogCount())
+		} else {
+			m.setStatus("showing all logs (%d total, %d live)", len(m.logs.entries), m.activeLogCount())
+		}
+		return m, m.loadSelectedLogPreview()
+	case "v": // toggle right pane: live log preview <-> activity feed
+		m.logs.showActivity = !m.logs.showActivity
+		if m.logs.showActivity {
+			m.setStatus("right pane: Activity Feed")
+			return m, nil
+		}
+		m.setStatus("right pane: Live Log Preview")
+		return m, m.loadSelectedLogPreview()
+	case "f": // follow-tail toggle
+		m.logs.follow = !m.logs.follow
+		m.setStatus("follow-tail: %v", yesNo(m.logs.follow))
+		if m.logs.follow {
+			return m, m.loadSelectedLogPreview()
+		}
+		return m, nil
+	case "/":
+		m.inputMode = "filter logs"
+		m.input.SetValue(m.logs.filter)
+		m.input.Focus()
+		return m, nil
+	case "c": // clear the activity feed
+		m.activity = nil
+		m.setStatus("activity cleared")
+		return m, nil
+	case "r": // refresh
+		return m, m.refreshLogs()
+	case "+", "=": // grow the tail size
+		m.logs.tailBytes = min(m.logs.tailBytes*2, 16*1024*1024)
+		m.setStatus("tail size: %s", HumanBytes(int64(m.logs.tailBytes)))
+		return m, m.loadSelectedLogPreview()
+	case "-": // shrink the tail size
+		m.logs.tailBytes = max(m.logs.tailBytes/2, 1024)
+		m.setStatus("tail size: %s", HumanBytes(int64(m.logs.tailBytes)))
+		return m, m.loadSelectedLogPreview()
+	}
+	return m, nil
+}
+
+// formatLogRowSource builds the concise human-readable source column for a
+// log row: highlights writer PID for live logs and includes a short ID hint.
+func formatLogRowSource(e LogEntry) string {
+	label := e.Source
+	if label == "" {
+		label = e.ID
+	}
+	if e.Active && e.WriterPID > 0 {
+		return fmt.Sprintf("%s [pid %d]", label, e.WriterPID)
+	}
+	// Show the log ID alongside resolved source when they differ so users
+	// can distinguish multiple runs of the same model at a glance.
+	if label != e.ID {
+		return fmt.Sprintf("%s · %s", label, shortLogID(e.ID))
+	}
+	return label
+}
+
+// shortLogID compacts long `<12hex>-<12hex>-<N>` or `tui-serve-<ts>` stems
+// for the table while preserving the distinguishing suffix.
+func shortLogID(id string) string {
+	if strings.HasPrefix(id, "tui-serve-") && len(id) > 16 {
+		return "serve-…" + id[len(id)-4:]
+	}
+	if strings.HasPrefix(id, "tui-run-") && len(id) > 14 {
+		return "run-…" + id[len(id)-4:]
+	}
+	parts := strings.Split(id, "-")
+	if len(parts) >= 3 && len(parts[0]) == 12 && len(parts[1]) == 12 {
+		return "#" + strings.Join(parts[2:], "-")
+	}
+	return id
+}
+
+// viewLogs renders the enriched instance log list on the left (highlighting
+// logs currently being written to by open processes) and either the live
+// inline log preview or the activity feed on the right.
+func (m *Model) viewLogs() string {
+	bodyHeight := m.logsPaneHeight()
+	leftWidth := m.width / 2
+	rightWidth := m.width - leftWidth
+	leftInnerW := leftWidth - 4
+
+	liveCount := m.activeLogCount()
+	totalCount := len(m.logs.entries)
+	livePart := mutedStyle.Render("0 live")
+	if liveCount > 0 {
+		livePart = okStyle.Render(fmt.Sprintf("● %d live", liveCount))
+	}
+	modeTag := ""
+	if m.logs.liveOnly {
+		modeTag = " · LIVE ONLY"
+	}
+	metaTail := fmt.Sprintf(" · %d total%s · tail: %s · follow: %s",
+		totalCount, modeTag, HumanBytes(int64(m.logs.tailBytes)), yesNo(m.logs.follow))
+	header := truncateLine(livePart+mutedStyle.Render(metaTail), leftInnerW) + "\n"
+	if m.logs.filter != "" {
+		header += mutedStyle.Render(truncateLine("filter: "+m.logs.filter+"  (/ to edit, Esc clears)", leftInnerW)) + "\n"
+	}
+
+	now := time.Now()
+	entries := m.filteredLogEntries()
+	rows := make([][]string, 0, len(entries))
+	for _, e := range entries {
+		state := badge("muted", "○ idle")
+		if e.Active {
+			state = badge("ok", "● LIVE")
+		}
+		rows = append(rows, []string{
+			state,
+			formatLogRowSource(e),
+			HumanBytes(e.Size),
+			formatRelativeAge(e.ModTime, now),
+		})
+	}
+	leftTitle := "Instance Logs (logs)"
+	if liveCount > 0 {
+		leftTitle = fmt.Sprintf("Instance Logs — %d LIVE", liveCount)
+	}
+	leftBody := header + renderTable(
+		[]string{"state", "source / log", "size", "age"},
+		rows, m.logs.cursor, m.logsTableMaxRows(), leftInnerW,
+	)
+	if len(entries) == 0 && m.logs.liveOnly {
+		leftBody = header + mutedStyle.Render("  no active open logs (press a to show all logs)")
+	}
+	left := pane(leftTitle, true, leftBody, leftWidth, bodyHeight)
+
+	var right string
+	if m.logs.showActivity {
+		activity := m.activity
+		if len(activity) > bodyHeight-4 {
+			activity = activity[:max(bodyHeight-4, 1)]
+		}
+		rightBody := mutedStyle.Render("  (no activity yet)")
+		if len(activity) > 0 {
+			rightBody = mutedStyle.Render(strings.Join(activity, "\n"))
+		}
+		right = pane("Activity Feed (v for preview)", false, rightBody, rightWidth, bodyHeight)
+	} else {
+		right = m.viewLogPreviewPane(rightWidth, bodyHeight, now)
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, left, right)
+}
+
+// viewLogPreviewPane renders the right-hand inline live tail preview of the
+// currently selected log entry.
+func (m *Model) viewLogPreviewPane(width, height int, now time.Time) string {
+	innerW := width - 4
+	if innerW < 10 {
+		innerW = 10
+	}
+	entry, ok := m.selectedLogEntry()
+	if !ok {
+		return pane("Log Preview", false, mutedStyle.Render("  select a log on the left (Enter for full viewer)"), width, height)
+	}
+
+	title := "Log Preview — " + entry.ID
+	if entry.Active {
+		title = "● LIVE Preview — " + entry.ID
+	}
+	title = truncateLine(title, innerW)
+
+	// Two-line metadata banner + rule.
+	var statusLine string
+	if entry.Active {
+		writer := "open process"
+		switch {
+		case entry.WriterPID > 0 && entry.WriterProc != "":
+			writer = fmt.Sprintf("pid %d (%s)", entry.WriterPID, entry.WriterProc)
+		case entry.WriterPID > 0:
+			writer = fmt.Sprintf("pid %d", entry.WriterPID)
+		case entry.WriterProc != "":
+			writer = entry.WriterProc
+		}
+		statusLine = badge("ok", "● WRITING") + " " + titleStyle.Render(writer) +
+			mutedStyle.Render(fmt.Sprintf(" · %s · updated %s", HumanBytes(entry.Size), formatRelativeAge(entry.ModTime, now)))
+	} else {
+		statusLine = badge("muted", "○ CLOSED") +
+			mutedStyle.Render(fmt.Sprintf(" · %s · updated %s", HumanBytes(entry.Size), formatRelativeAge(entry.ModTime, now)))
+	}
+	infoLine := mutedStyle.Render(fmt.Sprintf("source: %s  (Enter full viewer · f follow · v activity)", orDash(entry.Source)))
+
+	var b strings.Builder
+	b.WriteString(truncateLine(statusLine, innerW) + "\n")
+	b.WriteString(truncateLine(infoLine, innerW) + "\n")
+	b.WriteString(mutedStyle.Render(strings.Repeat("─", min(innerW, 60))) + "\n")
+
+	// Remaining vertical budget inside pane: height - 2 (borders) - 1 (title) - 3 (banner).
+	availLines := height - 6
+	if availLines < 1 {
+		availLines = 1
+	}
+
+	switch {
+	case m.logs.previewErr != "" && m.logs.previewID == entry.ID:
+		b.WriteString(errStyle.Render(truncateLine(m.logs.previewErr, innerW)))
+	case m.logs.previewID != entry.ID:
+		b.WriteString(mutedStyle.Render("  loading tail…"))
+	case strings.TrimSpace(m.logs.previewContent) == "":
+		b.WriteString(mutedStyle.Render("  (log file is currently empty)"))
+	default:
+		rawLines := strings.Split(strings.TrimRight(m.logs.previewContent, "\n"), "\n")
+		if len(rawLines) > availLines {
+			rawLines = rawLines[len(rawLines)-availLines:]
+		}
+		for i, ln := range rawLines {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(truncateLine(sanitizeLogLine(ln), innerW))
+		}
+	}
+	return pane(title, entry.Active, b.String(), width, height)
+}

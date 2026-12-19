@@ -1,0 +1,882 @@
+package tui
+
+// The root Bubble Tea model: the persistent header (brand, hardware badge,
+// live server pill, active runs pill, job indicator), the tab strip, the
+// nine tab views, the global keybindings, the modal stack and the
+// background-job plumbing.
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
+)
+
+// Tab identifies one TUI tab.
+type Tab int
+
+const (
+	TabDashboard Tab = iota
+	TabModels
+	TabHub
+	TabEngines
+	TabCatalog
+	TabAliasesProfiles
+	TabLogs
+	TabBench
+	TabConfig
+)
+
+// tabNames lists the tabs in strip order.
+var tabNames = []string{
+	"Dashboard", "Models", "Hub", "Engines", "Catalog", "Aliases/Profiles", "Logs", "Bench", "Config",
+}
+
+// TabFromName maps a --tab name onto a tab ID.
+func TabFromName(name string) (Tab, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "dashboard":
+		return TabDashboard, true
+	case "models":
+		return TabModels, true
+	case "hub":
+		return TabHub, true
+	case "engines":
+		return TabEngines, true
+	case "catalog":
+		return TabCatalog, true
+	case "aliases":
+		return TabAliasesProfiles, true
+	case "profiles":
+		return TabAliasesProfiles, true
+	case "logs":
+		return TabLogs, true
+	case "bench":
+		return TabBench, true
+	case "config":
+		return TabConfig, true
+	}
+	return 0, false
+}
+
+// TabWantsProfilesView reports whether a --tab name selects the PROFILES
+// sub-view of the shared aliases/profiles tab.
+func TabWantsProfilesView(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "profiles")
+}
+
+// SetAliasesProfilesView presets the aliases/profiles sub-view
+// (0 = aliases, 1 = profiles).
+func (m *Model) SetAliasesProfilesView(v int) {
+	if v == 1 {
+		m.aliasesProfiles.view = 1
+	}
+}
+
+// tickMsg drives the periodic refresh (server status, job progress,
+// instance table).
+type tickMsg time.Time
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(400*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// runtimeEventMsg wraps one asynchronous runtime event.
+type runtimeEventMsg struct{ event RuntimeEvent }
+
+// watchEvents subscribes to the runtime event channel.
+func (m *Model) watchEvents() tea.Cmd {
+	return func() tea.Msg {
+		e, ok := <-m.rt.Events()
+		if !ok {
+			return nil
+		}
+		return runtimeEventMsg{event: e}
+	}
+}
+
+// activeModal is one open modal (form, confirm, viewer, palette).
+type activeModal interface {
+	update(m *Model, msg tea.Msg) (tea.Cmd, bool)
+	view(width, height int) string
+}
+
+// Model is the root TUI model.
+type Model struct {
+	svc  *Service
+	rt   *RuntimeManager
+	jobs *jobRunner
+
+	width, height int
+	tab           Tab
+
+	// Global live state (refreshed by the tick).
+	hw        hwdetect.Snapshot
+	hwErr     string
+	hwLoaded  bool
+	server    ServerStatus
+	instances []InstanceInfo
+
+	// activity is the recent event feed (newest first, bounded).
+	activity []string
+
+	// Per-tab state.
+	dash            dashboardState
+	models          modelsState
+	hub             hubState
+	engines         enginesState
+	catalog         catalogState
+	aliasesProfiles aliasesProfilesState
+	logs            logsState
+	bench           benchState
+
+	// modal is the open modal, if any.
+	modal activeModal
+
+	// inputMode is the inline text-input mode ("" = none, otherwise the
+	// prompt label, e.g. "/" filters).
+	inputMode string
+	input     textinput.Model
+
+	// statusMsg / statusIsErr form the footer status line.
+	statusMsg   string
+	statusIsErr bool
+
+	// pending maps job IDs to their completion handlers (invoked in
+	// Update; the returned tea.Cmd is chained into the next batch).
+	pending map[int]func(value any, err error) tea.Cmd
+
+	// warnSink receives non-fatal service warnings (the ServiceConfig.Warn
+	// channel, attached by the embedder after New); drained on each tick
+	// into the activity feed.
+	warnSink chan string
+
+	// quitting gates the final tea.Quit; detached marks an exit that leaves
+	// detached `serve`/`run` subprocesses running for automatic reattach.
+	quitting  bool
+	detached  bool
+	tickCount int
+
+	// lastClick* track table-row clicks for double-click detection (a
+	// second click on the same row within doubleClickDelay dispatches
+	// Enter). See mouse.go.
+	lastClickTab Tab
+	lastClickRow int
+	lastClickAt  time.Time
+}
+
+// New builds the root model with the CLI-equivalent defaults: the log
+// viewer tails 64 KiB and the hub search defaults to GGUF models sorted by
+// download count with the catalog's default result limit.
+func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
+	m := &Model{
+		svc:     svc,
+		rt:      rt,
+		jobs:    newJobRunner(),
+		pending: map[int]func(any, error) tea.Cmd{},
+		tab:     startTab,
+	}
+	m.input = textinput.New()
+	m.input.CharLimit = 256
+	m.input.Width = 60
+	m.logs.tailBytes = 64 * 1024
+	m.logs.follow = true
+	m.hub.format = aliases.SearchFormatGGUF
+	m.hub.sort = aliases.SearchSortDownloads
+	m.hub.limit = aliases.SearchDefaultLimit
+	return m
+}
+
+// AttachWarningSink wires a warnings channel into the model: the embedder
+// (cmd/llmmgr) routes the Service's Warn callback into it and the tick
+// drains it into the activity feed — warnings never touch stderr while the
+// alternate screen is active.
+func (m *Model) AttachWarningSink(ch chan string) { m.warnSink = ch }
+
+// Detached reports whether the user exited by detaching rather than
+// stopping the active background server/model runs.
+func (m *Model) Detached() bool { return m.detached }
+
+// DetachedSummary returns a concise summary of the background runtime left
+// running after a detach exit.
+func (m *Model) DetachedSummary() string { return m.rt.ActiveSummary() }
+
+// CancelJobs cancels every in-flight background job context (called on TUI
+// exit so background goroutines terminate cleanly).
+func (m *Model) CancelJobs() { m.jobs.CancelAll() }
+
+// NotifyReattached seeds the model state and status banner when `llmmgr
+// tui` automatically reattaches to detached sessions on startup.
+func (m *Model) NotifyReattached(summary ReattachSummary) {
+	if summary.Empty() {
+		return
+	}
+	m.server = m.rt.ServerStatus()
+	msg := "reattached: " + summary.Summary()
+	m.addActivity(msg)
+	m.setStatus("%s", msg)
+}
+
+// detachedRefreshedMsg marks the completion of an async detached-session
+// liveness + /metrics poll.
+type detachedRefreshedMsg struct{}
+
+func (m *Model) refreshDetachedCmd() tea.Cmd {
+	rt := m.rt
+	return func() tea.Msg {
+		rt.RefreshDetached(context.Background())
+		return detachedRefreshedMsg{}
+	}
+}
+
+// drainWarnings moves every pending service warning into the activity
+// feed (non-blocking; called from the tick).
+func (m *Model) drainWarnings() {
+	if m.warnSink == nil {
+		return
+	}
+	for {
+		select {
+		case w, ok := <-m.warnSink:
+			if !ok {
+				return
+			}
+			m.addActivity(w)
+		default:
+			return
+		}
+	}
+}
+
+// Init starts the hardware probe, the tick, the (single) runtime event
+// subscription and the initial data load of the start tab.
+func (m *Model) Init() tea.Cmd {
+	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances())
+}
+
+// loadHardware probes the host asynchronously through the shared cached
+// service prober.
+func (m *Model) loadHardware() tea.Cmd {
+	return func() tea.Msg {
+		snap, err := m.svc.DetectHardware(context.Background())
+		return hardwareMsg{snap: snap, err: err}
+	}
+}
+
+// hardwareMsg carries the hardware probe result.
+type hardwareMsg struct {
+	snap hwdetect.Snapshot
+	err  error
+}
+
+// startJob launches one background job with an optional completion
+// handler (invoked in Update, so tab state mutates safely). The handler's
+// returned tea.Cmd (e.g. a follow-up refresh) is chained into the next
+// message batch.
+func (m *Model) startJob(label string, fn func(ctx context.Context, emit jobEmitter) (any, error), onDone func(value any, err error) tea.Cmd) tea.Cmd {
+	id, cmd := m.jobs.start(label, fn)
+	if onDone != nil {
+		m.pending[id] = onDone
+	}
+	return cmd
+}
+
+// setStatus records the footer status message.
+func (m *Model) setStatus(format string, args ...any) {
+	m.statusMsg = fmt.Sprintf(format, args...)
+	m.statusIsErr = false
+}
+
+// setStatusErr records the footer error message.
+func (m *Model) setStatusErr(format string, args ...any) {
+	m.statusMsg = fmt.Sprintf(format, args...)
+	m.statusIsErr = true
+}
+
+// addActivity appends one event to the bounded activity feed.
+func (m *Model) addActivity(text string) {
+	m.activity = append([]string{text}, m.activity...)
+	if len(m.activity) > 200 {
+		m.activity = m.activity[:200]
+	}
+}
+
+// openModal opens one modal.
+func (m *Model) openModal(mod activeModal) tea.Cmd {
+	m.modal = mod
+	if f, ok := mod.(*formModal); ok {
+		return f.focusInput()
+	}
+	if p, ok := mod.(*paletteModal); ok {
+		return p.filter.Focus()
+	}
+	return nil
+}
+
+// setTab switches to one tab (refreshing its data).
+func (m *Model) setTab(t Tab) tea.Cmd {
+	if m.tab == t {
+		return m.refreshTab()
+	}
+	m.tab = t
+	return m.refreshTab()
+}
+
+// refreshTab reloads the active tab's data.
+func (m *Model) refreshTab() tea.Cmd {
+	switch m.tab {
+	case TabDashboard:
+		return m.refreshDashboard()
+	case TabModels:
+		return m.refreshModels()
+	case TabHub:
+		return m.refreshHub()
+	case TabEngines:
+		return m.refreshEngines()
+	case TabCatalog:
+		return m.refreshCatalog()
+	case TabAliasesProfiles:
+		return m.refreshAliasesProfiles()
+	case TabLogs:
+		return m.refreshLogs()
+	case TabBench:
+		return m.refreshBench()
+	case TabConfig:
+		return m.refreshConfig()
+	}
+	return nil
+}
+
+// Update is the root message router.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+
+	case hardwareMsg:
+		if msg.err != nil {
+			m.hwErr = msg.err.Error()
+		} else {
+			m.hw = msg.snap
+			m.hwErr = ""
+			m.hwLoaded = true
+		}
+		return m, nil
+
+	case runtimeEventMsg:
+		m.addActivity(msg.event.Message)
+		// Re-arm the (single) event subscription; lifecycle events
+		// also refresh the instance table.
+		cmd := m.watchEvents()
+		if msg.event.Kind == EventServer || msg.event.Kind == EventRun {
+			return m, tea.Batch(cmd, m.refreshInstances())
+		}
+		return m, cmd
+
+	case jobResult:
+		handler, ok := m.pending[msg.ID]
+		delete(m.pending, msg.ID)
+		if msg.Err != nil {
+			m.setStatusErr("%s: %v", msg.Label, msg.Err)
+			m.addActivity(fmt.Sprintf("job %s failed: %v", msg.Label, msg.Err))
+		} else {
+			m.addActivity(fmt.Sprintf("job %s finished", msg.Label))
+		}
+		if ok && handler != nil {
+			return m, handler(msg.Value, msg.Err)
+		}
+		return m, nil
+
+	case instancesMsg:
+		m.instances = []InstanceInfo(msg)
+		return m, nil
+
+	case logEntriesMsg:
+		if msg.err != nil {
+			m.setStatusErr("logs: %v", msg.err)
+			return m, nil
+		}
+		return m, m.applyLogEntries(msg.entries)
+
+	case logPreviewMsg:
+		if cur, ok := m.selectedLogEntry(); ok && cur.ID == msg.id {
+			m.logs.previewID = msg.id
+			m.logs.previewContent = msg.content
+			m.logs.previewErr = msg.err
+		}
+		return m, nil
+
+	case logContentMsg:
+		if msg.err != "" {
+			m.setStatusErr("log %s: %s", msg.id, msg.err)
+			return m, nil
+		}
+		if msg.id == m.logs.openedID {
+			m.logs.content = msg.content
+			if vm, ok := m.modal.(*viewerModal); ok && strings.Contains(vm.title, msg.id) {
+				vm.vp.SetContent(msg.content)
+				vm.vp.GotoBottom()
+			}
+		}
+		return m, nil
+
+	case detachedRefreshedMsg:
+		m.server = m.rt.ServerStatus()
+		return m, nil
+
+	case tickMsg:
+		m.drainWarnings()
+		m.server = m.rt.ServerStatus()
+		m.tickCount++
+		cmds := []tea.Cmd{tickCmd(), m.refreshInstances(), m.tickLogs()}
+		if m.tickCount%3 == 0 && m.rt.HasActiveRuntime() {
+			cmds = append(cmds, m.refreshDetachedCmd())
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	// Terminal-native copy/selection: ignore Shift-modified mouse events on
+	// BOTH modals and the root screen (docs/tui.md).
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok && mouseMsg.Shift {
+		return m, nil
+	}
+
+	// Modal routing has priority (modals handle their own mouse events).
+	if m.modal != nil {
+		cmd, closed := m.modal.update(m, msg)
+		if closed {
+			m.modal = nil
+		}
+		return m, cmd
+	}
+
+	// Mouse events on the root screen: tab strip, action buttons, table
+	// rows and the wheel (see mouse.go).
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return m.handleMouse(mouseMsg)
+	}
+
+	// Inline input mode (filters).
+	if m.inputMode != "" {
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			switch keyMsg.Type {
+			case tea.KeyEsc:
+				m.inputMode = ""
+				m.input.Blur()
+				m.input.SetValue("")
+				return m, nil
+			case tea.KeyEnter:
+				value := strings.TrimSpace(m.input.Value())
+				m.inputMode = ""
+				m.input.Blur()
+				m.input.SetValue("")
+				return m, m.submitFilter(value)
+			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+	}
+
+	if keyMsg, ok := msg.(tea.KeyMsg); ok {
+		// Global keys. Tabs that bind "q" or "r" to their own actions
+		// (Hub quants, Models run, …) keep those bindings.
+		switch {
+		case keyMsg.Type == tea.KeyCtrlC:
+			return m.requestQuit()
+		case keyMsg.String() == "q" && m.tab != TabHub && m.tab != TabAliasesProfiles:
+			return m.requestQuit()
+		case keyMsg.Type == tea.KeyCtrlP || keyMsg.String() == ":":
+			return m, m.openModal(newPaletteModal(m.paletteActions()))
+		case keyMsg.String() == "?":
+			return m, m.openModal(newViewerModal("Keyboard Shortcuts", helpText(), m.width, m.height))
+		case keyMsg.Type == tea.KeyTab:
+			next := (int(m.tab) + 1) % len(tabNames)
+			return m, m.setTab(Tab(next))
+		case keyMsg.Type == tea.KeyShiftTab:
+			prev := (int(m.tab) - 1 + len(tabNames)) % len(tabNames)
+			return m, m.setTab(Tab(prev))
+		case keyMsg.Type == tea.KeyF5:
+			return m, m.refreshTab()
+		case keyMsg.Type == tea.KeyEsc:
+			if cmd, cleared := m.clearActiveFilter(); cleared {
+				return m, cmd
+			}
+		}
+		if keyMsg.Type == tea.KeyRunes && len(keyMsg.Runes) == 1 {
+			d := keyMsg.Runes[0]
+			if d >= '1' && d <= '9' {
+				return m, m.setTab(Tab(int(d) - '1'))
+			}
+		}
+		// Tab-specific keys.
+		return m.updateTab(keyMsg)
+	}
+	return m, nil
+}
+
+// viewTab renders the active tab's body.
+func (m *Model) viewTab() string {
+	switch m.tab {
+	case TabDashboard:
+		return m.viewDashboard()
+	case TabModels:
+		return m.viewModels()
+	case TabHub:
+		return m.viewHub()
+	case TabEngines:
+		return m.viewEngines()
+	case TabCatalog:
+		return m.viewCatalog()
+	case TabAliasesProfiles:
+		return m.viewAliasesProfiles()
+	case TabLogs:
+		return m.viewLogs()
+	case TabBench:
+		return m.viewBench()
+	case TabConfig:
+		return m.viewConfig()
+	}
+	return ""
+}
+
+// paletteActions lists every quick action of the command palette.
+func (m *Model) paletteActions() []paletteAction {
+	actions := make([]paletteAction, 0, len(tabNames)+12)
+	for i, name := range tabNames {
+		tab := Tab(i)
+		actions = append(actions, paletteAction{
+			Title: "Go to " + name,
+			Hint:  fmt.Sprintf("tab %d", i+1),
+			Run: func(m *Model) tea.Cmd {
+				return m.setTab(tab)
+			},
+		})
+	}
+	actions = append(actions,
+		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.refreshTab() }},
+		paletteAction{Title: "Start router server (defaults)", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.startServer(ServerStartOpts{}) }},
+		paletteAction{Title: "Configure & start router server", Hint: "serve options", Run: func(m *Model) tea.Cmd { return m.openServeForm() }},
+		paletteAction{Title: "Stop router server", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.stopServer() }},
+		paletteAction{Title: "Hot-reload server catalog", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.reloadServerCatalog() }},
+		paletteAction{Title: "Pull a model", Hint: "pull", Run: func(m *Model) tea.Cmd { return m.openPullForm("") }},
+		paletteAction{Title: "Import a local model", Hint: "import", Run: func(m *Model) tea.Cmd { return m.openImportForm("") }},
+		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
+		paletteAction{Title: "Search Hugging Face", Hint: "search", Run: func(m *Model) tea.Cmd { return m.openSearchForm() }},
+		paletteAction{Title: "Quant browser", Hint: "quants", Run: func(m *Model) tea.Cmd { return m.openQuantsForm("") }},
+		paletteAction{Title: "Run a model", Hint: "run", Run: func(m *Model) tea.Cmd { return m.openRunForm("") }},
+		paletteAction{Title: "Quit", Hint: "q", Run: func(m *Model) tea.Cmd {
+			_, cmd := m.requestQuit()
+			return cmd
+		}},
+	)
+	return actions
+}
+
+// submitFilter routes a committed inline filter to the active tab.
+func (m *Model) submitFilter(value string) tea.Cmd {
+	switch m.tab {
+	case TabModels:
+		m.models.filter = value
+		return m.refreshModels()
+	case TabCatalog:
+		m.catalog.filter = value
+		m.catalog.cursor = 0
+		return nil
+	case TabAliasesProfiles:
+		if m.aliasesProfiles.view == 0 {
+			m.aliasesProfiles.filter = value
+			m.aliasesProfiles.cursor = 0
+		}
+		return nil
+	case TabBench:
+		m.bench.filter = value
+		return m.refreshBench()
+	case TabLogs:
+		m.logs.filter = value
+		m.logs.cursor = 0
+		return m.loadSelectedLogPreview()
+	}
+	return nil
+}
+
+// clearActiveFilter clears the active tab's inline filter when non-empty
+// (bound to Esc on root screens so "Esc clears" works across every filtered
+// tab). Returns (cmd, true) when a filter was cleared.
+func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
+	switch m.tab {
+	case TabModels:
+		if m.models.filter != "" {
+			m.models.filter = ""
+			m.models.cursor = 0
+			m.setStatus("filter cleared")
+			return m.refreshModels(), true
+		}
+	case TabCatalog:
+		if m.catalog.filter != "" {
+			m.catalog.filter = ""
+			m.catalog.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
+		}
+	case TabAliasesProfiles:
+		if m.aliasesProfiles.view == 0 && m.aliasesProfiles.filter != "" {
+			m.aliasesProfiles.filter = ""
+			m.aliasesProfiles.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
+		}
+	case TabLogs:
+		if m.logs.filter != "" {
+			m.logs.filter = ""
+			m.logs.cursor = 0
+			m.setStatus("filter cleared")
+			return m.loadSelectedLogPreview(), true
+		}
+	case TabBench:
+		if m.bench.filter != "" {
+			m.bench.filter = ""
+			m.bench.cursor = 0
+			m.setStatus("filter cleared")
+			return m.refreshBench(), true
+		}
+	}
+	return nil, false
+}
+
+// updateTab routes a key message to the active tab's handler.
+func (m *Model) updateTab(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch m.tab {
+	case TabDashboard:
+		return m.updateDashboard(key)
+	case TabModels:
+		return m.updateModels(key)
+	case TabHub:
+		return m.updateHub(key)
+	case TabEngines:
+		return m.updateEngines(key)
+	case TabCatalog:
+		return m.updateCatalog(key)
+	case TabAliasesProfiles:
+		return m.updateAliasesProfiles(key)
+	case TabLogs:
+		return m.updateLogs(key)
+	case TabBench:
+		return m.updateBench(key)
+	case TabConfig:
+		return m.updateConfig(key)
+	}
+	return m, nil
+}
+
+// requestQuit prompts to detach or stop active server/runs when any are
+// live, then quits (when detached, cmd_tui leaves background subprocesses
+// alive for automatic reattach; otherwise it guarantees ShutdownAll).
+func (m *Model) requestQuit() (tea.Model, tea.Cmd) {
+	if m.rt.HasActiveRuntime() {
+		cmd := m.openModal(&quitModal{
+			title:     "Quit llmmgr TUI",
+			summary:   m.rt.ActiveSummary(),
+			canDetach: m.rt.CanDetach(),
+			onDetach: func(m *Model) tea.Cmd {
+				m.detached = true
+				m.quitting = true
+				return tea.Quit
+			},
+			onStopAll: func(m *Model) tea.Cmd {
+				m.detached = false
+				m.quitting = true
+				return tea.Quit
+			},
+		})
+		return m, cmd
+	}
+	m.detached = false
+	m.quitting = true
+	return m, tea.Quit
+}
+
+// View renders the full screen.
+func (m *Model) View() string {
+	if m.width == 0 || m.height == 0 {
+		return "loading…"
+	}
+	header := m.viewHeader()
+	tabs := m.viewTabs()
+	bar := m.viewButtonBar()
+	body := m.viewTab()
+	footer := m.viewFooter()
+
+	// Reserve 4 lines: header (1) + tabs (1) + action bar (1) + footer
+	// (1); the tab body fills the exact remaining height so the footer
+	// always sits on row m.height-1 across every tab and terminal size.
+	body = fitToHeight(body, m.bodyBudget())
+
+	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")
+	if m.modal != nil {
+		out = m.modal.view(m.width, m.height)
+	}
+	return out
+}
+
+// viewHeader renders the persistent top bar.
+func (m *Model) viewHeader() string {
+	version := m.svc.cfg.Version
+	if version == "" {
+		version = "dev"
+	}
+	brand := brandStyle.Render("llmmgr") + mutedStyle.Render(" "+version)
+
+	// Hardware badge.
+	hwBadge := badge("muted", "hardware: unknown")
+	if m.hwLoaded {
+		if m.hwErr != "" {
+			hwBadge = badge("err", "hw: "+m.hwErr)
+		} else {
+			hwBadge = hardwareBadge(m.hw)
+		}
+	}
+
+	// Server pill.
+	serverPill := pill("○ SERVE stopped", "muted")
+	if m.server.Running {
+		serverPill = pill("● SERVE "+m.server.Address, "ok")
+	}
+
+	// Active runs pill.
+	runCount := 0
+	for _, inst := range m.instances {
+		if inst.Source == "tui-run" {
+			runCount++
+		}
+	}
+	runsPill := pill(fmt.Sprintf("● %d running", runCount), "muted")
+	if runCount > 0 {
+		runsPill = pill(fmt.Sprintf("● %d running", runCount), "active")
+	}
+
+	// Job indicator.
+	jobPart := ""
+	active := m.jobs.snapshot()
+	for _, j := range active {
+		if !j.Done {
+			jobPart = "  " + warnStyle.Render("⠿ "+formatProgress(j)) + " " + progressBar(j.Percent, 16)
+			break
+		}
+	}
+
+	left := fmt.Sprintf("%s  %s  %s  %s", brand, hwBadge, serverPill, runsPill)
+	line := left + jobPart
+	// Trim to the terminal width.
+	if lipglossWidth(line) > m.width {
+		line = truncateLine(line, m.width)
+	}
+	return line
+}
+
+// compactTabNames are the compact tab labels used when the full-width tab
+// strip does not fit the terminal (100–120 column terminals keep every tab
+// visible, Config included).
+var compactTabNames = []string{
+	"Dash", "Models", "Hub", "Engines", "Catalog", "Aliases", "Logs", "Bench", "Config",
+}
+
+// viewTabs renders the tab strip: the full "[n] Name" labels while they
+// fit the terminal width, otherwise the compact "n:Name" labels with zero
+// padding so all nine tabs (Config included) stay on one line.
+func (m *Model) viewTabs() string {
+	full := m.renderTabStrip(false)
+	if m.width <= 0 || lipglossWidth(full) <= m.width {
+		return full
+	}
+	compact := m.renderTabStrip(true)
+	if m.width > 0 && lipglossWidth(compact) > m.width {
+		return truncateLine(compact, m.width)
+	}
+	return compact
+}
+
+// renderTabStrip renders one tab strip via the shared layoutTabStrip
+// helper so rendering and mouse hit-testing can never drift.
+func (m *Model) renderTabStrip(compact bool) string {
+	_, strip := m.layoutTabStrip(compact)
+	return strip
+}
+
+// viewFooter renders the status line, key hints and the clickable quick
+// buttons ([? Help] / [: Palette]) — or the inline filter bar while a
+// text-input mode is active. The layout is shared with the mouse
+// hit-testing (layoutFooter in mouse.go), so clicks land exactly on the
+// rendered buttons.
+func (m *Model) viewFooter() string {
+	line, _ := m.layoutFooter()
+	return line
+}
+
+// tabHint returns the contextual key hints of the active tab.
+func (m *Model) tabHint() string {
+	switch m.tab {
+	case TabDashboard:
+		return "s start · S configure · x stop · R reload · t probe · n run · X stop instance · l logs · ? help · : palette · q quit"
+	case TabModels:
+		return "enter inspect · r run · i import · I scan-import · p pull · a aliases · c catalog · e explain · b bench · o optimize · d remove · g/G top/bottom · / filter · ? help"
+	case TabHub:
+		if m.hub.inQuants {
+			return "j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back"
+		}
+		return "s search · f format · o sort · Enter quants · q quant ref · p pull · a alias · c catalog"
+	case TabEngines:
+		if m.engines.view == 1 {
+			return "v switch view · Enter/a install+activate · i install · I advanced · B build · D details · m mode · f compat · S sync"
+		}
+		return "v switch view · A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync"
+	case TabCatalog:
+		return "Enter detail · r run · n add · e edit · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
+	case TabAliasesProfiles:
+		if m.aliasesProfiles.view == 0 {
+			return "f source filter · / filter · g/G top/bottom · e edit · d delete · p pull · q quants · r run · Enter detail · c catalog · t router · n add global · C add catalog · v profiles"
+		}
+		return "v switch view · n add · e edit · d delete · r refresh · g/G top/bottom · Enter/s show"
+	case TabLogs:
+		return "Enter full viewer · a live only · v preview/activity · f follow · +/- tail · / filter · c clear activity · r refresh"
+	case TabBench:
+		return "b benchmark · o optimize · c import community · / filter"
+	case TabConfig:
+		return "e edit config · R registry overrides"
+	}
+	return "? help"
+}
+
+// refreshInstances reloads the unified instance table (async).
+func (m *Model) refreshInstances() tea.Cmd {
+	rt := m.rt
+	return func() tea.Msg {
+		return instancesMsg(rt.ListInstances(context.Background()))
+	}
+}
+
+// instancesMsg carries the instance table refresh.
+type instancesMsg []InstanceInfo
+
+// fitToHeight pads or truncates a rendered string to EXACTLY n lines so
+// the footer row always lands on terminal row m.height-1.
+func fitToHeight(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		return strings.Join(lines[:n], "\n")
+	}
+	for len(lines) < n {
+		lines = append(lines, "")
+	}
+	return strings.Join(lines, "\n")
+}

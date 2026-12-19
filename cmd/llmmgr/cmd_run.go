@@ -30,6 +30,7 @@ func runCommand(app *App, args []string) int {
 	quant := fs.String("quant", "", "quantization override for the pull fallback")
 	alias := fs.String("alias", "", "router-facing public model ID served under GET /v1/models (default: derived from the model reference)")
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml (explicit flags override it)")
+	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default 5m)")
 	rt := registerRuntimeFlags(fs)
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
@@ -113,7 +114,7 @@ func runCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
-	sup, err := app.Supervisor()
+	sup, err := app.SupervisorWithTimeout(*startupTimeout)
 	if err != nil {
 		return fail(app, err)
 	}

@@ -1,0 +1,498 @@
+package tui
+
+// Catalog tab: the downloadable-model catalog (`catalog add/list/rm`)
+// with live provisioning status, router-exposed toggling, server
+// hot-reload and the full add/edit form (id, ref, --quant, --revision,
+// --description, --engine-policy, --capabilities, --no-router, --profile
+// and every runtime option override).
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// catalogState is the catalog tab state.
+type catalogState struct {
+	rows   []CatalogRow
+	cursor int
+	filter string
+	loaded bool
+}
+
+// catalogPrefill seeds the catalog add/edit form.
+type catalogPrefill struct {
+	ID            string
+	Ref           string
+	Quant         string
+	Revision      string
+	Description   string
+	EnginePolicy  string
+	Capabilities  []string
+	RouterExposed bool
+	ProfileName   string
+	// Options carries the persisted runtime options of an edited entry
+	// (nil = no persisted options).
+	Options  *presetOptions
+	Existing bool
+}
+
+// presetOptions is the parsed preset carried into the form.
+type presetOptions struct {
+	ProfileName string
+	ContextSize int
+	Threads     int
+	GPULayers   *int
+	Flash       *bool
+	Slots       int
+	Batch       int
+	KVK         string
+	KVV         string
+	Embeddings  bool
+	Vision      bool
+	ExtraArgs   []string
+}
+
+// refreshCatalog reloads the catalog with live provisioning status.
+func (m *Model) refreshCatalog() tea.Cmd {
+	svc := m.svc
+	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
+		return svc.ListCatalog(ctx)
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("catalog: %v", err)
+			return nil
+		}
+		m.catalog.rows, _ = value.([]CatalogRow)
+		m.catalog.loaded = true
+		if m.catalog.cursor >= len(m.catalog.rows) {
+			m.catalog.cursor = max(0, len(m.catalog.rows)-1)
+		}
+		return nil
+	})
+}
+
+// filteredRows returns the catalog rows narrowed by the inline filter
+// (case-insensitive substring over ID, ref, quant, description and
+// status).
+func (c catalogState) filteredRows() []CatalogRow {
+	f := strings.TrimSpace(c.filter)
+	if f == "" {
+		return c.rows
+	}
+	lf := strings.ToLower(f)
+	out := make([]CatalogRow, 0, len(c.rows))
+	for _, r := range c.rows {
+		hay := strings.ToLower(r.Model.ID + " " + r.Model.HFRef + " " + r.Model.Quant + " " +
+			r.Model.Description + " " + r.Status)
+		if strings.Contains(hay, lf) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// selectedCatalogRow returns the cursor-selected (filtered) catalog row.
+func (m *Model) selectedCatalogRow() (CatalogRow, bool) {
+	rows := m.catalog.filteredRows()
+	if m.catalog.cursor >= len(rows) {
+		return CatalogRow{}, false
+	}
+	return rows[m.catalog.cursor], true
+}
+
+// catalogPrefillFromSet derives the catalog prefill of one local model set.
+func catalogPrefillFromSet(set store.ModelSet) catalogPrefill {
+	ref := set.Source
+	if !strings.HasPrefix(ref, store.RefPrefixHub) && !strings.HasPrefix(ref, store.RefPrefixLocal) {
+		ref = store.RefPrefixSetDigest + set.SetDigest
+	}
+	return catalogPrefill{
+		ID:            CatalogIDForSet(set),
+		Ref:           ref,
+		Quant:         strings.ToLower(set.Quant),
+		EnginePolicy:  "auto",
+		RouterExposed: true,
+	}
+}
+
+// updateCatalog routes the catalog tab keys.
+func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	count := len(m.catalog.filteredRows())
+	switch key.String() {
+	case "j", "down":
+		if m.catalog.cursor < count-1 {
+			m.catalog.cursor++
+		}
+		return m, nil
+	case "k", "up":
+		if m.catalog.cursor > 0 {
+			m.catalog.cursor--
+		}
+		return m, nil
+	case "g":
+		m.catalog.cursor = 0
+		return m, nil
+	case "G":
+		if count > 0 {
+			m.catalog.cursor = count - 1
+		}
+		return m, nil
+	case "n", "a": // add
+		return m, m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
+	case "/":
+		m.inputMode = "filter catalog"
+		m.input.SetValue(m.catalog.filter)
+		m.input.Focus()
+		return m, nil
+	case "R": // hot-reload the running server catalog
+		return m, m.reloadServerCatalog()
+	case "enter": // full catalog-entry detail viewer
+		row, ok := m.selectedCatalogRow()
+		if !ok {
+			return m, nil
+		}
+		return m, m.openModal(newViewerModal("Catalog — "+row.Model.ID, formatCatalogEntryDetail(row.Model, row.Status), m.width, m.height))
+	case "r": // run the selected entry pre-filled (F5 refreshes instead)
+		row, ok := m.selectedCatalogRow()
+		if !ok {
+			m.setStatusErr("no catalog entry selected")
+			return m, nil
+		}
+		return m, m.openRunFormFromCatalog(row.Model)
+	}
+	row, ok := m.selectedCatalogRow()
+	if !ok {
+		return m, nil
+	}
+	switch key.String() {
+	case "e": // edit
+		return m, m.openCatalogForm(catalogPrefillFromEntry(row.Model))
+	case "t": // toggle router-exposed
+		svc := m.svc
+		id := row.Model.ID
+		return m, m.startJob("toggle", func(ctx context.Context, _ jobEmitter) (any, error) {
+			return svc.ToggleCatalogExposed(ctx, id)
+		}, func(value any, err error) tea.Cmd {
+			if err != nil {
+				m.setStatusErr("toggle: %v", err)
+				return nil
+			}
+			exposed, _ := value.(bool)
+			m.setStatus("%s router-exposed: %v", id, exposed)
+			return m.refreshCatalog()
+		})
+	case "d": // remove
+		svc := m.svc
+		id := row.Model.ID
+		return m, m.openModal(&confirmModal{
+			title: "Remove catalog entry",
+			body:  fmt.Sprintf("Remove catalog entry %q?\nThe model files themselves are NOT touched.", id),
+			onConfirm: func(m *Model) tea.Cmd {
+				return m.startJob("catalog rm", func(ctx context.Context, _ jobEmitter) (any, error) {
+					return nil, svc.RemoveCatalogEntry(ctx, id)
+				}, func(_ any, err error) tea.Cmd {
+					if err != nil {
+						m.setStatusErr("catalog rm: %v", err)
+						return nil
+					}
+					m.setStatus("removed %s", id)
+					return m.refreshCatalog()
+				})
+			},
+		})
+	case "p": // pull a missing HF model
+		ref := row.Model.HFRef
+		if q := strings.TrimSpace(row.Model.Quant); q != "" && !refCarriesQuantSuffixPublic(ref) {
+			ref += ":" + q
+		}
+		return m, m.openPullForm(ref)
+	}
+	return m, nil
+}
+
+// refCarriesQuantSuffixPublic is the exported-shape wrapper of the
+// workload.go helper (kept for tab-level clarity).
+func refCarriesQuantSuffixPublic(ref string) bool { return refCarriesQuantSuffix(ref) }
+
+// catalogPrefillFromEntry derives the edit prefill of one catalog entry,
+// including the persisted runtime profile and options.
+func catalogPrefillFromEntry(mm store.DownloadableModel) catalogPrefill {
+	p := catalogPrefill{
+		ID:            mm.ID,
+		Ref:           mm.HFRef,
+		Quant:         mm.Quant,
+		Revision:      mm.Revision,
+		Description:   mm.Description,
+		EnginePolicy:  orDash(mm.EnginePolicy),
+		Capabilities:  mm.Capabilities,
+		RouterExposed: mm.RouterExposed,
+		Existing:      true,
+	}
+	if p.EnginePolicy == "—" {
+		p.EnginePolicy = "auto"
+	}
+	if mm.RuntimeOptions != nil {
+		if opts, err := profiles.FromMap(mm.RuntimeOptions); err == nil {
+			p.Options = &presetOptions{
+				ContextSize: opts.ContextSize,
+				Threads:     opts.Threads,
+				GPULayers:   opts.GPULayers,
+				Flash:       opts.FlashAttention,
+				Slots:       opts.ParallelSlots,
+				Batch:       opts.BatchSize,
+				KVK:         opts.KVCacheTypeK,
+				KVV:         opts.KVCacheTypeV,
+				Embeddings:  opts.Embeddings,
+				Vision:      opts.Vision,
+				ExtraArgs:   opts.ExtraArgs,
+			}
+		}
+	}
+	return p
+}
+
+// openCatalogForm opens the full catalog add/edit form.
+func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
+	fields := []formField{
+		newRequiredTextField("id", pre.ID, "catalog ID (client-facing model ID)"),
+		newRequiredTextField("ref", pre.Ref, "hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256: · or a local alias/digest"),
+		newTextField("quant", pre.Quant, "quantization (normalized to lowercase)"),
+		newTextField("revision", pre.Revision, "pinned revision or ref (default: main)"),
+		newTextField("description", pre.Description, "human-readable description"),
+		newTextField("engine-policy", pre.EnginePolicy, "auto or an explicit family"),
+		newTextField("capabilities", strings.Join(pre.Capabilities, ","), "comma-separated capability slugs (e.g. chat,completions)"),
+		newBoolField("router-exposed", pre.RouterExposed),
+		newTextField("profile", pre.ProfileName, "named runtime profile persisted with the entry (optional)"),
+	}
+	rtFields := runtimeFormFields()
+	if pre.Options != nil {
+		applyPresetToForm(rtFields, *pre.Options)
+	}
+	fields = append(fields, rtFields...)
+
+	title := "Add catalog entry (catalog add)"
+	if pre.Existing {
+		title = "Edit catalog entry — " + pre.ID
+	}
+	f := &formModal{
+		title:  title,
+		fields: fields,
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+			return m.submitCatalogForm(pre.Existing, values, checks)
+		},
+	}
+	return m.openModal(f)
+}
+
+// applyPresetToForm pre-fills the runtime-option fields from a persisted
+// preset.
+func applyPresetToForm(fields []formField, p presetOptions) {
+	setText := func(label, v string) {
+		for i := range fields {
+			if fields[i].Label == label {
+				fields[i].input.SetValue(v)
+			}
+		}
+	}
+	setBool := func(label string, v bool) {
+		for i := range fields {
+			if fields[i].Label == label {
+				fields[i].value = v
+			}
+		}
+	}
+	setChoice := func(label, v string, options []string) {
+		for i := range fields {
+			if fields[i].Label == label {
+				for j, o := range options {
+					if o == v {
+						fields[i].idx = j
+					}
+				}
+			}
+		}
+	}
+	if p.ContextSize > 0 {
+		setText("ctx", fmt.Sprintf("%d", p.ContextSize))
+	}
+	if p.Threads > 0 {
+		setText("threads", fmt.Sprintf("%d", p.Threads))
+	}
+	if p.GPULayers != nil {
+		setText("gpu-layers", fmt.Sprintf("%d", *p.GPULayers))
+	}
+	if p.Flash != nil {
+		setChoice("flash-attention", map[bool]string{true: "on", false: "off"}[*p.Flash], flashAttentionOptions)
+	}
+	if p.Slots > 0 {
+		setText("slots", fmt.Sprintf("%d", p.Slots))
+	}
+	if p.Batch > 0 {
+		setText("batch", fmt.Sprintf("%d", p.Batch))
+	}
+	if p.KVK != "" {
+		setChoice("kv-cache-type-k", p.KVK, kvCacheTypeOptions)
+	}
+	if p.KVV != "" {
+		setChoice("kv-cache-type-v", p.KVV, kvCacheTypeOptions)
+	}
+	setBool("embeddings", p.Embeddings)
+	setBool("vision", p.Vision)
+	if len(p.ExtraArgs) > 0 {
+		setText("extra-arg", strings.Join(p.ExtraArgs, ","))
+	}
+}
+
+// submitCatalogForm validates and writes the catalog entry (the CLI's
+// catalog add resolution rules verbatim).
+func (m *Model) submitCatalogForm(existing bool, values map[string]string, checks map[string]bool) tea.Cmd {
+	id := strings.TrimSpace(values["id"])
+	ref := strings.TrimSpace(values["ref"])
+	if id == "" || ref == "" {
+		m.setStatusErr("catalog: id and ref are required")
+		return nil
+	}
+	opts, err := runtimeOptionsFromForm(values, checks)
+	if err != nil {
+		m.setStatusErr("%v", err)
+		return nil
+	}
+	quantValue := strings.ToLower(strings.TrimSpace(values["quant"]))
+	profileName := strings.TrimSpace(values["profile"])
+	intent := runtimeIntentPresent(values, checks)
+
+	svc := m.svc
+	entry := store.DownloadableModel{
+		ID:            id,
+		HFRef:         ref,
+		Quant:         quantValue,
+		Revision:      strings.TrimSpace(values["revision"]),
+		Description:   strings.TrimSpace(values["description"]),
+		EnginePolicy:  strings.TrimSpace(values["engine-policy"]),
+		Capabilities:  parseCSV(values["capabilities"]),
+		RouterExposed: checks["router-exposed"],
+	}
+	if entry.EnginePolicy == "" {
+		entry.EnginePolicy = "auto"
+	}
+	// Runtime profile persistence (the CLI rule): persist the merged,
+	// normalized options + fingerprint when a profile or any runtime
+	// intent was expressed.
+	if profileName != "" || intent {
+		merged, merr := svc.ResolveProfileOptions(profileName, opts)
+		if merr != nil {
+			m.setStatusErr("catalog: %v", merr)
+			return nil
+		}
+		runtimeMap := profiles.ToMap(merged)
+		runtimeMap[profiles.FingerprintKey] = profiles.Fingerprint(merged)
+		entry.RuntimeOptions = runtimeMap
+	}
+
+	return m.startJob("catalog "+id, func(ctx context.Context, _ jobEmitter) (any, error) {
+		// Bare references resolve to an imported local model (the CLI's
+		// catalog add rule) with the set's quant defaulted in.
+		finalRef := entry.HFRef
+		if !strings.HasPrefix(finalRef, store.RefPrefixHub) &&
+			!strings.HasPrefix(finalRef, store.RefPrefixLocal) &&
+			!strings.HasPrefix(finalRef, store.RefPrefixSetDigest) {
+			models, merr := svc.ModelManager()
+			if merr != nil {
+				return nil, merr
+			}
+			set, lerr := models.Lookup(ctx, finalRef)
+			if lerr != nil {
+				return nil, fmt.Errorf("catalog ref %q does not resolve to a local model: %w", finalRef, lerr)
+			}
+			if strings.HasPrefix(set.Source, store.RefPrefixHub) || strings.HasPrefix(set.Source, store.RefPrefixLocal) {
+				finalRef = set.Source
+			} else {
+				finalRef = store.RefPrefixSetDigest + set.SetDigest
+			}
+			if entry.Quant == "" && set.Quant != "" && !refCarriesQuantSuffix(finalRef) {
+				entry.Quant = strings.ToLower(set.Quant)
+			}
+		}
+		entry.HFRef = finalRef
+		return nil, svc.UpsertCatalogEntry(ctx, entry)
+	}, func(_ any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("catalog: %v", err)
+			return nil
+		}
+		m.setStatus("catalog %s saved (%s)", id, entry.HFRef)
+		if m.tab == TabAliasesProfiles {
+			return tea.Batch(m.refreshCatalog(), m.refreshAliasesProfiles())
+		}
+		return m.refreshCatalog()
+	})
+}
+
+// formatCatalogEntryDetail renders the full catalog-entry record: identity,
+// reference, policy, capabilities, description and every parsed runtime
+// option (context_size, extra_args, … — the exact persisted values). The
+// status line carries the live provisioning status of one CatalogRow (or a
+// pointer to it when rendered outside Tab 5).
+func formatCatalogEntryDetail(mm store.DownloadableModel, status string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "id:             %s\n", mm.ID)
+	fmt.Fprintf(&b, "hf_ref:         %s\n", mm.HFRef)
+	fmt.Fprintf(&b, "quant:          %s\n", orDash(mm.Quant))
+	fmt.Fprintf(&b, "revision:       %s\n", orDash(mm.Revision))
+	fmt.Fprintf(&b, "engine_policy:  %s\n", orDash(mm.EnginePolicy))
+	fmt.Fprintf(&b, "router_exposed: %s\n", yesNo(mm.RouterExposed))
+	if status != "" {
+		fmt.Fprintf(&b, "status:         %s\n", status)
+	}
+	fmt.Fprintf(&b, "capabilities:   %s\n", orDash(strings.Join(mm.Capabilities, ", ")))
+	fmt.Fprintf(&b, "description:    %s\n", orDash(mm.Description))
+	fmt.Fprintf(&b, "updated:        %s\n", orDash(mm.UpdatedAt))
+	fmt.Fprintf(&b, "model query:    %s\n", CatalogModelRef(mm))
+	b.WriteString("\nruntime_options:\n")
+	if mm.RuntimeOptions == nil {
+		b.WriteString("  (none — engine defaults)\n")
+		return b.String()
+	}
+	opts, err := profiles.FromMap(mm.RuntimeOptions)
+	if err != nil {
+		fmt.Fprintf(&b, "  (unparseable: %v)\n", err)
+		return b.String()
+	}
+	b.WriteString(formatRuntimeOptions(opts))
+	return b.String()
+}
+
+// viewCatalog renders the catalog table with live status.
+func (m *Model) viewCatalog() string {
+	header := ""
+	if m.catalog.filter != "" {
+		header = mutedStyle.Render(truncateLine("filter: "+m.catalog.filter+"  (/ to edit)", m.paneTableWidth())) + "\n"
+	}
+	filtered := m.catalog.filteredRows()
+	rows := make([][]string, 0, len(filtered))
+	for _, row := range filtered {
+		exposed := badge("muted", "no")
+		if row.Model.RouterExposed {
+			exposed = badge("ok", "yes")
+		}
+		status := badge("ok", "provisioned")
+		if !row.Provisioned {
+			status = badge("missing", row.Status)
+		}
+		rows = append(rows, []string{
+			row.Model.ID, row.Model.HFRef, orDash(row.Model.Quant),
+			orDash(row.Model.EnginePolicy), exposed, status,
+		})
+	}
+	if !m.catalog.loaded {
+		return pane("Catalog", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
+	}
+	return pane("Catalog (catalog list — live provisioning status)", true, header+renderTable(
+		[]string{"id", "ref", "quant", "policy", "router", "status"},
+		rows, m.catalog.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+}

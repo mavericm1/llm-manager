@@ -1,0 +1,405 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/router"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+const fakeHelperEnv = "LLMMGR_TUI_FAKE_HELPER"
+
+// TestMain lets the compiled test binary double as a hermetic fake `llmmgr`
+// subprocess when LLMMGR_TUI_FAKE_HELPER=1 is set in the child's
+// environment — zero external shell/env dependencies, works hermetically
+// inside the Nix sandbox and on both Linux and macOS.
+func TestMain(m *testing.M) {
+	if os.Getenv(fakeHelperEnv) == "1" && len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "serve":
+			os.Exit(runFakeServeHelper(os.Args[2:]))
+		case "run":
+			os.Exit(runFakeRunHelper(os.Args[2:]))
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// runFakeServeHelper mimics `llmmgr serve`: verifies --api-key never leaks
+// onto argv, binds loopback, serves /healthz + /v1/models + /metrics,
+// increments CatalogReloadsTotal on SIGHUP and exits cleanly on SIGTERM.
+func runFakeServeHelper(args []string) int {
+	for _, a := range args {
+		if a == "--api-key" || strings.HasPrefix(a, "--api-key=") {
+			_, _ = fmt.Fprintln(os.Stderr, "security violation: --api-key passed in argv")
+			return 3
+		}
+	}
+	key := os.Getenv("LLMMGR_API_KEY")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+		return 1
+	}
+	var reloads atomic.Uint64
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	checkAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if key != "" && r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"demo-model"}]}`))
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(w, r) {
+			return
+		}
+		snap := router.MetricsSnapshot{
+			CatalogModelsTotal:       2,
+			CatalogModelsProvisioned: 2,
+			CatalogReloadsTotal:      reloads.Load(),
+			MaxLoaded:                1,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(snap)
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+
+	hupCh := make(chan os.Signal, 4)
+	signal.Notify(hupCh, syscall.SIGHUP)
+	go func() {
+		for range hupCh {
+			reloads.Add(1)
+		}
+	}()
+
+	_, _ = fmt.Fprintf(os.Stdout, "llmmgr: serving 2 catalog model(s) (2 provisioned) on http://%s\n", ln.Addr().String())
+	_ = os.Stdout.Sync()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	<-sigCh
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	return 0
+}
+
+// runFakeRunHelper mimics `llmmgr run`: binds an ephemeral port, prints the
+// standard startup summary lines, and exits cleanly on SIGTERM.
+func runFakeRunHelper(args []string) int {
+	ref := "demo-model"
+	if len(args) > 0 {
+		ref = args[0]
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+		return 1
+	}
+	defer func() { _ = ln.Close() }()
+
+	_, _ = fmt.Fprintf(os.Stdout, "llmmgr: serving %s\n", ref)
+	_, _ = fmt.Fprintf(os.Stdout, "  endpoint: http://%s\n", ln.Addr().String())
+	_, _ = fmt.Fprintf(os.Stdout, "  instance: fake-inst-%d\n", os.Getpid())
+	_, _ = fmt.Fprintf(os.Stdout, "  pid:      %d\n", os.Getpid())
+	_, _ = fmt.Fprintf(os.Stdout, "  engine:   llama.cpp prebuilt-cpu b13494 (prebuilt-upstream, prebuilt-upstream)\n")
+	_ = os.Stdout.Sync()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	<-sigCh
+	return 0
+}
+
+func TestSessionsReconcilePrunesDeadAndRecycledPIDs(t *testing.T) {
+	paths := config.PathsFromRoot(t.TempDir())
+	selfPID := os.Getpid()
+	selfStart, err := store.ReadProcStartTime(selfPID)
+	if err != nil {
+		t.Fatalf("ReadProcStartTime(self): %v", err)
+	}
+
+	live := DetachedSession{
+		ID:            "serve-live",
+		Kind:          SessionKindServe,
+		PID:           selfPID,
+		ProcStartTime: selfStart,
+		Address:       "127.0.0.1:18080",
+		LogID:         "serve-live",
+		StartedAt:     nowRFC3339(),
+	}
+	dead := DetachedSession{
+		ID:            "run-dead",
+		Kind:          SessionKindRun,
+		PID:           1 << 30, // impossible PID
+		ProcStartTime: 99999,
+		Address:       "http://127.0.0.1:19999",
+		LogID:         "run-dead",
+		StartedAt:     nowRFC3339(),
+	}
+	recycled := DetachedSession{
+		ID:            "run-recycled",
+		Kind:          SessionKindRun,
+		PID:           selfPID,
+		ProcStartTime: selfStart + 777, // mismatched start identity
+		Address:       "http://127.0.0.1:19998",
+		LogID:         "run-recycled",
+		StartedAt:     nowRFC3339(),
+	}
+
+	if err := writeSessionsDocLocked(sessionsFilePath(paths), sessionsDoc{
+		Schema:   sessionFileSchema,
+		Sessions: []DetachedSession{live, dead, recycled},
+	}); err != nil {
+		t.Fatalf("seed sessions file: %v", err)
+	}
+
+	got, err := ReconcileSessions(paths)
+	if err != nil {
+		t.Fatalf("ReconcileSessions: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "serve-live" {
+		t.Fatalf("reconciled sessions = %+v, want only serve-live", got)
+	}
+
+	// File on disk must have pruned dead & recycled entries.
+	raw, err := os.ReadFile(sessionsFilePath(paths))
+	if err != nil {
+		t.Fatalf("read reconciled file: %v", err)
+	}
+	if strings.Contains(string(raw), "run-dead") || strings.Contains(string(raw), "run-recycled") {
+		t.Errorf("pruned sessions remained on disk:\n%s", string(raw))
+	}
+}
+
+func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	const secretKey = "detach-test-bearer-secret-98765"
+	t.Setenv(fakeHelperEnv, "1")
+	t.Setenv("LLMMGR_API_KEY", secretKey)
+
+	paths := config.PathsFromRoot(t.TempDir())
+	svc, err := NewService(ServiceConfig{Paths: paths, SelfBinary: exe})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	rt1 := NewRuntimeManager(svc)
+	ctx := context.Background()
+
+	zero := 0
+	if err := rt1.StartServer(ctx, ServerStartOpts{Host: "127.0.0.1", Port: &zero, APIKey: secretKey}); err != nil {
+		t.Fatalf("StartServer(detached): %v", err)
+	}
+	// Safety cleanup in case an assertion fails below.
+	defer func() {
+		_ = rt1.StopServer(context.Background())
+	}()
+
+	st1 := rt1.ServerStatus()
+	if !st1.Running || !st1.AuthEnabled {
+		t.Fatalf("st1 = %+v, want Running=true AuthEnabled=true", st1)
+	}
+	if !rt1.CanDetach() {
+		t.Fatal("CanDetach() = false for detached server")
+	}
+
+	// Session file must exist AND never contain the bearer key.
+	raw, err := os.ReadFile(sessionsFilePath(paths))
+	if err != nil {
+		t.Fatalf("read tui-sessions.json: %v", err)
+	}
+	if strings.Contains(string(raw), secretKey) {
+		t.Fatal("tui-sessions.json leaked the bearer API key!")
+	}
+
+	// Simulate detach: drop rt1 WITHOUT stopping, launch a brand-new rt2
+	// and verify automatic Reattach + live metrics + SIGHUP reload + stop.
+	rt2 := NewRuntimeManager(svc)
+	summary := rt2.Reattach(ctx)
+	if summary.Server == nil {
+		t.Fatalf("rt2.Reattach() found no server (summary=%+v)", summary)
+	}
+	if !rt2.ServerStatus().Running || rt2.ServerStatus().Address != st1.Address {
+		t.Fatalf("rt2.ServerStatus = %+v, want running at %s", rt2.ServerStatus(), st1.Address)
+	}
+	if !rt2.CanDetach() {
+		t.Error("rt2.CanDetach() = false after reattach")
+	}
+
+	// SIGHUP catalog reload must reach the detached process.
+	total, prov, err := rt2.ReloadServerCatalog(ctx)
+	if err != nil {
+		t.Fatalf("rt2.ReloadServerCatalog: %v", err)
+	}
+	if total != 2 || prov != 2 {
+		t.Errorf("reload counts = %d/%d, want 2/2", total, prov)
+	}
+	rt2.RefreshDetached(ctx)
+	if got := rt2.ServerStatus().Metrics.CatalogReloadsTotal; got < 1 {
+		t.Errorf("CatalogReloadsTotal after SIGHUP = %d, want >= 1", got)
+	}
+
+	// Authenticated /v1/models probe works on the reattached server.
+	probe, err := rt2.ProbeServer(ctx, "/v1/models")
+	if err != nil || !strings.Contains(probe, "HTTP 200") || !strings.Contains(probe, "demo-model") {
+		t.Errorf("rt2.ProbeServer(/v1/models) = %q, %v", probe, err)
+	}
+
+	// Clean stop from the reattached manager terminates the server and
+	// clears tui-sessions.json.
+	if err := rt2.StopServer(ctx); err != nil {
+		t.Fatalf("rt2.StopServer: %v", err)
+	}
+	if rt2.ServerStatus().Running {
+		t.Error("rt2 still reports running after StopServer")
+	}
+	remaining, err := ReconcileSessions(paths)
+	if err != nil {
+		t.Fatalf("ReconcileSessions after stop: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("remaining sessions after stop = %+v, want empty", remaining)
+	}
+}
+
+func TestDetachedRunLifecycleReattachAndStop(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv(fakeHelperEnv, "1")
+
+	paths := config.PathsFromRoot(t.TempDir())
+	svc, err := NewService(ServiceConfig{Paths: paths, SelfBinary: exe})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	rt1 := NewRuntimeManager(svc)
+	ctx := context.Background()
+
+	info, err := rt1.StartModelRun(ctx, RunModelOpts{
+		Ref:       "hf:demo/tiny:q4_k_m",
+		AllowPull: true,
+	})
+	if err != nil {
+		t.Fatalf("StartModelRun(detached): %v", err)
+	}
+	defer func() {
+		_ = rt1.StopInstance(context.Background(), info.InstanceID)
+	}()
+
+	if info.PID <= 0 || !strings.HasPrefix(info.Endpoint, "http://127.0.0.1:") {
+		t.Fatalf("unexpected detached run info: %+v", info)
+	}
+	if !rt1.CanDetach() {
+		t.Fatal("CanDetach() = false for detached model run")
+	}
+
+	// Reattach in a brand-new manager.
+	rt2 := NewRuntimeManager(svc)
+	summary := rt2.Reattach(ctx)
+	if len(summary.Runs) != 1 || summary.Runs[0].ID != info.InstanceID {
+		t.Fatalf("rt2.Reattach runs = %+v, want %s", summary.Runs, info.InstanceID)
+	}
+	found := false
+	for _, inst := range rt2.ListInstances(ctx) {
+		if inst.InstanceID == info.InstanceID && inst.Source == "tui-run" && inst.Managed {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("reattached detached run missing from rt2.ListInstances")
+	}
+
+	// Stop from the reattached manager.
+	if err := rt2.StopInstance(ctx, info.InstanceID); err != nil {
+		t.Fatalf("rt2.StopInstance: %v", err)
+	}
+	remaining, err := ReconcileSessions(paths)
+	if err != nil {
+		t.Fatalf("ReconcileSessions: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("remaining sessions = %+v, want empty", remaining)
+	}
+}
+
+func TestQuitModalDetachStopCancel(t *testing.T) {
+	// With a detached server active, q opens quitModal offering [d], [s], [c].
+	m := newTestModel(t, TabDashboard)
+	m.rt.mu.Lock()
+	m.rt.detachedServer = &DetachedSession{ID: "srv-1", Kind: SessionKindServe, PID: os.Getpid(), Address: "127.0.0.1:8080"}
+	m.rt.serverRunning = true
+	m.rt.mu.Unlock()
+
+	// Cancel with Esc keeps us in TUI.
+	m.requestQuit()
+	qm, ok := m.modal.(*quitModal)
+	if !ok {
+		t.Fatalf("modal = %T, want *quitModal", m.modal)
+	}
+	if !qm.canDetach {
+		t.Fatal("quitModal.canDetach = false for detached server")
+	}
+	view := m.View()
+	if !strings.Contains(view, "Detach & quit") || !strings.Contains(view, "Stop all & quit") {
+		t.Errorf("quitModal missing detach/stop options:\n%s", view)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != nil || m.quitting || m.Detached() {
+		t.Fatalf("Esc did not cleanly cancel quit: modal=%v quitting=%v detached=%v", m.modal, m.quitting, m.Detached())
+	}
+
+	// Pressing 'd' detaches & quits.
+	m.requestQuit()
+	_, cmd := m.Update(key('d'))
+	if cmd == nil || !m.quitting || !m.Detached() {
+		t.Fatalf("'d' failed to detach: cmd=%v quitting=%v detached=%v", cmd != nil, m.quitting, m.Detached())
+	}
+
+	// Pressing 's' stops all & quits (Detached == false).
+	m.quitting = false
+	m.detached = false
+	m.requestQuit()
+	_, cmd = m.Update(key('s'))
+	if cmd == nil || !m.quitting || m.Detached() {
+		t.Fatalf("'s' failed to stop-all quit: cmd=%v quitting=%v detached=%v", cmd != nil, m.quitting, m.Detached())
+	}
+}
+
+func TestAliasesSourceFilterDefaultsToAll(t *testing.T) {
+	m := newTestModel(t, TabAliasesProfiles)
+	view := m.View()
+	if !strings.Contains(view, "source: all") {
+		t.Errorf("Aliases view missing 'source: all' default:\n%s", view)
+	}
+}

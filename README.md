@@ -139,8 +139,24 @@ issue/PR first); activate the pre-commit guard with
 | `llmmgr bench …` | Benchmark a model (server API or llama-bench), `list` records, `import-community` signed bundles |
 | `llmmgr optimize <model>` | Measure & rank engine/profile candidates (`--goal balanced\|throughput\|latency\|memory`, `--save-profile`) |
 | `llmmgr version` | Version, commit, build date |
+| `llmmgr tui` | Interactive terminal user interface: every llmmgr capability in one TUI (`--tab`, `--no-mouse`, `--registry-url`, `--channel`, `--pubkey`) |
 
 Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
+
+### Interactive TUI (`llmmgr tui`)
+
+The whole control plane in one terminal screen — **full CLI parity**: live
+router server & direct model runs, unified `ps` with PID-verified external
+lease stops, Hugging Face search with an interactive quant browser
+(pinned commit, advisory HOST FIT badges), engine installs/updates/builds
+(embedded prebuilt recipes & signed registry), scan-imports, catalog/alias/profile CRUD, bench &
+optimize with ranked reports, log tailing and a validated `config.toml`
+editor. **Full mouse navigation**: clickable tabs, contextual action
+buttons, table rows (double-click opens), wheel scrolling and clickable
+modal buttons (`--no-mouse` for keyboard-only). Secrets stay masked and
+redacted; quitting lets you **detach** and automatically **reattach** on the
+next `llmmgr tui`, or cleanly stop all active sessions with zero orphan
+engine processes. Guide: **[docs/tui.md](docs/tui.md)**.
 
 ## Engines, formats & linkage classes
 
@@ -332,6 +348,7 @@ in `state/logs/`.
 
 - **[docs/quickstart.md](docs/quickstart.md)** — verified turnkey local guide (build → engines → models → run → serve → profiles → state → other hosts)
 - **[docs/docker.md](docs/docker.md)** — production container guide: GHCR image, volumes & persistent storage, NVIDIA/Vulkan GPU passthrough, first-run provisioning inside Docker
+- **[docs/tui.md](docs/tui.md)** — interactive TUI guide: launching & flags, interface layout, tab-by-tab keybindings, CLI↔TUI parity matrix, security guarantees
 - **[docs/contributing.md](docs/contributing.md)** — contributor guide: Docker/Compose dev environment (no Nix needed), native Nix workflow, repo rules, recipe workflow, PR checklist
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — the design (frozen spec; owner-approved)
 - **[AGENTGUIDE.md](AGENTGUIDE.md)** — mandatory onboarding for contributors & agents (frozen)

@@ -1,0 +1,525 @@
+package tui
+
+// Shared UI widgets: the compact table renderer, the runtime-option form
+// fields (the exact CLI runtime flag surface) and the shared run/pull form
+// builders used across tabs.
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// kvCacheTypeOptions is the frozen KV-cache vocabulary of the CLI's
+// --kv-cache-type-k/-v flags ("default" = engine default).
+var kvCacheTypeOptions = []string{"default", "f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"}
+
+// backendOptions is the backend filter vocabulary ("(any)" = no filter).
+var backendOptions = []string{"(any)", "cpu", "cuda", "vulkan", "metal"}
+
+// flashAttentionOptions is the tri-state flash-attention vocabulary.
+var flashAttentionOptions = []string{"engine default", "on", "off"}
+
+// tableMinColWidth is the hard floor of a shrunken table column; a second,
+// lower floor (tableMinColWidthTight) applies when the table is still too
+// wide after every column hit the first floor.
+const (
+	tableMinColWidth     = 6
+	tableMinColWidthTight = 4
+)
+
+// renderTable renders a fixed-column table with a selection cursor. Rows
+// are rendered with at most maxRows entries (the cursor is always kept
+// visible by scrolling the window). Column widths are computed ONCE across
+// the header and the visible rows, so every line is aligned; over-long
+// cells are ANSI-safe clipped to their column width.
+//
+// maxWidth is the exact inner-width budget of the enclosing pane (<= 0
+// disables clamping): while the total rendered width exceeds maxWidth the
+// widest shrinkable column is decremented by one, so EVERY rendered line
+// satisfies lipgloss.Width(line) <= maxWidth and NO row ever wraps onto a
+// second line inside the pane border.
+func renderTable(headers []string, rows [][]string, cursor, maxRows, maxWidth int) string {
+	if maxRows <= 0 {
+		maxRows = 10
+	}
+	if len(rows) == 0 {
+		return mutedStyle.Render("  (empty)")
+	}
+	// Scroll window keeps the cursor visible — the SAME helper the mouse
+	// row hit-testing uses (mouse.go), so clicks never drift from render.
+	start, end := tableScrollWindow(cursor, len(rows), maxRows)
+	visible := rows[start:end]
+
+	// Shared column widths (header + visible rows).
+	cols := len(headers)
+	for _, row := range visible {
+		if len(row) > cols {
+			cols = len(row)
+		}
+	}
+	widths := make([]int, cols)
+	measure := func(cells []string) {
+		for i, c := range cells {
+			if l := lipglossWidth(c); l > widths[i] {
+				widths[i] = l
+			}
+		}
+	}
+	if len(headers) > 0 {
+		measure(headers)
+	}
+	for _, row := range visible {
+		measure(row)
+	}
+	clampColumnWidths(widths, maxWidth)
+
+	// formatCells pads every cell to the shared widths (clipping
+	// over-long cells), so header and rows align exactly.
+	formatCells := func(cells []string) string {
+		var b strings.Builder
+		for i := range widths {
+			cell := ""
+			if i < len(cells) {
+				cell = clipCellANSI(cells[i], widths[i])
+			}
+			b.WriteString(cell)
+			if pad := widths[i] - lipglossWidth(cell); pad > 0 && i < cols-1 {
+				b.WriteString(strings.Repeat(" ", pad))
+			}
+			if i < cols-1 {
+				b.WriteString("  ")
+			}
+		}
+		return b.String()
+	}
+
+	var b strings.Builder
+	if len(headers) > 0 {
+		b.WriteString(tableHeaderStyle.Render("  "+formatCells(headers)) + "\n")
+	}
+	for i, row := range visible {
+		line := formatCells(row)
+		if start+i == cursor {
+			b.WriteString(selectedRowStyle.Render("› "+strings.TrimPrefix(line, "  ")) + "\n")
+		} else {
+			b.WriteString("  " + line + "\n")
+		}
+	}
+	if start > 0 || end < len(rows) {
+		b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d", start+1, end, len(rows))) + "\n")
+	}
+	return b.String()
+}
+
+// tableTotalWidth is the rendered width of one table line: the 2-column
+// cursor prefix ("› " / "  ") + every column + the 2-space separators.
+func tableTotalWidth(widths []int) int {
+	total := 2
+	for _, w := range widths {
+		total += w
+	}
+	if len(widths) > 1 {
+		total += 2 * (len(widths) - 1)
+	}
+	return total
+}
+
+// clampColumnWidths shrinks the widest shrinkable columns (one decrement
+// per pass, always the widest above the floor) until the total rendered
+// table width fits maxWidth. maxWidth <= 0 disables clamping.
+func clampColumnWidths(widths []int, maxWidth int) {
+	if maxWidth <= 0 || len(widths) == 0 {
+		return
+	}
+	// First pass at the readable floor, then the tight floor.
+	for _, floor := range []int{tableMinColWidth, tableMinColWidthTight} {
+		for tableTotalWidth(widths) > maxWidth {
+			widest, widestAt := -1, -1
+			for i, w := range widths {
+				if w > floor && w > widest {
+					widest, widestAt = w, i
+				}
+			}
+			if widestAt < 0 {
+				break // every column is at the floor: stop shrinking
+			}
+			widths[widestAt]--
+		}
+		if tableTotalWidth(widths) <= maxWidth {
+			return
+		}
+	}
+}
+
+// paneTableWidth returns the exact inner-width budget of a full-width pane
+// (rounded border = 2 columns + horizontal padding = 2 columns), clamped
+// to a usable minimum so a narrow terminal still renders one table line.
+func (m *Model) paneTableWidth() int {
+	w := m.width - 4
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
+// clipCellANSI truncates a rendered cell to at most width display columns,
+// preserving ANSI SGR escape sequences (lipgloss badges/pills) intact.
+// When clipping occurs on a styled cell the truncation ALWAYS resets the
+// SGR state ("\x1b[0m" after "…") so the styling never bleeds into the
+// adjacent columns.
+func clipCellANSI(s string, width int) string {
+	if width <= 0 || lipglossWidth(s) <= width {
+		return s
+	}
+	var b strings.Builder
+	col := 0
+	runes := []rune(s)
+	styled := strings.Contains(s, "\x1b[")
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == 0x1b { // ANSI escape: consume through the terminating byte.
+			b.WriteRune(r)
+			for i++; i < len(runes); i++ {
+				b.WriteRune(runes[i])
+				if runes[i] == 'm' {
+					break
+				}
+			}
+			continue
+		}
+		if col >= width-1 {
+			break
+		}
+		b.WriteRune(r)
+		col++
+	}
+	if styled {
+		return b.String() + "…" + "\x1b[0m"
+	}
+	return b.String() + "…"
+}
+
+// parseCSV splits a comma-separated form value into trimmed non-empty
+// tokens.
+func parseCSV(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// parseOptInt parses an optional integer form value ("" = 0 = unset).
+func parseOptInt(label, s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%s: invalid integer %q", label, s)
+	}
+	return n, nil
+}
+
+// runtimeFormFields returns the full CLI runtime-option form surface:
+// --ctx, --threads, --gpu-layers, --flash-attention, --slots, --batch,
+// --kv-cache-type-k, --kv-cache-type-v, --embeddings, --vision and
+// --extra-arg, with sensible defaults pre-filled (empty = engine default).
+func runtimeFormFields() []formField {
+	return []formField{
+		newTextField("ctx", "", "context window in tokens (empty = engine default)"),
+		newTextField("threads", "", "CPU thread count (empty = engine default)"),
+		newTextField("gpu-layers", "", "-1 = all layers, 0 = CPU only, N = offload N (empty = engine default)"),
+		newChoiceField("flash-attention", flashAttentionOptions, 0),
+		newTextField("slots", "", "parallel request slots (empty = engine default)"),
+		newTextField("batch", "", "logical batch size (empty = engine default)"),
+		newChoiceField("kv-cache-type-k", kvCacheTypeOptions, 0),
+		newChoiceField("kv-cache-type-v", kvCacheTypeOptions, 0),
+		newBoolField("embeddings", false),
+		newBoolField("vision", false),
+		newTextField("extra-arg", "", "additional engine arguments, comma-separated (optional)"),
+	}
+}
+
+// runtimeOptionsFromForm parses the runtime-option form values into the
+// normalized runtime options (tri-state pointers preserved exactly like
+// the CLI flags).
+func runtimeOptionsFromForm(values map[string]string, checks map[string]bool) (adapters.RuntimeOptions, error) {
+	var opts adapters.RuntimeOptions
+	var err error
+	if opts.ContextSize, err = parseOptInt("ctx", values["ctx"]); err != nil {
+		return opts, err
+	}
+	if opts.Threads, err = parseOptInt("threads", values["threads"]); err != nil {
+		return opts, err
+	}
+	if gl := strings.TrimSpace(values["gpu-layers"]); gl != "" {
+		n, gerr := strconv.Atoi(gl)
+		if gerr != nil {
+			return opts, fmt.Errorf("gpu-layers: invalid integer %q", gl)
+		}
+		opts.GPULayers = &n
+	}
+	switch strings.TrimSpace(values["flash-attention"]) {
+	case "on":
+		b := true
+		opts.FlashAttention = &b
+	case "off":
+		b := false
+		opts.FlashAttention = &b
+	}
+	if opts.ParallelSlots, err = parseOptInt("slots", values["slots"]); err != nil {
+		return opts, err
+	}
+	if opts.BatchSize, err = parseOptInt("batch", values["batch"]); err != nil {
+		return opts, err
+	}
+	if k := strings.TrimSpace(values["kv-cache-type-k"]); k != "" && k != "default" {
+		opts.KVCacheTypeK = k
+	}
+	if v := strings.TrimSpace(values["kv-cache-type-v"]); v != "" && v != "default" {
+		opts.KVCacheTypeV = v
+	}
+	opts.Embeddings = checks["embeddings"]
+	opts.Vision = checks["vision"]
+	opts.ExtraArgs = parseCSV(values["extra-arg"])
+	return opts, nil
+}
+
+// runtimeIntentPresent reports whether any runtime-option field was
+// explicitly set (the catalog persistence rule of the CLI).
+func runtimeIntentPresent(values map[string]string, checks map[string]bool) bool {
+	for _, label := range []string{"ctx", "threads", "gpu-layers", "slots", "batch", "extra-arg"} {
+		if strings.TrimSpace(values[label]) != "" {
+			return true
+		}
+	}
+	if v := strings.TrimSpace(values["flash-attention"]); v != "" && v != "engine default" {
+		return true
+	}
+	for _, label := range []string{"kv-cache-type-k", "kv-cache-type-v"} {
+		if v := strings.TrimSpace(values[label]); v != "" && v != "default" {
+			return true
+		}
+	}
+	return checks["embeddings"] || checks["vision"]
+}
+
+// ---------------------------------------------------------------------------
+// Shared run form (dashboard "n", models "r", aliases "r").
+// ---------------------------------------------------------------------------
+
+// openRunForm opens the full run form (every `llmmgr run` flag) pre-filled
+// with prefillRef.
+func (m *Model) openRunForm(prefillRef string) tea.Cmd {
+	fields := []formField{
+		newRequiredTextField("model ref", prefillRef, "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
+		newTextField("engine family", "auto", "auto or an explicit name (e.g. llama.cpp)"),
+		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
+		newChoiceField("backend", backendOptions, 0),
+		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
+		newTextField("quant", "", "quantization override for the pull fallback"),
+		newTextField("alias", "", "router-facing public model ID (default: derived)"),
+		newTextField("profile", "", "named runtime profile (explicit fields override it)"),
+		newTextField("startup-timeout", "", "engine startup readiness timeout, e.g. 5m (empty = default 5m)"),
+	}
+	fields = append(fields, runtimeFormFields()...)
+	fields = append(fields,
+		newBoolField("pull if missing", true),
+		newBoolField("explain only", false),
+	)
+	f := &formModal{
+		title:  "Run model — every llmmgr run flag",
+		fields: fields,
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+			return m.submitRunForm(values, checks)
+		},
+	}
+	return m.openModal(f)
+}
+
+// submitRunForm launches the run (or the explain-only preview) as a job.
+func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) tea.Cmd {
+	opts, err := runtimeOptionsFromForm(values, checks)
+	if err != nil {
+		m.setStatusErr("%v", err)
+		return nil
+	}
+	backend := values["backend"]
+	if backend == "(any)" {
+		backend = ""
+	}
+	var startupTimeout time.Duration
+	if v := strings.TrimSpace(values["startup-timeout"]); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			m.setStatusErr("startup-timeout: %v", err)
+			return nil
+		}
+		startupTimeout = d
+	}
+	runOpts := RunModelOpts{
+		Ref:            values["model ref"],
+		Quant:          strings.TrimSpace(values["quant"]),
+		EngineBin:      strings.TrimSpace(values["engine-bin"]),
+		EngineFamily:   strings.TrimSpace(values["engine family"]),
+		Variant:        strings.TrimSpace(values["variant"]),
+		Backend:        backend,
+		ProfileName:    strings.TrimSpace(values["profile"]),
+		Options:        opts,
+		PublicModelID:  strings.TrimSpace(values["alias"]),
+		StartupTimeout: startupTimeout,
+		AllowPull:      checks["pull if missing"],
+	}
+	if runOpts.EngineFamily == "" {
+		runOpts.EngineFamily = "auto"
+	}
+	if checks["explain only"] {
+		rt := m.rt
+		return m.startJob("explain "+runOpts.Ref, func(ctx context.Context, emit jobEmitter) (any, error) {
+			return rt.ExplainRun(ctx, runOpts)
+		}, func(value any, err error) tea.Cmd {
+			if err != nil {
+				m.setStatusErr("explain: %v", err)
+				return nil
+			}
+			report, _ := value.(string)
+			return m.openModal(newViewerModal("Engine Selection Explain — "+runOpts.Ref, report, m.width, m.height))
+		})
+	}
+	rt := m.rt
+	return m.startJob("run "+runOpts.Ref, func(ctx context.Context, emit jobEmitter) (any, error) {
+		info, err := rt.StartModelRun(ctx, runOpts)
+		return info, err
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("run: %v", err)
+			return nil
+		}
+		info, _ := value.(InstanceInfo)
+		// Activity mutations happen HERE (in Update), never in the job
+		// goroutine.
+		m.addActivity(fmt.Sprintf("started %s: %s at %s", info.InstanceID, info.ModelLabel, info.Endpoint))
+		m.setStatus("running %s — instance %s at %s", info.ModelLabel, info.InstanceID, info.Endpoint)
+		return m.refreshInstances()
+	})
+}
+
+// openRunFormFromCatalog opens the full run form pre-filled from one
+// downloadableModels.json entry: model ref = CatalogModelRef(entry),
+// engine family = entry.EnginePolicy, alias = entry.ID, quant =
+// entry.Quant and every persisted runtime option (ctx, threads,
+// gpu-layers, …, extra-arg) via applyPresetToForm. Bound on Tab 5
+// (Catalog) "r" and on "catalog" rows in Tab 6.
+func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
+	engineFamily := strings.TrimSpace(entry.EnginePolicy)
+	if engineFamily == "" || engineFamily == "auto" {
+		engineFamily = "auto"
+	}
+	fields := []formField{
+		newRequiredTextField("model ref", CatalogModelRef(entry), "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
+		newTextField("engine family", engineFamily, "auto or an explicit name (e.g. llama.cpp)"),
+		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
+		newChoiceField("backend", backendOptions, 0),
+		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
+		newTextField("quant", entry.Quant, "quantization override for the pull fallback"),
+		newTextField("alias", entry.ID, "router-facing public model ID (default: derived)"),
+		newTextField("profile", "", "named runtime profile (explicit fields override it)"),
+		newTextField("startup-timeout", "", "engine startup readiness timeout, e.g. 5m (empty = default 5m)"),
+	}
+	fields = append(fields, runtimeFormFields()...)
+	fields = append(fields,
+		newBoolField("pull if missing", true),
+		newBoolField("explain only", false),
+	)
+	if entry.RuntimeOptions != nil {
+		if opts, err := profiles.FromMap(entry.RuntimeOptions); err == nil {
+			applyPresetToForm(fields, presetOptionsFrom(opts))
+		}
+	}
+	f := &formModal{
+		title:  "Run model — catalog entry " + entry.ID,
+		fields: fields,
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+			return m.submitRunForm(values, checks)
+		},
+	}
+	return m.openModal(f)
+}
+
+// openPullForm opens the full pull form (every `llmmgr pull` flag) with
+// live progress rendering in the header.
+func (m *Model) openPullForm(prefillRef string) tea.Cmd {
+	f := &formModal{
+		title: "Pull model — every llmmgr pull flag",
+		fields: []formField{
+			newRequiredTextField("model ref", prefillRef, "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
+			newTextField("quant", "", "quantization override (merged with the reference quant)"),
+			newBoolField("include-vision", false),
+			newTextField("mmproj", "", "projector disambiguator when the repo has several"),
+			newBoolField("refresh", false),
+		},
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+			ref := strings.TrimSpace(values["model ref"])
+			if ref == "" {
+				m.setStatusErr("pull: model reference is required")
+				return nil
+			}
+			svc := m.svc
+			opts := PullOpts{
+				Quant:         strings.TrimSpace(values["quant"]),
+				IncludeVision: checks["include-vision"],
+				MMProj:        strings.TrimSpace(values["mmproj"]),
+				Refresh:       checks["refresh"],
+			}
+			return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
+				opts.OnProgress = func(p modelstore.PullProgress) {
+					detail := p.RelativePath
+					if p.MembersTotal > 0 {
+						detail = fmt.Sprintf("%s (%d/%d)", detail, p.MembersDone, p.MembersTotal)
+					}
+					if p.Phase != "" {
+						detail = string(p.Phase) + " " + detail
+					}
+					// Byte-based percentage when the total is known,
+					// member-count fallback otherwise.
+					percent := -1.0
+					if p.TotalBytes > 0 {
+						percent = float64(p.BytesTransferred) / float64(p.TotalBytes) * 100
+						if percent > 100 {
+							percent = 100
+						}
+					} else if p.MembersTotal > 0 {
+						percent = float64(p.MembersDone) / float64(p.MembersTotal) * 100
+					}
+					emit("download", detail, percent, p.BytesTransferred, p.TotalBytes)
+				}
+				return svc.PullModel(ctx, ref, opts)
+			}, func(value any, err error) tea.Cmd {
+				if err != nil {
+					m.setStatusErr("pull: %v", err)
+					return nil
+				}
+				set, _ := value.(store.ModelSet)
+				m.setStatus("pulled %s", ModelDisplayID(set))
+				if m.tab == TabModels {
+					m.models.filter = ""
+				}
+				return m.refreshModels()
+			})
+		},
+	}
+	return m.openModal(f)
+}

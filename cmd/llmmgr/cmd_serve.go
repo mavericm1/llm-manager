@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -42,7 +43,9 @@ func serveCommand(app *App, args []string) int {
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
-	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default 60s)")
+	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default 3m)")
+	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: max(5m, --load-timeout))")
+	orphanLoadGrace := fs.Duration("orphan-load-grace", 0, "keep an in-flight cold load alive for retries after its last waiter leaves (default 30s; <0 disables)")
 	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default 10s)")
 	maxQueue := fs.Int("max-queue", 0, "maximum queued waiters; 429 beyond (default 32)")
 	maxBodyMB := fs.Int("max-body-mb", 0, "per-request body limit in MiB; 413 beyond (default 16)")
@@ -117,7 +120,16 @@ func serveCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
-	sup, err := app.Supervisor()
+	// Ensure the supervisor startup timeout is never shorter than
+	// --load-timeout: large models with auto-fit and cold disk reads must
+	// not be killed by a shorter hidden supervisor deadline.
+	effectiveStartupTimeout := *startupTimeout
+	if *loadTimeout > 0 && (effectiveStartupTimeout == 0 || *loadTimeout > effectiveStartupTimeout) {
+		if *loadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
+			effectiveStartupTimeout = *loadTimeout
+		}
+	}
+	sup, err := app.SupervisorWithTimeout(effectiveStartupTimeout)
 	if err != nil {
 		return fail(app, err)
 	}
@@ -130,6 +142,7 @@ func serveCommand(app *App, args []string) int {
 		MaxLoaded:       resolvedMaxLoaded,
 		MaxQueueDepth:   *maxQueue,
 		LoadTimeout:     *loadTimeout,
+		OrphanLoadGrace: *orphanLoadGrace,
 		MinResidency:    *minResidency,
 		IdleTTL:         idleTTL,
 		APIKey:          key,

@@ -1,0 +1,663 @@
+package tui
+
+// Engine management for the TUI: the exact logic of llmmgr engine
+// list / install / install-prebuilt / recipes / update / pin / unpin /
+// rollback / prune / build / export / import, composed from the frozen
+// internal packages.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	llmmanager "github.com/mavericm1/llm-manager"
+	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// recipeCatalogFS resolves the recipe catalog FS and root: recipesDir when
+// non-empty (the CLI's --recipes-dir), else the catalog embedded in this
+// binary (llmmanager.EmbeddedRecipes), else the injected override (tests).
+func (s *Service) recipeCatalogFS(recipesDir string) (fs.FS, string) {
+	if d := strings.TrimSpace(recipesDir); d != "" {
+		return os.DirFS(d), "."
+	}
+	fsys := s.cfg.RecipesFS
+	if fsys == nil {
+		fsys = llmmanager.EmbeddedRecipes
+	}
+	root := strings.TrimSpace(s.cfg.RecipesRoot)
+	if root == "" {
+		root = "recipes"
+	}
+	return fsys, root
+}
+
+// ListInstalledEngines returns the deterministic installed-engine view
+// with active / last-known-good / pinned / revoked status.
+func (s *Service) ListInstalledEngines(ctx context.Context) ([]installer.InstalledView, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return nil, err
+	}
+	return inst.List(ctx)
+}
+
+// RecipeView is one discovered recipe with its live host-compatibility
+// verdict.
+type RecipeView struct {
+	// Entry is the discovered recipe.
+	Entry installer.RecipeEntry
+	// Compatible reports whether the recipe fits this host.
+	Compatible bool
+	// CompatReason is the concrete incompatibility reason (empty when
+	// compatible).
+	CompatReason string
+}
+
+// ListRecipes discovers the recipe catalog (embedded by default, or from
+// recipesDir when non-empty) and evaluates every entry's compatibility
+// against the probed host. modeFilter is "", "prebuilt" or "build";
+// syncKnown also refreshes knownRecipes.json.
+func (s *Service) ListRecipes(ctx context.Context, modeFilter, recipesDir string, syncKnown bool) ([]RecipeView, error) {
+	fsys, root := s.recipeCatalogFS(recipesDir)
+	entries, err := installer.DiscoverRecipes(fsys, root)
+	if err != nil {
+		return nil, fmt.Errorf("tui: read recipe catalog: %w", err)
+	}
+	if syncKnown {
+		if _, serr := installer.SyncKnownRecipes(ctx, s.stores, entries); serr != nil {
+			s.warn("warning: knownRecipes.json sync failed: %v", serr)
+		}
+	}
+	host, err := s.DetectHardware(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tui: detect hardware: %w", err)
+	}
+	out := make([]RecipeView, 0, len(entries))
+	for _, e := range entries {
+		if modeFilter != "" && e.Mode != modeFilter {
+			continue
+		}
+		v := RecipeView{Entry: e}
+		v.Compatible, v.CompatReason = installer.EvaluateRecipeCompatibility(e, host)
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// InstallPrebuiltOpts controls one InstallPrebuiltRecipe call: the exact
+// option surface of `llmmgr engine install-prebuilt` (--activate, --force,
+// --asset, --companion, --no-nixos-patch, --recipes-dir).
+type InstallPrebuiltOpts struct {
+	Activate   bool
+	Force      bool
+	OnProgress func(download.ProgressEvent)
+	// LocalAssetPath is a locally available copy of the pinned upstream
+	// asset (offline install; must hash to the recipe's pinned sha256).
+	LocalAssetPath string
+	// CompanionPaths are the local copies of companion archives, in recipe
+	// order ("" entries fall back to downloading that companion).
+	CompanionPaths []string
+	// SkipNixOSPatch disables the NixOS interpreter/RUNPATH compatibility
+	// patch for prebuilt-upstream executables.
+	SkipNixOSPatch bool
+	// RecipesDir, when non-empty, resolves the recipe from this directory
+	// instead of the catalog embedded in this binary.
+	RecipesDir string
+}
+
+// InstallPrebuiltRecipe verifies and installs one discovered prebuilt
+// recipe through the exact verified FS path (the CLI's install-prebuilt
+// <name>/<variant> form).
+func (s *Service) InstallPrebuiltRecipe(ctx context.Context, entry installer.RecipeEntry, opts InstallPrebuiltOpts) (store.EngineInstall, error) {
+	fsys, _ := s.recipeCatalogFS(opts.RecipesDir)
+	inst, err := s.Installer()
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, entry, installer.PrebuiltRecipeOptions{
+		Activate:            opts.Activate,
+		Force:               opts.Force,
+		LocalAssetPath:      strings.TrimSpace(opts.LocalAssetPath),
+		LocalCompanionPaths: opts.CompanionPaths,
+		SkipNixOSPatch:      opts.SkipNixOSPatch,
+		OnProgress:          opts.OnProgress,
+	})
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: install-prebuilt %s: %w", entry.Key(), err)
+	}
+	return install, nil
+}
+
+// InstallPrebuiltRecipeFile installs one recipe FILE on disk through the
+// verbatim historical path (the CLI's install-prebuilt <recipe.toml> form).
+func (s *Service) InstallPrebuiltRecipeFile(ctx context.Context, recipePath string, opts InstallPrebuiltOpts) (store.EngineInstall, error) {
+	recipePath = strings.TrimSpace(recipePath)
+	if recipePath == "" {
+		return store.EngineInstall{}, errors.New("tui: install-prebuilt requires a recipe file path")
+	}
+	abs, err := filepath.Abs(recipePath)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: recipe %s: %w", recipePath, err)
+	}
+	if !st.Mode().IsRegular() {
+		return store.EngineInstall{}, fmt.Errorf("tui: recipe %s is not a regular file", recipePath)
+	}
+	inst, err := s.Installer()
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	install, err := inst.InstallFromPrebuiltRecipe(ctx, abs, installer.PrebuiltRecipeOptions{
+		Activate:            opts.Activate,
+		Force:               opts.Force,
+		LocalAssetPath:      strings.TrimSpace(opts.LocalAssetPath),
+		LocalCompanionPaths: opts.CompanionPaths,
+		SkipNixOSPatch:      opts.SkipNixOSPatch,
+		OnProgress:          opts.OnProgress,
+	})
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: install-prebuilt %s: %w", recipePath, err)
+	}
+	return install, nil
+}
+
+// InstallRegistryEngine installs one registry artifact by name/variant/
+// digest (the CLI's engine install), activating it.
+func (s *Service) InstallRegistryEngine(ctx context.Context, name, variant, digest string, force bool, onProgress func(download.ProgressEvent)) (store.EngineInstall, error) {
+	ch := s.ChannelOrDefault()
+	artifact, err := s.pickFamilyArtifact(ctx, name, variant, digest)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	inst, err := s.Installer()
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	install, err := inst.Install(ctx, artifact, installer.InstallOptions{
+		Channel:    ch,
+		Activate:   true,
+		Force:      force,
+		OnProgress: onProgress,
+	})
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: install %s/%s: %w", name, variant, err)
+	}
+	return install, nil
+}
+
+// UpdateEngines refreshes the signed index and updates every installed
+// family to the newest candidate (the CLI's engine update). Empty
+// onlyEngine/onlyVariant update everything; force overrides pins.
+func (s *Service) UpdateEngines(ctx context.Context, onlyEngine, onlyVariant string, force bool, onProgress func(download.ProgressEvent)) ([]store.EngineInstall, error) {
+	ch := s.ChannelOrDefault()
+	idx, err := s.IndexClient()
+	if err != nil {
+		return nil, err
+	}
+	if _, rerr := idx.Refresh(ctx, ch); rerr != nil {
+		return nil, fmt.Errorf("tui: refresh index (%s): %w", ch, rerr)
+	}
+	view, err := idx.Candidates(ctx, ch)
+	if err != nil {
+		return nil, err
+	}
+	if !view.AuthorizesNewInstalls {
+		return nil, errors.New("tui: the refreshed index is expired; it cannot authorize new installations")
+	}
+	inst, err := s.Installer()
+	if err != nil {
+		return nil, err
+	}
+	installed, err := inst.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	type family struct {
+		name, variant string
+		pinnedDigest  string
+		installedSet  map[string]bool
+	}
+	families := map[string]*family{}
+	var order []string
+	for _, v := range installed {
+		in := v.Install
+		if onlyEngine != "" && in.Name != onlyEngine {
+			continue
+		}
+		if onlyVariant != "" && in.Variant != onlyVariant {
+			continue
+		}
+		key := in.Name + "/" + in.Variant
+		f, ok := families[key]
+		if !ok {
+			f = &family{name: in.Name, variant: in.Variant, installedSet: map[string]bool{}}
+			families[key] = f
+			order = append(order, key)
+		}
+		f.installedSet[in.Digest] = true
+		if v.Pinned {
+			f.pinnedDigest = in.Digest
+		}
+	}
+
+	var updated []store.EngineInstall
+	var failures []string
+	for _, key := range order {
+		f := families[key]
+		var candidates []store.RegistryArtifact
+		for _, a := range view.Artifacts {
+			if a.Name != f.name || a.Variant != f.variant || f.installedSet[a.SHA256] {
+				continue
+			}
+			candidates = append(candidates, a)
+		}
+		if len(candidates) == 0 {
+			continue // already up to date
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			if a.UpstreamVersion != b.UpstreamVersion {
+				return a.UpstreamVersion < b.UpstreamVersion
+			}
+			if a.RecipeRevision != b.RecipeRevision {
+				return a.RecipeRevision < b.RecipeRevision
+			}
+			return a.SHA256 < b.SHA256
+		})
+		best := candidates[len(candidates)-1]
+		if f.pinnedDigest != "" && f.pinnedDigest != best.SHA256 && !force {
+			s.warn("warning: %s is pinned to %s; skipped (force to override)", key, ShortDigest(f.pinnedDigest))
+			continue
+		}
+		install, ierr := inst.Install(ctx, best, installer.InstallOptions{
+			Channel:    ch,
+			Activate:   true,
+			Force:      force,
+			OnProgress: onProgress,
+		})
+		if ierr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", key, ierr))
+			continue
+		}
+		updated = append(updated, install)
+	}
+	if len(failures) > 0 && len(updated) == 0 {
+		return nil, fmt.Errorf("tui: engine update failed: %s", strings.Join(failures, "; "))
+	}
+	return updated, nil
+}
+
+// PromoteEngine activates one installed digest.
+func (s *Service) PromoteEngine(ctx context.Context, digest string) error {
+	inst, err := s.Installer()
+	if err != nil {
+		return err
+	}
+	return inst.Promote(ctx, digest)
+}
+
+// PinEngine pins one (name, variant) family to a digest.
+func (s *Service) PinEngine(ctx context.Context, name, variant, digest string) error {
+	inst, err := s.Installer()
+	if err != nil {
+		return err
+	}
+	return inst.Pin(ctx, name, variant, digest)
+}
+
+// UnpinEngine removes the pin of one (name, variant) family.
+func (s *Service) UnpinEngine(ctx context.Context, name, variant string) error {
+	inst, err := s.Installer()
+	if err != nil {
+		return err
+	}
+	return inst.Unpin(ctx, name, variant)
+}
+
+// RollbackEngine rolls one (name, variant) family back to its
+// last-known-good digest and returns it.
+func (s *Service) RollbackEngine(ctx context.Context, name, variant string) (string, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return "", err
+	}
+	return inst.Rollback(ctx, name, variant)
+}
+
+// PruneResult re-exports the installer prune outcome.
+type PruneResult = installer.PruneResult
+
+// PruneEngines removes unreferenced installs (the CLI's engine prune).
+func (s *Service) PruneEngines(ctx context.Context) (PruneResult, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return PruneResult{}, err
+	}
+	return inst.Prune(ctx)
+}
+
+// BuildOpts controls one BuildEngine call: the exact option surface of
+// `llmmgr engine build`. Mode A (StagedDir) ingests an already-staged build
+// directory; Mode B (RecipePath) runs scripts/build-engine.sh under RepoRoot
+// with explicit validated arguments — never through a shell.
+type BuildOpts struct {
+	// StagedDir ingests a pre-staged build package (Mode A).
+	StagedDir string
+	// RecipePath is the <recipe.toml> file to build from (Mode B).
+	RecipePath string
+	// RepoRoot is the repository root containing scripts/build-engine.sh
+	// ("" defaults to $LLMMGR_REPO_ROOT or ".").
+	RepoRoot string
+	// SourceDir uses this local git checkout as the pinned source.
+	SourceDir string
+	// PrebuiltFile uses this local file as the prebuilt upstream asset.
+	PrebuiltFile string
+	// Activate promotes the build on success.
+	Activate bool
+	// Force overrides a pin on a different digest during activation.
+	Force bool
+}
+
+// BuildEngine installs an engine from a staged build directory or builds
+// one from a recipe via scripts/build-engine.sh (exec.CommandContext with
+// explicit validated args — never sh -c), then ingests it through the
+// verified InstallLocalBuild path.
+func (s *Service) BuildEngine(ctx context.Context, opts BuildOpts) (store.EngineInstall, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	buildOpts := installer.LocalBuildOptions{Activate: opts.Activate, Force: opts.Force}
+
+	if staged := strings.TrimSpace(opts.StagedDir); staged != "" {
+		abs, aerr := filepath.Abs(staged)
+		if aerr != nil {
+			return store.EngineInstall{}, aerr
+		}
+		install, ierr := inst.InstallLocalBuild(ctx, abs, buildOpts)
+		if ierr != nil {
+			return store.EngineInstall{}, fmt.Errorf("tui: install local build: %w", ierr)
+		}
+		return install, nil
+	}
+
+	recipeArg := strings.TrimSpace(opts.RecipePath)
+	if recipeArg == "" {
+		return store.EngineInstall{}, errors.New("tui: build requires a <recipe.toml> or --staged-dir <dir>")
+	}
+	recipePath, err := filepath.Abs(recipeArg)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	rst, err := os.Stat(recipePath)
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: recipe %s: %w", recipeArg, err)
+	}
+	if !rst.Mode().IsRegular() {
+		return store.EngineInstall{}, fmt.Errorf("tui: recipe %s is not a regular file", recipeArg)
+	}
+
+	root := strings.TrimSpace(opts.RepoRoot)
+	if root == "" {
+		root = strings.TrimSpace(os.Getenv("LLMMGR_REPO_ROOT"))
+	}
+	if root == "" {
+		root = "."
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	scriptPath := filepath.Join(absRoot, "scripts", "build-engine.sh")
+	sst, err := os.Stat(scriptPath)
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: build entrypoint %s: %w", scriptPath, err)
+	}
+	if !sst.Mode().IsRegular() {
+		return store.EngineInstall{}, fmt.Errorf("tui: build entrypoint %s is not a regular file", scriptPath)
+	}
+	if sst.Mode().Perm()&0o111 == 0 {
+		return store.EngineInstall{}, fmt.Errorf("tui: build entrypoint %s is not executable", scriptPath)
+	}
+
+	// Fresh temp output root, removed on exit (the package is ingested
+	// into the immutable install dir before cleanup).
+	outDir, err := os.MkdirTemp("", "llmmgr-engine-build-")
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: create build output dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(outDir) }()
+
+	scriptArgs := []string{recipePath, "--out-dir", outDir}
+	if sd := strings.TrimSpace(opts.SourceDir); sd != "" {
+		absSD, serr := filepath.Abs(sd)
+		if serr != nil {
+			return store.EngineInstall{}, serr
+		}
+		dst, serr := os.Stat(absSD)
+		if serr != nil {
+			return store.EngineInstall{}, fmt.Errorf("tui: --source-dir %s: %w", sd, serr)
+		}
+		if !dst.IsDir() {
+			return store.EngineInstall{}, fmt.Errorf("tui: --source-dir %s is not a directory", sd)
+		}
+		scriptArgs = append(scriptArgs, "--source-dir", absSD)
+	}
+	if pf := strings.TrimSpace(opts.PrebuiltFile); pf != "" {
+		absPF, perr := filepath.Abs(pf)
+		if perr != nil {
+			return store.EngineInstall{}, perr
+		}
+		pst, perr := os.Stat(absPF)
+		if perr != nil {
+			return store.EngineInstall{}, fmt.Errorf("tui: --prebuilt-file %s: %w", pf, perr)
+		}
+		if !pst.Mode().IsRegular() {
+			return store.EngineInstall{}, fmt.Errorf("tui: --prebuilt-file %s is not a regular file", pf)
+		}
+		scriptArgs = append(scriptArgs, "--prebuilt-file", absPF)
+	}
+
+	cmd := exec.CommandContext(ctx, scriptPath, scriptArgs...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		tail := string(output)
+		if len(tail) > 4096 {
+			tail = tail[len(tail)-4096:]
+		}
+		return store.EngineInstall{}, fmt.Errorf("tui: scripts/build-engine.sh failed: %w\n%s", err, tail)
+	}
+	stagedPath, err := findStagedPackage(outDir)
+	if err != nil {
+		return store.EngineInstall{}, err
+	}
+	install, err := inst.InstallLocalBuild(ctx, stagedPath, buildOpts)
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("tui: install local build: %w", err)
+	}
+	return install, nil
+}
+
+// ExportEngineBundleOpts controls one ExportEngineBundle call: the exact
+// option surface of `llmmgr engine export` (--output, --engine, --variant,
+// --digest, --archive repeatable, --snapshot, --sig).
+type ExportEngineBundleOpts struct {
+	OutputPath    string
+	Channel       string
+	EngineFilter  string
+	VariantFilter string
+	DigestFilter  string
+	// ArchivePaths are the local verified archive files to include
+	// (fetched from the registry when omitted).
+	ArchivePaths []string
+	// SnapshotPath pins the snapshot.json ("" = the verified cached
+	// snapshot for the channel).
+	SnapshotPath string
+	// SignaturePath pins the snapshot.json.minisig ("" = the cached
+	// signature for the channel).
+	SignaturePath string
+}
+
+// ExportEngineBundle writes a signed offline bundle (the CLI's engine
+// export). An empty Channel defaults to the configured/flag channel
+// (the CLI resolves app.ChannelOrDefault()).
+func (s *Service) ExportEngineBundle(ctx context.Context, opts ExportEngineBundleOpts) (installer.ExportResult, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return installer.ExportResult{}, err
+	}
+	channel := strings.TrimSpace(opts.Channel)
+	if channel == "" {
+		channel = s.ChannelOrDefault()
+	}
+	return inst.ExportBundle(ctx, installer.ExportOptions{
+		Channel:       channel,
+		OutputPath:    opts.OutputPath,
+		EngineFilter:  opts.EngineFilter,
+		VariantFilter: opts.VariantFilter,
+		DigestFilter:  opts.DigestFilter,
+		SnapshotPath:  strings.TrimSpace(opts.SnapshotPath),
+		SignaturePath: strings.TrimSpace(opts.SignaturePath),
+		ArchivePaths:  opts.ArchivePaths,
+	})
+}
+
+// ImportEngineBundleOpts controls one ImportEngineBundle call.
+type ImportEngineBundleOpts struct {
+	Activate      bool
+	Force         bool
+	EngineFilter  string
+	VariantFilter string
+	DigestFilter  string
+}
+
+// ImportEngineBundle installs engines from a signed offline bundle (the
+// CLI's engine import).
+func (s *Service) ImportEngineBundle(ctx context.Context, bundlePath string, opts ImportEngineBundleOpts) (installer.ImportBundleResult, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return installer.ImportBundleResult{}, err
+	}
+	return inst.ImportBundle(ctx, bundlePath, installer.ImportBundleOptions{
+		Activate:      opts.Activate,
+		Force:         opts.Force,
+		EngineFilter:  opts.EngineFilter,
+		VariantFilter: opts.VariantFilter,
+		DigestFilter:  opts.DigestFilter,
+	})
+}
+
+// pickFamilyArtifact selects the registry artifact for one
+// (name, variant[, digest]) selection, matching the CLI's exact behavior
+// (cmd/llmmgr/cmd_engine.go:pickFamilyArtifact): cold caches auto-refresh
+// once when trusted keys + registry URL are configured, and ambiguous
+// multi-artifact families require an explicit digest instead of silently
+// guessing.
+func (s *Service) pickFamilyArtifact(ctx context.Context, name, variant, digest string) (store.RegistryArtifact, error) {
+	ch := s.ChannelOrDefault()
+	idx, err := s.IndexClient()
+	if err != nil {
+		return store.RegistryArtifact{}, err
+	}
+	view, err := idx.Candidates(ctx, ch)
+	if err != nil {
+		return store.RegistryArtifact{}, err
+	}
+	cold := view.LastSnapshot == 0 && view.LastSHA256 == ""
+	canRefresh := len(idx.TrustedKeys) > 0 && strings.TrimSpace(idx.RegistryURL) != ""
+	if len(view.Artifacts) == 0 && (view.AuthorizesNewInstalls || (cold && canRefresh)) {
+		if _, rerr := idx.Refresh(ctx, ch); rerr == nil {
+			if view, err = idx.Candidates(ctx, ch); err != nil {
+				return store.RegistryArtifact{}, err
+			}
+		}
+	}
+	digest = strings.TrimSpace(digest)
+	var matches []store.RegistryArtifact
+	var available []string
+	for _, a := range view.Artifacts {
+		available = append(available, a.Name+"/"+a.Variant+"@"+ShortDigest(a.SHA256))
+		if a.Name == name && a.Variant == variant {
+			matches = append(matches, a)
+		}
+	}
+	if digest != "" {
+		for _, a := range matches {
+			if a.SHA256 == digest {
+				return a, nil
+			}
+		}
+		return store.RegistryArtifact{}, fmt.Errorf("tui: digest %s does not match any %s/%s artifact in channel %s",
+			ShortDigest(digest), name, variant, ch)
+	}
+	switch len(matches) {
+	case 0:
+		if len(available) == 0 {
+			return store.RegistryArtifact{}, fmt.Errorf("tui: channel %s lists no artifacts (refresh with U or configure --registry-url/--pubkey)", ch)
+		}
+		return store.RegistryArtifact{}, fmt.Errorf("tui: no %s/%s artifact in channel %s; available: %s",
+			name, variant, ch, strings.Join(available, ", "))
+	case 1:
+		return matches[0], nil
+	default:
+		digests := make([]string, 0, len(matches))
+		for _, a := range matches {
+			digests = append(digests, a.UpstreamVersion+"@"+ShortDigest(a.SHA256))
+		}
+		return store.RegistryArtifact{}, fmt.Errorf("tui: channel %s lists %d %s/%s artifacts (%s); specify digest to choose one",
+			ch, len(matches), name, variant, strings.Join(digests, ", "))
+	}
+}
+
+// findStagedPackage locates the single staged package directory under the
+// build output root (the CLI's findStagedPackage, verbatim): the directory
+// containing manifest.unsigned.json (recipe-schema.md §10). In-flight
+// ".staging-*" directories are skipped.
+func findStagedPackage(outDir string) (string, error) {
+	var found []string
+	err := filepath.WalkDir(outDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != outDir && strings.HasPrefix(d.Name(), ".staging-") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == "manifest.unsigned.json" {
+			found = append(found, filepath.Dir(path))
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("tui: locate staged package under %s: %w", outDir, err)
+	}
+	switch len(found) {
+	case 0:
+		return "", errors.New("tui: build completed but produced no staged package under its output directory")
+	case 1:
+		return found[0], nil
+	default:
+		return "", fmt.Errorf("tui: build produced %d staged packages under %s; expected exactly one", len(found), outDir)
+	}
+}
+
+// RecipeMode constants (frozen store values).
+const (
+	ModePrebuilt = store.ModePrebuilt
+	ModeBuild    = store.ModeBuild
+)

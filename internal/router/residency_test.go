@@ -169,7 +169,10 @@ func TestWaiterDisconnectKeepsSharedLoad(t *testing.T) {
 func TestAllWaitersLeavingCancelsLoad(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 5 * time.Second})
 	entryA := CatalogEntry{PublicID: "cancel-all", Workload: newTestWorkload(t, "cancel-all", "cancel-all")}
-	rt, _ := testRouter(t, Config{LoadTimeout: 15 * time.Second}, loader, entryA)
+	rt, _ := testRouter(t, Config{
+		LoadTimeout:     15 * time.Second,
+		OrphanLoadGrace: 100 * time.Millisecond,
+	}, loader, entryA)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -190,13 +193,14 @@ func TestAllWaitersLeavingCancelsLoad(t *testing.T) {
 		t.Fatal("Acquire did not return after disconnect")
 	}
 
-	// The shared load must be canceled cleanly: the loader's Start observes
-	// the cancellation instead of running to completion.
+	// After OrphanLoadGrace expires with no retry, the shared load must be
+	// canceled cleanly: the loader's Start observes the cancellation instead
+	// of leaking forever.
 	deadline := time.After(3 * time.Second)
 	for loader.lastErr() == nil {
 		select {
 		case <-deadline:
-			t.Fatal("loader Start was not canceled after all waiters left")
+			t.Fatal("loader Start was not canceled after OrphanLoadGrace elapsed")
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -212,6 +216,128 @@ func TestAllWaitersLeavingCancelsLoad(t *testing.T) {
 		t.Fatalf("fresh Acquire after cancellation: %v", err)
 	}
 	lease.Release()
+}
+
+// TestOrphanLoadGraceCoalescesRetry verifies that when a lone cold-load
+// waiter times out or disconnects and the client retries within
+// OrphanLoadGrace, the retry joins the ALREADY-LOADING engine instead of
+// killing it and spawning a second process from scratch.
+func TestOrphanLoadGraceCoalescesRetry(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 400 * time.Millisecond})
+	entryA := CatalogEntry{PublicID: "retry-coalesce", Workload: newTestWorkload(t, "retry-coalesce", "retry-coalesce")}
+	rt, _ := testRouter(t, Config{
+		LoadTimeout:     15 * time.Second,
+		OrphanLoadGrace: 5 * time.Second,
+	}, loader, entryA)
+
+	// Waiter 1 starts the load, then disconnects after 100ms.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1 := make(chan error, 1)
+	go func() {
+		_, err := rt.sched.Acquire(ctx1, entryA)
+		err1 <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel1()
+	if err := <-err1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter 1 err = %v, want context.Canceled", err)
+	}
+
+	// Waiter 2 retries 50ms later while the load is still in flight.
+	time.Sleep(50 * time.Millisecond)
+	lease, err := rt.sched.Acquire(context.Background(), entryA)
+	if err != nil {
+		t.Fatalf("waiter 2 Acquire: %v", err)
+	}
+	lease.Release()
+
+	// Exactly ONE engine start: the retry coalesced onto the in-flight load.
+	if got := loader.startCount(); got != 1 {
+		t.Errorf("loader starts = %d, want 1 (orphan load must not restart on retry)", got)
+	}
+}
+
+// TestOrphanLoadGraceInstallsReadyOnFinish verifies that if an orphaned
+// load finishes during OrphanLoadGrace before any retry arrives, it
+// installs as a ready resident (governed by IdleTTL) so the next retry hits
+// the instant ready fast path.
+func TestOrphanLoadGraceInstallsReadyOnFinish(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 200 * time.Millisecond})
+	entryA := CatalogEntry{PublicID: "warm-finish", Workload: newTestWorkload(t, "warm-finish", "warm-finish")}
+	rt, _ := testRouter(t, Config{
+		LoadTimeout:     15 * time.Second,
+		OrphanLoadGrace: 5 * time.Second,
+		IdleTTL:         5 * time.Second,
+	}, loader, entryA)
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1 := make(chan error, 1)
+	go func() {
+		_, err := rt.sched.Acquire(ctx1, entryA)
+		err1 <- err
+	}()
+	time.Sleep(60 * time.Millisecond)
+	cancel1()
+	if err := <-err1; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter 1 err = %v, want context.Canceled", err)
+	}
+
+	// Wait for the engine to finish loading while orphaned.
+	time.Sleep(250 * time.Millisecond)
+
+	// Retry arrives after readiness: instant hit on the single started engine.
+	lease, err := rt.sched.Acquire(context.Background(), entryA)
+	if err != nil {
+		t.Fatalf("retry Acquire after warm finish: %v", err)
+	}
+	lease.Release()
+	if got := loader.startCount(); got != 1 {
+		t.Errorf("loader starts = %d, want 1", got)
+	}
+}
+
+// TestOrphanLoadCancelledWhenCompetingModelArrives verifies that an
+// orphaned loading group yields immediately (without waiting for
+// OrphanLoadGrace) when a DIFFERENT model's waiter needs the slot.
+func TestOrphanLoadCancelledWhenCompetingModelArrives(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 5 * time.Second})
+	entryA := CatalogEntry{PublicID: "orphan-a", Workload: newTestWorkload(t, "orphan-a", "orphan-a")}
+	entryB := CatalogEntry{PublicID: "winner-b", Workload: newTestWorkload(t, "winner-b", "winner-b")}
+	rt, _ := testRouter(t, Config{
+		MaxLoaded:       1,
+		LoadTimeout:     15 * time.Second,
+		OrphanLoadGrace: 30 * time.Second,
+	}, loader, entryA, entryB)
+
+	// Waiter for A starts the slow load, then disconnects.
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, err := rt.sched.Acquire(ctxA, entryA)
+		errA <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancelA()
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter A err = %v, want context.Canceled", err)
+	}
+
+	// Competing waiter for B arrives: A's orphaned load must cancel
+	// immediately instead of waiting 30s.
+	ctxB, cancelB := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelB()
+	go func() {
+		_, _ = rt.sched.Acquire(ctxB, entryB)
+	}()
+
+	deadline := time.After(2 * time.Second)
+	for loader.lastErr() == nil {
+		select {
+		case <-deadline:
+			t.Fatal("orphaned load A was not canceled promptly when competing model B arrived")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func TestQueueFull429(t *testing.T) {

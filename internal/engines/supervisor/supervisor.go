@@ -32,8 +32,10 @@ import (
 // Defaults (all overridable through Config).
 const (
 	// DefaultStartupTimeout bounds how long Start waits for readiness
-	// (ARCHITECTURE.md §7 step 4: a fast crash still returns immediately).
-	DefaultStartupTimeout = 60 * time.Second
+	// (ARCHITECTURE.md §7 step 4: a fast crash still returns immediately,
+	// while cold-loading large 20–70 GiB models with auto-fit and disk
+	// reads routinely exceeds 60 seconds).
+	DefaultStartupTimeout = 5 * time.Minute
 	// DefaultHealthPollInterval is the gap between adapter health probes
 	// while waiting for readiness.
 	DefaultHealthPollInterval = 50 * time.Millisecond

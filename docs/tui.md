@@ -1,0 +1,419 @@
+# TUI — the interactive control plane (`llmmgr tui`)
+
+`llmmgr tui` is the built-in Bubble Tea terminal user interface: **every
+llmmgr capability — serve, run, search, pull, import, engines, catalog,
+aliases, profiles, bench, optimize, logs and config — in one screen**, over
+the exact same internal packages and invariants as the CLI (no behavior
+fork). Every keybinding, flag and behavior in this guide is verified
+against the source (`cmd/llmmgr/cmd_tui.go`, `internal/tui/*.go`).
+
+Project overview: [`../README.md`](../README.md); turnkey walkthrough:
+[`quickstart.md`](quickstart.md); design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)
+(frozen).
+
+## Launching
+
+```sh
+llmmgr tui [options]
+
+options:
+  --tab             initial tab (default "dashboard")
+  --no-mouse        disable mouse support (clicks and wheel scrolling)
+  --registry-url    registry base URL (overrides config engine.registry_url)
+  --channel         registry channel: stable (default) or experimental
+  --pubkey          trusted Minisign public key file or inline key (repeatable)
+  -h                print this help
+```
+
+Valid `--tab` values: `dashboard`, `models`, `hub`, `engines`, `catalog`,
+`aliases`, `profiles`, `logs`, `bench`, `config`. An unknown `--tab` exits
+with status 2 (like every other flag error); `--tab profiles` opens Tab 6
+directly on the **Profiles** sub-view; `llmmgr tui --help` exits 0. The
+registry flags behave exactly like the same flags on every other networked
+command and can also be changed mid-session (Config tab, `R`).
+
+## Interface layout
+
+```text
+llmmgr 0.4.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+[1] Dashboard [2] Models [3] Hub [4] Engines [5] Catalog [6] Aliases/Profiles [7] Logs [8] Bench [9] Config
+[s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
+… active tab body …
+✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
+```
+
+- **Header** — brand + version, hardware badge (GPU / VRAM / RAM probe),
+  live `SERVE` pill (`○ stopped` / `● <address>`), active-runs pill, and a
+  background-job indicator: spinner, label, phase, percent and a progress
+  bar. Percentages are **byte-based** whenever a transfer total is known
+  (`BytesTransferred/TotalBytes`), with a member-count fallback otherwise.
+- **Tab strip** — nine tabs, `[1]`–`[9]` digits jump directly. On narrow
+  terminals (100–120 columns) the strip automatically switches to compact
+  `1:Dash … 9:Config` labels so **every** tab stays visible on one line.
+  Tabs are clickable in both layouts.
+- **Action bar** — the contextual action buttons of the active tab
+  (`[s Start]`, `[/ Filter]`, …) directly under the tab strip; every
+  button is clickable and dispatches the exact keyboard shortcut. Buttons
+  that would overflow the terminal width are dropped (the keyboard
+  shortcuts stay available).
+- **Footer** — the last status (`✓`/`✗`) or contextual key hints, plus the
+  clickable `[? Help]` and `[: Palette]` quick buttons; while a `/` filter
+  is active the footer becomes the inline filter bar.
+- **Command palette** — `:` or `Ctrl+P` opens a filterable list of every
+  quick action in the app.
+- **Help overlay** — `?` toggles the full keyboard & mouse reference
+  (scrollable viewer).
+
+### Global controls
+
+| Key | Action |
+| --- | --- |
+| `1`–`9` | jump to tab |
+| `Tab` / `Shift+Tab` | next / previous tab |
+| `:` or `Ctrl+P` | command palette |
+| `?` | keyboard-shortcuts overlay |
+| `F5` / `r` | refresh current view (`F5` everywhere; `r` on tabs where `r` is not bound to Run) |
+| `q` | quit (prompts to stop active server/runs) — not bound on Hub & Aliases/Profiles |
+| `Ctrl+C` | quit from **any** tab (even where `q` is bound) |
+
+### Mouse controls
+
+Mouse support is **on by default** (`--no-mouse` disables it for terminals
+with flaky mouse reporting — the TUI then stays pure keyboard):
+
+| Action | Effect |
+| --- | --- |
+| click a tab | jump to it (full **and** compact strip layouts) |
+| click an action-bar button | runs the exact keyboard shortcut of that button |
+| click a table row | selects it |
+| double-click a table row | opens it (the tab's `Enter` action, e.g. inspect/detail) |
+| mouse wheel | scrolls the active table, form fields, palette matches or viewer |
+| click `[? Help]` / `[: Palette]` | footer quick buttons (bottom-right) |
+| click a modal field / `Submit` / `Cancel` | focuses / toggles / cycles fields; submits or cancels |
+| click `Confirm` / `Cancel` | the confirm dialog buttons |
+| click a `d` / `s` / `c` line | the quit dialog's detach / stop-all / cancel choices |
+| click `[ Close ]` | closes a viewer |
+| click a palette entry | runs it; clicking **outside** the palette closes it |
+
+Hit tests are computed from the exact rendered layout (the same span
+math the renderer uses), so a click always lands on the target that is
+actually on screen — at any terminal size, scrolled or not. To copy text
+with the mouse, hold **Shift** while dragging (terminal-native selection;
+the TUI ignores Shift-modified events).
+
+### Modals, forms & viewers
+
+- `Tab` / `Shift+Tab` / `↑` / `↓` navigate fields; `Enter` advances (and
+  submits on the last field or the Submit row).
+- `Space` toggles booleans, cycles choices — and **types a space into text
+  fields**. `←`/`→` cycle choice fields or move the text cursor.
+- `Ctrl+S` submits from anywhere; `Esc` cancels. Required fields block the
+  submission with an inline `required` error; validation hooks render their
+  messages the same way.
+- API-key fields are **masked password inputs** (`•`) — the value is never
+  echoed, logged or rendered in plaintext.
+- Forms scroll on small terminals (80×24 and up): hidden fields are flagged
+  with `▲ n more above` / `▼ n more below` and the Submit/Cancel row stays
+  visible.
+- Viewers scroll with `↑`/`↓`/`j`/`k`, `g`/`G` and `Home`/`End`; `Esc`/`q`
+  close them.
+
+### Safe exit, detach & automatic reattach
+
+When you start the router server (`serve`) or a direct model run (`run`)
+from `llmmgr tui`, each runs in its own detached session (`Setsid: true`)
+logging under `<StateHome>/logs/` with its verified PID + process start
+identity recorded in `<CacheHome>/tui-sessions.json` (zero secrets stored;
+any bearer API key travels only in the child's environment).
+
+Quitting (`q` or `Ctrl+C`) while a server or model run is active opens a
+3-way prompt:
+
+- **`[d]` Detach & quit** — leaves the router server and/or model runs alive
+  in the background and exits cleanly. Launching `llmmgr tui` again
+  **automatically reattaches** to every live session (live `/metrics`
+  polling, `SIGHUP` catalog hot-reload, log viewing and clean `SIGTERM`
+  stop). Dead or recycled PIDs are pruned automatically on startup.
+- **`[s]` Stop all & quit** — runs `ShutdownAll` to cleanly stop the router
+  server, direct runs and every supervised engine (**zero orphan engine
+  processes survive**).
+- **`[c]` / `Esc` Cancel** — stay in the TUI.
+
+Non-fatal service warnings are routed into the activity feed, never to
+stderr (the alternate screen owns it).
+
+## Tab guide
+
+### 1. Dashboard — serve, run, instances
+
+| Key | Action |
+| --- | --- |
+| `s` | start the router server with the configured bind |
+| `S` | configure & start (every `llmmgr serve` flag) |
+| `x` | stop the router server |
+| `R` | hot-reload the running server catalog (no dropped streams) |
+| `t` | probe the server (`/healthz` + `/v1/models`) |
+| `m` | router metrics snapshot (residents, in-flight, queued, requests) |
+| `n` | start a model run (every `llmmgr run` flag) |
+| `X` | stop the selected instance |
+| `l` | open the logs tab for the selected instance |
+| `j`/`k` | move the instance selection |
+
+The serve form covers every `serve` flag: host, **tri-state port**
+(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key,
+idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
+max queue, max body MB (the global concurrent body budget follows the
+CLI's 4× rule), max loaded and placement policy. The run form covers every
+`run` flag including `--startup-timeout` and the tri-state `--gpu-layers` /
+`--flash-attention` (unset = engine default).
+
+The **Instances (ps)** table unifies three sources: TUI-run engines, the
+router server itself and **external leased processes**. Stopping an
+external lease verifies PID **and** process start identity first — a
+recycled PID is never signalled.
+
+### 2. Models — the local store
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom |
+| `/` | filter the model list — matches the display ID, set digest, model-set aliases **and the linked catalog IDs** (typing `ct256` finds every set with a `…-ct256k` catalog entry) |
+| `Enter` / `s` | inspect (members, hashes, metadata, aliases, **catalog ids**, lease) |
+| `r` | run the selected model (every run flag) |
+| `e` | explain engine selection (read-only, no side effects) |
+| `a` | set model-set aliases (`modelInventory.json`) |
+| `c` | add to the router catalog |
+| `p` | pull a model by reference |
+| `i` | import a local GGUF file / safetensors snapshot dir (`--copy`/symlink, `--alias`, `--mmproj`) |
+| `I` | scan-import a directory: `import --scan --dry-run` preview first, then confirmed bulk import |
+| `b` | benchmark the selected model |
+| `o` | optimize the selected model |
+| `d` | remove the selected model (confirm; lease-safe) |
+
+The **aliases / catalog** column combines the set's recorded aliases with
+every `downloadableModels.json` ID that resolves to the set (each catalog
+entry is mapped back to its local set via `CatalogModelRef`), so linked
+router IDs are visible and searchable right where the files live.
+
+### 3. Hub — Hugging Face search & quant browser
+
+| Key | Action |
+| --- | --- |
+| `s` / `/` | search form (query, format, sort, limit — every `llmmgr search` flag) |
+| `f` | cycle format filter (`gguf`/`safetensors`/`all`) |
+| `o` | cycle sort (`downloads`/`likes`/`trending`/`lastModified`) |
+| `r` | refresh the search |
+| `j`/`k` | move the results |
+| `Enter` | browse the selected repo's quants **inline** (`j`/`k`/`g`/`G`, `Esc` back) |
+| `q` | quant browser for any `hf:` ref or alias |
+| `p` / `a` / `c` | pull / save as alias / add catalog entry (results **and** quant browser) |
+
+The quant browser shows the **pinned commit**, per-quant shard counts and
+sizes, advisory **HOST FIT** badges derived from the probed hardware
+(`vram` / `ram` / `tight` / `no` / `unknown` — never fabricated when host
+memory is unknown), and vision projectors. In the browser,
+`Enter`/`p` pull the exact quant set, `a` saves an alias with a
+store-valid name, `c` adds a catalog entry (router-exposed, auto engine
+policy — the `catalog add` defaults), `q`/`s` browse another reference and
+`r` reloads.
+
+### 4. Engines — installed packages & recipes
+
+`v` / `[` / `]` switch between the two views; `S` syncs `knownRecipes.json`
+in both; `r` refreshes.
+
+**Installed engines:**
+
+| Key | Action |
+| --- | --- |
+| `A` | activate / promote the selected engine |
+| `p` / `u` | pin the selected engine / unpin the family |
+| `b` | rollback the selected family |
+| `U` | update engines from the signed registry |
+| `P` | prune unreferenced engines |
+| `x` / `m` | export / import an offline bundle |
+| `I` | install from the signed registry (engine + variant form) |
+| `B` | build from a recipe file or ingest `--staged-dir` |
+
+**Recipes:**
+
+| Key | Action |
+| --- | --- |
+| `m` | cycle mode filter (all / prebuilt / build) |
+| `f` | cycle compat filter (compatible-only ↔ all) |
+| `Enter` / `a` | install prebuilt **with activation** |
+| `i` | install prebuilt **staged** (no activation) |
+| `I` | advanced install-prebuilt form (every flag) |
+| `B` | build the selected recipe from its catalog file |
+| `D` | recipe details viewer |
+
+The status column combines the live badges (`active`, `pinned`, last-known-
+good; revoked wins; staged fallback).
+
+### 5. Catalog — the router-allowed model catalog
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom |
+| `/` | filter by id / ref / quant / description / status |
+| `Enter` | full catalog-entry detail viewer (id, hf_ref, quant, revision, engine policy, router flag, status, capabilities, description and **every parsed runtime option** — `context_size`, `extra_args`, …) |
+| `n` / `a` | add an entry (full runtime options + optional profile persistence) |
+| `e` | edit the selected entry |
+| `t` | toggle router-exposed |
+| `d` | remove the selected entry |
+| `R` | hot-reload the **running** server catalog |
+| `p` | pull a missing HF model |
+| `r` | run the selected entry **pre-filled** (model ref, engine policy, alias and every persisted runtime option) — `F5` refreshes |
+
+Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
+computed strictly read-only — the catalog view never downloads.
+
+### 6. Aliases & Profiles — unified aliases + `profiles.toml`
+
+The **Aliases** sub-view is a single unified, filterable table of **every
+alias across all three sources**:
+
+| Source | Record | Badge |
+| --- | --- | --- |
+| `catalog` | every `downloadableModels.json` entry (quant, engine policy, `ctx=<N>` and `router=no` summarized in the details column) | green `catalog` |
+| `model` | every per-set alias recorded in `modelInventory.json` (one row per alias × set, digest + format in details) | cyan `model` |
+| `global` | every `aliases.toml` entry (quant + description in details) | magenta `global` |
+
+Rows are sorted by name (then source); refreshing (tab switch, `v` toggle
+or `F5`) reloads `aliases.toml`, `modelInventory.json`,
+`downloadableModels.json` and `profiles.toml`, so the table is fresh after
+every edit or delete — even when `aliases.toml` does not exist.
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom |
+| `v` / `[` / `]` | switch aliases ↔ profiles |
+| `f` | cycle the source filter: `all` → `catalog` → `model` → `global` |
+| `/` | case-insensitive filter over name / source / target / details (typing `ct256` immediately finds `qwen4-atx-4.6bpw-ct256k`) |
+| `n` / `a` | add a **global** alias (`aliases.toml`) |
+| `C` | add a **catalog** entry (`downloadableModels.json`) |
+| `e` / `d` | edit / delete the selected row (source-aware — see below) |
+
+Context-aware row actions:
+
+- **global rows**: `e` edit (renames are applied **atomically** — one save,
+  a failed validation never loses the old alias), `d` delete (confirm),
+  `p` pull, `q` / `Enter` quants of the alias' repo, `r` run.
+- **model rows**: `e` edit the set's aliases (`modelInventory.json`),
+  `Enter` inspect the set, `r` run, `c` add the set to the catalog.
+- **catalog rows**: `e` edit the entry, `d` remove (confirm; model files
+  are never touched), `Enter` the full detail viewer, `r` run pre-filled,
+  `t` toggle router-exposed, `p` pull.
+
+**Profiles** sub-view: `n`/`a` add, `e` edit, `d` delete (confirm), `r`
+refresh, `Enter`/`s` open the detail viewer (fingerprint + tri-state
+runtime options). Profile renames are atomic the same way, and a rename
+onto an existing name is refused.
+
+### 7. Logs — live instance logs, inline preview & activity feed
+
+Logs currently being written to by open `llmmgr` or engine processes
+(detected via active runtime sessions, engine leases and open write file
+descriptors on Linux) are highlighted with a green **`● LIVE`** badge,
+show their writer PID and resolved model/engine source, and are pinned to
+the top of the list (followed by closed logs newest-first). Moving the
+cursor streams an inline tail preview in the right pane automatically.
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom (updates the inline preview) |
+| `Enter` | open the selected log in the full-screen scrollable viewer |
+| `a` | toggle **LIVE-only** filter (only logs currently being written) |
+| `v` | switch right pane between **Live Log Preview** and **Activity Feed** |
+| `f` | follow-tail toggle (enabled by default) |
+| `+` / `=` / `-` | grow / shrink the tail size (default 64 KiB) |
+| `/` | search filter (matches ID, model/source, writer process or PID) |
+| `c` | clear the activity feed |
+| `r` | refresh |
+
+Instance logs include the last **failed start**, so crashes are diagnosable
+without leaving the TUI.
+
+### 8. Bench & Optimize
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom |
+| `/` | filter by model |
+| `b` | run a benchmark: server-API or `llama-bench` kernel mode, every bench flag (backend, engine/variant/bin, profile, runtime options, prompt/gen tokens, runs, warmup, `--no-save`) |
+| `o` | run optimize: goal (`balanced`/`throughput`/`latency`/`memory`), candidate profiles, tokens/runs/warmup, `--save-profile`, `--force` → ranked comparison report |
+| `c` | import a signed community benchmark bundle (bundle + optional Minisign signature) |
+| `Enter` | record detail viewer |
+
+### 9. Config & About
+
+| Key | Action |
+| --- | --- |
+| `e` | edit `config.toml` (every field, validated, atomic save) |
+| `R` | session registry overrides (`--registry-url` / `--channel` / `--pubkey` equivalents) |
+| `r` | refresh |
+
+The tab shows version/commit/build date, the XDG path layout and the
+**redacted** secrets status (`<set>`/`<unset>` — values are never displayed,
+logged or rendered anywhere).
+
+## CLI ↔ TUI parity matrix
+
+Every CLI subcommand is reachable from the TUI:
+
+| CLI command | TUI tab | Keys |
+| --- | --- | --- |
+| `llmmgr version` | Config | view |
+| `llmmgr run <ref>` | Models / Dashboard / Catalog / Aliases | `r` / `n` / `r` (full run form) / `r` |
+| `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
+| `llmmgr search <query>` | Hub | `s` / `/` |
+| `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
+| `llmmgr pull <ref>` | Models / Hub / Catalog / Aliases | `p` |
+| `llmmgr import <file\|dir>` | Models | `i` |
+| `llmmgr import --scan <dir>` | Models | `I` (dry-run preview → bulk import) |
+| `llmmgr list` | Models | view |
+| `llmmgr inspect <ref>` | Models | `Enter` / `s` |
+| `llmmgr rm <ref>` | Models | `d` |
+| `llmmgr ps` | Dashboard | Instances (ps) table |
+| `llmmgr logs` | Logs | `Enter` (also Dashboard `l`) |
+| `llmmgr engine list` | Engines | view |
+| `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
+| `llmmgr engine recipes` | Engines | `v` (recipes view) |
+| `llmmgr engine update` | Engines | `U` |
+| `llmmgr engine pin` / `unpin` | Engines | `p` / `u` |
+| `llmmgr engine rollback` | Engines | `b` |
+| `llmmgr engine prune` | Engines | `P` |
+| `llmmgr engine build` | Engines | `B` (recipe file or `--staged-dir`) |
+| `llmmgr engine export` / `import` | Engines | `x` / `m` |
+| `llmmgr catalog add` / `list` / `rm` | Catalog / Aliases | `n` / view / `d` (+ `e`, `t`, `Enter`, `r`) / `C`, `e`, `d`, `Enter`, `r`, `t` on `catalog` rows |
+| `llmmgr profile list` / `show` / `set` / `rm` | Aliases & Profiles | profiles view: view / `Enter`, `n`+`e`, `d` |
+| `llmmgr bench` (run, list) | Bench | `b`, view |
+| `llmmgr bench import-community` | Bench | `c` |
+| `llmmgr optimize <model>` | Bench / Models | `o` |
+| `config.toml` editing | Config | `e` |
+| `aliases.toml` CRUD | Aliases & Profiles | aliases view (`global` rows: `n`, `e`, `d`) |
+| registry overrides (`--registry-url` etc.) | Config | `R` |
+
+## Architecture, state & security guarantees
+
+- **One implementation**: the TUI reuses the exact frozen internal packages
+  the CLI uses (`modelstore`, `engines/{adapters,supervisor,installer,
+  resolver,index}`, `router`, `bench`, `profiles`, `config`,
+  `catalog/aliases`, `hwdetect`, `store`) — it never forks CLI behavior and
+  never imports the `cmd` package.
+- **Same state**: the five schema-1 JSON state files (`knownRecipes.json`,
+  `downloadableModels.json`, `modelInventory.json`, `engineList.json`,
+  `engineInventory.json`) plus atomic, validated TOML writes for
+  `config.toml`, `aliases.toml` and `profiles.toml`. A TUI session and the
+  CLI are fully interchangeable on the same state home.
+- **Strict no-download router**: the TUI's serve catalog resolves with
+  `AllowAcquire=false` — exactly like `llmmgr serve`, it never downloads.
+- **Bind policy & auth**: non-loopback binds require a bearer API key; the
+  key is carried in memory and request headers only.
+- **Secret hygiene**: API-key fields are masked (`•`); secrets resolve from
+  the configured env vars but are only ever displayed as `<set>`/`<unset>`
+  — never logged, rendered or persisted.
+- **Lease safety**: external processes are only signalled after PID **and**
+  process-start-time verification (recycled PIDs are refused).
+- **Static binary**: `CGO_ENABLED=0`, fully static ELF (zero `DT_NEEDED`),
+  enforced by the `verify-elf` gate in the Nix build.
