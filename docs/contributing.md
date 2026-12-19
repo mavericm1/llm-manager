@@ -81,9 +81,9 @@ never touches host port 8080:
 
 ```sh
 docker compose run --rm --service-ports dev \
-  nix develop --command llmmgr serve --host 0.0.0.0 --port 8080
-# from the host:
-curl -s http://127.0.0.1:8080/v1/models
+  nix run .#llmmgr -- serve --host 0.0.0.0 --port 8080 --api-key dev-secret
+# from the host (non-loopback binds require --api-key by design):
+curl -s -H "Authorization: Bearer dev-secret" http://127.0.0.1:8080/v1/models
 ```
 
 ### Optional: NVIDIA GPU passthrough
@@ -177,8 +177,8 @@ Workflow for adding/updating a recipe family:
    before any write):
 
    ```sh
-   nix develop --command ./scripts/update-prebuilt-recipe.sh <recipe.toml> --dry-run  # planned diff
-   nix develop --command ./scripts/update-prebuilt-recipe.sh <recipe.toml> --verify-elf
+   nix develop --command ./scripts/update-prebuilt-recipe.sh llama.cpp-prebuilt --dry-run  # planned diff
+   nix develop --command ./scripts/update-prebuilt-recipe.sh llama.cpp-prebuilt --verify-elf
    ```
 
 3. **Validate any recipe against the frozen schema v1:**
@@ -194,7 +194,7 @@ Workflow for adding/updating a recipe family:
 
    ```sh
    nix run .#verify-elf -- --class fully-static --arch x86_64 <binary>
-   nix run .#verify-elf -- --class prebuilt-upstream --arch x86_64 <package-root>
+   nix run .#verify-elf -- --class prebuilt-upstream --backend cuda --glibc-max 2.38 --arch x86_64 --package-root <dir> <binary>
    ```
 
 Recipe Schema v1 is a **frozen contract**

@@ -8,7 +8,8 @@
 #   docker compose run --rm dev                    # interactive dev shell
 #   docker compose run --rm dev go test ./...      # one-off command
 #   docker compose run --rm dev nix flake check    # full flake verification
-#   docker compose up --service-ports dev          # `llmmgr serve` on :8080
+#   docker compose run --rm --service-ports dev \  # `llmmgr serve` on :8080
+#     nix run .#llmmgr -- serve --host 0.0.0.0 --port 8080 --api-key dev-secret
 
 services:
   dev:
@@ -32,7 +33,7 @@ services:
       # Persist Go module + build caches across container runs.
       - go-mod-cache:/root/go/pkg/mod
       - go-build-cache:/root/.cache/go-build
-    # Only published with `docker compose up --service-ports` (or `up`);
+    # Only published with `docker compose run --service-ports` (or `up`);
     # plain `docker compose run --rm dev ...` never conflicts with a host
     # service on port 8080. Bound to loopback only.
     ports:
