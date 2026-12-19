@@ -36,7 +36,7 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/TheTom/llama-cpp-turboquant/releases/download/tqp-v0.4.0/tqp-linux-x64-vulkan.tar.gz",
+  "https://github.com/TheTom/llama-cpp-turboquant/releases/download/tqp-v0.4.0/turboquant-plus-tqp-v0.4.0-linux-x64-vulkan.tar.gz",
 ]
 # Measured 2026-12-19 (sha256sum of the downloaded asset), verified against
 # the release API asset listing.
