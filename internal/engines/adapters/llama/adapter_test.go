@@ -238,6 +238,63 @@ func TestLlamaBuildCmdVision(t *testing.T) {
 	}
 }
 
+// TestLlamaBuildCmdMuseGlimmer verifies the Muse Glimmer 1.5 workload: the
+// mmproj vision member, flash attention on, q4_1 KV-cache quants and the
+// DFlash-2 speculative-decoding ExtraArgs are passed through verbatim.
+func TestLlamaBuildCmdMuseGlimmer(t *testing.T) {
+	a := NewAdapter(nil)
+	w := testWorkload()
+	w.ModelSet.Metadata.Architecture = "muse-glimmer"
+	w.Members = append(w.Members, adapters.ResolvedMember{
+		Role:         adapters.RoleMMProj,
+		RelativePath: "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+		AbsPath:      "/models/test/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+		Size:         1,
+		SHA256:       strings.Repeat("a", 64),
+	})
+	tr := true
+	w.Options.Vision = true
+	w.Options.FlashAttention = &tr
+	w.Options.KVCacheTypeK = "q4_1"
+	w.Options.KVCacheTypeV = "q4_1"
+	w.Options.ExtraArgs = []string{
+		"--image-max-tokens", "4096",
+		"--model-draft",
+		"--spec-type", "draft-dflash",
+		"--spec-draft-n-max", "15",
+		"-ngld", "999",
+	}
+	cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
+	if err != nil {
+		t.Fatalf("BuildCmd: %v", err)
+	}
+	if !hasFlagPair(cmd.Args, "--mmproj", "/models/test/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf") {
+		t.Errorf("Muse Glimmer workload missing --mmproj: %v", cmd.Args)
+	}
+	if !hasFlagPair(cmd.Args, "--flash-attn", "on") {
+		t.Errorf("missing --flash-attn on: %v", cmd.Args)
+	}
+	if !hasFlagPair(cmd.Args, "--cache-type-k", "q4_1") {
+		t.Errorf("missing --cache-type-k q4_1: %v", cmd.Args)
+	}
+	if !hasFlagPair(cmd.Args, "--cache-type-v", "q4_1") {
+		t.Errorf("missing --cache-type-v q4_1: %v", cmd.Args)
+	}
+	// ExtraArgs are appended verbatim, in order.
+	joined := strings.Join(cmd.Args, " ")
+	for _, want := range []string{
+		"--image-max-tokens 4096",
+		"--model-draft",
+		"--spec-type draft-dflash",
+		"--spec-draft-n-max 15",
+		"-ngld 999",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args missing %q: %v", want, cmd.Args)
+		}
+	}
+}
+
 func TestLlamaBuildCmdEmbeddings(t *testing.T) {
 	a := NewAdapter(nil)
 	w := testWorkload()
@@ -715,6 +772,10 @@ func TestLlamaParseError(t *testing.T) {
 		{"unknown model architecture: 'gpt5'", adapters.ErrClassIncompatibleWeights, false},
 		{"E gguf_init_from_reader: invalid magic characters: 'garb', expected 'GGUF'", adapters.ErrClassIncompatibleWeights, false},
 		{"E llama_model_load: error loading model: failed to load model from /models/test/model.gguf", adapters.ErrClassIncompatibleWeights, false},
+		// llama.cpp b13494 (Muse Glimmer 1.5): an older engine build
+		// rejects the muse-glimmer-1.5 vision projector.
+		{"E mtmd: unknown projector type: muse-glimmer-1.5", adapters.ErrClassIncompatibleWeights, false},
+		{"E mtmd init: failed to load clip model from /models/test/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", adapters.ErrClassIncompatibleWeights, false},
 		// Real b13449 missing-file failure: "failed to open GGUF file
 		// '<path>' (No such file or directory)".
 		{"E gguf_init_from_file: failed to open GGUF file '/models/test/model.gguf' (No such file or directory)", adapters.ErrClassModelNotFound, false},
