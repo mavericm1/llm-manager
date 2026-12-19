@@ -56,8 +56,8 @@ ASSET_BASE = f"llmmgr-{VERSION}-linux-x86_64"
 # cf fa ed fe) + MH_CPU_TYPE_ARM64 (0x0100000C, little-endian 0c 00 00 01).
 MACHO_ARM64_MAGIC = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"
 
-# The embedded catalog ships 13 recipes including llama.cpp/prebuilt-metal.
-EMBEDDED_RECIPE_COUNT = 13
+# The embedded catalog ships 32 recipes including llama.cpp/prebuilt-metal.
+EMBEDDED_RECIPE_COUNT = 32
 
 
 def run(cmd: list[str], *, cwd: pathlib.Path | None = None,
@@ -233,7 +233,7 @@ class InstallScriptLoopbackTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("llmmgr 0.1", proc.stdout)
 
-        # The embedded recipe catalog (13 recipes) is reachable from a
+        # The embedded recipe catalog (32 recipes) is reachable from a
         # neutral working directory (/tmp) with no repository checkout.
         proc = run([str(binary), "engine", "recipes", "--no-sync"], cwd=pathlib.Path("/tmp"))
         self.assertEqual(proc.returncode, 0, f"engine recipes failed:\n{proc.stdout}\n{proc.stderr}")

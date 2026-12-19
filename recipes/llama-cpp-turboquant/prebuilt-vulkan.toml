@@ -1,0 +1,73 @@
+# recipes/llama-cpp-turboquant/prebuilt-vulkan.toml — zero-compile Vulkan
+# variant (x86-64) from the official llama-cpp-turboquant tqp-v0.4.0
+# release.
+#
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the fork's
+# official Linux release binary is consumed directly under
+# linkage = "prebuilt-upstream". Verified 2026-12-19:
+#
+#   - asset tqp-linux-x64-vulkan.tar.gz: 62 archive entries — one wrapper
+#     directory turboquant-plus-tqp-v0.4.0/ holding llama-server + 28
+#     bundled .so files (the CPU asset's tree plus libggml-vulkan.so;
+#     version chains as in-root relative symlink entries, 10 symlink
+#     entries total) + LICENSE (plus the other llama-* tools);
+#   - libggml-vulkan.so DT_NEEDED includes libvulkan.so.1: the Vulkan
+#     loader is linked DIRECTLY (no volk, no dlopen);
+#   - the fork's ggml-vulkan refuses instances below Vulkan 1.2 at
+#     runtime (ggml/src/ggml-vulkan/ggml-vulkan.cpp at the pinned commit:
+#     "Vulkan 1.2 required", api_version < VK_API_VERSION_1_2);
+#   - llama-server: ELF64 x86-64 PIE, standard /lib64 PT_INTERP, RUNPATH
+#     [$ORIGIN]; the executable is byte-identical to the CPU asset's;
+#   - max REQUIRED GLIBC symbol version 2.34 across every bundled ELF;
+#   - verify-elf --class prebuilt-upstream --backend vulkan --glibc-max
+#     2.35 --arch x86_64 --package-root <tree>: PASS;
+#   - adapter compatibility: the live `llama-server --help` (run in a
+#     throwaway ubuntu:22.04 container, no GPU exposure) carries ALL 15
+#     llama-server v1 adapter flags with identical semantics.
+#
+# The host must provide the OS Vulkan driver + loader (libvulkan.so.1 via
+# /run/opengl-driver/lib on NixOS — the installer's NixOS compatibility
+# patch adds that directory to the executable's DT_RPATH).
+
+revision = 1
+variant = "prebuilt-vulkan"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/TheTom/llama-cpp-turboquant/releases/download/tqp-v0.4.0/tqp-linux-x64-vulkan.tar.gz",
+]
+# Measured 2026-12-19 (sha256sum of the downloaded asset), verified against
+# the release API asset listing.
+sha256 = "6b9c8929c9f509b843c401e8eb532ed8a28031bd6acf6c925458011db5d9d9d5"
+archive_format = "tar.gz"
+executable_path = "turboquant-plus-tqp-v0.4.0/llama-server"
+executable_sha256 = "107a454ee7a7f5092e2523356059f08a97b8180ddcb65c94d0dafd398a2c6b61"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# Ubuntu 22.04 baseline: the executable and every bundled library require
+# at most GLIBC 2.34.
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.vulkan]
+# The fork's ggml-vulkan refuses instances below Vulkan 1.2 at runtime
+# (verified at the pinned commit — see header).
+min_api_version = "1.2.0"
+# Verified against the pinned release: libggml-vulkan.so carries DT_NEEDED
+# libvulkan.so.1 (direct loader link; no volk, no dlopen).
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "turboquant-plus-tqp-v0.4.0/LICENSE",
+]

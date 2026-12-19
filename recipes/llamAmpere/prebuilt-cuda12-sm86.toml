@@ -1,14 +1,16 @@
 # recipes/llamAmpere/prebuilt-cuda12-sm86.toml — zero-compile CUDA 12
-# variant from the official upstream llamAmpere v0.9.1.1 GitHub Release
+# variant from the official upstream llamAmpere v0.9.1.2 GitHub Release
 # (CUDA 12.4, SM 86 / RTX 30-series "Ampere" specialization).
 #
 # Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the
 # official upstream Linux release binary is consumed directly under
-# linkage = "prebuilt-upstream". Verified 2026-12-18 (see
-# docs/evidence/llamampere-prebuilt-proof.md):
+# linkage = "prebuilt-upstream". Family verification methodology and the
+# original v0.9.1.1 audit: docs/evidence/llamampere-prebuilt-proof.md;
+# the v0.9.1.1 → v0.9.1.2 bump re-verified every recorded fact
+# 2026-12-19 (recorded in this file's comments):
 #
-#   - asset llamampere-v0.9.1.1-linux-x86_64-cuda12-server.tar:
-#     1,953,761,280 bytes, UNCOMPRESSED tar; one wrapper directory with
+#   - asset llamampere-v0.9.1.2-linux-x86_64-cuda12-server.tar:
+#     1,956,700,160 bytes, UNCOMPRESSED tar; one wrapper directory with
 #     the 26,320-byte llama-server stub, the full ggml/llama .so tree
 #     (version chains as in-root relative symlinks, e.g.
 #     libggml.so -> libggml.so.1 -> libggml.so.1.0.0), the bundled CUDA
@@ -29,13 +31,17 @@
 #     this same archive) and libcuda.so.1 (the HOST NVIDIA driver
 #     interface — never shipped, allowlisted for cuda); its embedded
 #     device code is EXCLUSIVELY sm_86 SASS (462 ".target sm_86" cubins,
-#     zero compute_XX PTX) — the RTX 30-series specialization, so
+#     zero compute_XX PTX — re-measured on the v0.9.1.2 fatbin) — the
+#     RTX 30-series specialization, so
 #     sm_targets = ["86"] and ptx_targets = [] (no JIT forward
 #     compatibility path);
 #   - verify-elf --class prebuilt-upstream --backend cuda --glibc-max
-#     2.35 --arch x86_64 --package-root <tree>: PASS.
+#     2.35 --arch x86_64 --package-root <tree>: PASS (re-run on the
+#     v0.9.1.2 tree, 2026-12-19).
 #
-# Adapter: the live --help of the installed v0.9.1.1 binary was compared
+# Adapter: the live --help of the v0.9.1.2 binary (captured in a clean
+# ubuntu:22.04 container WITHOUT --gpus — the passive driver-library
+# mount is link-time only, --help creates no CUDA context) was compared
 # flag by flag against the llama-server v1 adapter
 # (internal/engines/adapters/llama/adapter.go): --model, --host, --port,
 # --ctx-size, --threads, --n-gpu-layers (accepts exact number / 'auto' /
@@ -43,7 +49,9 @@
 # --cache-type-k, --cache-type-v, --alias (comma-separated), --mmproj,
 # --embeddings, --no-webui are ALL present with identical semantics —
 # 100% compatible, so the recipe reuses adapter = "llama-server" cleanly
-# (no separate adapter package). Full table in the evidence doc.
+# (no separate adapter package). Full table for the v0.9.1.1 baseline in
+# the evidence doc; v0.9.1.2 `--version` prints "version: 1.0.0-dev
+# (build 15665, commit b28b4a089)" — the pinned tag commit.
 #
 # License: llamAmpere itself is MIT (LICENSE, "(c) 2023-2026 The ggml
 # authors"); the archive additionally bundles the CUDA 12.4 runtime
@@ -59,18 +67,18 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/JakeATX/llamAmpere/releases/download/v0.9.1.1/llamampere-v0.9.1.1-linux-x86_64-cuda12-server.tar",
+  "https://github.com/JakeATX/llamAmpere/releases/download/v0.9.1.2/llamampere-v0.9.1.2-linux-x86_64-cuda12-server.tar",
 ]
-# Measured 2026-12-18 (sha256sum of the downloaded asset); matches BOTH
+# Measured 2026-12-19 (sha256sum of the downloaded asset); matches BOTH
 # the official upstream checksum file
-# llamampere-v0.9.1.1-linux-x86_64-cuda12-server.tar.sha256 and the
+# llamampere-v0.9.1.2-linux-x86_64-cuda12-server.tar.sha256 and the
 # digest recorded by the GitHub releases API for this asset.
-sha256 = "0dadc837f8de342a6c004d4b3de426c3be37719d5d3ad004014eab3b43cc3af9"
+sha256 = "182edb455f38ca7fe056eaa0f2250a56863bfc1f69b6adf6d861673f1ef85e80"
 archive_format = "tar"
-executable_path = "llamampere-v0.9.1.1-linux-x86_64-cuda12-server/llama-server"
-# Measured 2026-12-18; matches the archive-internal SHA256SUMS record
+executable_path = "llamampere-v0.9.1.2-linux-x86_64-cuda12-server/llama-server"
+# Measured 2026-12-19; matches the archive-internal SHA256SUMS record
 # for llama-server.
-executable_sha256 = "2b45d96e886e4007c5c7c38fd022cb750b2998e271a8a09bf73a9f9965500d3f"
+executable_sha256 = "551793b43b8523d4b942c87a645cb304d7014d155e2d4ec02f99d26aebc74724"
 # No [[prebuilt.companions]]: the CUDA 12.4 runtime (libcudart/libcublas/
 # libcublasLt) and the GCC runtime are bundled in THIS archive, found via
 # RUNPATH $ORIGIN (BUILD_INFO.txt) — unlike llama.cpp's split cudart
@@ -84,9 +92,9 @@ cpu_features = []
 linkage = "prebuilt-upstream"
 # Ubuntu 22.04 baseline: the executable's max required GLIBC is 2.34 and
 # the whole bundled tree's max is 2.35 (libgcc_s.so.1); upstream
-# BUILD_INFO.txt declares "glibc 2.35+ (Ubuntu 22.04+)". Verified live:
-# the UNPATCHED binary runs --version inside a clean ubuntu:22.04
-# container.
+# BUILD_INFO.txt declares "glibc 2.35+ (Ubuntu 22.04+)". Verified live
+# (2026-12-19, v0.9.1.2): the UNPATCHED binary runs --version inside a
+# clean ubuntu:22.04 container.
 glibc_min = "2.35"
 formats = ["gguf"]
 

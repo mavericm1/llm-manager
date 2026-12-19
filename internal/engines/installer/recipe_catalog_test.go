@@ -41,15 +41,15 @@ func countMode(entries []RecipeEntry, mode string) int {
 }
 
 // TestDiscoverRecipesEmbeddedCatalog verifies the embedded FS carries all
-// 13 real shipped recipes (7 prebuilt + 6 build) with zero duplicate
+// 32 real shipped recipes (26 prebuilt + 6 build) with zero duplicate
 // (name, variant) keys, clean parsing and deterministic ordering.
 func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	entries := embeddedCatalog(t)
-	if len(entries) != 13 {
-		t.Fatalf("discovered %d recipes, want 13", len(entries))
+	if len(entries) != 32 {
+		t.Fatalf("discovered %d recipes, want 32", len(entries))
 	}
-	if got := countMode(entries, store.ModePrebuilt); got != 7 {
-		t.Errorf("prebuilt recipes = %d, want 7", got)
+	if got := countMode(entries, store.ModePrebuilt); got != 26 {
+		t.Errorf("prebuilt recipes = %d, want 26", got)
 	}
 	if got := countMode(entries, store.ModeBuild); got != 6 {
 		t.Errorf("build recipes = %d, want 6", got)
@@ -105,8 +105,11 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	}
 
 	amp := byKey["llamAmpere/prebuilt-cuda12-sm86"]
-	if amp.Mode != store.ModePrebuilt || amp.UpstreamVersion != "v0.9.1.1" {
+	if amp.Mode != store.ModePrebuilt || amp.UpstreamVersion != "v0.9.1.2" {
 		t.Errorf("llamAmpere identity = %+v", amp)
+	}
+	if amp.Commit != "b28b4a0899f229143f2957a57367c45b089c4b55" {
+		t.Errorf("llamAmpere commit = %q", amp.Commit)
 	}
 	if amp.Compatibility.CUDA == nil || len(amp.Compatibility.CUDA.SMTargets) != 1 || amp.Compatibility.CUDA.SMTargets[0] != "86" {
 		t.Errorf("llamAmpere cuda block = %+v", amp.Compatibility.CUDA)
@@ -134,6 +137,94 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	ik := byKey["ik_llama.cpp/cpu-avx2"]
 	if ik.Mode != store.ModeBuild || ik.Adapter != "ik-llama-server" {
 		t.Errorf("ik_llama.cpp/cpu-avx2 = %+v", ik)
+	}
+
+	// Tier-1 additions (2026-12-19): ARM64 + CUDA 13.5 llama.cpp variants,
+	// the mistral.rs Metal/CPU-ARM64/SM-fan-out family and the new
+	// prism-llama.cpp and llama-cpp-turboquant families. (The planned
+	// ik_llama.cpp/cuda12 build recipe is HELD: the frozen Recipe Schema v1
+	// cannot express a container-built static CUDA binary — fully-static
+	// requires the nix:pkgsStatic toolchain and forbids image, while
+	// driver-dependent requires the container image AND a standard
+	// PT_INTERP that a static ELF does not have.)
+	arm := byKey["llama.cpp/prebuilt-cpu-aarch64"]
+	if arm.Compatibility.Arch != "aarch64" || arm.Compatibility.GlibcMin != "2.38" || arm.Compatibility.Backend != "cpu" {
+		t.Errorf("llama.cpp/prebuilt-cpu-aarch64 compatibility = %+v", arm.Compatibility)
+	}
+	if arm.UpstreamVersion != "b13494" || arm.Commit != "22089e2be17c78565b3a63f3d3a2285ff008f83e" {
+		t.Errorf("llama.cpp/prebuilt-cpu-aarch64 identity = %+v", arm)
+	}
+
+	c13 := byKey["llama.cpp/prebuilt-cuda13"]
+	if c13.Compatibility.CUDA == nil || c13.Compatibility.CUDA.ToolkitVersion != "13.5.0" || c13.Compatibility.CUDA.MinDriverVersion != "580.65.06" {
+		t.Errorf("llama.cpp/prebuilt-cuda13 cuda block = %+v", c13.Compatibility.CUDA)
+	}
+	if c13.Compatibility.GlibcMin != "2.38" {
+		t.Errorf("llama.cpp/prebuilt-cuda13 glibc_min = %q, want 2.38", c13.Compatibility.GlibcMin)
+	}
+	c13sm := map[string]bool{}
+	for _, sm := range c13.Compatibility.CUDA.SMTargets {
+		c13sm[sm] = true
+	}
+	for _, want := range []string{"86", "89", "103", "120a", "121a"} {
+		if !c13sm[want] {
+			t.Errorf("llama.cpp/prebuilt-cuda13 sm_targets missing %q: %+v", want, c13.Compatibility.CUDA.SMTargets)
+		}
+	}
+	c13ptx := map[string]bool{}
+	for _, ptx := range c13.Compatibility.CUDA.PTXTargets {
+		c13ptx[ptx] = true
+	}
+	for _, want := range []string{"75", "80", "90"} {
+		if !c13ptx[want] {
+			t.Errorf("llama.cpp/prebuilt-cuda13 ptx_targets missing %q: %+v", want, c13.Compatibility.CUDA.PTXTargets)
+		}
+	}
+
+	mistralMetal := byKey["mistral.rs/prebuilt-metal"]
+	if mistralMetal.Compatibility.OS != "darwin" || mistralMetal.Compatibility.Backend != "metal" || mistralMetal.UpstreamLicense != "MIT" {
+		t.Errorf("mistral.rs/prebuilt-metal = %+v", mistralMetal)
+	}
+	mistralSM80 := byKey["mistral.rs/prebuilt-cuda128-sm80"]
+	if len(mistralSM80.Compatibility.CUDA.SMTargets) != 1 || mistralSM80.Compatibility.CUDA.SMTargets[0] != "80" {
+		t.Errorf("mistral.rs/prebuilt-cuda128-sm80 sm_targets = %+v", mistralSM80.Compatibility.CUDA.SMTargets)
+	}
+	// Every mistral.rs CUDA asset ships SASS-only cubins in .nv_fatbin
+	// (zero fatbin PTX records), so none has a full-binary JIT path.
+	if len(mistralSM80.Compatibility.CUDA.PTXTargets) != 0 {
+		t.Errorf("mistral.rs/prebuilt-cuda128-sm80 must ship no PTX targets: %+v", mistralSM80.Compatibility.CUDA.PTXTargets)
+	}
+	mistralSM89 := byKey["mistral.rs/prebuilt-cuda128-sm89"]
+	if len(mistralSM89.Compatibility.CUDA.SMTargets) != 1 || mistralSM89.Compatibility.CUDA.SMTargets[0] != "89" || len(mistralSM89.Compatibility.CUDA.PTXTargets) != 0 {
+		t.Errorf("mistral.rs/prebuilt-cuda128-sm89 cuda block = %+v", mistralSM89.Compatibility.CUDA)
+	}
+	mistralSM90 := byKey["mistral.rs/prebuilt-cuda128-sm90"]
+	if len(mistralSM90.Compatibility.CUDA.SMTargets) != 1 || mistralSM90.Compatibility.CUDA.SMTargets[0] != "90" {
+		t.Errorf("mistral.rs/prebuilt-cuda128-sm90 sm_targets = %+v", mistralSM90.Compatibility.CUDA.SMTargets)
+	}
+	// sm_90a PTX is architecture-specific: NO JIT forward-compat path.
+	if len(mistralSM90.Compatibility.CUDA.PTXTargets) != 0 {
+		t.Errorf("mistral.rs/prebuilt-cuda128-sm90 must ship no PTX targets: %+v", mistralSM90.Compatibility.CUDA.PTXTargets)
+	}
+	mistralSM121 := byKey["mistral.rs/prebuilt-cuda129-sm121-aarch64"]
+	if mistralSM121.Compatibility.Arch != "aarch64" || mistralSM121.Compatibility.CUDA == nil || mistralSM121.Compatibility.CUDA.ToolkitVersion != "12.9" {
+		t.Errorf("mistral.rs/prebuilt-cuda129-sm121-aarch64 = %+v", mistralSM121)
+	}
+
+	prism := byKey["prism-llama.cpp/prebuilt-cpu"]
+	if prism.Name != "prism-llama.cpp" || prism.UpstreamVersion != "prism-b12368-cefef7c" || prism.Commit != "cefef7c9d1415814ef2d00ca721ee1b8a6984d55" {
+		t.Errorf("prism-llama.cpp/prebuilt-cpu identity = %+v", prism)
+	}
+	if prism.Adapter != "llama-server" || prism.AdapterVersion != 1 {
+		t.Errorf("prism-llama.cpp adapter = %q/%d", prism.Adapter, prism.AdapterVersion)
+	}
+
+	tqp := byKey["llama-cpp-turboquant/prebuilt-vulkan"]
+	if tqp.UpstreamVersion != "tqp-v0.4.0" || tqp.Commit != "bcb85fc3ae85efa0f5f392c6c880dfc524923860" {
+		t.Errorf("llama-cpp-turboquant/prebuilt-vulkan identity = %+v", tqp)
+	}
+	if tqp.Compatibility.Vulkan == nil || tqp.Compatibility.Vulkan.MinAPIVersion != "1.2.0" || tqp.Compatibility.Vulkan.LoaderDiscovery != "linked" {
+		t.Errorf("llama-cpp-turboquant/prebuilt-vulkan vulkan block = %+v", tqp.Compatibility.Vulkan)
 	}
 
 	// The from-source llama.cpp family (name "llama.cpp", build mode) and
@@ -265,8 +356,8 @@ func TestSyncKnownRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncKnownRecipes: %v", err)
 	}
-	if n != 13 {
-		t.Fatalf("synced %d recipes, want 13", n)
+	if n != 32 {
+		t.Fatalf("synced %d recipes, want 32", n)
 	}
 	doc, err := stores.KnownRecipes().Read(ctx)
 	if err != nil {
@@ -275,8 +366,8 @@ func TestSyncKnownRecipes(t *testing.T) {
 	if doc.Schema != 1 {
 		t.Errorf("schema = %d, want 1", doc.Schema)
 	}
-	if len(doc.Recipes) != 13 {
-		t.Fatalf("knownRecipes holds %d recipes, want 13", len(doc.Recipes))
+	if len(doc.Recipes) != 32 {
+		t.Fatalf("knownRecipes holds %d recipes, want 32", len(doc.Recipes))
 	}
 	for key, kr := range doc.Recipes {
 		if key != kr.Name+"/"+kr.Variant {
@@ -538,6 +629,87 @@ func TestEvaluateRecipeCompatibilityCudaGlibcFloor(t *testing.T) {
 	}
 	if ok, reason := EvaluateRecipeCompatibility(amp, host2404); !ok {
 		t.Errorf("glibc 2.39 (Ubuntu 24.04) host must accept llamAmpere/prebuilt-cuda12-sm86: %s", reason)
+	}
+}
+
+// TestEvaluateRecipeCompatibilityTier1Additions verifies the truthful
+// host-matching of the Tier-1 additions: the ARM64 llama.cpp variants
+// (arch + glibc 2.38 floor), the CUDA 13.5 variants (driver floor
+// 580.65.06 + the ggml-cuda default SM/PTX set) and the mistral.rs
+// SM fan-out (exact-SM assets WITHOUT a JIT path).
+func TestEvaluateRecipeCompatibilityTier1Additions(t *testing.T) {
+	// --- ARM64 llama.cpp CPU: fits an aarch64 CPU-only host with glibc
+	// 2.38; rejected on x86_64 (arch) and on an old-glibc aarch64 host.
+	arm := lookupEmbedded(t, "llama.cpp/prebuilt-cpu-aarch64")
+	armHost := syntheticHost()
+	armHost.Arch = "aarch64"
+	armHost.Glibc.Version = "2.38"
+	if ok, reason := EvaluateRecipeCompatibility(arm, armHost); !ok {
+		t.Errorf("aarch64 + glibc 2.38 CPU-only host must match llama.cpp/prebuilt-cpu-aarch64: %s", reason)
+	}
+	x86 := syntheticHost() // x86_64, glibc 2.39
+	if ok, reason := EvaluateRecipeCompatibility(arm, x86); ok {
+		t.Error("x86_64 host must reject the aarch64 recipe")
+	} else if !strings.Contains(reason, "arch") {
+		t.Errorf("rejection reason must cite the arch mismatch: %s", reason)
+	}
+	oldArm := armHost
+	oldArm.Glibc.Version = "2.35"
+	if ok, reason := EvaluateRecipeCompatibility(arm, oldArm); ok {
+		t.Error("glibc 2.35 aarch64 host must reject the 2.38-floor arm64 recipe")
+	} else if !strings.Contains(reason, "glibc") {
+		t.Errorf("rejection reason must cite glibc: %s", reason)
+	}
+
+	// --- CUDA 13.5 x64: SM 86 host + driver 580.65.06 + glibc 2.39 fits;
+	// driver 570 is rejected on the 13.x family floor.
+	c13 := lookupEmbedded(t, "llama.cpp/prebuilt-cuda13")
+	c13Host := withCUDA(syntheticHost(), "580.65.06", rtx3090())
+	if ok, reason := EvaluateRecipeCompatibility(c13, c13Host); !ok {
+		t.Errorf("SM 86 + driver 580.65.06 + glibc 2.39 host must match llama.cpp/prebuilt-cuda13: %s", reason)
+	}
+	c13Old := withCUDA(syntheticHost(), "570.124.04", rtx3090())
+	if ok, reason := EvaluateRecipeCompatibility(c13, c13Old); ok {
+		t.Error("driver 570 must be rejected against the CUDA 13.x floor 580.65.06")
+	} else if !strings.Contains(reason, "driver") {
+		t.Errorf("rejection reason must cite the NVIDIA driver: %s", reason)
+	}
+	// SM 121 (DGX Spark / GB10) is covered by the exact-SM entry.
+	spark := hwdetect.CUDAGPU{Name: "NVIDIA GB10", SM: "121", ComputeCap: "12.1"}
+	c13Spark := withCUDA(syntheticHost(), "580.65.06", spark)
+	if ok, reason := EvaluateRecipeCompatibility(c13, c13Spark); !ok {
+		t.Errorf("SM 121 host must match llama.cpp/prebuilt-cuda13: %s", reason)
+	}
+
+	// --- mistral.rs SM fan-out: the sm90 asset is sm_90a-SASS + sm_90a
+	// PTX (architecture-specific): an SM 90 host fits, an SM 86 host is
+	// rejected (exact-SM miss + no suffix-less PTX forward path).
+	sm90 := lookupEmbedded(t, "mistral.rs/prebuilt-cuda128-sm90")
+	hopper := hwdetect.CUDAGPU{Name: "NVIDIA H100", SM: "90", ComputeCap: "9.0"}
+	sm90Host := withCUDA(syntheticHost(), "570.124.04", hopper)
+	if ok, reason := EvaluateRecipeCompatibility(sm90, sm90Host); !ok {
+		t.Errorf("SM 90 host must match mistral.rs/prebuilt-cuda128-sm90: %s", reason)
+	}
+	sm86Host := withCUDA(syntheticHost(), "570.124.04", rtx3090())
+	if ok, reason := EvaluateRecipeCompatibility(sm90, sm86Host); ok {
+		t.Error("SM 86 host must NOT match the sm_90a-only mistral.rs asset")
+	} else if !strings.Contains(reason, "sm_targets") || !strings.Contains(reason, "no PTX") {
+		t.Errorf("rejection reason must cite sm_targets and the missing PTX coverage: %s", reason)
+	}
+
+	// --- mistral.rs sm80: .nv_fatbin carries SM 80 cubins only (zero
+	// fatbin PTX), so an SM 80 host matches while SM 86 / SM 90 hosts are
+	// rejected (preventing sm80 from hijacking RTX 30/40/50/Hopper hosts).
+	sm80 := lookupEmbedded(t, "mistral.rs/prebuilt-cuda128-sm80")
+	ampereA100 := hwdetect.CUDAGPU{Name: "NVIDIA A100", SM: "80", ComputeCap: "8.0"}
+	if ok, reason := EvaluateRecipeCompatibility(sm80, withCUDA(syntheticHost(), "570.124.04", ampereA100)); !ok {
+		t.Errorf("SM 80 host must match mistral.rs/prebuilt-cuda128-sm80: %s", reason)
+	}
+	if ok, _ := EvaluateRecipeCompatibility(sm80, sm86Host); ok {
+		t.Error("SM 86 host must NOT match mistral.rs/prebuilt-cuda128-sm80 (no .nv_fatbin PTX)")
+	}
+	if ok, _ := EvaluateRecipeCompatibility(sm80, sm90Host); ok {
+		t.Error("SM 90 host must NOT match mistral.rs/prebuilt-cuda128-sm80 (no .nv_fatbin PTX)")
 	}
 }
 

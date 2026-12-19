@@ -1,0 +1,47 @@
+# recipes/llama-cpp-turboquant/source.toml — shared source identity for
+# the prebuilt-upstream llama-cpp-turboquant variant recipes (owner-
+# approved Option 1 amendment, ARCHITECTURE.md §1/§4/§5).
+#
+# llama-cpp-turboquant (github.com/TheTom/llama-cpp-turboquant, "TurboQuant")
+# is a llama.cpp fork focused on quantization experiments that publishes
+# its own Linux/macOS release binaries. Its official release assets are
+# consumed directly under linkage = "prebuilt-upstream" (mode =
+# "prebuilt", zero compilation). The fork's binaries are llama.cpp server
+# builds: the live `llama-server --help` of the pinned x64 CPU asset was
+# compared flag by flag against the llama-server v1 adapter
+# (internal/engines/adapters/llama/adapter.go) — --model, --host, --port,
+# --ctx-size, --threads, --n-gpu-layers, --parallel, --batch-size,
+# --flash-attn [on|off|auto], --cache-type-k, --cache-type-v, --alias,
+# --mmproj, --embeddings, --no-webui are ALL present with identical
+# semantics — so the family reuses adapter = "llama-server" cleanly (no
+# separate adapter package).
+
+schema = 1
+name = "llama-cpp-turboquant"
+
+[source]
+repo = "https://github.com/TheTom/llama-cpp-turboquant.git"
+# Pinned release tag tqp-v0.4.0 — verified 2026-12-19 via the GitHub API
+# (repos/TheTom/llama-cpp-turboquant/git/ref/tags/tqp-v0.4.0): the tag is
+# an ANNOTATED tag; tag object 3a0510269c5bb55ec460769ccfaf560a2e121394
+# peels to the commit pinned here. Cross-verified against the binary
+# itself: the pinned x64 asset's llama-server `--version` prints
+# "version: 10837 (bcb85fc3a)" — the embedded commit matches the pinned
+# SHA. Per ARCHITECTURE.md §4 the full commit is pinned even when
+# tracking a tag.
+commit = "bcb85fc3ae85efa0f5f392c6c880dfc524923860"
+upstream_version = "tqp-v0.4.0"
+# .gitmodules is empty at this commit (verified via the GitHub API
+# contents endpoint): there are no git submodules to pin.
+submodules = []
+# No dependency pins: a mode = "prebuilt" recipe consumes the verified
+# release ASSETS, never the source tree.
+#
+# NOTE (hold-back record): the tqp-v0.4.0 release ALSO ships a macOS
+# Metal asset (tqp-macos-arm64-metal.tar.gz), but its llama-server and
+# bundled dylibs hard-depend on Homebrew OpenSSL
+# (/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib + libcrypto.3.dylib —
+# measured with an LC_LOAD_DYLIB scan of every bundled Mach-O). That is
+# not a system-library dependency and fails the prebuilt-upstream
+# hygiene gate, so NO Metal variant is shipped for this family.
+dep = []
