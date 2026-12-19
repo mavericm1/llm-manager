@@ -50,9 +50,11 @@ sys.dont_write_bytecode = True
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_SH = REPO_ROOT / "scripts" / "package-engine.sh"
 SIGN_SH = REPO_ROOT / "scripts" / "sign-snapshot.sh"
+PREBUILT_ARTIFACTS_SH = REPO_ROOT / "scripts" / "prebuilt-artifacts.sh"
 PUBLISH_STATUS = REPO_ROOT / "docs" / "licensing" / "publish-status.json"
 NOTICES_DIR = REPO_ROOT / "docs" / "licensing" / "notices"
 VALIDATE_REGISTRY = REPO_ROOT / "registry" / "schema" / "v1" / "validate-registry.py"
+VALIDATE_RECIPE = REPO_ROOT / "recipes" / "schema" / "v1" / "validate-recipe.py"
 
 # The frozen 0A llama.cpp pin (recipes/llama.cpp/source.toml). The SBOM
 # component inventory in package.py is keyed by exactly this commit.
@@ -845,6 +847,172 @@ class TestSnapshot(ReleaseTestBase):
         self.assertNotEqual(proc.returncode, 0, "HOLD target must never be signed")
         self.assertIn("HOLD", proc.stderr)
         self.assertFalse(snap.exists(), "no snapshot may be written for a HOLD target")
+
+    def test_prebuilt_without_sbom_and_with_companions_validates(self) -> None:
+        # Option 1 amendment: mode == "prebuilt" may omit provenance.sbom_sha256
+        # and carry companions (split upstream runtime archives).
+        artifact = {
+            "name": "llama.cpp",
+            "variant": "prebuilt-cuda12",
+            "upstream_version": "b13494",
+            "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+            "recipe_revision": 1,
+            "mode": "prebuilt",
+            "adapter": "llama-server",
+            "adapter_version": 1,
+            "executable": "llama-server",
+            "os": "linux",
+            "arch": "x86_64",
+            "backend": "cuda",
+            "linkage": "prebuilt-upstream",
+            "glibc_min": "2.38",
+            "cuda": {
+                "toolkit_version": "12.8.2",
+                "min_driver_version": "525.60.13",
+                "sm_targets": ["86", "89", "120a"],
+                "ptx_targets": ["50", "61", "70", "75", "80", "90"],
+            },
+            "cpu_features": [],
+            "formats": ["gguf"],
+            "supported_architectures": None,
+            "features": ["chat", "completions"],
+            "archive_format": "tar.gz",
+            "executable_path": "llama-b13494/llama-server",
+            "sha256": sha256_bytes(b"synthetic upstream cuda archive"),
+            "size": 98765432,
+            "executable_sha256": EXE_SHA256,
+            "urls": [
+                "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz",
+            ],
+            "companions": [
+                {
+                    "urls": [
+                        "https://github.com/ggml-org/llama.cpp/releases/download/b13494/cudart-llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz",
+                    ],
+                    "sha256": sha256_bytes(b"synthetic cudart companion"),
+                    "size": 12345678,
+                    "archive_format": "tar.gz",
+                }
+            ],
+            "provenance": {
+                "recipe_sha256": RECIPE_SHA256,
+            },
+        }
+        artifact_path = self.tmp / "prebuilt-cuda12.artifact.json"
+        write_json(artifact_path, artifact)
+        snap = self.tmp / "engines-stable-s1.json"
+        proc = self.run_sign(
+            [artifact_path], snap,
+            channel="stable", snapshot=1,
+            url_bases=None,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        snapshot = json.loads(snap.read_text(encoding="utf-8"))
+        entry = snapshot["artifacts"][0]
+        self.assertNotIn("sbom_sha256", entry["provenance"])
+        self.assertEqual(len(entry["companions"]), 1)
+        self.assertEqual(entry["companions"][0]["size"], 12345678)
+
+        # Prior-state monotonicity check via --state: rollback (s1 -> s1 with
+        # different bytes or s2 -> s1) is rejected; s1 -> s2 is accepted.
+        prior_state = self.tmp / "prior-state.json"
+        write_json(prior_state, {
+            "schema": 1,
+            "channels": {
+                "stable": {
+                    "last_snapshot": 2,
+                    "last_sha256": sha256_bytes(b"previous snapshot 2 bytes"),
+                    "known_revoked_sha256": [],
+                }
+            },
+        })
+        snap_rollback = self.tmp / "engines-stable-rollback.json"
+        rollback_proc = subprocess.run(
+            [
+                str(SIGN_SH),
+                "--channel", "stable",
+                "--snapshot", "1",
+                "--out", str(snap_rollback),
+                "--secret-key", str(self.sec),
+                "--pubkey", str(self.pub),
+                "--state", str(prior_state),
+                "--now", "2026-12-17T00:00:00Z",
+                str(artifact_path),
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertNotEqual(rollback_proc.returncode, 0, "rollback against --state must fail")
+        self.assertIn("ROLLBACK", rollback_proc.stderr)
+
+        snap_next = self.tmp / "engines-stable-s3.json"
+        next_proc = subprocess.run(
+            [
+                str(SIGN_SH),
+                "--channel", "stable",
+                "--snapshot", "3",
+                "--out", str(snap_next),
+                "--secret-key", str(self.sec),
+                "--pubkey", str(self.pub),
+                "--state", str(prior_state),
+                "--now", "2026-12-17T00:00:00Z",
+                str(artifact_path),
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(next_proc.returncode, 0, next_proc.stderr)
+
+    def test_all_shipped_prebuilt_recipes_assemble_sign_and_validate(self) -> None:
+        # Offline end-to-end proof: emit .artifact.json for EVERY shipped
+        # mode == "prebuilt" recipe under recipes/ using a synthetic
+        # --sizes-json map, sign them into a single stable channel snapshot,
+        # and validate with the frozen 0B validator (exit 0).
+        sizes: dict[str, int] = {}
+        expected_count = 0
+        for p in sorted((REPO_ROOT / "recipes").glob("*/*.toml")):
+            if p.name == "source.toml":
+                continue
+            proc = subprocess.run(
+                [sys.executable, str(VALIDATE_RECIPE), str(p)],
+                capture_output=True, text=True, check=True, timeout=60,
+            )
+            doc = json.loads(proc.stdout)
+            if doc.get("mode") != "prebuilt":
+                continue
+            expected_count += 1
+            pb = doc["prebuilt"]
+            for url in pb["urls"]:
+                sizes[url] = 50_000_000 + expected_count
+            for idx, comp in enumerate(pb.get("companions") or []):
+                for url in comp["urls"]:
+                    sizes[url] = 10_000_000 + expected_count * 10 + idx
+
+        self.assertGreaterEqual(expected_count, 26)
+        sizes_path = self.tmp / "sizes.json"
+        write_json(sizes_path, sizes)
+
+        out_dir = self.tmp / "prebuilt-artifacts"
+        emit = subprocess.run(
+            [
+                str(PREBUILT_ARTIFACTS_SH),
+                "--out-dir", str(out_dir),
+                "--sizes-json", str(sizes_path),
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(emit.returncode, 0, emit.stderr)
+        artifact_files = sorted(out_dir.glob("*.artifact.json"))
+        self.assertEqual(len(artifact_files), expected_count)
+
+        snap = self.tmp / "engines-stable-prebuilt-s1.json"
+        proc = self.run_sign(
+            artifact_files, snap,
+            channel="stable", snapshot=1,
+            url_bases=None,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        summary = json.loads(proc.stdout)
+        self.assertEqual(summary["artifact_count"], expected_count)
+        self.assertEqual(summary["active_artifact_count"], expected_count)
 
 
 if __name__ == "__main__":

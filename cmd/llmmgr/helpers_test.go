@@ -62,6 +62,7 @@ func newTestApp(t *testing.T) *App {
 		Commit:                "test",
 		Date:                  "test",
 		AllowInsecureLoopback: true,
+		DisableEmbeddedKeys:   true,
 	}
 	if err := app.loadConfig(); err != nil {
 		t.Fatalf("load config: %v", err)

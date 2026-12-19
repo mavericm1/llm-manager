@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -45,16 +46,15 @@ func TestLocalOnlyNoRegistryWorkflow(t *testing.T) {
 	app := newTestApp(t)
 
 	// Isolated cold root: no trusted keys, no registry override — the
-	// default registry URL (registry.llm-manager.example) stays in
-	// effect and must never be dialed.
+	// default registry URL stays in effect and must never be dialed.
 	if len(app.Pubkeys) != 0 {
 		t.Fatalf("test must start with zero --pubkey keys, got %d", len(app.Pubkeys))
 	}
 	if app.RegistryURL != "" {
 		t.Fatalf("test must start with zero --registry-url overrides, got %q", app.RegistryURL)
 	}
-	if url := app.ResolvedRegistryURL(); !strings.Contains(url, "registry.llm-manager.example") {
-		t.Fatalf("expected the unreachable default registry URL, got %q", url)
+	if url := app.ResolvedRegistryURL(); url != config.DefaultRegistryURL {
+		t.Fatalf("expected the default registry URL %q, got %q", config.DefaultRegistryURL, url)
 	}
 
 	// 1. Ingest a local engine build (no registry involved).
