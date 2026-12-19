@@ -118,6 +118,8 @@ func helpText() string {
 	b.WriteString("  r           refresh\n\n")
 	b.WriteString(titleStyle.Render("Config") + "\n")
 	b.WriteString("  e           edit config.toml (form, validated, atomic)\n")
+	b.WriteString("  p           edit storage paths (config.toml [paths] overrides;\n")
+	b.WriteString("              empty = XDG default, ~ expands to the home directory)\n")
 	b.WriteString("  R           session registry overrides\n")
 	b.WriteString("  r           refresh\n\n")
 	b.WriteString(titleStyle.Render("Mouse") + "\n")

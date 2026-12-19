@@ -214,14 +214,17 @@ func tabButtons(m *Model) []uiButton {
 			uiButton{Label: "[l Logs]", Key: "l"},
 		)
 	case TabModels:
+		// Acquisition buttons FIRST: [p Pull], [i Import] and [I Scan]
+		// stay visible on 80-column terminals (and with an empty model
+		// list); the selection-bound actions follow.
 		return []uiButton{
+			{Label: "[p Pull]", Key: "p"},
+			{Label: "[i Import]", Key: "i"},
+			{Label: "[I Scan]", Key: "I"},
 			{Label: "[Enter Inspect]", Key: "enter"},
 			{Label: "[r Run]", Key: "r"},
 			{Label: "[a Aliases]", Key: "a"},
 			{Label: "[c Catalog]", Key: "c"},
-			{Label: "[p Pull]", Key: "p"},
-			{Label: "[i Import]", Key: "i"},
-			{Label: "[I Scan]", Key: "I"},
 			{Label: "[e Explain]", Key: "e"},
 			{Label: "[b Bench]", Key: "b"},
 			{Label: "[o Optimize]", Key: "o"},
@@ -343,6 +346,7 @@ func tabButtons(m *Model) []uiButton {
 	case TabConfig:
 		return []uiButton{
 			{Label: "[e Edit Config]", Key: "e"},
+			{Label: "[p Edit Paths]", Key: "p"},
 			{Label: "[R Registry]", Key: "R"},
 			{Label: "[r Refresh]", Key: "r"},
 		}

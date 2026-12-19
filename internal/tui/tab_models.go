@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -328,10 +329,13 @@ func (m *Model) openImportForm(prefillPath string) tea.Cmd {
 				m.setStatusErr("import: path is required")
 				return nil
 			}
+			// Expand a leading "~" so paths typed from the shell-style
+			// home notation work in the TUI form.
+			src = config.ExpandPath(src)
 			opts := ImportOpts{
 				Name:            strings.TrimSpace(values["name"]),
 				Quant:           strings.TrimSpace(values["quant"]),
-				MMProjPath:      strings.TrimSpace(values["mmproj"]),
+				MMProjPath:      config.ExpandPath(strings.TrimSpace(values["mmproj"])),
 				Copy:            choices["mode"] == 1,
 				Aliases:         parseCSV(values["aliases"]),
 				RegisterCatalog: checks["catalog"],
@@ -370,6 +374,8 @@ func (m *Model) openScanImportForm() tea.Cmd {
 				m.setStatusErr("scan: directory is required")
 				return nil
 			}
+			// Expand a leading "~" so home-relative directories work.
+			dir = config.ExpandPath(dir)
 			copyMode := choices["mode"] == 1
 			register := checks["catalog"]
 			svc := m.svc
@@ -395,30 +401,22 @@ func (m *Model) openScanImportForm() tea.Cmd {
 }
 
 // openScanPreview shows the dry-run candidate table and confirms the bulk
-// import.
+// import. A scan with zero candidates opens a plain scrollable viewer
+// (report + Close) instead of a pointless "Import all 0 candidate(s)?"
+// confirmation.
 func (m *Model) openScanPreview(dir string, scan modelstore.ScanResult, copyMode, register bool) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "discovered %d candidate(s), skipped %d file(s)\n\ncandidates:\n", len(scan.Candidates), len(scan.Skipped))
-	for _, c := range scan.Candidates {
-		mmproj := "-"
-		if c.MMProjPath != "" {
-			mmproj = c.MMProjPath
-		}
-		fmt.Fprintf(&b, "  %-24s quant=%-10s shards=%d mmproj=%s size=%s\n  %s\n",
-			c.Alias, orDash(c.Quant), len(c.ShardPaths), mmproj, HumanBytes(c.TotalBytes), c.PrimaryPath)
+	if len(scan.Candidates) == 0 {
+		m.openModal(newViewerModal("Scan — no importable models", m.formatScanReport(dir, scan), m.width, m.height))
+		return
 	}
-	if len(scan.Skipped) > 0 {
-		b.WriteString("\nskipped:\n")
-		for _, s := range scan.Skipped {
-			fmt.Fprintf(&b, "  %s — %s\n", s.Path, s.Reason)
-		}
-	}
+	body := m.formatScanReport(dir, scan)
+	body += fmt.Sprintf("\n\nImport all %d candidate(s) as %s%s?",
+		len(scan.Candidates),
+		map[bool]string{true: "copy", false: "symlink"}[copyMode],
+		map[bool]string{true: " and register in the catalog", false: ""}[register])
 	m.openModal(&confirmModal{
 		title: "Bulk import — " + dir,
-		body: b.String() + fmt.Sprintf("\n\nImport all %d candidate(s) as %s%s?",
-			len(scan.Candidates),
-			map[bool]string{true: "copy", false: "symlink"}[copyMode],
-			map[bool]string{true: " and register in the catalog", false: ""}[register]),
+		body:  body,
 		onConfirm: func(m *Model) tea.Cmd {
 			svc := m.svc
 			return m.startJob("bulk import", func(ctx context.Context, emit jobEmitter) (any, error) {
@@ -440,6 +438,33 @@ func (m *Model) openScanPreview(dir string, scan modelstore.ScanResult, copyMode
 			})
 		},
 	})
+}
+
+// formatScanReport renders the dry-run scan result: the discovered
+// candidates (alias, quant, shards, mmproj, size, primary path) and every
+// skipped file with its reason.
+func (m *Model) formatScanReport(dir string, scan modelstore.ScanResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "directory: %s\ndiscovered %d candidate(s), skipped %d file(s)\n\ncandidates:\n",
+		dir, len(scan.Candidates), len(scan.Skipped))
+	if len(scan.Candidates) == 0 {
+		b.WriteString("  (none)\n")
+	}
+	for _, c := range scan.Candidates {
+		mmproj := "-"
+		if c.MMProjPath != "" {
+			mmproj = c.MMProjPath
+		}
+		fmt.Fprintf(&b, "  %-24s quant=%-10s shards=%d mmproj=%s size=%s\n  %s\n",
+			c.Alias, orDash(c.Quant), len(c.ShardPaths), mmproj, HumanBytes(c.TotalBytes), c.PrimaryPath)
+	}
+	if len(scan.Skipped) > 0 {
+		b.WriteString("\nskipped:\n")
+		for _, s := range scan.Skipped {
+			fmt.Fprintf(&b, "  %s — %s\n", s.Path, s.Reason)
+		}
+	}
+	return b.String()
 }
 
 // orDash renders the empty string as an em dash.

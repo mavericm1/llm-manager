@@ -40,7 +40,7 @@ type LogEntry struct {
 // status (combining open write FDs, RuntimeManager instances, and active
 // process leases). Active logs sort first, then newest modification time.
 func (s *Service) ListLogEntries(ctx context.Context, instances []InstanceInfo) ([]LogEntry, error) {
-	logsDir := s.cfg.Paths.LogsDir()
+	logsDir := s.effPaths().LogsDir()
 	dirEntries, err := os.ReadDir(logsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -159,7 +159,7 @@ func (s *Service) logDigestLabels(ctx context.Context) (models map[string]string
 	models = map[string]string{}
 	engines = map[string]string{}
 
-	if inv, err := s.stores.ModelInventory().Read(ctx); err == nil {
+	if inv, err := s.Stores().ModelInventory().Read(ctx); err == nil {
 		for _, ms := range inv.Sets {
 			prefix := ShortDigest(ms.SetDigest)
 			if prefix == "" {
@@ -172,7 +172,7 @@ func (s *Service) logDigestLabels(ctx context.Context) (models map[string]string
 			models[prefix] = label
 		}
 	}
-	if einv, err := s.stores.EngineInventory().Read(ctx); err == nil {
+	if einv, err := s.Stores().EngineInventory().Read(ctx); err == nil {
 		for _, eng := range einv.Installs {
 			prefix := ShortDigest(eng.Digest)
 			if prefix == "" {

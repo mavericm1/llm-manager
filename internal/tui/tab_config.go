@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // refreshConfig reloads config.toml from disk so external CLI edits appear
@@ -27,6 +28,8 @@ func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "e": // edit config.toml
 		return m, m.openConfigForm()
+	case "p": // edit storage paths (config.toml [paths] overrides)
+		return m, m.openPathsForm()
 	case "R": // session registry overrides
 		return m, m.openRegistryOverrideForm()
 	case "r": // refresh
@@ -90,6 +93,58 @@ func (m *Model) openConfigForm() tea.Cmd {
 	return m.openModal(f)
 }
 
+// openPathsForm edits the config.toml [paths] storage-path overrides
+// (validated + atomic save). Every field pre-fills the CURRENT override
+// value; leaving a field empty reverts that directory to its XDG default.
+func (m *Model) openPathsForm() tea.Cmd {
+	cfg := m.svc.GetConfig()
+	f := &formModal{
+		title: "Edit storage paths — config.toml [paths] (empty = XDG default)",
+		fields: []formField{
+			newTextField("models_dir", cfg.Paths.ModelsDir, "model storage directory (empty = XDG default <data>/models)"),
+			newTextField("engines_dir", cfg.Paths.EnginesDir, "engine install directory (empty = XDG default <data>/engines)"),
+			newTextField("data_dir", cfg.Paths.DataDir, "data home (empty = XDG default)"),
+			newTextField("cache_dir", cfg.Paths.CacheDir, "cache home (empty = XDG default)"),
+			newTextField("state_dir", cfg.Paths.StateDir, "state home — the five JSON stores (empty = XDG default)"),
+			newTextField("logs_dir", cfg.Paths.LogsDir, "log directory (empty = XDG default <state>/logs)"),
+		},
+		validate: func(values map[string]string) map[string]string {
+			errs := map[string]string{}
+			for _, label := range []string{"models_dir", "engines_dir", "data_dir", "cache_dir", "state_dir", "logs_dir"} {
+				if err := config.ValidatePathOverride("paths."+label, values[label]); err != nil {
+					errs[label] = err.Error()
+				}
+			}
+			return errs
+		},
+		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+			next := cfg
+			next.Paths = config.PathsConfig{
+				DataDir:    strings.TrimSpace(values["data_dir"]),
+				ModelsDir:  strings.TrimSpace(values["models_dir"]),
+				EnginesDir: strings.TrimSpace(values["engines_dir"]),
+				CacheDir:   strings.TrimSpace(values["cache_dir"]),
+				StateDir:   strings.TrimSpace(values["state_dir"]),
+				LogsDir:    strings.TrimSpace(values["logs_dir"]),
+			}
+			svc := m.svc
+			if err := svc.SaveConfig(&next); err != nil {
+				m.setStatusErr("paths: %v", err)
+				return nil
+			}
+			// The effective paths (and the store manager, when the state
+			// home moved) are updated live by SaveConfig; the view
+			// re-renders from svc.Paths() immediately.
+			m.setStatus("storage paths saved — effective immediately")
+			p := svc.Paths()
+			m.addActivity(fmt.Sprintf("storage paths updated: models=%s engines=%s state=%s",
+				p.ModelsDir(), p.EnginesDir(), p.StateHome()))
+			return nil
+		},
+	}
+	return m.openModal(f)
+}
+
 // openRegistryOverrideForm updates the session registry overrides (the
 // CLI's --registry-url / --channel / --pubkey flags).
 func (m *Model) openRegistryOverrideForm() tea.Cmd {
@@ -109,21 +164,32 @@ func (m *Model) openRegistryOverrideForm() tea.Cmd {
 	return m.openModal(f)
 }
 
-// viewConfig renders the version/about panel, paths, secrets and config.
+// viewConfig renders the version/about panel, paths (with the config.toml
+// [paths] override markers), secrets and config.
 func (m *Model) viewConfig() string {
 	version, commit, date := m.svc.BuildInfo()
 	var b strings.Builder
 	fmt.Fprintf(&b, "version: llmmgr %s\ncommit:  %s\nbuilt:   %s\n\n", version, commit, date)
 
 	p := m.svc.Paths()
-	b.WriteString("paths (XDG):\n")
+	cfg := m.svc.GetConfig()
+	// pathMarker flags whether a directory is overridden by config.toml
+	// or still follows the XDG default.
+	pathMarker := func(override string) string {
+		if strings.TrimSpace(override) != "" {
+			return mutedStyle.Render("  (config override)")
+		}
+		return mutedStyle.Render("  (XDG)")
+	}
+	b.WriteString("paths (p to edit; XDG base with config.toml [paths] overrides):\n")
 	fmt.Fprintf(&b, "  config:  %s\n", p.ConfigFile())
 	fmt.Fprintf(&b, "  aliases: %s\n", p.AliasesFile())
-	fmt.Fprintf(&b, "  models:  %s\n", p.ModelsDir())
-	fmt.Fprintf(&b, "  engines: %s\n", p.EnginesDir())
-	fmt.Fprintf(&b, "  state:   %s\n", p.StateHome())
-	fmt.Fprintf(&b, "  logs:    %s\n", p.LogsDir())
-	fmt.Fprintf(&b, "  cache:   %s\n\n", p.CacheHome())
+	fmt.Fprintf(&b, "  models:  %s%s\n", p.ModelsDir(), pathMarker(cfg.Paths.ModelsDir))
+	fmt.Fprintf(&b, "  engines: %s%s\n", p.EnginesDir(), pathMarker(cfg.Paths.EnginesDir))
+	fmt.Fprintf(&b, "  data:    %s%s\n", p.DataHome(), pathMarker(cfg.Paths.DataDir))
+	fmt.Fprintf(&b, "  state:   %s%s\n", p.StateHome(), pathMarker(cfg.Paths.StateDir))
+	fmt.Fprintf(&b, "  logs:    %s%s\n", p.LogsDir(), pathMarker(cfg.Paths.LogsDir))
+	fmt.Fprintf(&b, "  cache:   %s%s\n\n", p.CacheHome(), pathMarker(cfg.Paths.CacheDir))
 
 	b.WriteString("secrets (never displayed):\n")
 	secrets := m.svc.RedactedSecrets()
@@ -137,7 +203,6 @@ func (m *Model) viewConfig() string {
 	}
 	b.WriteString("\n")
 
-	cfg := m.svc.GetConfig()
 	b.WriteString("config.toml (e to edit):\n")
 	fmt.Fprintf(&b, "  router.bind:             %s\n", cfg.Router.Bind)
 	fmt.Fprintf(&b, "  router.max_loaded:       %d\n", cfg.Router.MaxLoaded)

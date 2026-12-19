@@ -146,7 +146,7 @@ func (s *Service) resolveEngineRef(ctx context.Context, req WorkloadRequest) (ad
 	if err != nil {
 		return adapters.EngineRef{}, err
 	}
-	inventory, err := s.stores.EngineInventory().Read(ctx)
+	inventory, err := s.Stores().EngineInventory().Read(ctx)
 	if err != nil {
 		return adapters.EngineRef{}, fmt.Errorf("tui: read engine inventory: %w", err)
 	}
@@ -252,7 +252,7 @@ func (s *Service) resolveDecision(ctx context.Context, req WorkloadRequest, expl
 	if err != nil {
 		return resolver.Decision{}, err
 	}
-	inventory, err := s.stores.EngineInventory().Read(ctx)
+	inventory, err := s.Stores().EngineInventory().Read(ctx)
 	if err != nil {
 		return resolver.Decision{}, fmt.Errorf("tui: read engine inventory: %w", err)
 	}
@@ -302,7 +302,7 @@ func (s *Service) resolveDecision(ctx context.Context, req WorkloadRequest, expl
 // localBenchmarkEvidence loads the cached benchmark records for this model
 // set and host as resolver stage-3 evidence (best effort).
 func (s *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hwFingerprint string) []resolver.BenchmarkEvidence {
-	st := bench.NewStore(s.cfg.Paths)
+	st := bench.NewStore(s.effPaths())
 	records, err := st.List(ctx, bench.QueryFilter{
 		ModelSetDigest:      modelSetDigest,
 		HardwareFingerprint: hwFingerprint,
@@ -333,7 +333,7 @@ func (s *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 // communityBenchmarkEvidence loads the non-expired verified community
 // submissions as secondary resolver evidence (best effort).
 func (s *Service) communityBenchmarkEvidence(ctx context.Context) []resolver.BenchmarkEvidence {
-	cs := bench.NewCommunityStore(s.cfg.Paths)
+	cs := bench.NewCommunityStore(s.effPaths())
 	subs, err := cs.ListValid(ctx, time.Now())
 	if err != nil {
 		s.warn("warning: read community benchmark cache: %v", err)
@@ -536,7 +536,7 @@ func (s *Service) autoInstallEmbeddedPrebuilt(ctx context.Context, req WorkloadR
 		return adapters.EngineRef{}, errors.New("tui: no embedded prebuilt recipe matches this request (see the explain report for the per-recipe reasons)")
 	}
 	// Keep knownRecipes.json populated (best effort).
-	if _, serr := installer.SyncKnownRecipes(ctx, s.stores, entries); serr != nil {
+	if _, serr := installer.SyncKnownRecipes(ctx, s.Stores(), entries); serr != nil {
 		s.warn("warning: knownRecipes.json sync failed: %v", serr)
 	}
 	inst, err := s.Installer()
@@ -574,7 +574,7 @@ type CatalogEntryStatus struct {
 // router catalog entry with strict no-download resolution: a missing model
 // set or engine keeps the entry registered but unprovisioned.
 func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, int, error) {
-	doc, err := s.stores.DownloadableModels().Read(ctx)
+	doc, err := s.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("tui: read downloadableModels: %w", err)
 	}

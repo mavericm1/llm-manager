@@ -569,6 +569,7 @@ func (m *Model) paletteActions() []paletteAction {
 		paletteAction{Title: "Pull a model", Hint: "pull", Run: func(m *Model) tea.Cmd { return m.openPullForm("") }},
 		paletteAction{Title: "Import a local model", Hint: "import", Run: func(m *Model) tea.Cmd { return m.openImportForm("") }},
 		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
+		paletteAction{Title: "Edit storage paths (config.toml overrides)", Hint: "config", Run: func(m *Model) tea.Cmd { return m.openPathsForm() }},
 		paletteAction{Title: "Search Hugging Face", Hint: "search", Run: func(m *Model) tea.Cmd { return m.openSearchForm() }},
 		paletteAction{Title: "Quant browser", Hint: "quants", Run: func(m *Model) tea.Cmd { return m.openQuantsForm("") }},
 		paletteAction{Title: "Run a model", Hint: "run", Run: func(m *Model) tea.Cmd { return m.openRunForm("") }},
@@ -849,7 +850,7 @@ func (m *Model) tabHint() string {
 	case TabBench:
 		return "b benchmark · o optimize · c import community · / filter"
 	case TabConfig:
-		return "e edit config · R registry overrides"
+		return "e edit config · p edit storage paths · R registry overrides"
 	}
 	return "? help"
 }

@@ -98,6 +98,15 @@ func (s *Service) ImportModel(ctx context.Context, src string, opts ImportOpts) 
 			Copy:    opts.Copy,
 			Aliases: opts.Aliases,
 		})
+		if err != nil {
+			// A directory of loose GGUF files is NOT a safetensors
+			// snapshot: point the user at the scan-import flow, which
+			// discovers GGUFs (shards + mmproj) recursively.
+			if gguf, _ := filepath.Glob(filepath.Join(src, "*.gguf")); len(gguf) > 0 {
+				return store.ModelSet{}, fmt.Errorf("tui: import %s: %w (this directory contains GGUF files — use scan-import ([I] on the Models tab) to bulk-import them)", src, err)
+			}
+			return store.ModelSet{}, fmt.Errorf("tui: import %s: %w", src, err)
+		}
 	} else {
 		set, err = models.Import(ctx, src, modelstore.ImportOptions{
 			Name:       opts.Name,
@@ -140,7 +149,7 @@ func (s *Service) registerCatalogEntryForSet(ctx context.Context, id string, set
 		ref = store.RefPrefixSetDigest + set.SetDigest
 	}
 	quant := strings.ToLower(set.Quant)
-	return s.stores.DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
+	return s.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
 		d.Models[id] = store.DownloadableModel{
 			ID:            id,
 			HFRef:         ref,

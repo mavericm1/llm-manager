@@ -110,12 +110,25 @@ func (m *Manager) Stores() *store.Manager { return m.stores }
 // baseDirFor resolves a set's BaseDir (a "models/<org>/<repo>/<rev>" path
 // relative to the data home, store-layout.md §3.3) to a validated absolute
 // path guaranteed to be within the models directory.
+//
+// The "models/" prefix is stripped and the remainder resolved against
+// ModelsDir() — NOT DataHome() — so a config.toml models_dir override
+// independent of data_dir works end-to-end (with the default layout
+// ModelsDir() == <data>/models, so the resolution is byte-identical and
+// existing modelInventory.json sets keep working unchanged).
 func (m *Manager) baseDirFor(set store.ModelSet) (string, error) {
-	if !strings.HasPrefix(set.BaseDir, "models/") && set.BaseDir != "models" {
+	rel := set.BaseDir
+	switch {
+	case rel == "models":
+		rel = ""
+	case strings.HasPrefix(rel, "models/"):
+		rel = strings.TrimPrefix(rel, "models/")
+	default:
 		return "", fmt.Errorf("modelstore: set %q has base_dir %q outside the models directory", set.SetDigest, set.BaseDir)
 	}
-	abs := filepath.Join(m.paths.DataHome(), set.BaseDir)
-	abs, err := config.EnsureWithinRoot(m.paths.ModelsDir(), abs)
+	modelsDir := m.paths.ModelsDir()
+	abs := filepath.Join(modelsDir, rel)
+	abs, err := config.EnsureWithinRoot(modelsDir, abs)
 	if err != nil {
 		return "", fmt.Errorf("modelstore: set %q base_dir %q: %w", set.SetDigest, set.BaseDir, err)
 	}

@@ -37,8 +37,15 @@ import (
 // internal packages (ARCHITECTURE.md §10); this package adds flags,
 // printing and process lifecycle.
 type App struct {
-	// Paths is the resolved XDG layout.
+	// Paths is the resolved XDG layout with the config.toml [paths]
+	// storage overrides applied (the effective layout every component
+	// uses). BasePaths() returns the un-overridden XDG base.
 	Paths config.Paths
+	// basePaths is the resolved XDG layout WITHOUT config.toml path
+	// overrides. It exists so reloading the config (and the TUI, which
+	// re-applies overrides from a freshly saved config.toml) never loses
+	// the XDG defaults when an override is cleared.
+	basePaths config.Paths
 	// Config is the loaded config.toml (defaults applied).
 	Config *config.Config
 	// Aliases is the loaded aliases.toml (empty document when absent).
@@ -115,14 +122,16 @@ type App struct {
 // newApp builds the App from the process environment: default XDG paths,
 // loaded config.toml and aliases.toml, and the standard streams.
 func newApp() (*App, error) {
+	base := config.DefaultPaths()
 	a := &App{
-		Paths:   config.DefaultPaths(),
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		Stdin:   os.Stdin,
-		Version: version,
-		Commit:  commit,
-		Date:    date,
+		Paths:     base,
+		basePaths: base,
+		Stdout:    os.Stdout,
+		Stderr:    os.Stderr,
+		Stdin:     os.Stdin,
+		Version:   version,
+		Commit:    commit,
+		Date:      date,
 	}
 	if err := a.loadConfig(); err != nil {
 		return nil, err
@@ -132,19 +141,37 @@ func newApp() (*App, error) {
 
 // loadConfig (re)loads config.toml and aliases.toml from the current
 // paths. A missing file yields the documented defaults; invalid files are
-// rejected loudly.
+// rejected loudly. The config.toml [paths] storage overrides are applied
+// on top of the XDG base layout (Paths becomes the effective layout);
+// reloading never loses the XDG defaults because the base is kept
+// separately.
 func (a *App) loadConfig() error {
-	cfg, err := config.LoadConfig(a.Paths.ConfigFile())
+	if a.basePaths.ConfigHome() == "" {
+		// Manually constructed App (tests): Paths IS the base layout.
+		a.basePaths = a.Paths
+	}
+	cfg, err := config.LoadConfig(a.basePaths.ConfigFile())
 	if err != nil {
 		return err
 	}
 	a.Config = cfg
-	al, err := config.LoadAliases(a.Paths.AliasesFile())
+	al, err := config.LoadAliases(a.basePaths.AliasesFile())
 	if err != nil {
 		return err
 	}
 	a.Aliases = al
+	a.Paths = a.basePaths.ApplyOverrides(cfg.Paths)
 	return nil
+}
+
+// BasePaths returns the resolved XDG layout WITHOUT the config.toml
+// [paths] storage overrides (Paths carries the effective layout). Apps
+// built manually in tests (without newApp) fall back to Paths.
+func (a *App) BasePaths() config.Paths {
+	if a.basePaths.ConfigHome() == "" {
+		return a.Paths
+	}
+	return a.basePaths
 }
 
 // Stores returns the shared store manager, building it on first use.

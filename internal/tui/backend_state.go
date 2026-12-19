@@ -43,7 +43,7 @@ type CatalogRow struct {
 
 // ListCatalog lists the catalog with live provisioning status.
 func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
-	doc, err := s.stores.DownloadableModels().Read(ctx)
+	doc, err := s.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tui: read downloadableModels: %w", err)
 	}
@@ -83,7 +83,7 @@ func (s *Service) UpsertCatalogEntry(ctx context.Context, entry store.Downloadab
 		return errors.New("tui: catalog id must not be empty")
 	}
 	entry.UpdatedAt = nowRFC3339()
-	return s.stores.DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
+	return s.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
 		d.Models[entry.ID] = entry
 		return nil
 	})
@@ -91,7 +91,7 @@ func (s *Service) UpsertCatalogEntry(ctx context.Context, entry store.Downloadab
 
 // RemoveCatalogEntry removes one catalog entry.
 func (s *Service) RemoveCatalogEntry(ctx context.Context, id string) error {
-	return s.stores.DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
+	return s.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
 		if _, ok := d.Models[id]; !ok {
 			return fmt.Errorf("catalog: model %q is not configured", id)
 		}
@@ -103,7 +103,7 @@ func (s *Service) RemoveCatalogEntry(ctx context.Context, id string) error {
 // ToggleCatalogExposed flips the router-exposed flag of one entry.
 func (s *Service) ToggleCatalogExposed(ctx context.Context, id string) (bool, error) {
 	exposed := false
-	err := s.stores.DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
+	err := s.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
 		m, ok := d.Models[id]
 		if !ok {
 			return fmt.Errorf("catalog: model %q is not configured", id)
@@ -330,7 +330,7 @@ func (s *Service) ResolveProfileOptions(profileName string, overrides adapters.R
 // case-insensitive substring of the model reference — the CLI's bench
 // list --model semantics).
 func (s *Service) ListBenchRecords(ctx context.Context, modelFilter string) ([]bench.Record, error) {
-	st := bench.NewStore(s.cfg.Paths)
+	st := bench.NewStore(s.effPaths())
 	records, err := st.List(ctx, bench.QueryFilter{})
 	if err != nil {
 		return nil, err
@@ -465,7 +465,7 @@ func (s *Service) RunBenchmark(ctx context.Context, opts BenchRunOpts) (bench.Re
 		return bench.Record{}, err
 	}
 	if !opts.NoSave {
-		st := bench.NewStore(s.cfg.Paths)
+		st := bench.NewStore(s.effPaths())
 		if serr := st.Save(ctx, rec); serr != nil {
 			s.warn("warning: save benchmark record: %v", serr)
 		}
@@ -562,7 +562,7 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 	}
 	report, err := bench.RunOptimize(ctx, bench.OptimizeConfig{
 		Loader:         loader,
-		Store:          bench.NewStore(s.cfg.Paths),
+		Store:          bench.NewStore(s.effPaths()),
 		Workload:       template,
 		Candidates:     candidates,
 		Goal:           opts.Goal,
@@ -717,7 +717,7 @@ func (s *Service) ImportCommunityBench(ctx context.Context, bundlePath, sigPath 
 	if err != nil {
 		return bench.CommunityBundle{}, fmt.Errorf("tui: read community bundle signature %s: %w", sig, err)
 	}
-	st := bench.NewCommunityStore(s.cfg.Paths)
+	st := bench.NewCommunityStore(s.effPaths())
 	return st.ImportVerified(ctx, keys, rawBundle, rawSig, time.Now())
 }
 
@@ -745,7 +745,7 @@ func benchKeyFor(w adapters.Workload, options adapters.RuntimeOptions, snap hwde
 // ListLogIDs lists the instance log file identifiers (file stems) in the
 // logs directory, sorted.
 func (s *Service) ListLogIDs() ([]string, error) {
-	entries, err := os.ReadDir(s.cfg.Paths.LogsDir())
+	entries, err := os.ReadDir(s.effPaths().LogsDir())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -775,7 +775,7 @@ func (s *Service) ReadLog(instanceID string, maxBytes int) (string, error) {
 		return "", fmt.Errorf("tui: invalid instance id %q: %w", instanceID, err)
 	}
 	// Enforce both path-traversal and symlink-escape containment inside LogsDir.
-	path, err := config.SafeJoin(s.cfg.Paths.LogsDir(), instanceID+".log")
+	path, err := config.SafeJoin(s.effPaths().LogsDir(), instanceID+".log")
 	if err != nil {
 		return "", fmt.Errorf("tui: invalid log path for %q: %w", instanceID, err)
 	}
