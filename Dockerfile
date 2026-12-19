@@ -1,10 +1,21 @@
 # Dockerfile — PRODUCTION runtime image for llm-manager (llmmgr).
 #
-# Ubuntu 26.04 LTS base (glibc 2.43, Mesa 26.2 / Vulkan 1.4) so ALL six
-# prebuilt-upstream engines, NVIDIA `--gpus all` passthrough, and Intel/AMD
-# `/dev/dri` Vulkan inference run UNMODIFIED out of the box: the standard
-# FHS loader (/lib64/ld-linux-x86-64.so.2) and ldconfig are present, so
-# upstream release binaries need zero patching inside this image.
+# MULTI-ARCH: published for linux/amd64 AND linux/arm64 (ubuntu:26.04 is an
+# officially multi-arch base). The builder stage compiles natively on the
+# BUILD platform for the TARGET platform (Go cross-compiles with zero QEMU
+# overhead); the `prebuilt` CI target embeds the per-arch verified release
+# binary (${TARGETARCH}/llmmgr from the docker build context).
+#
+# Ubuntu 26.04 LTS base (glibc 2.43, Mesa 26.2 / Vulkan 1.4) so ALL
+# prebuilt-upstream Linux engines, NVIDIA `--gpus all` passthrough, and
+# Intel/AMD `/dev/dri` Vulkan inference run UNMODIFIED out of the box: the
+# standard FHS loader (/lib64/ld-linux-x86-64.so.2 on amd64,
+# /lib/ld-linux-aarch64.so.1 on arm64) and ldconfig are present, so upstream
+# release binaries need zero patching inside this image.
+#
+# NOTE: Docker containers always run a LINUX kernel — on Apple Silicon Macs
+# this image runs linux/arm64 CPU-only (no Metal). Metal GPU acceleration
+# requires the native darwin-arm64 binary (scripts/install.sh or nix run).
 #
 # This is the production runtime image — clearly separate from the Nix dev
 # environment (Dockerfile.dev + docker-compose.yml). Full guide:
@@ -14,13 +25,27 @@
 #   docker build -t llmmgr:local .                       # default: source build
 #   docker run --rm -p 127.0.0.1:8080:8080 \
 #     -e LLMMGR_API_KEY=secret llmmgr:local
+#   # CI release path (multi-arch): context carries amd64/llmmgr + arm64/llmmgr:
+#   docker buildx build --target prebuilt \
+#     --platform linux/amd64,linux/arm64 -t llmmgr:rel dist/docker-context
+#   # Single-arch local release build (explicit binary override):
 #   docker build --target prebuilt \
-#     --build-arg LLMMGR_BIN=llmmgr-v0.2-linux-x86_64 ...  # CI release path
+#     --build-arg LLMMGR_BIN=llmmgr-v0.2-linux-x86_64 ...  # dist/release dir
 
 # ---------------------------------------------------------------------------
 # Stage 1 — builder: compile the static control-plane binary from source.
+# Builds on the BUILD platform and cross-compiles for the TARGET platform
+# (native Go cross-compilation — no emulator needed).
 # ---------------------------------------------------------------------------
-FROM golang:1.27-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS builder
+
+# Predefined BuildKit platform args — declared WITHOUT defaults on purpose:
+# BuildKit only injects the per-platform values (linux/amd64 → amd64,
+# linux/arm64 → arm64) into an ARG that has no default of its own; a default
+# like `ARG TARGETARCH=amd64` would shadow the target platform and silently
+# produce amd64 binaries in every image.
+ARG TARGETOS
+ARG TARGETARCH
 
 ARG VERSION=dev
 ARG COMMIT=unknown
@@ -40,12 +65,13 @@ COPY cmd ./cmd
 COPY internal ./internal
 
 # Fully static binary (CGO_ENABLED=0): zero DT_NEEDED, no PT_INTERP.
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
     -o /out/llmmgr ./cmd/llmmgr
 
 # ---------------------------------------------------------------------------
-# Stage 2 — runtime-base: the Ubuntu 26.04 LTS production runtime layer.
+# Stage 2 — runtime-base: the Ubuntu 26.04 LTS production runtime layer
+# (officially multi-arch: linux/amd64 + linux/arm64).
 # ---------------------------------------------------------------------------
 FROM ubuntu:26.04 AS runtime-base
 
@@ -127,10 +153,24 @@ CMD ["serve", "--host", "0.0.0.0", "--port", "8080"]
 # Stage 3 — prebuilt: CI release target. Embeds the EXACT Nix-verified
 # static release binary (scripts/package-llmmgr.sh output) with zero
 # recompilation — the image bit-identically matches the released artifact.
+#
+# Multi-arch CI (buildx, platforms linux/amd64,linux/arm64): the build
+# context (dist/docker-context) carries one verified release binary per
+# architecture — amd64/llmmgr and arm64/llmmgr — and BuildKit fills
+# TARGETARCH with the platform being built, so LLMMGR_BIN resolves to
+# amd64/llmmgr or arm64/llmmgr automatically (no build-args needed).
+#
+# Single-arch local builds stay 100% compatible by overriding LLMMGR_BIN
+# explicitly: --build-arg LLMMGR_BIN=llmmgr-v0.2-linux-x86_64 <dir>.
 # ---------------------------------------------------------------------------
 FROM runtime-base AS prebuilt
 
-ARG LLMMGR_BIN=llmmgr-linux-x86_64
+# Predefined BuildKit platform arg — declared WITHOUT a default so the
+# per-platform value (amd64 | arm64) is injected during multi-arch builds
+# (a default would shadow it); the LLMMGR_BIN default then resolves to
+# ${TARGETARCH}/llmmgr, and an explicit --build-arg LLMMGR_BIN=... wins.
+ARG TARGETARCH
+ARG LLMMGR_BIN=${TARGETARCH}/llmmgr
 COPY --chmod=0755 ${LLMMGR_BIN} /usr/local/bin/llmmgr
 
 # ---------------------------------------------------------------------------

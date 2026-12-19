@@ -24,6 +24,24 @@ Intel/AMD ICDs (`libvulkan1`, `mesa-vulkan-drivers`, `vulkan-tools`),
 `ca-certificates`, `curl` (healthchecks) and `tini` (PID 1 signal
 forwarding + zombie reaping for supervised engine subprocesses).
 
+## Multi-arch support (linux/amd64 + linux/arm64)
+
+The GHCR image is published as a **multi-arch manifest list** for
+`linux/amd64` and `linux/arm64`: `docker pull` / `docker compose`
+automatically selects the image matching your host architecture — no extra
+flags needed. Each variant embeds the exact Nix-verified static release
+binary for its architecture (`llmmgr-<version>-linux-x86_64` in the amd64
+image, `llmmgr-<version>-linux-arm64` in the arm64 image), built by
+`scripts/package-llmmgr.sh --target all`.
+
+> **Apple Silicon Macs:** Docker containers always run a **Linux kernel**
+> (Docker Desktop runs a Linux VM). On an M-series Mac, `docker pull`
+> selects `linux/arm64` — CPU-only, **without Metal GPU acceleration**.
+> For native Metal inference on Apple Silicon, use the `darwin-arm64`
+> binary instead: the one-line `install.sh` installer or
+> `nix run github:mavericm1/llm-manager -- ...` (the `llama.cpp/prebuilt-
+> metal` engine recipe also requires the native macOS binary).
+
 ## Quick start
 
 ```sh
@@ -267,7 +285,8 @@ docker compose -f docker-compose.serve.yml kill -s HUP llmmgr
 
 ```sh
 # Default target: compiles the static binary from source inside the image
-# (golang:1.27-bookworm builder stage) onto the Ubuntu 26.04 runtime:
+# (golang:1.27-bookworm builder stage, cross-compiled natively for the
+# target platform) onto the Ubuntu 26.04 runtime:
 docker build -t llmmgr:local .
 docker run --rm llmmgr:local --version
 
@@ -277,17 +296,27 @@ docker build --build-arg VERSION=0.2 \
              --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
              -t llmmgr:local .
 
-# CI release target: embed the EXACT Nix-verified static release binary
-# (zero recompilation — the image bit-identically matches the released
-# artifact produced by scripts/package-llmmgr.sh):
-nix develop --command ./scripts/package-llmmgr.sh --version v0.2 --out-dir /tmp/llmmgr-release
+# CI release target (multi-arch): stage the per-arch verified release
+# binaries into a docker context (amd64/llmmgr + arm64/llmmgr) and build
+# both platforms — the `prebuilt` target resolves LLMMGR_BIN to
+# ${TARGETARCH}/llmmgr automatically:
+nix develop --command ./scripts/package-llmmgr.sh --version v0.2 --target all --out-dir /tmp/llmmgr-release
+mkdir -p /tmp/llmmgr-context/amd64 /tmp/llmmgr-context/arm64
+cp /tmp/llmmgr-release/llmmgr-v0.2-linux-x86_64 /tmp/llmmgr-context/amd64/llmmgr
+cp /tmp/llmmgr-release/llmmgr-v0.2-linux-arm64  /tmp/llmmgr-context/arm64/llmmgr
+docker buildx build -f Dockerfile --target prebuilt \
+  --platform linux/amd64,linux/arm64 -t llmmgr:prebuilt /tmp/llmmgr-context
+
+# Single-arch local release build (no buildx): embed one raw release
+# binary via the explicit LLMMGR_BIN override:
 docker build -f Dockerfile --target prebuilt \
   --build-arg LLMMGR_BIN=llmmgr-v0.2-linux-x86_64 \
   -t llmmgr:prebuilt /tmp/llmmgr-release
 ```
 
 The release pipeline (`.github/workflows/release-llmmgr.yml`) builds the
-`prebuilt` target automatically on every `v*` tag and pushes
+`prebuilt` target automatically on every `v*` tag for **both** platforms
+(`linux/amd64` + `linux/arm64`) and pushes
 `ghcr.io/mavericm1/llm-manager:<tag>`, `:<version>` and `:latest` (prerelease
 tags skip `:latest`) using only the built-in `GITHUB_TOKEN` — zero manual
 secrets. CI (`.github/workflows/ci.yml`) smoke-tests the default `runtime`

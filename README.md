@@ -38,14 +38,18 @@ supervisor.
 
 ## Install
 
-One-line installer (Linux x86_64, installs to `~/.local/bin`, SHA-256 verified before extraction):
+One-line installer — auto-detects your platform: **Linux x86_64**,
+**Linux arm64** and **Apple Silicon macOS (darwin/arm64, native Metal
+GPU)** are supported; installs to `~/.local/bin`, SHA-256 verified before
+extraction:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
 ```
 
 Direct binary download from [GitHub Releases](https://github.com/mavericm1/llm-manager/releases)
-(fully static `llmmgr` — zero `DT_NEEDED`, no `PT_INTERP`, runs on any x86_64 Linux):
+(release targets: `linux-x86_64`, `linux-arm64`, `darwin-arm64`; the Linux
+binaries are fully static `llmmgr` — zero `DT_NEEDED`, no `PT_INTERP`):
 
 ```sh
 curl -fsSL -O https://github.com/mavericm1/llm-manager/releases/download/v0.1/llmmgr-v0.1-linux-x86_64.tar.gz
@@ -62,7 +66,9 @@ nix run github:mavericm1/llm-manager -- --help   # run the CLI directly
 nix build github:mavericm1/llm-manager#llmmgr    # → ./result/bin/llmmgr
 ```
 
-Docker (production runtime image, published automatically on every release):
+Docker (multi-arch production runtime image — **linux/amd64 + linux/arm64** —
+published automatically on every release; Docker pulls the image matching
+your host architecture automatically):
 
 ```sh
 docker pull ghcr.io/mavericm1/llm-manager:latest

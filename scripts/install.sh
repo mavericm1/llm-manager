@@ -1,8 +1,15 @@
 #!/bin/sh
-# install.sh — one-line POSIX installer for the static llmmgr binary.
+# install.sh — one-line POSIX installer for the llmmgr binary.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
+#
+# Supported platforms (auto-detected from uname):
+#   linux-x86_64    Linux x86_64          (uname -s = Linux,  uname -m = x86_64|amd64)
+#   linux-arm64     Linux arm64           (uname -s = Linux,  uname -m = aarch64|arm64)
+#   darwin-arm64    Apple Silicon macOS   (uname -s = Darwin, uname -m = arm64)
+#   Anything else (e.g. Darwin x86_64, Windows) fails cleanly with the
+#   supported-platform list.
 #
 # Environment overrides:
 #   LLMMGR_VERSION           release tag to install (default: the latest
@@ -12,6 +19,16 @@
 #   LLMMGR_RELEASE_BASE_URL  base URL for release assets (default: the GitHub
 #                            release download URL; override for mirrors or
 #                            local loopback testing)
+#   LLMMGR_OS                override the detected OS (uname -s): Linux or
+#                            Darwin (for cross-OS install testing)
+#   LLMMGR_ARCH              override the detected architecture (uname -m):
+#                            x86_64|amd64 or aarch64|arm64
+#   LLMMGR_SKIP_SELF_TEST    set to any value to skip the post-install
+#                            `llmmgr --version` smoke check
+#
+# The --version smoke check runs unless LLMMGR_SKIP_SELF_TEST is set OR the
+# selected target cannot execute on this host (e.g. LLMMGR_OS/LLMMGR_ARCH
+# overrides that pick a foreign-platform binary for cross-OS testing).
 #
 # Security: the archive and SHA256SUMS.txt are downloaded, and the SHA-256
 # checksum is verified FAIL-CLOSED before any extraction or install. A
@@ -51,16 +68,52 @@ if [ -z "${LLMMGR_VERSION:-}" ]; then
 	[ -n "$LLMMGR_VERSION" ] || die "could not determine the latest release tag"
 fi
 
-case "$(uname -s)" in
-Linux) ;;
-*) die "unsupported OS: $(uname -s) (only Linux is supported)" ;;
-esac
-case "$(uname -m)" in
-x86_64 | amd64) ;;
-*) die "unsupported architecture: $(uname -m) (only x86_64 is supported)" ;;
+# 2. OS/arch detection → release target. LLMMGR_OS / LLMMGR_ARCH override
+#    the detection (cross-OS install testing); unsupported combinations
+#    fail cleanly with the supported-platform list.
+OS_NAME=${LLMMGR_OS:-$(uname -s)}
+ARCH_NAME=${LLMMGR_ARCH:-$(uname -m)}
+
+case "$OS_NAME" in
+Linux | linux)
+	OS_FAMILY=linux
+	;;
+Darwin | darwin)
+	OS_FAMILY=darwin
+	;;
+*)
+	die "unsupported OS: ${OS_NAME} (supported: Linux x86_64/arm64, Apple Silicon macOS arm64)"
+	;;
 esac
 
-ASSET_BASE="llmmgr-${LLMMGR_VERSION}-linux-x86_64"
+case "$ARCH_NAME" in
+x86_64 | amd64)
+	ARCH_FAMILY=x86_64
+	;;
+aarch64 | arm64)
+	ARCH_FAMILY=arm64
+	;;
+*)
+	die "unsupported architecture: ${ARCH_NAME} (supported: x86_64/amd64, aarch64/arm64)"
+	;;
+esac
+
+case "${OS_FAMILY}:${ARCH_FAMILY}" in
+linux:x86_64)
+	TARGET=linux-x86_64
+	;;
+linux:arm64)
+	TARGET=linux-arm64
+	;;
+darwin:arm64)
+	TARGET=darwin-arm64
+	;;
+*)
+	die "unsupported platform: ${OS_NAME}/${ARCH_NAME} (supported release targets: linux-x86_64, linux-arm64, darwin-arm64)"
+	;;
+esac
+
+ASSET_BASE="llmmgr-${LLMMGR_VERSION}-${TARGET}"
 TARBALL="${ASSET_BASE}.tar.gz"
 
 if [ -n "${LLMMGR_RELEASE_BASE_URL:-}" ]; then
@@ -69,17 +122,19 @@ else
 	BASE_URL="https://github.com/${LLMMGR_REPO}/releases/download/${LLMMGR_VERSION}"
 fi
 
-# 2. Download into a temp dir that is always cleaned up.
-TMP_DIR=$(mktemp -d)
+# 3. Download into a temp dir that is always cleaned up. The template form
+#    works identically on GNU (Linux) and BSD (macOS) mktemp.
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/llmmgr-install.XXXXXX")
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
+echo "install.sh: detected ${OS_NAME}/${ARCH_NAME} → target ${TARGET}"
 echo "install.sh: downloading ${TARBALL} from ${BASE_URL}..."
 fetch "${BASE_URL}/${TARBALL}" "${TMP_DIR}/${TARBALL}" ||
 	die "download of ${TARBALL} failed"
 fetch "${BASE_URL}/SHA256SUMS.txt" "${TMP_DIR}/SHA256SUMS.txt" ||
 	die "download of SHA256SUMS.txt failed"
 
-# 3. FAIL-CLOSED SHA-256 verification BEFORE any extraction.
+# 4. FAIL-CLOSED SHA-256 verification BEFORE any extraction.
 if command -v sha256sum >/dev/null 2>&1; then
 	SHA256_CMD=sha256sum
 elif command -v shasum >/dev/null 2>&1; then
@@ -103,7 +158,7 @@ if [ "$ACTUAL" != "$EXPECTED" ]; then
 fi
 echo "install.sh: SHA-256 verified (${ACTUAL})"
 
-# 4. Extract and install atomically.
+# 5. Extract and install atomically.
 tar -xzf "${TMP_DIR}/${TARBALL}" -C "$TMP_DIR" llmmgr ||
 	die "extraction failed (corrupt archive?)"
 [ -f "${TMP_DIR}/llmmgr" ] || die "archive does not contain llmmgr"
@@ -114,10 +169,28 @@ cp "${TMP_DIR}/llmmgr" "$TMP_BIN"
 chmod 0755 "$TMP_BIN"
 mv "$TMP_BIN" "${LLMMGR_INSTALL_DIR}/llmmgr"
 
-# 5. Smoke-check the installed binary.
-"${LLMMGR_INSTALL_DIR}/llmmgr" --version ||
-	die "installed binary failed --version"
-echo "install.sh: installed llmmgr ${LLMMGR_VERSION} to ${LLMMGR_INSTALL_DIR}/llmmgr"
+# 6. Smoke-check the installed binary — unless LLMMGR_SKIP_SELF_TEST is set
+#    or the selected target cannot execute on this host (cross-OS installs
+#    via LLMMGR_OS/LLMMGR_ARCH overrides install foreign-platform binaries).
+HOST_OS=$(uname -s)
+HOST_ARCH=$(uname -m)
+run_self_test=1
+if [ -n "${LLMMGR_SKIP_SELF_TEST:-}" ]; then
+	run_self_test=0
+else
+	case "${TARGET}:${HOST_OS}:${HOST_ARCH}" in
+	linux-x86_64:Linux:x86_64 | linux-arm64:Linux:aarch64 | linux-arm64:Linux:arm64 | darwin-arm64:Darwin:arm64) ;;
+	*) run_self_test=0 ;;
+	esac
+fi
+
+if [ "$run_self_test" -eq 1 ]; then
+	"${LLMMGR_INSTALL_DIR}/llmmgr" --version ||
+		die "installed binary failed --version"
+else
+	echo "install.sh: skipping --version smoke check (target ${TARGET} cannot execute on ${HOST_OS}/${HOST_ARCH}, or LLMMGR_SKIP_SELF_TEST is set)"
+fi
+echo "install.sh: installed llmmgr ${LLMMGR_VERSION} (${TARGET}) to ${LLMMGR_INSTALL_DIR}/llmmgr"
 
 case ":${PATH}:" in
 *":${LLMMGR_INSTALL_DIR}:"*) ;;

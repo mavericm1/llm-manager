@@ -1,16 +1,20 @@
-# .github/workflows/release-llmmgr.yml — v0.1+ binary release pipeline for
-# the llmmgr control-plane binary.
+# .github/workflows/release-llmmgr.yml — v0.1+ multi-platform binary release
+# pipeline for the llmmgr control-plane binary.
 #
 # ZERO manual secrets required: everything uses the built-in GITHUB_TOKEN
 # and GitHub's OIDC attestation. Flow:
 #   1. nix flake check gate (frozen docs, contract tests, go vet/test);
-#   2. deterministic static packaging (scripts/package-llmmgr.sh) producing
-#      .tar.gz + .tar.zst + raw binary + SHA256SUMS.txt;
+#   2. deterministic multi-platform packaging (scripts/package-llmmgr.sh
+#      --target all) producing, per target (linux-x86_64, linux-arm64,
+#      darwin-arm64): .tar.gz + .tar.zst + raw binary, plus ONE combined
+#      SHA256SUMS.txt;
 #   3. sha256sum -c verification of every asset;
-#   4. SLSA-style build provenance attestation (actions/attest-build-provenance);
-#   5. GHCR container publish (docker/build-push-action, target `prebuilt` —
-#      the exact verified release binary embedded, zero recompilation) with
-#      build provenance attestation;
+#   4. SLSA-style build provenance attestation over ALL release assets
+#      (actions/attest-build-provenance);
+#   5. GHCR multi-arch container publish (docker/build-push-action, target
+#      `prebuilt`, platforms linux/amd64 + linux/arm64 — the exact Nix-
+#      verified release binaries embedded per arch, zero recompilation)
+#      with build provenance attestation;
 #   6. GitHub Release creation with the one-line install instructions.
 
 name: release llmmgr
@@ -67,8 +71,8 @@ jobs:
       - name: Nix flake check (release gate)
         run: nix flake check
 
-      - name: Package deterministic release assets
-        run: nix develop --command ./scripts/package-llmmgr.sh --version "${{ steps.tag.outputs.tag }}" --out-dir dist/release
+      - name: Package deterministic release assets (all platforms)
+        run: nix develop --command ./scripts/package-llmmgr.sh --version "${{ steps.tag.outputs.tag }}" --target all --out-dir dist/release
 
       - name: Verify SHA256SUMS.txt
         run: |
@@ -83,6 +87,12 @@ jobs:
             dist/release/llmmgr-*-linux-x86_64.tar.gz
             dist/release/llmmgr-*-linux-x86_64.tar.zst
             dist/release/llmmgr-*-linux-x86_64
+            dist/release/llmmgr-*-linux-arm64.tar.gz
+            dist/release/llmmgr-*-linux-arm64.tar.zst
+            dist/release/llmmgr-*-linux-arm64
+            dist/release/llmmgr-*-darwin-arm64.tar.gz
+            dist/release/llmmgr-*-darwin-arm64.tar.zst
+            dist/release/llmmgr-*-darwin-arm64
 
       - name: Compute container image name
         id: image
@@ -91,6 +101,21 @@ jobs:
           IMAGE_NAME="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           echo "name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
           echo "Container image: ${IMAGE_NAME}"
+
+      - name: Stage multi-arch Docker build context
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The `prebuilt` Dockerfile target resolves LLMMGR_BIN to
+          # ${TARGETARCH}/llmmgr, so the context carries one verified
+          # Nix-built release binary per architecture.
+          mkdir -p dist/docker-context/amd64 dist/docker-context/arm64
+          cp "dist/release/llmmgr-${TAG}-linux-x86_64" dist/docker-context/amd64/llmmgr
+          cp "dist/release/llmmgr-${TAG}-linux-arm64" dist/docker-context/arm64/llmmgr
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -112,17 +137,15 @@ jobs:
             type=raw,value=${{ steps.tag.outputs.version }}
             type=raw,value=latest,enable=${{ !contains(steps.tag.outputs.tag, '-') }}
 
-      - name: Build & push container image
+      - name: Build & push multi-arch container image
         id: docker_build
         uses: docker/build-push-action@v7
         with:
-          context: dist/release
+          context: dist/docker-context
           file: Dockerfile
           target: prebuilt
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
-          build-args: |
-            LLMMGR_BIN=llmmgr-${{ steps.tag.outputs.tag }}-linux-x86_64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
@@ -146,9 +169,19 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
           \`\`\`
 
-          Or pull the production container image (Ubuntu 26.04 runtime,
-          NVIDIA/Vulkan GPU passthrough, persistent /data volume — see
-          docs/docker.md):
+          The installer auto-detects your platform and supports:
+
+          - **Linux x86_64** — fully static binary (zero DT_NEEDED, no PT_INTERP)
+          - **Linux arm64** — fully static binary
+          - **Apple Silicon macOS** (\`darwin-arm64\`) — native binary with Metal GPU acceleration
+
+          Or pull the multi-arch production container image (Ubuntu 26.04
+          runtime, NVIDIA/Vulkan GPU passthrough, persistent /data volume —
+          see docs/docker.md; published for \`linux/amd64\` and \`linux/arm64\`).
+          Note: Docker containers always run a Linux kernel, so on Apple
+          Silicon Macs the container runs \`linux/arm64\` CPU-only without
+          Metal — use the native \`darwin-arm64\` binary via install.sh (or
+          \`nix run\`) for Metal GPU acceleration:
 
           \`\`\`sh
           docker pull ghcr.io/mavericm1/llm-manager:${TAG}
@@ -160,10 +193,11 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           \`\`\`
 
-          The .tar.gz / .tar.zst archives contain the fully static llmmgr
-          binary (zero DT_NEEDED, no PT_INTERP, runs on any x86_64 Linux),
-          README.md and LICENSE. The raw llmmgr-<version>-linux-x86_64 file
-          is the bare executable.
+          Assets: \`llmmgr-<version>-<target>.tar.gz\`, \`llmmgr-<version>-<target>.tar.zst\`
+          and the raw \`llmmgr-<version>-<target>\` executable for each target
+          (\`linux-x86_64\`, \`linux-arm64\`, \`darwin-arm64\`). The archives
+          contain the llmmgr binary, README.md and LICENSE; the raw file is
+          the bare executable.
           EOF
           gh release create "$TAG" dist/release/* \
             --title "llmmgr $TAG" \
