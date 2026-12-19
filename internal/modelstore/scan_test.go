@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -521,6 +522,93 @@ func TestImportSymlinkTargetBrokenReportsBothErrors(t *testing.T) {
 	}
 	if !errors.Is(err, ErrMemberMissing) {
 		t.Fatalf("ResolveMembers(broken) = %v, want ErrMemberMissing too", err)
+	}
+}
+
+// TestScanDirectoryMuseGlimmerAuxiliarySkips verifies the Muse Glimmer 1.5
+// auxiliary-file rules: LoRA adapters are skipped by name, and GGUF files
+// whose HEADER declares the dflash drafter architecture are skipped even
+// when their filename says nothing about drafters — standalone and split
+// shard sets alike.
+func TestScanDirectoryMuseGlimmerAuxiliarySkips(t *testing.T) {
+	root := realTempDir(t)
+
+	// 1. LoRA adapter (name-based skip, valid GGUF or not).
+	writeFile(t, filepath.Join(root, "Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf"), buildLLaMaGGUF(t, 15))
+
+	// 2. Standalone drafter whose filename is neutral: the header carries
+	// general.architecture "dflash".
+	writeFile(t, filepath.Join(root, "Muse-Glimmer-Draft.gguf"), buildSyntheticGGUF(t, "dflash", 4, nil))
+
+	// 3. Split drafter shard set with neutral shard filenames.
+	writeFile(t, filepath.Join(root, "split", "Muse-00001-of-00002.gguf"), buildSyntheticGGUF(t, "dflash", 4, func(b *ggufBuilder) {
+		b.kvUint("split.no", 4, 0)
+		b.kvUint("split.count", 4, 2)
+		b.kvUint("split.tensors.count", 10, 0)
+	}))
+	writeFile(t, filepath.Join(root, "split", "Muse-00002-of-00002.gguf"), buildSyntheticGGUF(t, "dflash", 4, func(b *ggufBuilder) {
+		b.kvUint("split.no", 4, 1)
+		b.kvUint("split.count", 4, 2)
+		b.kvUint("split.tensors.count", 10, 0)
+	}))
+
+	// 4. A genuine standalone model must still be a candidate.
+	writeFile(t, filepath.Join(root, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"), buildLLaMaGGUF(t, 14))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 1 || res.Candidates[0].Alias != "muse-glimmer-1.5-30b-int4-q4_k" {
+		t.Fatalf("candidates = %v, want only the main weights", candidateAliases(res))
+	}
+
+	skipReason := map[string]string{}
+	for _, s := range res.Skipped {
+		skipReason[filepath.Base(s.Path)] = s.Reason
+	}
+	if r, ok := skipReason["Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf"]; !ok || r != "LoRA adapter (not standalone weights)" {
+		t.Errorf("LoRA skip = %q (ok=%v), want \"LoRA adapter (not standalone weights)\"", r, ok)
+	}
+	const drafterReason = "speculative-decoding draft model (GGUF header IsDrafter)"
+	for _, name := range []string{"Muse-Glimmer-Draft.gguf", "Muse-00001-of-00002.gguf", "Muse-00002-of-00002.gguf"} {
+		if r, ok := skipReason[name]; !ok || r != drafterReason {
+			t.Errorf("skip[%s] = %q (ok=%v), want %q", name, r, ok, drafterReason)
+		}
+	}
+}
+
+// TestDetectQuantMuseGlimmerTokens verifies the extended quant-token
+// pattern recognizes the Muse Glimmer 1.5-era quant labels in filenames
+// while keeping strict boundaries.
+func TestDetectQuantMuseGlimmerTokens(t *testing.T) {
+	tests := []struct {
+		fileName string
+		want     string
+	}{
+		{"Muse-Glimmer-1.5-30B-NVFP4.gguf", "NVFP4"},
+		{"Muse-Glimmer-1.5-30B-MXFP4_MOE.gguf", "MXFP4_MOE"},
+		{"Muse-Glimmer-1.5-30B-MXFP4.gguf", "MXFP4"},
+		{"Muse-Glimmer-1.5-30B-TQ1_0.gguf", "TQ1_0"},
+		{"Muse-Glimmer-1.5-30B-TQ2_0.gguf", "TQ2_0"},
+		{"Muse-Glimmer-1.5-30B-F8_E4M3.gguf", "F8_E4M3"},
+		{"Muse-Glimmer-1.5-30B-PTQ1_0.gguf", "PTQ1_0"},
+		{"Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", "Q4_K_XL"},
+		// Strict boundaries: Q4_K never matches Q4_K_M/S/XL tokens.
+		{"Muse-Glimmer-1.5-30B-Q4_K.gguf", "Q4_K"},
+		// No quant token and no file_type: empty.
+		{"Muse-Glimmer-1.5-30B.gguf", ""},
+	}
+	for _, tc := range tests {
+		got := detectQuant(tc.fileName, gguf.Info{})
+		if got != tc.want {
+			t.Errorf("detectQuant(%q) = %q, want %q", tc.fileName, got, tc.want)
+		}
+	}
+	// The header file_type remains the fallback when no token matches.
+	got := detectQuant("Muse-Glimmer.gguf", gguf.Info{HasFileType: true, FileType: 39, QuantType: "NVFP4"})
+	if got != "NVFP4" {
+		t.Errorf("detectQuant fallback = %q, want NVFP4 (file_type 39)", got)
 	}
 }
 

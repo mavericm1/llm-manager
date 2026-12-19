@@ -65,18 +65,24 @@ var (
 	// scanBpwPattern matches "4.6bpw" / "3.7bpw" style quant labels.
 	scanBpwPattern = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)bpw`)
 	// scanQuantTokenPattern matches quant-like filename tokens (Q4_K_M,
-	// IQ4_XS, Q8_0, MXFP4, F16, BF16, F32, ...).
-	scanQuantTokenPattern = regexp.MustCompile(`(?i)^(?:iq[0-9][a-z0-9_]*|q[0-9][a-z0-9_]*|bf16|f16|f32|mxfp4)$`)
+	// IQ4_XS, Q8_0, MXFP4, MXFP4_MOE, NVFP4, TQ1_0, TQ2_0, F8_E4M3,
+	// PTQ1_0, F16, BF16, F32, ...).
+	scanQuantTokenPattern = regexp.MustCompile(`(?i)^(?:iq[0-9][a-z0-9_]*|q[0-9][a-z0-9_]*|bf16|f16|f32|mxfp4_moe|mxfp4|nvfp4|tq[12]_0|f8_e4m3|ptq1_0)$`)
 	// scanMtpPattern matches MTP / speculative-decoding draft heads.
 	scanMtpPattern = regexp.MustCompile(`(?i)^mtp[-_.]|[-_.]mtp[-_.]`)
+	// scanLoRAPattern matches a "lora" token in a GGUF basename stem
+	// (Muse Glimmer 1.5 LoRA adapters, e.g.
+	// "Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf").
+	scanLoRAPattern = regexp.MustCompile(`(?i)(?:^|[-_.])lora(?:[-_.]|$)`)
 )
 
 // ScanDirectory recursively scans rootDir for importable local models:
 // standalone and split GGUF weight sets (with auto-paired mmproj
 // companions) and safetensors snapshot directories. Hidden directories
 // (".cache", ".git", ...) are skipped; non-standalone auxiliary GGUF files
-// (imatrix calibration data, MTP / dflash draft heads, projectors without
-// an unambiguous weight partner, incomplete split sets) are recorded in
+// (imatrix calibration data, MTP / dflash draft heads — by name or by the
+// GGUF header's dflash architecture, LoRA adapters, projectors without an
+// unambiguous weight partner, incomplete split sets) are recorded in
 // Skipped with a clear reason instead of crashing the scan.
 //
 // The top-level rootDir may itself be a symlink (it is followed); nested
@@ -191,6 +197,8 @@ func scanOneDir(dir string, entries []os.DirEntry, res *ScanResult) {
 				res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "calibration imatrix (not standalone weights)"})
 			case scanMtpPattern.MatchString(name) || strings.Contains(lower, "dflash"):
 				res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "MTP / speculative-decoding draft head (not standalone weights)"})
+			case scanLoRAPattern.MatchString(strings.TrimSuffix(name, filepath.Ext(name))):
+				res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "LoRA adapter (not standalone weights)"})
 			default:
 				if m := scanShardPattern.FindStringSubmatch(name); m != nil {
 					// Collected into shard groups below.
@@ -205,6 +213,14 @@ func scanOneDir(dir string, entries []os.DirEntry, res *ScanResult) {
 					}
 					if info.IsProjector {
 						res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "vision projector (GGUF header IsProjector)"})
+						continue
+					}
+					if info.IsDrafter {
+						// Speculative-decoding drafter (e.g. the Muse
+						// Glimmer 1.5 DFlash-2 files) whose filename does
+						// not say "dflash"/"mtp": still not standalone
+						// weights.
+						res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "speculative-decoding draft model (GGUF header IsDrafter)"})
 						continue
 					}
 					ds.weightGroups = append(ds.weightGroups, scanWeightGroup{
@@ -345,6 +361,15 @@ func (ds *dirScan) groupSplitShards(res *ScanResult) {
 			if info.IsProjector {
 				for _, p := range paths {
 					res.Skipped = append(res.Skipped, ScannedFile{Path: p, Reason: "vision projector (GGUF header IsProjector)"})
+				}
+				continue
+			}
+			if info.IsDrafter {
+				// Speculative-decoding drafter shard set (e.g. the Muse
+				// Glimmer 1.5 DFlash-2 files) whose filenames do not say
+				// "dflash"/"mtp": still not standalone weights.
+				for _, p := range paths {
+					res.Skipped = append(res.Skipped, ScannedFile{Path: p, Reason: "speculative-decoding draft model (GGUF header IsDrafter)"})
 				}
 				continue
 			}
