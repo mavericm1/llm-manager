@@ -62,6 +62,20 @@ nix run github:mavericm1/llm-manager -- --help   # run the CLI directly
 nix build github:mavericm1/llm-manager#llmmgr    # → ./result/bin/llmmgr
 ```
 
+Docker (production runtime image, published automatically on every release):
+
+```sh
+docker pull ghcr.io/mavericm1/llm-manager:latest
+LLMMGR_API_KEY=secret docker compose -f docker-compose.serve.yml up -d
+curl -fsS http://127.0.0.1:8080/healthz
+```
+
+Production containers use `Dockerfile` + `docker-compose.serve.yml`
+(Ubuntu 26.04 runtime, GPU passthrough, persistent `/data` volume); the
+Nix dev environment uses `Dockerfile.dev` + `docker-compose.yml` (see
+[Contributing](#contributing)). Full guide:
+**[docs/docker.md](docs/docker.md)**.
+
 ## Quick build & verify
 
 ```sh
@@ -291,6 +305,7 @@ in `state/logs/`.
 ## Documentation map
 
 - **[docs/quickstart.md](docs/quickstart.md)** — verified turnkey local guide (build → engines → models → run → serve → profiles → state → other hosts)
+- **[docs/docker.md](docs/docker.md)** — production container guide: GHCR image, volumes & persistent storage, NVIDIA/Vulkan GPU passthrough, first-run provisioning inside Docker
 - **[docs/contributing.md](docs/contributing.md)** — contributor guide: Docker/Compose dev environment (no Nix needed), native Nix workflow, repo rules, recipe workflow, PR checklist
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** — the design (frozen spec; owner-approved)
 - **[AGENTGUIDE.md](AGENTGUIDE.md)** — mandatory onboarding for contributors & agents (frozen)

@@ -10,6 +10,10 @@
 #   4. package-llmmgr.sh smoke    — the release packaging pipeline stays
 #                                   green on every push/PR (static build +
 #                                   verify-elf gate + SHA256SUMS)
+#   5. Docker production image    — the Ubuntu 26.04 runtime image builds,
+#                                   --version works, the embedded recipe
+#                                   catalog lists, and the automatic /data
+#                                   volume is writable by non-root llmmgr
 
 name: CI
 
@@ -55,3 +59,27 @@ jobs:
         run: |
           cd /tmp/llmmgr-ci-dist
           sha256sum -c SHA256SUMS.txt
+
+      - name: Docker production image — build (default runtime target)
+        run: |
+          docker build \
+            --build-arg VERSION=ci-smoke \
+            --build-arg COMMIT=$(git rev-parse --short HEAD) \
+            -t llmmgr:ci-smoke .
+
+      - name: Docker production image — --version
+        run: docker run --rm llmmgr:ci-smoke --version
+
+      - name: Docker production image — embedded recipe catalog
+        run: docker run --rm llmmgr:ci-smoke engine recipes --no-sync
+
+      - name: Docker production image — /data volume writable as non-root llmmgr
+        run: |
+          # Zero -v flags: the image's VOLUME ["/data"] is auto-created and
+          # the non-root llmmgr user (UID 10001) must be able to write its
+          # config/state directories (profile set exercises the full
+          # config-write path).
+          docker run --rm llmmgr:ci-smoke profile set smoke --ctx 4096
+
+      - name: Clean up CI image
+        run: docker rmi llmmgr:ci-smoke

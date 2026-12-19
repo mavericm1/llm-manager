@@ -1,0 +1,85 @@
+# docker-compose.serve.yml — PRODUCTION runtime Compose file for llm-manager.
+#
+# Clearly separate from the Nix dev environment (docker-compose.yml +
+# Dockerfile.dev, which is for developing/contributing). This file runs the
+# released production image: Ubuntu 26.04 base, non-root user 10001,
+# persistent /data volume, OpenAI-compatible router on 127.0.0.1:8080.
+# Full guide: docs/docker.md.
+#
+#   LLMMGR_API_KEY=... docker compose -f docker-compose.serve.yml up -d
+#   curl -fsS http://127.0.0.1:8080/healthz
+
+services:
+  llmmgr:
+    image: ghcr.io/mavericm1/llm-manager:latest
+    # Build from the repo instead of pulling GHCR (local development of the
+    # image itself):
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    restart: unless-stopped
+    # Loopback-only by default; the router refuses non-loopback binds
+    # without an API key (enforced via LLMMGR_API_KEY below).
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      # Required for the 0.0.0.0 bind inside the container (router bind
+      # policy: non-loopback hosts require a bearer API key).
+      LLMMGR_API_KEY: ${LLMMGR_API_KEY:?set LLMMGR_API_KEY before starting (required for 0.0.0.0 bind)}
+      # Optional: unlocks gated Hugging Face repos for `llmmgr pull`.
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      # Automatic persistent Docker volume: installed engines, pulled
+      # models, the five catalog/state JSONs, config and cache survive
+      # container recreation — unless replaced with host bind mounts below.
+      - llmmgr-data:/data
+      # Mount an EXISTING host model library read-only (zero-copy: models
+      # are registered by symlink, never duplicated), then run inside the
+      # container:  llmmgr import --scan /models --catalog
+      # - /path/to/your/models:/models:ro
+      # Replace /data with a plain host bind mount instead of the Docker
+      # volume (files owned by UID/GID 10001 inside the container):
+      # - ./data:/data
+      # ...or bind separate host directories for engines and models:
+      # - /fast-ssd/llmmgr-engines:/data/share/llm-manager/engines
+      # - /big-hdd/llmmgr-models:/data/share/llm-manager/models
+
+    # -----------------------------------------------------------------------
+    # GPU passthrough — pick ONE method and uncomment it.
+    # -----------------------------------------------------------------------
+    # Option A — NVIDIA via nvidia-container-toolkit (GPU capabilities).
+    # NVIDIA_DRIVER_CAPABILITIES=compute,utility is pre-set in the image, so
+    # libcuda.so.1 AND nvidia-smi are both injected automatically:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all            # ...or device_ids: ["0"] for one GPU
+    #           capabilities: [gpu]
+
+    # Option B — Direct device bindings (no NVIDIA container toolkit needed).
+    # Intel Arc / Intel iGPU / AMD Vulkan (Mesa 26.2 + Vulkan 1.4 are
+    # bundled in the image):
+    # devices:
+    #   - "/dev/dri:/dev/dri"
+    # # If the container user cannot access the render node, add the host
+    # # render group:  group_add: ["$(stat -c '%g' /dev/dri/renderD128)"]
+    # (Compose does not expand shell commands — paste the numeric GID.)
+    # AMD ROCm KFD + DRI (both):
+    # devices:
+    #   - "/dev/kfd:/dev/kfd"
+    #   - "/dev/dri:/dev/dri"
+    # CDI (Docker 25+ / Podman, after `cdi create`):
+    # devices:
+    #   - "nvidia.com/gpu=all"
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  llmmgr-data:
