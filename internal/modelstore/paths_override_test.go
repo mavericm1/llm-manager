@@ -112,6 +112,10 @@ func TestImportSymlinkModeWithOverriddenModelsDir(t *testing.T) {
 	if err := os.WriteFile(src, fixture, 0o644); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
+	wantSrc, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		t.Fatalf("eval symlinks %q: %v", src, err)
+	}
 
 	ms, _, modelsDir := newOverrideManager(t)
 	ctx := context.Background()
@@ -123,9 +127,9 @@ func TestImportSymlinkModeWithOverriddenModelsDir(t *testing.T) {
 	if len(set.Members) != 1 || set.Members[0].SymlinkTarget == "" {
 		t.Fatalf("members = %+v, want a symlink member", set.Members)
 	}
-	// The symlink TARGET is the original source file ...
-	if set.Members[0].SymlinkTarget != src {
-		t.Errorf("symlink target = %q, want the source %q", set.Members[0].SymlinkTarget, src)
+	// The symlink TARGET is the canonicalized original source file ...
+	if set.Members[0].SymlinkTarget != wantSrc {
+		t.Errorf("symlink target = %q, want the source %q", set.Members[0].SymlinkTarget, wantSrc)
 	}
 	// ... while the managed symlink itself lives under the OVERRIDE.
 	managed := filepath.Join(modelsDir, "local", set.Repo, set.Revision, set.Members[0].RelativePath)
@@ -136,16 +140,16 @@ func TestImportSymlinkModeWithOverriddenModelsDir(t *testing.T) {
 	if fi.Mode()&os.ModeSymlink == 0 {
 		t.Error("managed member is not a symlink")
 	}
-	if target, rerr := os.Readlink(managed); rerr != nil || target != src {
-		t.Errorf("readlink = %q (%v), want %q", target, rerr, src)
+	if target, rerr := os.Readlink(managed); rerr != nil || target != wantSrc {
+		t.Errorf("readlink = %q (%v), want %q", target, rerr, wantSrc)
 	}
 	// ResolveMembers returns the validated symlink target for runtime use.
 	resolved, err := ms.ResolveMembers(ctx, set)
 	if err != nil {
 		t.Fatalf("ResolveMembers with overridden models_dir: %v", err)
 	}
-	if len(resolved) != 1 || resolved[0].AbsPath != src {
-		t.Errorf("resolved member = %+v, want the validated target %q", resolved, src)
+	if len(resolved) != 1 || resolved[0].AbsPath != wantSrc {
+		t.Errorf("resolved member = %+v, want the validated target %q", resolved, wantSrc)
 	}
 }
 
