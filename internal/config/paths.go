@@ -25,11 +25,22 @@ const AppDirName = "llm-manager"
 //	data:    $XDG_DATA_HOME   or ~/.local/share + /llm-manager
 //	cache:   $XDG_CACHE_HOME  or ~/.cache   + /llm-manager
 //	state:   $XDG_STATE_HOME  or ~/.local/state + /llm-manager
+//
+// The optional config.toml [paths] overrides (see ApplyOverrides) replace
+// the data/cache/state homes and the models/engines/logs directories
+// individually; the config home ALWAYS stays the XDG config directory so
+// config.toml itself remains locatable.
 type Paths struct {
 	configHome string
 	dataHome   string
 	cacheHome  string
 	stateHome  string
+
+	// Explicit per-directory overrides (empty = derived from the XDG
+	// base homes). Set only by ApplyOverrides.
+	modelsDir  string
+	enginesDir string
+	logsDir    string
 }
 
 // envBase returns the XDG base directory for key, falling back to def when
@@ -74,6 +85,46 @@ func PathsFromRoot(root string) Paths {
 	}
 }
 
+// ExpandPath expands a leading "~" or "~/" to the user's home directory
+// and cleans the result. Empty input yields empty; a value without a
+// leading "~" is returned cleaned unchanged. When the home directory
+// cannot be resolved, a "~" value is returned unchanged.
+func ExpandPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/"))
+		}
+	}
+	return filepath.Clean(p)
+}
+
+// ApplyOverrides returns a copy of p with the config.toml [paths] storage
+// overrides applied (see PathsConfig). Empty override fields keep the
+// XDG-derived default, so applying an empty PathsConfig restores the
+// plain XDG layout exactly. Leading "~" is expanded to the home
+// directory. The config home ALWAYS stays the XDG config directory so
+// config.toml itself remains locatable regardless of overrides.
+func (p Paths) ApplyOverrides(o PathsConfig) Paths {
+	out := p
+	if v := ExpandPath(o.StateDir); v != "" {
+		out.stateHome = v
+	}
+	if v := ExpandPath(o.DataDir); v != "" {
+		out.dataHome = v
+	}
+	if v := ExpandPath(o.CacheDir); v != "" {
+		out.cacheHome = v
+	}
+	// Per-directory overrides replace the derived default wholesale.
+	out.modelsDir = ExpandPath(o.ModelsDir)
+	out.enginesDir = ExpandPath(o.EnginesDir)
+	out.logsDir = ExpandPath(o.LogsDir)
+	return out
+}
+
 // ConfigHome is the llm-manager config directory.
 func (p Paths) ConfigHome() string { return p.configHome }
 
@@ -92,8 +143,14 @@ func (p Paths) ConfigFile() string { return filepath.Join(p.configHome, "config.
 // AliasesFile is <config>/aliases.toml.
 func (p Paths) AliasesFile() string { return filepath.Join(p.configHome, "aliases.toml") }
 
-// ModelsDir is <data>/models.
-func (p Paths) ModelsDir() string { return filepath.Join(p.dataHome, "models") }
+// ModelsDir is <data>/models, or the configured models_dir override when
+// set (an override is independent of data_dir and may live anywhere).
+func (p Paths) ModelsDir() string {
+	if p.modelsDir != "" {
+		return p.modelsDir
+	}
+	return filepath.Join(p.dataHome, "models")
+}
 
 // ModelDir is <data>/models/<org>/<repo>/<rev> with every segment validated
 // against path traversal and symlink escape.
@@ -101,8 +158,14 @@ func (p Paths) ModelDir(org, repo, rev string) (string, error) {
 	return SafeJoin(p.ModelsDir(), org, repo, rev)
 }
 
-// EnginesDir is <data>/engines.
-func (p Paths) EnginesDir() string { return filepath.Join(p.dataHome, "engines") }
+// EnginesDir is <data>/engines, or the configured engines_dir override
+// when set (an override is independent of data_dir and may live anywhere).
+func (p Paths) EnginesDir() string {
+	if p.enginesDir != "" {
+		return p.enginesDir
+	}
+	return filepath.Join(p.dataHome, "engines")
+}
 
 // EngineInstallDir is
 // <data>/engines/<name>/<variant>/<version>/<sha> with every segment
@@ -118,8 +181,14 @@ func (p Paths) DownloadsCacheDir() string { return filepath.Join(p.cacheHome, "d
 // persisted channel history lives in the state directory instead).
 func (p Paths) IndexesCacheDir() string { return filepath.Join(p.cacheHome, "indexes") }
 
-// LogsDir is <state>/logs.
-func (p Paths) LogsDir() string { return filepath.Join(p.stateHome, "logs") }
+// LogsDir is <state>/logs, or the configured logs_dir override when set
+// (an override is independent of state_dir and may live anywhere).
+func (p Paths) LogsDir() string {
+	if p.logsDir != "" {
+		return p.logsDir
+	}
+	return filepath.Join(p.stateHome, "logs")
+}
 
 // LocksDir is <state>/locks (per-file flock lock files, <name>.lock).
 func (p Paths) LocksDir() string { return filepath.Join(p.stateHome, "locks") }

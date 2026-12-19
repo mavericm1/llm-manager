@@ -73,7 +73,7 @@ func (s *Service) ListRecipes(ctx context.Context, modeFilter, recipesDir string
 		return nil, fmt.Errorf("tui: read recipe catalog: %w", err)
 	}
 	if syncKnown {
-		if _, serr := installer.SyncKnownRecipes(ctx, s.stores, entries); serr != nil {
+		if _, serr := installer.SyncKnownRecipes(ctx, s.Stores(), entries); serr != nil {
 			s.warn("warning: knownRecipes.json sync failed: %v", serr)
 		}
 	}

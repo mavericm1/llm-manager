@@ -103,6 +103,14 @@ type Service struct {
 	cfg    ServiceConfig
 	stores *store.Manager
 
+	// basePaths is the XDG layout WITHOUT config.toml [paths] overrides;
+	// paths is the EFFECTIVE layout (basePaths with cfg.Config.Paths
+	// applied). Both are rebuilt together on SaveConfig/ReloadConfig so
+	// clearing an override cleanly reverts to the XDG default; the store
+	// manager is rebuilt when StateHome changes. Guarded by mu.
+	basePaths config.Paths
+	paths     config.Paths
+
 	// prober is the SINGLE shared hardware prober (hwdetect.Prober caches
 	// each snapshot for its TTL): every Service probe — the header badge,
 	// the quant browser, the resolver, the serve ledger and every catalog
@@ -110,14 +118,16 @@ type Service struct {
 	// nvidia-smi/vulkaninfo per catalog entry.
 	prober *hwdetect.Prober
 
-	// mu guards the mutable in-memory Config and Aliases documents
-	// (SetAlias / SaveConfig reload them after an atomic save).
+	// mu guards the mutable in-memory Config, Aliases, path layouts and
+	// the store manager (SetAlias / SaveConfig / ReloadConfig rebuild
+	// them after an atomic save).
 	mu sync.RWMutex
 }
 
 // NewService builds the TUI service over the given configuration. The
 // shared store manager is built once so every view sees one consistent
-// state view (the CLI App does the same).
+// state view (the CLI App does the same). The config.toml [paths] storage
+// overrides are applied on top of the XDG base layout immediately.
 func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Paths.StateHome() == "" || cfg.Paths.LogsDir() == "" {
 		return nil, fmt.Errorf("tui: paths resolve an empty state/logs directory")
@@ -128,14 +138,54 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Aliases == nil {
 		cfg.Aliases = config.DefaultAliases()
 	}
-	return &Service{cfg: cfg, stores: store.NewManager(cfg.Paths), prober: hwdetect.NewProber()}, nil
+	effective := cfg.Paths.ApplyOverrides(cfg.Config.Paths)
+	return &Service{
+		cfg:       cfg,
+		stores:    store.NewManager(effective),
+		basePaths: cfg.Paths,
+		paths:     effective,
+		prober:    hwdetect.NewProber(),
+	}, nil
 }
 
-// Paths returns the resolved XDG layout.
-func (s *Service) Paths() config.Paths { return s.cfg.Paths }
+// Paths returns the EFFECTIVE XDG layout (the XDG base with the
+// config.toml [paths] overrides applied).
+func (s *Service) Paths() config.Paths { return s.effPaths() }
 
-// Stores returns the shared 1A store manager.
-func (s *Service) Stores() *store.Manager { return s.stores }
+// BasePaths returns the XDG layout WITHOUT the config.toml [paths]
+// overrides.
+func (s *Service) BasePaths() config.Paths {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.basePaths
+}
+
+// effPaths returns the effective layout under the read lock.
+func (s *Service) effPaths() config.Paths {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.paths
+}
+
+// Stores returns the shared 1A store manager (rebuilt whenever the
+// effective StateHome changes).
+func (s *Service) Stores() *store.Manager {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.stores
+}
+
+// applyConfigPaths stores cfg as the in-memory config document and
+// recomputes the effective paths from the XDG base layout, rebuilding the
+// store manager when StateHome changed. Callers hold s.mu.
+func (s *Service) applyConfigPaths(cfg *config.Config) {
+	oldState := s.paths.StateHome()
+	s.cfg.Config = cfg
+	s.paths = s.basePaths.ApplyOverrides(cfg.Paths)
+	if s.paths.StateHome() != oldState {
+		s.stores = store.NewManager(s.paths)
+	}
+}
 
 // BuildInfo returns the version, commit and build date strings.
 func (s *Service) BuildInfo() (version, commit, date string) {
@@ -157,28 +207,32 @@ func (s *Service) GetAliases() config.Aliases {
 }
 
 // SaveConfig validates cfg, atomically writes config.toml and reloads the
-// in-memory document on success.
+// in-memory document on success. The effective paths are recomputed from
+// the XDG base layout (config.toml [paths] overrides), so editing or
+// clearing a storage path takes effect immediately.
 func (s *Service) SaveConfig(cfg *config.Config) error {
+	// The config home is ALWAYS the XDG base (never overridable), so
+	// config.toml stays locatable regardless of path overrides.
 	path := s.cfg.Paths.ConfigFile()
 	if err := config.SaveConfig(path, cfg); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.cfg.Config = cfg
+	s.applyConfigPaths(cfg)
 	s.mu.Unlock()
 	return nil
 }
 
 // ReloadConfig re-reads config.toml from disk into the in-memory document
 // (falling back to defaults if absent) so external CLI edits appear on F5
-// or tab refresh.
+// or tab refresh. The effective paths are recomputed as well.
 func (s *Service) ReloadConfig() error {
 	cfg, err := config.LoadConfig(s.cfg.Paths.ConfigFile())
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.cfg.Config = cfg
+	s.applyConfigPaths(cfg)
 	s.mu.Unlock()
 	return nil
 }
@@ -304,8 +358,9 @@ func (s *Service) ModelManager() (*modelstore.Manager, error) {
 	}
 	s.mu.RLock()
 	al := s.cfg.Aliases
+	paths := s.paths
 	s.mu.RUnlock()
-	return modelstore.NewManager(s.cfg.Paths, s.stores, aliases.NewResolver(al, hub), s.DownloadClient()), nil
+	return modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, hub), s.DownloadClient()), nil
 }
 
 // embeddedTrustedKeysPattern selects every trusted Minisign Ed25519 public
@@ -402,7 +457,7 @@ func (s *Service) IndexClient() (*index.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := index.NewClient(s.cfg.Paths, s.stores, s.ResolvedRegistryURL(), keys)
+	c := index.NewClient(s.effPaths(), s.Stores(), s.ResolvedRegistryURL(), keys)
 	c.AllowInsecureLoopback = s.cfg.AllowInsecureLoopback
 	return c, nil
 }
@@ -415,8 +470,8 @@ func (s *Service) Installer() (*installer.Installer, error) {
 		return nil, err
 	}
 	return &installer.Installer{
-		Paths:     s.cfg.Paths,
-		Stores:    s.stores,
+		Paths:     s.effPaths(),
+		Stores:    s.Stores(),
 		Index:     idx,
 		Downloads: s.DownloadClient(),
 	}, nil
@@ -449,8 +504,8 @@ func (s *Service) NewSupervisor(onState func(adapters.StateEvent)) (*supervisor.
 // readiness timeout (0 selects supervisor.DefaultStartupTimeout).
 func (s *Service) NewSupervisorWithTimeout(startupTimeout time.Duration, onState func(adapters.StateEvent)) (*supervisor.Supervisor, error) {
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:          s.cfg.Paths,
-		Store:          s.stores,
+		Paths:          s.effPaths(),
+		Store:          s.Stores(),
 		Registry:       s.AdapterRegistry(),
 		StartupTimeout: startupTimeout,
 		OnStateChange:  onState,

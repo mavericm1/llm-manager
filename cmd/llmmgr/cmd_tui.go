@@ -79,7 +79,11 @@ func runTUI(app *App, startTab tui.Tab, profilesView, noMouse bool) int {
 	// of blocking the producer.
 	warnCh := make(chan string, 64)
 	svc, err := tui.NewService(tui.ServiceConfig{
-		Paths:                 app.Paths,
+		// The XDG BASE layout: the TUI applies the config.toml [paths]
+		// overrides itself (from app.Config) and re-applies them on every
+		// SaveConfig/ReloadConfig, so clearing an override in the TUI
+		// cleanly reverts to the XDG default.
+		Paths:                 app.BasePaths(),
 		Config:                app.Config,
 		Aliases:               app.Aliases,
 		Version:               app.Version,

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -40,6 +41,22 @@ type Config struct {
 	Router   RouterConfig     `toml:"router"`
 	Engine   EngineConfig     `toml:"engine"`
 	Download DownloadConfig   `toml:"download"`
+	Paths    PathsConfig      `toml:"paths,omitempty"`
+}
+
+// PathsConfig carries the OPTIONAL config.toml [paths] storage-path
+// overrides: every non-empty field replaces the corresponding XDG-derived
+// directory (see Paths.ApplyOverrides). An empty field means "not
+// overridden; use the XDG default". A leading "~" expands to the user's
+// home directory. The config home is NEVER overridable so config.toml
+// itself stays locatable.
+type PathsConfig struct {
+	DataDir    string `toml:"data_dir,omitempty"`    // overrides DataHome()
+	ModelsDir  string `toml:"models_dir,omitempty"`  // overrides ModelsDir()
+	EnginesDir string `toml:"engines_dir,omitempty"` // overrides EnginesDir()
+	CacheDir   string `toml:"cache_dir,omitempty"`   // overrides CacheHome()
+	StateDir   string `toml:"state_dir,omitempty"`   // overrides StateHome()
+	LogsDir    string `toml:"logs_dir,omitempty"`    // overrides LogsDir()
 }
 
 // RouterConfig controls `llmmgr serve` (ARCHITECTURE.md §9).
@@ -141,6 +158,50 @@ func (c *Config) Validate() error {
 	}
 	if c.Download.Concurrent < 1 {
 		return errors.New("download.concurrent must be >= 1")
+	}
+	if err := c.Paths.Validate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Validate checks every non-empty storage-path override (see
+// ValidatePathOverride).
+func (o PathsConfig) Validate() error {
+	for _, f := range []struct{ name, value string }{
+		{"paths.data_dir", o.DataDir},
+		{"paths.models_dir", o.ModelsDir},
+		{"paths.engines_dir", o.EnginesDir},
+		{"paths.cache_dir", o.CacheDir},
+		{"paths.state_dir", o.StateDir},
+		{"paths.logs_dir", o.LogsDir},
+	} {
+		if err := ValidatePathOverride(f.name, f.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidatePathOverride validates one optional storage-path override:
+// an empty value is always valid ("not overridden; use the XDG
+// default"); a non-empty value must be free of NUL bytes and control
+// characters and must be an absolute path or a leading "~"/"~/..." home
+// path (expanded via ExpandPath).
+func ValidatePathOverride(field, value string) error {
+	if value == "" {
+		return nil
+	}
+	if strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%s %q contains a NUL byte", field, value)
+	}
+	if strings.ContainsFunc(value, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) {
+		return fmt.Errorf("%s %q contains control characters", field, value)
+	}
+	if value != "~" && !strings.HasPrefix(value, "~/") && !filepath.IsAbs(value) {
+		return fmt.Errorf("%s %q must be an absolute path or start with ~ or ~/ (empty = XDG default)", field, value)
 	}
 	return nil
 }
