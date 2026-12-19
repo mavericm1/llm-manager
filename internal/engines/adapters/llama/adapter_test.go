@@ -259,7 +259,7 @@ func TestLlamaBuildCmdMuseGlimmer(t *testing.T) {
 	w.Options.KVCacheTypeV = "q4_1"
 	w.Options.ExtraArgs = []string{
 		"--image-max-tokens", "4096",
-		"--model-draft",
+		"--model-draft", "/models/test/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
 		"--spec-type", "draft-dflash",
 		"--spec-draft-n-max", "15",
 		"-ngld", "999",
@@ -284,7 +284,7 @@ func TestLlamaBuildCmdMuseGlimmer(t *testing.T) {
 	joined := strings.Join(cmd.Args, " ")
 	for _, want := range []string{
 		"--image-max-tokens 4096",
-		"--model-draft",
+		"--model-draft /models/test/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
 		"--spec-type draft-dflash",
 		"--spec-draft-n-max 15",
 		"-ngld 999",

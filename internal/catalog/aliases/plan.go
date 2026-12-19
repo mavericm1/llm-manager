@@ -543,7 +543,7 @@ func collectQuantTokens(members []TreeEntry) []string {
 		for i, t := range parts {
 			add(t)
 			// Compound Dynamic quant: "UD" adjacent to a quant-like token.
-			if i+1 < len(parts) && strings.EqualFold(t, "UD") && quantLikePattern.MatchString(parts[i+1]) {
+			if i+1 < len(parts) && strings.EqualFold(t, "UD") && quantLikePattern.MatchString(strings.ToUpper(parts[i+1])) {
 				add("UD-" + parts[i+1])
 			}
 		}

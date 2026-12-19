@@ -552,8 +552,11 @@ func TestScanDirectoryMuseGlimmerAuxiliarySkips(t *testing.T) {
 		b.kvUint("split.tensors.count", 10, 0)
 	}))
 
-	// 4. A genuine standalone model must still be a candidate.
+	// 4. A realistic Muse Glimmer 1.5 download directory: main weights +
+	// mmproj vision projector (auto-paired) + named DFlash-2 drafter (skipped).
 	writeFile(t, filepath.Join(root, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"), buildLLaMaGGUF(t, 14))
+	writeFile(t, filepath.Join(root, "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"), buildSyntheticGGUF(t, "clip", 3, nil))
+	writeFile(t, filepath.Join(root, "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"), buildSyntheticGGUF(t, "dflash", 15, nil))
 
 	res, err := ScanDirectory(root)
 	if err != nil {
@@ -562,6 +565,9 @@ func TestScanDirectoryMuseGlimmerAuxiliarySkips(t *testing.T) {
 	if len(res.Candidates) != 1 || res.Candidates[0].Alias != "muse-glimmer-1.5-30b-int4-q4_k" {
 		t.Fatalf("candidates = %v, want only the main weights", candidateAliases(res))
 	}
+	if filepath.Base(res.Candidates[0].MMProjPath) != "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf" {
+		t.Errorf("MMProjPath = %q, want auto-paired mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", res.Candidates[0].MMProjPath)
+	}
 
 	skipReason := map[string]string{}
 	for _, s := range res.Skipped {
@@ -569,6 +575,9 @@ func TestScanDirectoryMuseGlimmerAuxiliarySkips(t *testing.T) {
 	}
 	if r, ok := skipReason["Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf"]; !ok || r != "LoRA adapter (not standalone weights)" {
 		t.Errorf("LoRA skip = %q (ok=%v), want \"LoRA adapter (not standalone weights)\"", r, ok)
+	}
+	if r, ok := skipReason["dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"]; !ok || !strings.Contains(r, "draft") {
+		t.Errorf("dflash skip = %q (ok=%v), want draft-head skip reason", r, ok)
 	}
 	const drafterReason = "speculative-decoding draft model (GGUF header IsDrafter)"
 	for _, name := range []string{"Muse-Glimmer-Draft.gguf", "Muse-00001-of-00002.gguf", "Muse-00002-of-00002.gguf"} {

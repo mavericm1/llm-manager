@@ -104,7 +104,7 @@ func TestBuildMemberPlanCompoundUDQuants(t *testing.T) {
 	// still hold ("Q4_K" never matches "Q4_K_XL").
 	entries := []TreeEntry{
 		ggufFile("Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", 16000, testLFSOID),
-		ggufFile("Muse-Glimmer-1.5-30B-UD-IQ2_M.gguf", 9000, testLFSOID),
+		ggufFile("muse-glimmer-1.5-30b-ud-iq2_m.gguf", 9000, testLFSOID),
 	}
 	for _, quant := range []string{"UD-Q4_K_XL", "UD-IQ2_M", "ud-iq2_m"} {
 		req := planReq(quant)
