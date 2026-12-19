@@ -152,10 +152,10 @@ Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 | `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
 | `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
 | `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |
-| `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official b13465 release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
-| `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official b13465 release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
-| `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13465 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
-| `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official b13467 macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
+| `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official b13494 release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
+| `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official b13494 release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
+| `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13494 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official b13494 macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
 | `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
 | `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
 | `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.1 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |
@@ -181,7 +181,7 @@ the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
 **six** real upstream recipes now ship and pass it with zero compilation:
 
 - `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12` (release
-  `b13465`), `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
+  `b13494`), `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release
   `v0.9.5`) and `llamAmpere/prebuilt-cuda12-sm86` (llamAmpere release
   `v0.9.1.1`, the RTX 30-series / Ampere SM 86-specialized llama.cpp
   fork) — install with `llmmgr engine install-prebuilt <recipe.toml>` or

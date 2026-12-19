@@ -85,10 +85,10 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 		byKey[e.Key()] = e
 	}
 	cpu := byKey["llama.cpp/prebuilt-cpu"]
-	if cpu.Mode != store.ModePrebuilt || cpu.UpstreamVersion != "b13467" || cpu.Revision != 1 {
+	if cpu.Mode != store.ModePrebuilt || cpu.UpstreamVersion != "b13494" || cpu.Revision != 1 {
 		t.Errorf("llama.cpp/prebuilt-cpu identity = %+v", cpu)
 	}
-	if cpu.Commit != "ef5421c58de4dc8a16d43b920701f5e83589621c" {
+	if cpu.Commit != "22089e2be17c78565b3a63f3d3a2285ff008f83e" {
 		t.Errorf("llama.cpp/prebuilt-cpu commit = %q", cpu.Commit)
 	}
 	if cpu.Adapter != "llama-server" || cpu.AdapterVersion != 1 {
@@ -501,12 +501,14 @@ func TestEvaluateRecipeCompatibilityCudaGlibcFloor(t *testing.T) {
 
 	// The recipe metadata must carry the truthful floor and its bumped
 	// revision (recipe-schema.md §12: compatibility metadata changes
-	// require a revision bump).
+	// require a revision bump). The b13494 upstream bump reset the
+	// revision to 1 (update-prebuilt-recipe: a new upstream_version
+	// restarts the revision).
 	if cuda.Compatibility.GlibcMin != "2.38" {
 		t.Errorf("llama.cpp/prebuilt-cuda12 glibc_min = %q, want 2.38", cuda.Compatibility.GlibcMin)
 	}
-	if cuda.Revision != 2 {
-		t.Errorf("llama.cpp/prebuilt-cuda12 revision = %d, want 2", cuda.Revision)
+	if cuda.Revision != 1 {
+		t.Errorf("llama.cpp/prebuilt-cuda12 revision = %d, want 1", cuda.Revision)
 	}
 	if amp.Compatibility.GlibcMin != "2.35" {
 		t.Errorf("llamAmpere/prebuilt-cuda12-sm86 glibc_min = %q, want 2.35", amp.Compatibility.GlibcMin)

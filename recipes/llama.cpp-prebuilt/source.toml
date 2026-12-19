@@ -17,15 +17,16 @@ name = "llama.cpp"
 
 [source]
 repo = "https://github.com/ggml-org/llama.cpp.git"
-# Pinned release tag b13467 — the latest llama.cpp release with Linux
-# binary assets as of 2026-12-18 (verified via the GitHub releases API).
-# b13467 is a lightweight tag: the GitHub API
-# (repos/ggml-org/llama.cpp/git/ref/tags/b13467) resolves the tag directly
+# Pinned release tag b13494 — the first llama.cpp release with Muse
+# Glimmer 1.5 vision/video support (PR #35153, merged at b4db4ebf88) as of
+# 2026-12-19 (verified via the GitHub releases API). b13494 is a
+# lightweight tag: the GitHub API
+# (repos/ggml-org/llama.cpp/git/ref/tags/b13494) resolves the tag directly
 # to this commit SHA with object type "commit" (no annotated-tag peeling
-# needed) — verified 2026-12-18. Per ARCHITECTURE.md §4 the full commit is
+# needed) — verified 2026-12-19. Per ARCHITECTURE.md §4 the full commit is
 # pinned even when tracking a tag.
-commit = "ef5421c58de4dc8a16d43b920701f5e83589621c"
-upstream_version = "b13467"
+commit = "22089e2be17c78565b3a63f3d3a2285ff008f83e"
+upstream_version = "b13494"
 # .gitmodules is empty at this commit: there are no git submodules to pin.
 submodules = []
 # No dependency pins: a mode = "prebuilt" recipe consumes the verified
