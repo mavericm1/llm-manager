@@ -26,6 +26,7 @@ func tuiCommand(app *App, args []string) int {
 	// `llmmgr tui --registry-url ... --channel ... --pubkey ...` behaves
 	// exactly like the CLI commands.
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
+	noMouse := fs.Bool("no-mouse", false, "disable mouse support (clicks and wheel scrolling)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(app.Stdout, `usage: llmmgr tui [options]
 
@@ -33,6 +34,7 @@ Start the interactive terminal user interface.
 
 options:
   --tab             initial tab (default "dashboard")
+  --no-mouse        disable mouse support (clicks and wheel scrolling)
   --registry-url    registry base URL (overrides config engine.registry_url)
   --channel         registry channel: stable (default) or experimental
   --pubkey          trusted Minisign public key file or inline key (repeatable)
@@ -51,7 +53,7 @@ options:
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
 		return 2
 	}
-	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName))
+	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName), *noMouse)
 }
 
 // runTUI builds the TUI service over the App wiring, reattaches any live
@@ -59,7 +61,7 @@ options:
 // down cleanly on stop/error — or leaves detached subprocesses running when
 // the user explicitly chooses Detach & quit (for automatic reattach next
 // time `llmmgr tui` runs).
-func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
+func runTUI(app *App, startTab tui.Tab, profilesView, noMouse bool) int {
 	// Resolve our own executable path so TUI-started `serve` and `run`
 	// sessions run as detached `Setsid: true` subprocesses that survive
 	// detach and reattach cleanly on the next launch.
@@ -112,12 +114,18 @@ func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
 	if profilesView {
 		model.SetAliasesProfilesView(1) // --tab profiles opens the profiles sub-view
 	}
-	program := tea.NewProgram(model,
+	programOptions := []tea.ProgramOption{
 		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
 		tea.WithInput(app.Stdin),
 		tea.WithOutput(app.Stdout),
-	)
+	}
+	if !noMouse {
+		// Mouse navigation: clickable tabs, action buttons and table rows
+		// plus wheel scrolling (--no-mouse disables it so terminals with
+		// flaky mouse reporting keep pure keyboard control).
+		programOptions = append(programOptions, tea.WithMouseCellMotion())
+	}
+	program := tea.NewProgram(model, programOptions...)
 	if _, runErr := program.Run(); runErr != nil {
 		// Still shut everything down before reporting the failure.
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

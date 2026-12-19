@@ -8,7 +8,7 @@ import "strings"
 // in sync with the real Update handlers (tab_*.go, app.go).
 func helpText() string {
 	var b strings.Builder
-	b.WriteString("llmmgr TUI — keyboard shortcuts\n\n")
+	b.WriteString("llmmgr TUI — keyboard & mouse shortcuts\n\n")
 	b.WriteString(titleStyle.Render("Global") + "\n")
 	b.WriteString("  1-9         jump to tab\n")
 	b.WriteString("  Tab         next tab\n")
@@ -117,6 +117,18 @@ func helpText() string {
 	b.WriteString("  e           edit config.toml (form, validated, atomic)\n")
 	b.WriteString("  R           session registry overrides\n")
 	b.WriteString("  r           refresh\n\n")
+	b.WriteString(titleStyle.Render("Mouse") + "\n")
+	b.WriteString("  click tab   jump to a tab (full or compact strip)\n")
+	b.WriteString("  click button  the action bar under the tabs is fully clickable\n")
+	b.WriteString("              (buttons that do not fit are dropped — keys stay)\n")
+	b.WriteString("  click row   select a table row · double-click opens it (Enter)\n")
+	b.WriteString("  wheel       scroll the active table / form / palette / viewer\n")
+	b.WriteString("  footer      [? Help] and [: Palette] are clickable\n")
+	b.WriteString("  modals      fields, Submit/Cancel, Confirm, d/s/c choices,\n")
+	b.WriteString("              palette entries and [ Close ] are clickable; clicking\n")
+	b.WriteString("              outside the palette closes it\n")
+	b.WriteString("  --no-mouse  disables all of the above (keyboard-only)\n")
+	b.WriteString("  copy text   hold Shift while dragging (terminal-native selection)\n\n")
 	b.WriteString(mutedStyle.Render("Secrets are NEVER displayed: only <set>/<unset> presence; "+
 		"API key fields are masked (•) and never logged or rendered.") + "\n")
 	return b.String()

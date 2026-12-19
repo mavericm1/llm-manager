@@ -161,6 +161,13 @@ type Model struct {
 	quitting  bool
 	detached  bool
 	tickCount int
+
+	// lastClick* track table-row clicks for double-click detection (a
+	// second click on the same row within doubleClickDelay dispatches
+	// Enter). See mouse.go.
+	lastClickTab Tab
+	lastClickRow int
+	lastClickAt  time.Time
 }
 
 // New builds the root model with the CLI-equivalent defaults: the log
@@ -414,13 +421,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	}
 
-	// Modal routing has priority.
+	// Modal routing has priority (modals handle their own mouse events).
 	if m.modal != nil {
 		cmd, closed := m.modal.update(m, msg)
 		if closed {
 			m.modal = nil
 		}
 		return m, cmd
+	}
+
+	// Mouse events on the root screen: tab strip, action buttons, table
+	// rows and the wheel (see mouse.go).
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return m.handleMouse(mouseMsg)
 	}
 
 	// Inline input mode (filters).
@@ -623,17 +636,15 @@ func (m *Model) View() string {
 	}
 	header := m.viewHeader()
 	tabs := m.viewTabs()
+	bar := m.viewButtonBar()
 	body := m.viewTab()
 	footer := m.viewFooter()
 
-	// Reserve 3 lines: header (2) + tabs (1); footer is 1 line.
-	bodyHeight := m.height - 4
-	if bodyHeight < 3 {
-		bodyHeight = 3
-	}
-	body = truncateToHeight(body, bodyHeight)
+	// Reserve 4 lines: header (1) + tabs (1) + action bar (1) + footer
+	// (1); the tab body fills the rest.
+	body = truncateToHeight(body, m.bodyBudget())
 
-	out := strings.Join([]string{header, tabs, body, footer}, "\n")
+	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")
 	if m.modal != nil {
 		out = m.modal.view(m.width, m.height)
 	}
@@ -746,30 +757,14 @@ func (m *Model) renderTabStrip(compact bool) string {
 	return b.String()
 }
 
-// viewFooter renders the status line and key hints — or the inline
-// filter bar while a text-input mode is active.
+// viewFooter renders the status line, key hints and the clickable quick
+// buttons ([? Help] / [: Palette]) — or the inline filter bar while a
+// text-input mode is active. The layout is shared with the mouse
+// hit-testing (layoutFooter in mouse.go), so clicks land exactly on the
+// rendered buttons.
 func (m *Model) viewFooter() string {
-	if m.inputMode != "" {
-		bar := promptStyle.Render(m.inputMode+" › ") + m.input.View()
-		if lipglossWidth(bar) > m.width {
-			bar = truncateLine(bar, m.width)
-		}
-		return bar
-	}
-	var status string
-	if m.statusMsg != "" {
-		if m.statusIsErr {
-			status = errStyle.Render("✗ " + m.statusMsg)
-		} else {
-			status = okStyle.Render("✓ " + m.statusMsg)
-		}
-	} else {
-		status = mutedStyle.Render(m.tabHint())
-	}
-	if lipglossWidth(status) > m.width {
-		status = truncateLine(status, m.width)
-	}
-	return status
+	line, _ := m.layoutFooter()
+	return line
 }
 
 // tabHint returns the contextual key hints of the active tab.

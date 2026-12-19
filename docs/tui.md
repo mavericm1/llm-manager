@@ -18,6 +18,7 @@ llmmgr tui [options]
 
 options:
   --tab             initial tab (default "dashboard")
+  --no-mouse        disable mouse support (clicks and wheel scrolling)
   --registry-url    registry base URL (overrides config engine.registry_url)
   --channel         registry channel: stable (default) or experimental
   --pubkey          trusted Minisign public key file or inline key (repeatable)
@@ -36,8 +37,9 @@ command and can also be changed mid-session (Config tab, `R`).
 ```text
 llmmgr 0.4.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
 [1] Dashboard [2] Models [3] Hub [4] Engines [5] Catalog [6] Aliases/Profiles [7] Logs [8] Bench [9] Config
+[s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
-✓ status message, or the contextual key hints of the active tab
+✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
 ```
 
 - **Header** — brand + version, hardware badge (GPU / VRAM / RAM probe),
@@ -48,11 +50,18 @@ llmmgr 0.4.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 - **Tab strip** — nine tabs, `[1]`–`[9]` digits jump directly. On narrow
   terminals (100–120 columns) the strip automatically switches to compact
   `1:Dash … 9:Config` labels so **every** tab stays visible on one line.
-- **Footer** — the last status (`✓`/`✗`) or contextual key hints; while a
-  `/` filter is active the footer becomes the inline filter bar.
+  Tabs are clickable in both layouts.
+- **Action bar** — the contextual action buttons of the active tab
+  (`[s Start]`, `[/ Filter]`, …) directly under the tab strip; every
+  button is clickable and dispatches the exact keyboard shortcut. Buttons
+  that would overflow the terminal width are dropped (the keyboard
+  shortcuts stay available).
+- **Footer** — the last status (`✓`/`✗`) or contextual key hints, plus the
+  clickable `[? Help]` and `[: Palette]` quick buttons; while a `/` filter
+  is active the footer becomes the inline filter bar.
 - **Command palette** — `:` or `Ctrl+P` opens a filterable list of every
   quick action in the app.
-- **Help overlay** — `?` toggles the full keyboard-shortcuts reference
+- **Help overlay** — `?` toggles the full keyboard & mouse reference
   (scrollable viewer).
 
 ### Global controls
@@ -66,6 +75,31 @@ llmmgr 0.4.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 | `F5` / `r` | refresh current view (`F5` everywhere; `r` on tabs where `r` is not bound to Run) |
 | `q` | quit (prompts to stop active server/runs) — not bound on Hub & Aliases/Profiles |
 | `Ctrl+C` | quit from **any** tab (even where `q` is bound) |
+
+### Mouse controls
+
+Mouse support is **on by default** (`--no-mouse` disables it for terminals
+with flaky mouse reporting — the TUI then stays pure keyboard):
+
+| Action | Effect |
+| --- | --- |
+| click a tab | jump to it (full **and** compact strip layouts) |
+| click an action-bar button | runs the exact keyboard shortcut of that button |
+| click a table row | selects it |
+| double-click a table row | opens it (the tab's `Enter` action, e.g. inspect/detail) |
+| mouse wheel | scrolls the active table, form fields, palette matches or viewer |
+| click `[? Help]` / `[: Palette]` | footer quick buttons (bottom-right) |
+| click a modal field / `Submit` / `Cancel` | focuses / toggles / cycles fields; submits or cancels |
+| click `Confirm` / `Cancel` | the confirm dialog buttons |
+| click a `d` / `s` / `c` line | the quit dialog's detach / stop-all / cancel choices |
+| click `[ Close ]` | closes a viewer |
+| click a palette entry | runs it; clicking **outside** the palette closes it |
+
+Hit tests are computed from the exact rendered layout (the same span
+math the renderer uses), so a click always lands on the target that is
+actually on screen — at any terminal size, scrolled or not. To copy text
+with the mouse, hold **Shift** while dragging (terminal-native selection;
+the TUI ignores Shift-modified events).
 
 ### Modals, forms & viewers
 

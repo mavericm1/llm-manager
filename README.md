@@ -139,7 +139,7 @@ issue/PR first); activate the pre-commit guard with
 | `llmmgr bench …` | Benchmark a model (server API or llama-bench), `list` records, `import-community` signed bundles |
 | `llmmgr optimize <model>` | Measure & rank engine/profile candidates (`--goal balanced\|throughput\|latency\|memory`, `--save-profile`) |
 | `llmmgr version` | Version, commit, build date |
-| `llmmgr tui` | Interactive terminal user interface: every llmmgr capability in one TUI (`--tab`, `--registry-url`, `--channel`, `--pubkey`) |
+| `llmmgr tui` | Interactive terminal user interface: every llmmgr capability in one TUI (`--tab`, `--no-mouse`, `--registry-url`, `--channel`, `--pubkey`) |
 
 Step-by-step walkthrough: **[docs/quickstart.md](docs/quickstart.md)**.
 
@@ -151,9 +151,12 @@ lease stops, Hugging Face search with an interactive quant browser
 (pinned commit, advisory HOST FIT badges), engine installs/updates/builds
 (embedded prebuilt recipes & signed registry), scan-imports, catalog/alias/profile CRUD, bench &
 optimize with ranked reports, log tailing and a validated `config.toml`
-editor. Secrets stay masked and redacted; quitting lets you **detach** and
-automatically **reattach** on the next `llmmgr tui`, or cleanly stop all
-active sessions with zero orphan engine processes. Guide: **[docs/tui.md](docs/tui.md)**.
+editor. **Full mouse navigation**: clickable tabs, contextual action
+buttons, table rows (double-click opens), wheel scrolling and clickable
+modal buttons (`--no-mouse` for keyboard-only). Secrets stay masked and
+redacted; quitting lets you **detach** and automatically **reattach** on the
+next `llmmgr tui`, or cleanly stop all active sessions with zero orphan
+engine processes. Guide: **[docs/tui.md](docs/tui.md)**.
 
 ## Engines, formats & linkage classes
 

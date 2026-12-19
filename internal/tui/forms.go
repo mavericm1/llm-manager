@@ -179,6 +179,9 @@ func (f *formModal) blurAll() {
 // update routes one key message; it returns the command and whether the
 // modal closed (submitted or cancelled).
 func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return f.mouse(m, mouseMsg)
+	}
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil, false
@@ -311,26 +314,31 @@ func (f *formModal) submitForm(m *Model) (tea.Cmd, bool) {
 	return cmd, true
 }
 
-// view renders the modal box. Long forms scroll: the cursor field is
-// always inside the visible window, ▲/▼ indicators mark hidden fields and
-// the Submit/Cancel row is always visible.
-func (f *formModal) view(width, height int) string {
-	// Line budget inside the box: border(2) + padding(2) + title(1) +
-	// blank(1) + blank(1) + submit row(1) + the trailing newline the
-	// border renderer adds (1) = 9 lines of chrome; one more line is
-	// reserved for the scroll indicator.
-	budget := height - 9
+// formLineBudget is the line budget inside the form box: border(2) +
+// padding(2) + title(1) + blank(1) + blank(1) + submit row(1) + the
+// trailing newline the border renderer adds (1) = 9 lines of chrome; one
+// more line is reserved for the scroll indicator. Shared by view and the
+// mouse hit-testing so the geometry never drifts.
+func formLineBudget(height int) (budget, maxLines int) {
+	budget = height - 9
 	if budget < 3 {
 		budget = 3
 	}
-	maxLines := budget - 1
+	maxLines = budget - 1
 	if maxLines < 2 {
 		maxLines = 2
 	}
+	return budget, maxLines
+}
 
+// formWindow computes the per-field line costs (error line / focused hint
+// line) and the visible field window [start, end): the window always
+// contains the anchor (the cursor field, or the submit row), grown forward
+// then backward while the budget holds. Shared by view and the mouse
+// hit-testing.
+func (f *formModal) formWindow(maxLines int) (cost []int, start, end int) {
 	n := len(f.fields)
-	// Per-field line cost (error line / focused hint line).
-	cost := make([]int, n)
+	cost = make([]int, n)
 	for i := range f.fields {
 		cost[i] = 1
 		if f.fields[i].Error != "" {
@@ -339,14 +347,11 @@ func (f *formModal) view(width, height int) string {
 			cost[i] = 2
 		}
 	}
-
-	// The window must contain the anchor (the cursor field, or the
-	// submit row); grow forward, then backward, while the budget holds.
 	anchor := f.cursor
 	if anchor > n {
 		anchor = n
 	}
-	start, end := anchor, anchor+1
+	start, end = anchor, anchor+1
 	if end > n {
 		end = n
 	}
@@ -362,7 +367,22 @@ func (f *formModal) view(width, height int) string {
 		used += cost[start-1]
 		start--
 	}
+	return cost, start, end
+}
 
+// view renders the modal box. Long forms scroll: the cursor field is
+// always inside the visible window, ▲/▼ indicators mark hidden fields and
+// the Submit/Cancel row is always visible.
+func (f *formModal) view(width, height int) string {
+	_, maxLines := formLineBudget(height)
+	cost, start, end := f.formWindow(maxLines)
+	box := modalStyle.Render(f.formContent(cost, start, end))
+	return centerModal(box, width, height)
+}
+
+// formContent renders the modal content for the given field window.
+func (f *formModal) formContent(cost []int, start, end int) string {
+	n := len(f.fields)
 	var b strings.Builder
 	b.WriteString(modalTitleStyle.Render(f.title) + "\n\n")
 	if start > 0 {
@@ -398,9 +418,102 @@ func (f *formModal) view(width, height int) string {
 		b.WriteString("  " + mutedStyle.Render(" Submit ") + "  " + mutedStyle.Render(" Cancel ") +
 			"   (Tab navigate · Enter select · Ctrl+S submit · Esc cancel)\n")
 	}
-	content := b.String()
-	box := modalStyle.Render(content)
-	return centerModal(box, width, height)
+	return b.String()
+}
+
+// formBox renders the modal box exactly as view does (shared with the
+// mouse hit-testing).
+func (f *formModal) formBox(m *Model) string {
+	_, maxLines := formLineBudget(m.height)
+	cost, start, end := f.formWindow(maxLines)
+	return modalStyle.Render(f.formContent(cost, start, end))
+}
+
+// mouse routes one mouse message on the form: the wheel moves the field
+// window through the cursor (exactly like Tab/Shift+Tab), a field click
+// focuses text fields and toggles bools / cycles choices (exactly like
+// Enter on that field), and the Submit/Cancel row is clickable.
+func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
+	if msg.Action != tea.MouseActionPress {
+		return nil, false
+	}
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		f.blurAll()
+		if f.cursor > 0 {
+			f.cursor--
+		} else {
+			f.cursor = len(f.fields)
+		}
+		return f.focusInput(), false
+	case tea.MouseButtonWheelDown:
+		f.blurAll()
+		if f.cursor < len(f.fields) {
+			f.cursor++
+		} else {
+			f.cursor = 0
+		}
+		return f.focusInput(), false
+	case tea.MouseButtonLeft:
+	default:
+		return nil, false
+	}
+	_, maxLines := formLineBudget(m.height)
+	cost, start, end := f.formWindow(maxLines)
+	row, col, ok := modalContentPos(f.formBox(m), m.width, m.height, msg)
+	if !ok {
+		return nil, false
+	}
+	n := len(f.fields)
+	// Content rows: title(0), blank(1), [▲], field rows, [▼], blank,
+	// submit row.
+	r := row
+	if r <= 1 {
+		return nil, false
+	}
+	r -= 2 // skip the title and the blank line
+	if start > 0 {
+		if r == 0 { // ▲ indicator
+			return nil, false
+		}
+		r--
+	}
+	for i := start; i < end; i++ {
+		if r < cost[i] {
+			f.blurAll()
+			f.cursor = i
+			field := &f.fields[i]
+			switch field.Kind {
+			case fieldBool:
+				field.toggle()
+			case fieldChoice:
+				field.cycleRight()
+			}
+			return f.focusInput(), false
+		}
+		r -= cost[i]
+	}
+	if end < n && r == 0 { // ▼ indicator
+		return nil, false
+	}
+	// Blank line, then the submit row.
+	want := 1
+	if end < n {
+		want = 2 // ▼ + blank
+	}
+	if r != want {
+		return nil, false
+	}
+	// Submit row: "  " + " Submit "(8) + "  " + " Cancel "(8) + hints.
+	switch {
+	case col >= 2 && col < 10:
+		f.cursor = n
+		return f.submitForm(m)
+	case col >= 10 && col < 18:
+		f.blurAll()
+		return nil, true
+	}
+	return nil, false
 }
 
 // ---------------------------------------------------------------------------
@@ -416,6 +529,9 @@ type confirmModal struct {
 }
 
 func (c *confirmModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return c.mouse(m, mouseMsg)
+	}
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil, false
@@ -433,6 +549,46 @@ func (c *confirmModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
+// confirmContent renders the dialog content with the clickable
+// Confirm/Cancel button row.
+func (c *confirmModal) confirmContent() string {
+	return modalTitleStyle.Render(c.title) + "\n\n" + c.body + "\n\n" +
+		"  " + buttonStyle.Render("[ Confirm (y) ]") + "  " + buttonStyle.Render("[ Cancel (n) ]") +
+		"\n\n" + mutedStyle.Render("y/Enter confirm · n/Esc cancel")
+}
+
+// confirmButtonRow is the content row of the button line: title(1) +
+// blank(1) + body lines + blank(1).
+func (c *confirmModal) confirmButtonRow() int {
+	return 3 + strings.Count(c.body, "\n") + 1
+}
+
+// mouse routes one mouse message: the Confirm/Cancel buttons are
+// clickable (the exact y / Esc actions).
+func (c *confirmModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return nil, false
+	}
+	box := modalStyle.Render(c.confirmContent())
+	row, col, ok := modalContentPos(box, m.width, m.height, msg)
+	if !ok || row != c.confirmButtonRow() {
+		return nil, false
+	}
+	confirmW := lipglossWidth(buttonStyle.Render("[ Confirm (y) ]"))
+	cancelW := lipglossWidth(buttonStyle.Render("[ Cancel (n) ]"))
+	switch {
+	case col >= 2 && col < 2+confirmW:
+		var cmd tea.Cmd
+		if c.onConfirm != nil {
+			cmd = c.onConfirm(m)
+		}
+		return cmd, true
+	case col >= 2+confirmW+2 && col < 2+confirmW+2+cancelW:
+		return nil, true
+	}
+	return nil, false
+}
+
 // keyRune returns the single typed rune of a key message ("" otherwise).
 func keyRune(msg tea.KeyMsg) string {
 	if msg.Type == tea.KeyRunes && len(msg.Runes) == 1 {
@@ -442,9 +598,7 @@ func keyRune(msg tea.KeyMsg) string {
 }
 
 func (c *confirmModal) view(width, height int) string {
-	content := modalTitleStyle.Render(c.title) + "\n\n" + c.body +
-		"\n\n" + mutedStyle.Render("y/Enter confirm · n/Esc cancel")
-	return centerModal(modalStyle.Render(content), width, height)
+	return centerModal(modalStyle.Render(c.confirmContent()), width, height)
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +617,9 @@ type quitModal struct {
 }
 
 func (q *quitModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return q.mouse(m, mouseMsg)
+	}
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil, false
@@ -485,21 +642,63 @@ func (q *quitModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	return nil, false
 }
 
-func (q *quitModal) view(width, height int) string {
+// quitContent renders the dialog content and returns the content rows of
+// the clickable choices (detach/stop/cancel; -1 when the choice is not
+// offered). Shared by view and the mouse hit-testing.
+func (q *quitModal) quitContent() (content string, detachRow, stopRow, cancelRow int) {
 	var b strings.Builder
 	b.WriteString(modalTitleStyle.Render(q.title) + "\n\n")
 	b.WriteString("Active runtime:\n")
 	b.WriteString("  " + titleStyle.Render(q.summary) + "\n\n")
+	row := 5 // title(1) + blank(1) + summary(2) + blank(1)
+	detachRow = -1
 	if q.canDetach {
 		b.WriteString("  " + badge("active", "[d]") + " Detach & quit   — leave server/models running in background\n")
 		b.WriteString("                        " + mutedStyle.Render("(reattaches automatically on next `llmmgr tui`)") + "\n")
+		detachRow = row
+		stopRow = row + 2 // choice + note line
 		b.WriteString("  " + badge("err", "[s]") + " Stop all & quit — shut down server and all runs cleanly\n")
+		cancelRow = row + 3
 		b.WriteString("  " + badge("muted", "[c]") + " Cancel / Esc    — stay in TUI\n")
 	} else {
+		stopRow = row
 		b.WriteString("  " + badge("err", "[s]") + " Stop all & quit (s / y / Enter)\n")
+		cancelRow = row + 1
 		b.WriteString("  " + badge("muted", "[c]") + " Cancel          (c / n / Esc)\n")
 	}
-	return centerModal(modalStyle.Render(b.String()), width, height)
+	return b.String(), detachRow, stopRow, cancelRow
+}
+
+// mouse routes one mouse message: the d/s/c choice lines are clickable
+// (the exact d / s / c key actions).
+func (q *quitModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
+	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
+		return nil, false
+	}
+	content, detachRow, stopRow, cancelRow := q.quitContent()
+	box := modalStyle.Render(content)
+	row, _, ok := modalContentPos(box, m.width, m.height, msg)
+	if !ok {
+		return nil, false
+	}
+	switch row {
+	case detachRow:
+		if q.canDetach && q.onDetach != nil {
+			return q.onDetach(m), true
+		}
+	case stopRow:
+		if q.onStopAll != nil {
+			return q.onStopAll(m), true
+		}
+	case cancelRow:
+		return nil, true
+	}
+	return nil, false
+}
+
+func (q *quitModal) view(width, height int) string {
+	content, _, _, _ := q.quitContent()
+	return centerModal(modalStyle.Render(content), width, height)
 }
 
 // ---------------------------------------------------------------------------
@@ -530,6 +729,9 @@ func newViewerModal(title, text string, width, height int) *viewerModal {
 }
 
 func (v *viewerModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return v.mouse(m, mouseMsg)
+	}
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil, false
@@ -553,10 +755,46 @@ func (v *viewerModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	}
 }
 
+// headerLine renders the viewer header with the clickable Close button.
+func (v *viewerModal) headerLine() string {
+	return modalTitleStyle.Render(v.title) +
+		mutedStyle.Render("  (↑/↓ k/j scroll · g/G top/bottom · Esc close)") +
+		"  " + buttonStyle.Render("[ Close ]")
+}
+
+// mouse routes one mouse message: the wheel scrolls the viewport (the
+// viewport's own wheel handling, 3 lines per notch) and the header's
+// [ Close ] button closes the viewer.
+func (v *viewerModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
+	if msg.Action != tea.MouseActionPress {
+		return nil, false
+	}
+	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		var cmd tea.Cmd
+		v.vp, cmd = v.vp.Update(msg)
+		return cmd, false
+	}
+	if msg.Button != tea.MouseButtonLeft {
+		return nil, false
+	}
+	header := v.headerLine()
+	closeW := lipglossWidth(buttonStyle.Render("[ Close ]"))
+	box := modalStyle.Render(header + "\n\n" + v.vp.View())
+	row, col, ok := modalContentPos(box, m.width, m.height, msg)
+	if !ok || row != 0 {
+		return nil, false
+	}
+	if col >= lipglossWidth(header)-closeW {
+		if v.onClose != nil {
+			v.onClose(m)
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
 func (v *viewerModal) view(width, height int) string {
-	header := modalTitleStyle.Render(v.title) + mutedStyle.Render("  (↑/↓ k/j scroll · g/G top/bottom · Esc close)")
-	body := v.vp.View()
-	content := header + "\n\n" + body
+	content := v.headerLine() + "\n\n" + v.vp.View()
 	return centerModal(modalStyle.Render(content), width, height)
 }
 
@@ -608,6 +846,9 @@ func (p *paletteModal) recompute() {
 }
 
 func (p *paletteModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	if mouseMsg, ok := msg.(tea.MouseMsg); ok {
+		return p.mouse(m, mouseMsg)
+	}
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return nil, false
@@ -638,14 +879,18 @@ func (p *paletteModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	return cmd, false
 }
 
-func (p *paletteModal) view(width, height int) string {
+// paletteLimit is the number of match rows the palette renders.
+const paletteLimit = 12
+
+// paletteContent renders the palette content (shared by view and the mouse
+// hit-testing).
+func (p *paletteModal) paletteContent() string {
 	var b strings.Builder
 	b.WriteString(modalTitleStyle.Render("Command Palette") + "\n")
 	b.WriteString(p.filter.View() + "\n\n")
-	limit := 12
 	for i, idx := range p.matches {
-		if i >= limit {
-			b.WriteString(mutedStyle.Render(fmt.Sprintf("  … %d more", len(p.matches)-limit)) + "\n")
+		if i >= paletteLimit {
+			b.WriteString(mutedStyle.Render(fmt.Sprintf("  … %d more", len(p.matches)-paletteLimit)) + "\n")
 			break
 		}
 		a := p.actions[idx]
@@ -658,7 +903,56 @@ func (p *paletteModal) view(width, height int) string {
 	if len(p.matches) == 0 {
 		b.WriteString(mutedStyle.Render("  no matching actions") + "\n")
 	}
-	return centerModal(modalStyle.Render(b.String()), width, height)
+	return b.String()
+}
+
+// mouse routes one mouse message: the wheel moves the match cursor (any
+// position — the palette stays open), a match-row click runs the action
+// (the exact Enter behavior) and a left-click outside the box closes it.
+func (p *paletteModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
+	if msg.Action != tea.MouseActionPress {
+		return nil, false
+	}
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if p.cursor > 0 {
+			p.cursor--
+		}
+		return nil, false
+	case tea.MouseButtonWheelDown:
+		if p.cursor < len(p.matches)-1 {
+			p.cursor++
+		}
+		return nil, false
+	case tea.MouseButtonLeft:
+	default:
+		return nil, false
+	}
+	box := modalStyle.Render(p.paletteContent())
+	boxX, boxY, boxW, boxH := modalBoxOrigin(box, m.width, m.height)
+	inside := msg.X >= boxX && msg.X < boxX+boxW && msg.Y >= boxY && msg.Y < boxY+boxH
+	if !inside {
+		return nil, true // click outside closes the palette
+	}
+	row, _, ok := modalContentPos(box, m.width, m.height, msg)
+	if !ok {
+		return nil, false // border / padding
+	}
+	// Content rows: title(0), filter(1), blank(2), match rows from 3.
+	const firstMatchRow = 3
+	if row < firstMatchRow {
+		return nil, false
+	}
+	i := row - firstMatchRow
+	if i >= len(p.matches) || i >= paletteLimit {
+		return nil, false
+	}
+	action := p.actions[p.matches[i]]
+	return action.Run(m), true
+}
+
+func (p *paletteModal) view(width, height int) string {
+	return centerModal(modalStyle.Render(p.paletteContent()), width, height)
 }
 
 // ---------------------------------------------------------------------------

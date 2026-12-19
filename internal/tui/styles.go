@@ -111,6 +111,11 @@ var (
 	promptStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(colorFocus)
+
+	// buttonStyle is a clickable button (action bar, modal buttons and
+	// the footer quick actions).
+	buttonStyle = lipgloss.NewStyle().
+			Foreground(colorFocus)
 )
 
 // badge renders one semantic status badge. The class maps onto the frozen

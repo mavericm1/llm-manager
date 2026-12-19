@@ -183,10 +183,7 @@ func (m *Model) viewLogs() string {
 	for _, id := range ids {
 		rows = append(rows, []string{id})
 	}
-	bodyHeight := m.height - 4
-	if bodyHeight < 6 {
-		bodyHeight = 6
-	}
+	bodyHeight := m.logsPaneHeight()
 	leftWidth := m.width / 2
 	rightWidth := m.width - leftWidth
 	left := pane("Instance Logs (logs)", true, header+renderTable([]string{"instance"}, rows, m.logs.cursor, bodyHeight-4, leftWidth-4), leftWidth, bodyHeight)

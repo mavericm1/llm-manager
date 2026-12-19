@@ -396,16 +396,9 @@ func (m *Model) viewDashboard() string {
 		serverLines = append(serverLines, errStyle.Render("last error: "+m.server.LastError))
 	}
 
-	// Height budget: View() reserves header (2) + tabs (1) + footer (1).
-	bodyHeight := m.height - 4
-	if bodyHeight < 8 {
-		bodyHeight = 8
-	}
-	activityHeight := 8
-	if activityHeight*2 > bodyHeight {
-		activityHeight = bodyHeight / 2
-	}
-	topHeight := bodyHeight - activityHeight
+	// Height budget: shared with the mouse hit-testing (mouse.go) so the
+	// instance table geometry never drifts from the render.
+	topHeight, activityHeight := m.dashboardLayoutBudget()
 	leftWidth := m.width / 2
 	rightWidth := m.width - leftWidth
 

@@ -53,15 +53,9 @@ func renderTable(headers []string, rows [][]string, cursor, maxRows, maxWidth in
 	if len(rows) == 0 {
 		return mutedStyle.Render("  (empty)")
 	}
-	// Scroll window keeps the cursor visible.
-	start := 0
-	if cursor >= maxRows {
-		start = cursor - maxRows + 1
-	}
-	end := start + maxRows
-	if end > len(rows) {
-		end = len(rows)
-	}
+	// Scroll window keeps the cursor visible — the SAME helper the mouse
+	// row hit-testing uses (mouse.go), so clicks never drift from render.
+	start, end := tableScrollWindow(cursor, len(rows), maxRows)
 	visible := rows[start:end]
 
 	// Shared column widths (header + visible rows).

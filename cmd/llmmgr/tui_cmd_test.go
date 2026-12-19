@@ -25,6 +25,23 @@ func TestTUICmdHelp(t *testing.T) {
 	}
 }
 
+// TestTUICmdHelpNoMouse verifies the --no-mouse flag is documented in the
+// tui help (mouse navigation is on by default).
+func TestTUICmdHelpNoMouse(t *testing.T) {
+	app := newTUIApp(t)
+	code := dispatch(app, []string{"tui", "--help"})
+	if code != 0 {
+		t.Fatalf("tui --help exit code = %d, want 0", code)
+	}
+	out := app.Stdout.(*safeBuffer).String()
+	if !strings.Contains(out, "--no-mouse") {
+		t.Fatalf("tui --help missing --no-mouse:\n%s", out)
+	}
+	if !strings.Contains(out, "disable mouse support") {
+		t.Fatalf("tui --help missing the --no-mouse description:\n%s", out)
+	}
+}
+
 func TestTUICmdShortHelp(t *testing.T) {
 	app := newTUIApp(t)
 	code := dispatch(app, []string{"tui", "-h"})
