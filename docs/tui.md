@@ -35,7 +35,7 @@ command and can also be changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+llmmgr 0.4.1  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
 [1] Dashboard [2] Models [3] Hub [4] Engines [5] Catalog [6] Aliases/Profiles [7] Logs [8] Bench [9] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
