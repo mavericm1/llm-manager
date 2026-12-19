@@ -84,14 +84,29 @@ llmmgr 0.4.0  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 - Viewers scroll with `↑`/`↓`/`j`/`k`, `g`/`G` and `Home`/`End`; `Esc`/`q`
   close them.
 
-### Safe exit
+### Safe exit, detach & automatic reattach
 
-Quitting with the router server or model runs active opens a confirm
-prompt; confirming with `y` / `Enter` runs the same shutdown guarantee as
-every exit path: `ShutdownAll` stops the HTTP server, closes the router and
-shuts every supervised engine down — **zero orphan engine processes survive
-the TUI**. Non-fatal service warnings are routed into the activity feed, never
-to stderr (the alternate screen owns it).
+When you start the router server (`serve`) or a direct model run (`run`)
+from `llmmgr tui`, each runs in its own detached session (`Setsid: true`)
+logging under `<StateHome>/logs/` with its verified PID + process start
+identity recorded in `<CacheHome>/tui-sessions.json` (zero secrets stored;
+any bearer API key travels only in the child's environment).
+
+Quitting (`q` or `Ctrl+C`) while a server or model run is active opens a
+3-way prompt:
+
+- **`[d]` Detach & quit** — leaves the router server and/or model runs alive
+  in the background and exits cleanly. Launching `llmmgr tui` again
+  **automatically reattaches** to every live session (live `/metrics`
+  polling, `SIGHUP` catalog hot-reload, log viewing and clean `SIGTERM`
+  stop). Dead or recycled PIDs are pruned automatically on startup.
+- **`[s]` Stop all & quit** — runs `ShutdownAll` to cleanly stop the router
+  server, direct runs and every supervised engine (**zero orphan engine
+  processes survive**).
+- **`[c]` / `Esc` Cancel** — stay in the TUI.
+
+Non-fatal service warnings are routed into the activity feed, never to
+stderr (the alternate screen owns it).
 
 ## Tab guide
 

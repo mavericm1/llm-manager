@@ -448,6 +448,61 @@ func (c *confirmModal) view(width, height int) string {
 }
 
 // ---------------------------------------------------------------------------
+// 3-way Quit dialog (Detach & quit / Stop all & quit / Cancel).
+// ---------------------------------------------------------------------------
+
+// quitModal asks how to exit when a router server or model run is active:
+// detach (leaving detached subprocesses running for automatic reattach on
+// the next `llmmgr tui`), stop all cleanly, or cancel.
+type quitModal struct {
+	title     string
+	summary   string
+	canDetach bool
+	onDetach  func(m *Model) tea.Cmd
+	onStopAll func(m *Model) tea.Cmd
+}
+
+func (q *quitModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
+	keyMsg, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return nil, false
+	}
+	r := strings.ToLower(keyRune(keyMsg))
+	switch {
+	case keyMsg.Type == tea.KeyEsc || r == "c" || (!q.canDetach && r == "n"):
+		return nil, true
+	case q.canDetach && r == "d":
+		if q.onDetach != nil {
+			return q.onDetach(m), true
+		}
+		return nil, true
+	case r == "s" || (!q.canDetach && (r == "y" || keyMsg.Type == tea.KeyEnter)):
+		if q.onStopAll != nil {
+			return q.onStopAll(m), true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func (q *quitModal) view(width, height int) string {
+	var b strings.Builder
+	b.WriteString(modalTitleStyle.Render(q.title) + "\n\n")
+	b.WriteString("Active runtime:\n")
+	b.WriteString("  " + titleStyle.Render(q.summary) + "\n\n")
+	if q.canDetach {
+		b.WriteString("  " + badge("active", "[d]") + " Detach & quit   — leave server/models running in background\n")
+		b.WriteString("                        " + mutedStyle.Render("(reattaches automatically on next `llmmgr tui`)") + "\n")
+		b.WriteString("  " + badge("err", "[s]") + " Stop all & quit — shut down server and all runs cleanly\n")
+		b.WriteString("  " + badge("muted", "[c]") + " Cancel / Esc    — stay in TUI\n")
+	} else {
+		b.WriteString("  " + badge("err", "[s]") + " Stop all & quit (s / y / Enter)\n")
+		b.WriteString("  " + badge("muted", "[c]") + " Cancel          (c / n / Esc)\n")
+	}
+	return centerModal(modalStyle.Render(b.String()), width, height)
+}
+
+// ---------------------------------------------------------------------------
 // Text / report viewer modal.
 // ---------------------------------------------------------------------------
 

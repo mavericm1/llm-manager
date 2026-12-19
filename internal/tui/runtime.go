@@ -138,6 +138,9 @@ type RunModelOpts struct {
 type InstanceInfo struct {
 	// InstanceID is the supervisor instance ID (lease ID).
 	InstanceID string
+	// LogID is the log file stem under <StateHome>/logs/<LogID>.log (empty
+	// falls back to InstanceID).
+	LogID string
 	// Source is "tui-run", "tui-router" or "external".
 	Source string
 	// ModelLabel is the model identity.
@@ -197,16 +200,23 @@ type RuntimeManager struct {
 	// running server.
 	provisionedCount int
 	catalogCount     int
-	// runs are the TUI-owned direct runs by instance ID.
+	// runs are the TUI-owned direct runs by instance ID (in-process mode).
 	runs map[string]*runHandle
+	// detachedServer / detachedMetrics / detachedRuns hold detached
+	// (`Setsid: true`) `llmmgr serve` and `llmmgr run` subprocesses that
+	// survive TUI detachment and reattach on the next TUI launch.
+	detachedServer  *DetachedSession
+	detachedMetrics router.MetricsSnapshot
+	detachedRuns    map[string]DetachedSession
 }
 
 // NewRuntimeManager builds the runtime controller over the service.
 func NewRuntimeManager(svc *Service) *RuntimeManager {
 	return &RuntimeManager{
-		svc:    svc,
-		events: make(chan RuntimeEvent, 64),
-		runs:   map[string]*runHandle{},
+		svc:          svc,
+		events:       make(chan RuntimeEvent, 64),
+		runs:         map[string]*runHandle{},
+		detachedRuns: map[string]DetachedSession{},
 	}
 }
 
@@ -299,6 +309,17 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return fmt.Errorf("tui: invalid placement policy %q", opts.PlacementPolicy)
 	}
 
+	idleTTL := time.Duration(cfg.Router.IdleTTLSeconds) * time.Second
+	if opts.IdleTTL > 0 {
+		idleTTL = opts.IdleTTL
+	}
+
+	// Detached mode (production CLI & detach tests): spawn `llmmgr serve`
+	// in its own session so the user can detach and reattach later.
+	if selfBin := strings.TrimSpace(r.svc.cfg.SelfBinary); selfBin != "" {
+		return r.startDetachedServer(ctx, selfBin, bindHost, bindPort, key, maxLoaded, policy, idleTTL, opts)
+	}
+
 	// Catalog: strict, no-download resolution of every configured entry.
 	entries, err := r.buildServeEntries(ctx)
 	if err != nil {
@@ -317,10 +338,6 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return err
 	}
 
-	idleTTL := time.Duration(cfg.Router.IdleTTLSeconds) * time.Second
-	if opts.IdleTTL > 0 {
-		idleTTL = opts.IdleTTL
-	}
 	routerCfg := router.Config{
 		MaxLoaded:       maxLoaded,
 		IdleTTL:         idleTTL,
@@ -452,10 +469,18 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 		return errors.New("tui: the router server is not running")
 	}
 	srv, rt := r.srv, r.rt
+	detached := r.detachedServer
 	r.srv, r.rt, r.ln = nil, nil, nil
+	r.detachedServer = nil
+	r.detachedMetrics = router.MetricsSnapshot{}
 	r.serverRunning = false
+	r.serverAuthEnabled = false
 	r.serverAPIKey = ""
 	r.mu.Unlock()
+
+	if detached != nil {
+		return r.stopDetachedServer(ctx, *detached)
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -480,7 +505,16 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, error) {
 	r.mu.Lock()
 	rt := r.rt
+	var detached *DetachedSession
+	if r.detachedServer != nil {
+		cp := *r.detachedServer
+		detached = &cp
+	}
+	key := r.serverAPIKey
 	r.mu.Unlock()
+	if detached != nil {
+		return r.reloadDetachedServer(ctx, *detached, key)
+	}
 	if rt == nil {
 		return 0, 0, errors.New("tui: the router server is not running")
 	}
@@ -512,7 +546,11 @@ func (r *RuntimeManager) ServerStatus() ServerStatus {
 		StartedAt:         r.startedAt,
 		LastError:         r.lastError,
 	}
-	if r.ln != nil {
+	switch {
+	case r.detachedServer != nil:
+		st.Address = r.detachedServer.Address
+		st.Metrics = r.detachedMetrics
+	case r.ln != nil:
 		st.Address = r.ln.Addr().String()
 	}
 	if r.rt != nil {
@@ -552,7 +590,10 @@ func (r *RuntimeManager) ProbeServer(ctx context.Context, path string) (string, 
 	r.mu.Lock()
 	running := r.serverRunning
 	addr := ""
-	if r.ln != nil {
+	switch {
+	case r.detachedServer != nil:
+		addr = r.detachedServer.Address
+	case r.ln != nil:
 		addr = r.ln.Addr().String()
 	}
 	key := r.serverAPIKey
@@ -699,6 +740,9 @@ func (r *RuntimeManager) ExplainRun(ctx context.Context, opts RunModelOpts) (str
 // resolves the workload through the deterministic resolver and starts it
 // under the supervisor. A watcher goroutine records exit/crash events.
 func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (InstanceInfo, error) {
+	if selfBin := strings.TrimSpace(r.svc.cfg.SelfBinary); selfBin != "" {
+		return r.startDetachedRun(ctx, selfBin, opts)
+	}
 	set, _, w, err := r.resolveRun(ctx, opts)
 	if err != nil {
 		return InstanceInfo{}, err
@@ -767,14 +811,30 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 	return info, nil
 }
 
-// StopInstance cleanly stops one TUI-owned run handle.
+// StopInstance cleanly stops one TUI-owned run handle (in-process or
+// detached/reattached).
 func (r *RuntimeManager) StopInstance(ctx context.Context, instanceID string) error {
 	r.mu.Lock()
 	rh, ok := r.runs[instanceID]
 	if ok {
 		delete(r.runs, instanceID)
 	}
+	detached, dok := r.detachedRuns[instanceID]
+	if dok {
+		delete(r.detachedRuns, instanceID)
+	}
 	r.mu.Unlock()
+	if dok {
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		err := stopVerifiedProcess(shutdownCtx, detached)
+		_ = RemoveSession(r.svc.Paths(), detached.ID)
+		if err != nil {
+			return fmt.Errorf("tui: stop %s: %w", instanceID, err)
+		}
+		r.emit(EventRun, fmt.Sprintf("instance %s stopped", instanceID), instanceID)
+		return nil
+	}
 	if !ok {
 		return fmt.Errorf("tui: instance %q is not managed by the TUI", instanceID)
 	}
@@ -819,38 +879,69 @@ func (r *RuntimeManager) StopExternalLease(ctx context.Context, lease store.Proc
 	return nil
 }
 
-// ListInstances combines the TUI-managed handles with the reconciled
-// external leases into unified instance rows.
+// ListInstances combines the TUI-managed handles (in-process + detached/
+// reattached) with the reconciled external leases into unified instance rows.
 func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	r.mu.Lock()
-	managed := make(map[string]InstanceInfo, len(r.runs))
+	managed := make(map[string]InstanceInfo, len(r.runs)+len(r.detachedRuns))
+	// suppressedLeases deduplicates external engineInventory leases that
+	// belong to one of our detached `llmmgr run` sessions.
+	suppressedLeases := make(map[string]bool, len(r.runs)+len(r.detachedRuns))
 	for id, rh := range r.runs {
 		info := rh.info
 		info.State = string(rh.handle.State())
 		info.PID = rh.handle.PID()
 		managed[id] = info
+		suppressedLeases[id] = true
+	}
+	for id, ds := range r.detachedRuns {
+		managed[id] = InstanceInfo{
+			InstanceID:  ds.ID,
+			LogID:       ds.LogID,
+			Source:      "tui-run",
+			ModelLabel:  ds.ModelLabel,
+			EngineLabel: ds.EngineLabel,
+			State:       "ready",
+			PID:         ds.PID,
+			Endpoint:    ds.Address,
+			CreatedAt:   ds.StartedAt,
+			Managed:     true,
+		}
+		suppressedLeases[id] = true
+		if ds.InstanceID != "" {
+			suppressedLeases[ds.InstanceID] = true
+		}
 	}
 	serverRunning := r.serverRunning
 	serverAddress := ""
-	if r.ln != nil {
+	serverPID := os.Getpid()
+	serverLogID := ""
+	var serverMetrics router.MetricsSnapshot
+	switch {
+	case r.detachedServer != nil:
+		serverAddress = r.detachedServer.Address
+		serverPID = r.detachedServer.PID
+		serverLogID = r.detachedServer.LogID
+		serverMetrics = r.detachedMetrics
+	case r.ln != nil:
 		serverAddress = r.ln.Addr().String()
 	}
-	serverStartedAt := r.startedAt
-	var serverMetrics router.MetricsSnapshot
 	if r.rt != nil {
 		serverMetrics = r.rt.MetricsSnapshot()
 	}
+	serverStartedAt := r.startedAt
 	r.mu.Unlock()
 
 	out := make([]InstanceInfo, 0, len(managed)+4)
 	if serverRunning {
 		out = append(out, InstanceInfo{
 			InstanceID:  "router-server",
+			LogID:       serverLogID,
 			Source:      "tui-router",
 			ModelLabel:  fmt.Sprintf("%d catalog model(s)", serverMetrics.CatalogModelsTotal),
 			EngineLabel: fmt.Sprintf("%d resident, %d in-flight", serverMetrics.ActiveResidents, serverMetrics.InFlightRequests),
 			State:       "running",
-			PID:         os.Getpid(),
+			PID:         serverPID,
 			Endpoint:    "http://" + serverAddress,
 			CreatedAt:   serverStartedAt.Format(time.RFC3339),
 			Managed:     true,
@@ -866,12 +957,13 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 		if leases, lerr := sup.ListLeases(ctx); lerr == nil {
 			for i := range leases {
 				l := leases[i]
-				if _, ok := managed[l.LeaseID]; ok {
+				if suppressedLeases[l.LeaseID] {
 					continue
 				}
 				leaseCopy := l
 				out = append(out, InstanceInfo{
 					InstanceID:  l.LeaseID,
+					LogID:       l.LeaseID,
 					Source:      "external",
 					ModelLabel:  ShortDigest(l.ModelSetDigest),
 					EngineLabel: ShortDigest(l.EngineDigest),
@@ -890,16 +982,16 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 }
 
 // HasActiveRuntime reports whether the server is running or any direct run
-// is active (the quit prompt gate).
+// (in-process or detached/reattached) is active (the quit prompt gate).
 func (r *RuntimeManager) HasActiveRuntime() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.serverRunning || len(r.runs) > 0
+	return r.serverRunning || len(r.runs) > 0 || len(r.detachedRuns) > 0
 }
 
 // ShutdownAll cleanly stops the HTTP server, closes the router, stops every
-// TUI-owned run and shuts every supervised engine down: zero orphan engine
-// processes survive TUI exit.
+// TUI-owned run (in-process and detached/reattached) and shuts every
+// supervised engine down: zero orphan engine processes survive TUI exit.
 func (r *RuntimeManager) ShutdownAll(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -909,8 +1001,11 @@ func (r *RuntimeManager) ShutdownAll(ctx context.Context) error {
 	// TUI-owned runs first (so their leases disappear before the
 	// supervisor shutdown sweep).
 	r.mu.Lock()
-	ids := make([]string, 0, len(r.runs))
+	ids := make([]string, 0, len(r.runs)+len(r.detachedRuns))
 	for id := range r.runs {
+		ids = append(ids, id)
+	}
+	for id := range r.detachedRuns {
 		ids = append(ids, id)
 	}
 	r.mu.Unlock()

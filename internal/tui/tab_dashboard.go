@@ -71,8 +71,12 @@ func (m *Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.stopSelectedInstance()
 	case "l": // open the logs tab for the selected instance
 		if inst, ok := m.selectedInstance(); ok {
+			logID := inst.LogID
+			if logID == "" {
+				logID = inst.InstanceID
+			}
 			m.tab = TabLogs
-			m.logs.openedID = inst.InstanceID
+			m.logs.openedID = logID
 			m.logs.cursor = 0
 			return m, m.refreshLogs()
 		}

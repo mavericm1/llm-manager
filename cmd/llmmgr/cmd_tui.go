@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,11 +54,23 @@ options:
 	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName))
 }
 
-// runTUI builds the TUI service over the App wiring, runs the Bubble Tea
-// program and guarantees a clean shutdown on EVERY exit path: the router
-// server, direct runs and every supervised engine are stopped, so zero
-// orphan engine processes survive the TUI.
+// runTUI builds the TUI service over the App wiring, reattaches any live
+// detached `serve`/`run` sessions, runs the Bubble Tea program and shuts
+// down cleanly on stop/error — or leaves detached subprocesses running when
+// the user explicitly chooses Detach & quit (for automatic reattach next
+// time `llmmgr tui` runs).
 func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
+	// Resolve our own executable path so TUI-started `serve` and `run`
+	// sessions run as detached `Setsid: true` subprocesses that survive
+	// detach and reattach cleanly on the next launch.
+	selfBin := ""
+	if exe, err := os.Executable(); err == nil {
+		if realExe, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+			exe = realExe
+		}
+		selfBin = exe
+	}
+
 	// Non-fatal service warnings are routed into the TUI activity feed
 	// (never stderr — the alternate screen owns it). The buffered channel
 	// is drained by the model's tick; a full sink drops warnings instead
@@ -76,6 +90,7 @@ func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
 		RecipesRoot:           app.RecipesRoot,
 		AllowInsecureLoopback: app.AllowInsecureLoopback,
 		LoaderOverride:        app.loaderOverride,
+		SelfBinary:            selfBin,
 		Warn: func(format string, args ...any) {
 			select {
 			case warnCh <- "warning: " + fmt.Sprintf(format, args...):
@@ -89,8 +104,11 @@ func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
 	}
 
 	rt := tui.NewRuntimeManager(svc)
+	reattached := rt.Reattach(context.Background())
+
 	model := tui.New(svc, rt, startTab)
 	model.AttachWarningSink(warnCh)
+	model.NotifyReattached(reattached)
 	if profilesView {
 		model.SetAliasesProfilesView(1) // --tab profiles opens the profiles sub-view
 	}
@@ -109,6 +127,12 @@ func runTUI(app *App, startTab tui.Tab, profilesView bool) int {
 		}
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: tui: %v\n", runErr)
 		return 1
+	}
+
+	if model.Detached() {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: detached — %s left running; run 'llmmgr tui' to reattach\n",
+			model.DetachedSummary())
+		return 0
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

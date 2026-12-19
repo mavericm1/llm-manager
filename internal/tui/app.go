@@ -156,8 +156,11 @@ type Model struct {
 	// into the activity feed.
 	warnSink chan string
 
-	// quitting gates the final tea.Quit.
-	quitting bool
+	// quitting gates the final tea.Quit; detached marks an exit that leaves
+	// detached `serve`/`run` subprocesses running for automatic reattach.
+	quitting  bool
+	detached  bool
+	tickCount int
 }
 
 // New builds the root model with the CLI-equivalent defaults: the log
@@ -186,6 +189,38 @@ func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 // drains it into the activity feed — warnings never touch stderr while the
 // alternate screen is active.
 func (m *Model) AttachWarningSink(ch chan string) { m.warnSink = ch }
+
+// Detached reports whether the user exited by detaching rather than
+// stopping the active background server/model runs.
+func (m *Model) Detached() bool { return m.detached }
+
+// DetachedSummary returns a concise summary of the background runtime left
+// running after a detach exit.
+func (m *Model) DetachedSummary() string { return m.rt.ActiveSummary() }
+
+// NotifyReattached seeds the model state and status banner when `llmmgr
+// tui` automatically reattaches to detached sessions on startup.
+func (m *Model) NotifyReattached(summary ReattachSummary) {
+	if summary.Empty() {
+		return
+	}
+	m.server = m.rt.ServerStatus()
+	msg := "reattached: " + summary.Summary()
+	m.addActivity(msg)
+	m.setStatus("%s", msg)
+}
+
+// detachedRefreshedMsg marks the completion of an async detached-session
+// liveness + /metrics poll.
+type detachedRefreshedMsg struct{}
+
+func (m *Model) refreshDetachedCmd() tea.Cmd {
+	rt := m.rt
+	return func() tea.Msg {
+		rt.RefreshDetached(context.Background())
+		return detachedRefreshedMsg{}
+	}
+}
 
 // drainWarnings moves every pending service warning into the activity
 // feed (non-blocking; called from the tick).
@@ -364,10 +399,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case detachedRefreshedMsg:
+		m.server = m.rt.ServerStatus()
+		return m, nil
+
 	case tickMsg:
 		m.drainWarnings()
 		m.server = m.rt.ServerStatus()
-		return m, tea.Batch(tickCmd(), m.refreshInstances(), m.tickLogs())
+		m.tickCount++
+		cmds := []tea.Cmd{tickCmd(), m.refreshInstances(), m.tickLogs()}
+		if m.tickCount%3 == 0 && m.rt.HasActiveRuntime() {
+			cmds = append(cmds, m.refreshDetachedCmd())
+		}
+		return m, tea.Batch(cmds...)
 	}
 
 	// Modal routing has priority.
@@ -545,20 +589,29 @@ func (m *Model) updateTab(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// requestQuit prompts to stop active server/runs when any are live, then
-// quits (the CLI guarantees ShutdownAll on every exit path).
+// requestQuit prompts to detach or stop active server/runs when any are
+// live, then quits (when detached, cmd_tui leaves background subprocesses
+// alive for automatic reattach; otherwise it guarantees ShutdownAll).
 func (m *Model) requestQuit() (tea.Model, tea.Cmd) {
 	if m.rt.HasActiveRuntime() {
-		cmd := m.openModal(&confirmModal{
-			title: "Quit llmmgr TUI",
-			body:  "The router server or model runs are still active.\nQuitting stops them cleanly (no orphan engine processes).",
-			onConfirm: func(m *Model) tea.Cmd {
+		cmd := m.openModal(&quitModal{
+			title:     "Quit llmmgr TUI",
+			summary:   m.rt.ActiveSummary(),
+			canDetach: m.rt.CanDetach(),
+			onDetach: func(m *Model) tea.Cmd {
+				m.detached = true
+				m.quitting = true
+				return tea.Quit
+			},
+			onStopAll: func(m *Model) tea.Cmd {
+				m.detached = false
 				m.quitting = true
 				return tea.Quit
 			},
 		})
 		return m, cmd
 	}
+	m.detached = false
 	m.quitting = true
 	return m, tea.Quit
 }

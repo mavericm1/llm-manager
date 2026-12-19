@@ -1,0 +1,859 @@
+package tui
+
+// Detached subprocess lifecycle + reattach for `llmmgr serve` and `llmmgr
+// run`. When ServiceConfig.SelfBinary is populated (the production CLI path),
+// StartServer and StartModelRun spawn the real llmmgr binary in its own
+// session (Setsid: true) with output logged to <StateHome>/logs/<logID>.log
+// and verified PID+start-time metadata recorded in
+// <CacheHome>/tui-sessions.json.
+//
+// Detaching on TUI exit leaves those processes running; the next `llmmgr
+// tui` invocation calls Reattach to pick them back up automatically (live
+// /metrics polling, SIGHUP catalog hot-reload, logs and clean SIGTERM stop).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/router"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// ReattachSummary describes the background sessions discovered and
+// reattached when the TUI starts.
+type ReattachSummary struct {
+	Server *DetachedSession
+	Runs   []DetachedSession
+}
+
+// Empty reports whether nothing was reattached.
+func (s ReattachSummary) Empty() bool {
+	return s.Server == nil && len(s.Runs) == 0
+}
+
+// Summary renders a compact single-line summary of the reattached sessions.
+func (s ReattachSummary) Summary() string {
+	var parts []string
+	if s.Server != nil {
+		parts = append(parts, fmt.Sprintf("server http://%s (pid %d)", s.Server.Address, s.Server.PID))
+	}
+	if len(s.Runs) > 0 {
+		parts = append(parts, fmt.Sprintf("%d model run(s)", len(s.Runs)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// Reattach reconciles <CacheHome>/tui-sessions.json and attaches any still-
+// live detached `serve` and `run` sessions (PID + process start time
+// verified). It never blocks on slow probes.
+func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
+	sessions, err := ReconcileSessions(r.svc.Paths())
+	if err != nil {
+		r.svc.warn("reconcile tui sessions: %v", err)
+		return ReattachSummary{}
+	}
+	var summary ReattachSummary
+	for _, s := range sessions {
+		sess := s
+		switch sess.Kind {
+		case SessionKindServe:
+			startedAt, _ := time.Parse(time.RFC3339, sess.StartedAt)
+			if startedAt.IsZero() {
+				startedAt = time.Now()
+			}
+			// Ambient key (memory-only) enables authenticated /metrics and
+			// /v1/models probes; never logged or persisted.
+			key := strings.TrimSpace(os.Getenv("LLMMGR_API_KEY"))
+			if key == "" {
+				key = r.svc.Secrets().RouterAPIKey
+			}
+			var metrics router.MetricsSnapshot
+			prov, total := 0, 0
+			if snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key); ok {
+				metrics = snap
+				prov = snap.CatalogModelsProvisioned
+				total = snap.CatalogModelsTotal
+			}
+			r.mu.Lock()
+			if !r.serverRunning {
+				r.detachedServer = &sess
+				r.serverRunning = true
+				r.serverAuthEnabled = sess.AuthEnabled
+				r.serverAPIKey = key
+				r.startedAt = startedAt
+				r.lastError = ""
+				r.detachedMetrics = metrics
+				r.provisionedCount = prov
+				r.catalogCount = total
+				summary.Server = &sess
+			}
+			r.mu.Unlock()
+			if summary.Server != nil {
+				r.emit(EventServer, fmt.Sprintf("reattached to router server http://%s (pid %d)", sess.Address, sess.PID), "")
+			}
+
+		case SessionKindRun:
+			r.mu.Lock()
+			r.detachedRuns[sess.ID] = sess
+			r.mu.Unlock()
+			summary.Runs = append(summary.Runs, sess)
+			r.emit(EventRun, fmt.Sprintf("reattached to model run %s (pid %d, %s)", sess.ModelLabel, sess.PID, sess.Address), sess.ID)
+		}
+	}
+	return summary
+}
+
+// RefreshDetached checks liveness of any detached/reattached server and run
+// sessions and refreshes the detached router's /metrics?format=json snapshot.
+// Safe to call asynchronously from the TUI tick.
+func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
+	r.mu.Lock()
+	var srvCopy *DetachedSession
+	if r.detachedServer != nil {
+		cp := *r.detachedServer
+		srvCopy = &cp
+	}
+	key := r.serverAPIKey
+	runs := make([]DetachedSession, 0, len(r.detachedRuns))
+	for _, s := range r.detachedRuns {
+		runs = append(runs, s)
+	}
+	r.mu.Unlock()
+
+	if srvCopy != nil {
+		if !isSessionAlive(*srvCopy) {
+			r.mu.Lock()
+			cleared := false
+			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
+				r.detachedServer = nil
+				r.serverRunning = false
+				r.serverAuthEnabled = false
+				r.serverAPIKey = ""
+				r.detachedMetrics = router.MetricsSnapshot{}
+				cleared = true
+			}
+			r.mu.Unlock()
+			if cleared {
+				_ = RemoveSession(r.svc.Paths(), srvCopy.ID)
+				r.emit(EventServer, fmt.Sprintf("detached router server (pid %d) exited", srvCopy.PID), "")
+			}
+		} else if snap, ok := fetchMetricsSnapshot(ctx, srvCopy.Address, key); ok {
+			r.mu.Lock()
+			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
+				r.detachedMetrics = snap
+				r.provisionedCount = snap.CatalogModelsProvisioned
+				r.catalogCount = snap.CatalogModelsTotal
+			}
+			r.mu.Unlock()
+		}
+	}
+
+	for _, runSess := range runs {
+		if !isSessionAlive(runSess) {
+			r.mu.Lock()
+			_, existed := r.detachedRuns[runSess.ID]
+			delete(r.detachedRuns, runSess.ID)
+			r.mu.Unlock()
+			if existed {
+				_ = RemoveSession(r.svc.Paths(), runSess.ID)
+				r.emit(EventRun, fmt.Sprintf("detached model run %s (pid %d) exited", runSess.ModelLabel, runSess.PID), runSess.ID)
+			}
+		}
+	}
+}
+
+// CanDetach reports whether every active session managed by this
+// RuntimeManager is a detached subprocess that can outlive the TUI.
+func (r *RuntimeManager) CanDetach() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hasDetached := r.detachedServer != nil || len(r.detachedRuns) > 0
+	hasInProcess := r.srv != nil || len(r.runs) > 0
+	return hasDetached && !hasInProcess
+}
+
+// ActiveSummary returns a concise human-readable description of the active
+// server and model runs (used in the quit modal and detach exit message).
+func (r *RuntimeManager) ActiveSummary() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var parts []string
+	if r.serverRunning {
+		switch {
+		case r.detachedServer != nil:
+			parts = append(parts, fmt.Sprintf("router server http://%s (pid %d)", r.detachedServer.Address, r.detachedServer.PID))
+		case r.ln != nil:
+			parts = append(parts, fmt.Sprintf("router server http://%s", r.ln.Addr().String()))
+		default:
+			parts = append(parts, "router server")
+		}
+	}
+	runCount := len(r.runs) + len(r.detachedRuns)
+	if runCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d model run(s)", runCount))
+	}
+	if len(parts) == 0 {
+		return "no active runtime"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ---------------------------------------------------------------------------
+// Detached serve lifecycle.
+// ---------------------------------------------------------------------------
+
+func (r *RuntimeManager) startDetachedServer(
+	ctx context.Context,
+	selfBin, bindHost string,
+	bindPort int,
+	key string,
+	maxLoaded int,
+	policy router.PlacementPolicy,
+	idleTTL time.Duration,
+	opts ServerStartOpts,
+) error {
+	args := []string{
+		"serve",
+		"--host", bindHost,
+		"--port", strconv.Itoa(bindPort),
+		"--max-loaded", strconv.Itoa(maxLoaded),
+	}
+	if idleTTL > 0 {
+		args = append(args, "--idle-ttl", idleTTL.String())
+	}
+	if opts.LoadTimeout > 0 {
+		args = append(args, "--load-timeout", opts.LoadTimeout.String())
+	}
+	if opts.MinResidency > 0 {
+		args = append(args, "--min-residency", opts.MinResidency.String())
+	}
+	if opts.MaxQueue > 0 {
+		args = append(args, "--max-queue", strconv.Itoa(opts.MaxQueue))
+	}
+	if opts.MaxBodyMB > 0 {
+		args = append(args, "--max-body-mb", strconv.Itoa(opts.MaxBodyMB))
+	}
+	if policy != "" {
+		args = append(args, "--placement-policy", string(policy))
+	}
+	args = append(args, r.registryOverrideArgs()...)
+
+	logID := fmt.Sprintf("tui-serve-%d", time.Now().UnixNano())
+	logPath, logFile, err := openDetachedLogFile(r.svc.Paths(), logID)
+	if err != nil {
+		r.setLastError(err.Error())
+		return err
+	}
+
+	cmd := exec.Command(selfBin, args...)
+	// API key is carried ONLY in the child's environment — NEVER in argv
+	// (visible in ps aux) and NEVER persisted to tui-sessions.json.
+	cmd.Env = detachedChildEnv(r.svc.Paths(), key, true)
+	cmd.Stdin = nil
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	configureDetachedCmd(cmd)
+
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		r.setLastError(err.Error())
+		return fmt.Errorf("tui: start detached serve: %w", err)
+	}
+	_ = logFile.Close()
+
+	pid := cmd.Process.Pid
+	startTime, stErr := store.ReadProcStartTime(pid)
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	boundAddr, readyErr := waitDetachedServeReady(ctx, logPath, bindHost, bindPort, waitCh)
+	if readyErr != nil {
+		// Abort any still-living child cleanly on timeout/cancel.
+		if stErr == nil && isSessionAlive(DetachedSession{PID: pid, ProcStartTime: startTime}) {
+			_ = signalProcess(pid, syscall.SIGTERM)
+		}
+		r.setLastError(readyErr.Error())
+		return readyErr
+	}
+	if stErr != nil {
+		// Re-read once the process has settled (should always succeed).
+		startTime, _ = store.ReadProcStartTime(pid)
+	}
+
+	sess := DetachedSession{
+		ID:            logID,
+		Kind:          SessionKindServe,
+		PID:           pid,
+		ProcStartTime: startTime,
+		Address:       boundAddr,
+		AuthEnabled:   key != "",
+		LogID:         logID,
+		StartedAt:     nowRFC3339(),
+	}
+	if err := UpsertSession(r.svc.Paths(), sess); err != nil {
+		r.svc.warn("record detached serve session: %v", err)
+	}
+
+	var metrics router.MetricsSnapshot
+	prov, total := 0, 0
+	if snap, ok := fetchMetricsSnapshot(ctx, boundAddr, key); ok {
+		metrics = snap
+		prov = snap.CatalogModelsProvisioned
+		total = snap.CatalogModelsTotal
+	}
+
+	r.mu.Lock()
+	r.detachedServer = &sess
+	r.serverRunning = true
+	r.serverAuthEnabled = key != ""
+	r.serverAPIKey = key
+	r.startedAt = time.Now()
+	r.lastError = ""
+	r.detachedMetrics = metrics
+	r.provisionedCount = prov
+	r.catalogCount = total
+	r.mu.Unlock()
+
+	// Watch the child we spawned so an unexpected exit clears UI state right
+	// away (while the TUI remains open). If the TUI detaches and exits, the
+	// child keeps running in its own session (Setsid: true).
+	go func() {
+		werr := <-waitCh
+		r.mu.Lock()
+		cleared := false
+		if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
+			r.detachedServer = nil
+			r.serverRunning = false
+			r.serverAuthEnabled = false
+			r.serverAPIKey = ""
+			r.detachedMetrics = router.MetricsSnapshot{}
+			if werr != nil {
+				r.lastError = fmt.Sprintf("serve exited: %v", werr)
+			}
+			cleared = true
+		}
+		r.mu.Unlock()
+		if cleared {
+			_ = RemoveSession(r.svc.Paths(), sess.ID)
+			if werr != nil {
+				r.emit(EventServer, fmt.Sprintf("server exited: %v", werr), "")
+			} else {
+				r.emit(EventServer, "server stopped", "")
+			}
+		}
+	}()
+
+	r.emit(EventServer, fmt.Sprintf("server started on http://%s (pid %d; %d catalog model(s), %d provisioned)",
+		boundAddr, pid, total, prov), "")
+	return nil
+}
+
+func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindPort int, waitCh <-chan error) (string, error) {
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+
+	client := &http.Client{Timeout: 1 * time.Second}
+	boundAddr := ""
+	if bindPort > 0 && bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
+		boundAddr = fmt.Sprintf("%s:%d", bindHost, bindPort)
+	}
+
+	for {
+		select {
+		case werr := <-waitCh:
+			tail := readTailString(logPath, 2048)
+			if tail != "" {
+				return "", fmt.Errorf("tui: detached serve exited before ready (%v): %s", werr, strings.TrimSpace(tail))
+			}
+			return "", fmt.Errorf("tui: detached serve exited before ready: %v", werr)
+		case <-ctx.Done():
+			return "", fmt.Errorf("tui: detached serve startup canceled: %w", ctx.Err())
+		case <-deadline.C:
+			tail := readTailString(logPath, 2048)
+			if tail != "" {
+				return "", fmt.Errorf("tui: detached serve timed out waiting for readiness: %s", strings.TrimSpace(tail))
+			}
+			return "", errors.New("tui: detached serve timed out waiting for readiness")
+		case <-ticker.C:
+			if data, err := os.ReadFile(logPath); err == nil {
+				if addr := parseServeBoundAddr(string(data)); addr != "" {
+					boundAddr = addr
+				}
+			}
+			if boundAddr != "" {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+boundAddr+"/healthz", nil)
+				if err == nil {
+					resp, err := client.Do(req)
+					if err == nil {
+						_ = resp.Body.Close()
+						if resp.StatusCode == http.StatusOK {
+							return boundAddr, nil
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// parseServeBoundAddr extracts "host:port" from `llmmgr serve`'s startup line:
+// `llmmgr: serving <N> catalog model(s) (<M> provisioned) on http://<addr>`.
+func parseServeBoundAddr(logText string) string {
+	for _, line := range strings.Split(logText, "\n") {
+		if !strings.Contains(line, "llmmgr: serving ") {
+			continue
+		}
+		const marker = " on http://"
+		if idx := strings.Index(line, marker); idx >= 0 {
+			addr := strings.TrimSpace(line[idx+len(marker):])
+			if fields := strings.Fields(addr); len(fields) > 0 {
+				return fields[0]
+			}
+		}
+	}
+	return ""
+}
+
+func (r *RuntimeManager) stopDetachedServer(ctx context.Context, sess DetachedSession) error {
+	err := stopVerifiedProcess(ctx, sess)
+	_ = RemoveSession(r.svc.Paths(), sess.ID)
+	r.emit(EventServer, fmt.Sprintf("server stopped (pid %d)", sess.PID), "")
+	return err
+}
+
+func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess DetachedSession, key string) (int, int, error) {
+	if !isSessionAlive(sess) {
+		return 0, 0, fmt.Errorf("tui: detached server pid %d is no longer alive (or was recycled)", sess.PID)
+	}
+	if err := signalProcess(sess.PID, syscall.SIGHUP); err != nil {
+		return 0, 0, fmt.Errorf("tui: reload server (SIGHUP pid %d): %w", sess.PID, err)
+	}
+	// Give watchCatalogReload a short moment to complete its atomic swap.
+	select {
+	case <-time.After(250 * time.Millisecond):
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	}
+	if snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key); ok {
+		r.mu.Lock()
+		if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
+			r.detachedMetrics = snap
+			r.provisionedCount = snap.CatalogModelsProvisioned
+			r.catalogCount = snap.CatalogModelsTotal
+		}
+		r.mu.Unlock()
+		r.emit(EventServer, fmt.Sprintf("catalog reloaded: %d model(s), %d provisioned",
+			snap.CatalogModelsTotal, snap.CatalogModelsProvisioned), "")
+		return snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, nil
+	}
+	// Fallback when /metrics is auth-protected and no ambient key is set.
+	entries, err := r.buildServeEntries(ctx)
+	if err != nil {
+		return 0, 0, nil
+	}
+	prov := countProvisioned(entries)
+	r.mu.Lock()
+	if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
+		r.provisionedCount = prov
+		r.catalogCount = len(entries)
+	}
+	r.mu.Unlock()
+	r.emit(EventServer, fmt.Sprintf("catalog reload signalled (SIGHUP pid %d): %d model(s), %d provisioned",
+		sess.PID, len(entries), prov), "")
+	return len(entries), prov, nil
+}
+
+// ---------------------------------------------------------------------------
+// Detached run lifecycle.
+// ---------------------------------------------------------------------------
+
+func (r *RuntimeManager) startDetachedRun(ctx context.Context, selfBin string, opts RunModelOpts) (InstanceInfo, error) {
+	ref := strings.TrimSpace(opts.Ref)
+	if ref == "" {
+		return InstanceInfo{}, errors.New("tui: model reference is required")
+	}
+	if !opts.AllowPull {
+		models, err := r.svc.ModelManager()
+		if err != nil {
+			return InstanceInfo{}, err
+		}
+		if _, err := models.Lookup(ctx, ref); err != nil {
+			return InstanceInfo{}, fmt.Errorf("tui: resolve model %s: %w", ref, err)
+		}
+	}
+
+	args := buildDetachedRunArgs(ref, opts, r.registryOverrideArgs())
+	logID := fmt.Sprintf("tui-run-%d", time.Now().UnixNano())
+	logPath, logFile, err := openDetachedLogFile(r.svc.Paths(), logID)
+	if err != nil {
+		return InstanceInfo{}, err
+	}
+
+	cmd := exec.Command(selfBin, args...)
+	cmd.Env = detachedChildEnv(r.svc.Paths(), "", false)
+	cmd.Stdin = nil
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	configureDetachedCmd(cmd)
+
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return InstanceInfo{}, fmt.Errorf("tui: start detached run: %w", err)
+	}
+	_ = logFile.Close()
+
+	pid := cmd.Process.Pid
+	startTime, stErr := store.ReadProcStartTime(pid)
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	parsed, readyErr := waitDetachedRunReady(ctx, logPath, waitCh)
+	if readyErr != nil {
+		if stErr == nil && isSessionAlive(DetachedSession{PID: pid, ProcStartTime: startTime}) {
+			_ = signalProcess(pid, syscall.SIGTERM)
+		}
+		return InstanceInfo{}, readyErr
+	}
+	if stErr != nil {
+		startTime, _ = store.ReadProcStartTime(pid)
+	}
+
+	modelLabel := parsed.model
+	if modelLabel == "" {
+		modelLabel = ref
+	}
+	sess := DetachedSession{
+		ID:            logID,
+		Kind:          SessionKindRun,
+		PID:           pid,
+		ProcStartTime: startTime,
+		Address:       parsed.endpoint,
+		ModelLabel:    modelLabel,
+		EngineLabel:   parsed.engine,
+		InstanceID:    parsed.instance,
+		LogID:         logID,
+		StartedAt:     nowRFC3339(),
+	}
+	if err := UpsertSession(r.svc.Paths(), sess); err != nil {
+		r.svc.warn("record detached run session: %v", err)
+	}
+	r.mu.Lock()
+	r.detachedRuns[sess.ID] = sess
+	r.mu.Unlock()
+
+	go func() {
+		werr := <-waitCh
+		r.mu.Lock()
+		_, existed := r.detachedRuns[sess.ID]
+		delete(r.detachedRuns, sess.ID)
+		r.mu.Unlock()
+		if existed {
+			_ = RemoveSession(r.svc.Paths(), sess.ID)
+			if werr != nil {
+				r.emit(EventRun, fmt.Sprintf("instance %s exited: %v", sess.ID, werr), sess.ID)
+			} else {
+				r.emit(EventRun, fmt.Sprintf("instance %s stopped", sess.ID), sess.ID)
+			}
+		}
+	}()
+
+	info := InstanceInfo{
+		InstanceID:  sess.ID,
+		LogID:       sess.LogID,
+		Source:      "tui-run",
+		ModelLabel:  sess.ModelLabel,
+		EngineLabel: sess.EngineLabel,
+		State:       "ready",
+		PID:         sess.PID,
+		Endpoint:    sess.Address,
+		CreatedAt:   sess.StartedAt,
+		Managed:     true,
+	}
+	r.emit(EventRun, fmt.Sprintf("instance %s started (pid %d, %s)", info.InstanceID, info.PID, info.Endpoint), info.InstanceID)
+	return info, nil
+}
+
+func buildDetachedRunArgs(ref string, opts RunModelOpts, registryArgs []string) []string {
+	args := []string{"run", ref}
+	if v := strings.TrimSpace(opts.EngineFamily); v != "" {
+		args = append(args, "--engine", v)
+	}
+	if v := strings.TrimSpace(opts.Variant); v != "" {
+		args = append(args, "--variant", v)
+	}
+	if v := strings.TrimSpace(opts.Backend); v != "" {
+		args = append(args, "--backend", v)
+	}
+	if v := strings.TrimSpace(opts.EngineBin); v != "" {
+		args = append(args, "--engine-bin", v)
+	}
+	if v := strings.TrimSpace(opts.Quant); v != "" {
+		args = append(args, "--quant", v)
+	}
+	if v := strings.TrimSpace(opts.PublicModelID); v != "" {
+		args = append(args, "--alias", v)
+	}
+	if v := strings.TrimSpace(opts.ProfileName); v != "" {
+		args = append(args, "--profile", v)
+	}
+	ro := opts.Options
+	if ro.ContextSize > 0 {
+		args = append(args, "--ctx", strconv.Itoa(ro.ContextSize))
+	}
+	if ro.Threads > 0 {
+		args = append(args, "--threads", strconv.Itoa(ro.Threads))
+	}
+	if ro.GPULayers != nil {
+		args = append(args, "--gpu-layers", strconv.Itoa(*ro.GPULayers))
+	}
+	if ro.FlashAttention != nil {
+		args = append(args, fmt.Sprintf("--flash-attention=%t", *ro.FlashAttention))
+	}
+	if ro.ParallelSlots > 0 {
+		args = append(args, "--slots", strconv.Itoa(ro.ParallelSlots))
+	}
+	if ro.BatchSize > 0 {
+		args = append(args, "--batch", strconv.Itoa(ro.BatchSize))
+	}
+	if v := strings.TrimSpace(ro.KVCacheTypeK); v != "" {
+		args = append(args, "--kv-cache-type-k", v)
+	}
+	if v := strings.TrimSpace(ro.KVCacheTypeV); v != "" {
+		args = append(args, "--kv-cache-type-v", v)
+	}
+	if ro.Embeddings {
+		args = append(args, "--embeddings")
+	}
+	if ro.Vision {
+		args = append(args, "--vision")
+	}
+	for _, ea := range ro.ExtraArgs {
+		if strings.TrimSpace(ea) != "" {
+			args = append(args, "--extra-arg", ea)
+		}
+	}
+	args = append(args, registryArgs...)
+	return args
+}
+
+type parsedRunReady struct {
+	model    string
+	endpoint string
+	instance string
+	engine   string
+}
+
+func parseRunReadyLog(logText string) (parsedRunReady, bool) {
+	var out parsedRunReady
+	for _, raw := range strings.Split(logText, "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, "llmmgr: serving "):
+			out.model = strings.TrimSpace(strings.TrimPrefix(line, "llmmgr: serving "))
+		case strings.HasPrefix(line, "endpoint:"):
+			out.endpoint = strings.TrimSpace(strings.TrimPrefix(line, "endpoint:"))
+		case strings.HasPrefix(line, "instance:"):
+			out.instance = strings.TrimSpace(strings.TrimPrefix(line, "instance:"))
+		case strings.HasPrefix(line, "engine:"):
+			out.engine = strings.TrimSpace(strings.TrimPrefix(line, "engine:"))
+		}
+	}
+	return out, out.endpoint != ""
+}
+
+func waitDetachedRunReady(ctx context.Context, logPath string, waitCh <-chan error) (parsedRunReady, error) {
+	deadline := time.NewTimer(120 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(80 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case werr := <-waitCh:
+			tail := readTailString(logPath, 4096)
+			if tail != "" {
+				return parsedRunReady{}, fmt.Errorf("tui: detached run exited before ready (%v): %s", werr, strings.TrimSpace(tail))
+			}
+			return parsedRunReady{}, fmt.Errorf("tui: detached run exited before ready: %v", werr)
+		case <-ctx.Done():
+			return parsedRunReady{}, fmt.Errorf("tui: detached run startup canceled: %w", ctx.Err())
+		case <-deadline.C:
+			tail := readTailString(logPath, 4096)
+			if tail != "" {
+				return parsedRunReady{}, fmt.Errorf("tui: detached run timed out waiting for readiness: %s", strings.TrimSpace(tail))
+			}
+			return parsedRunReady{}, errors.New("tui: detached run timed out waiting for readiness")
+		case <-ticker.C:
+			if data, err := os.ReadFile(logPath); err == nil {
+				if parsed, ok := parseRunReadyLog(string(data)); ok {
+					return parsed, nil
+				}
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Shared helpers for detached processes.
+// ---------------------------------------------------------------------------
+
+func (r *RuntimeManager) registryOverrideArgs() []string {
+	var args []string
+	r.svc.mu.RLock()
+	regURL := strings.TrimSpace(r.svc.cfg.RegistryURL)
+	ch := strings.TrimSpace(r.svc.cfg.Channel)
+	pks := append([]string(nil), r.svc.cfg.Pubkeys...)
+	r.svc.mu.RUnlock()
+	if regURL != "" {
+		args = append(args, "--registry-url", regURL)
+	}
+	if ch != "" {
+		args = append(args, "--channel", ch)
+	}
+	for _, pk := range pks {
+		if strings.TrimSpace(pk) != "" {
+			args = append(args, "--pubkey", pk)
+		}
+	}
+	return args
+}
+
+func openDetachedLogFile(paths config.Paths, logID string) (string, *os.File, error) {
+	if err := os.MkdirAll(paths.LogsDir(), 0o755); err != nil {
+		return "", nil, fmt.Errorf("tui: create logs dir: %w", err)
+	}
+	logPath := filepath.Join(paths.LogsDir(), logID+".log")
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", nil, fmt.Errorf("tui: open detached log %s: %w", logPath, err)
+	}
+	return logPath, f, nil
+}
+
+// detachedChildEnv builds the child environment from os.Environ(), setting
+// LLMMGR_API_KEY only when requested (never on argv!) and preserving XDG
+// overrides whenever paths matches the standard "<base>/llm-manager" layout.
+func detachedChildEnv(paths config.Paths, apiKey string, setAPIKey bool) []string {
+	env := make([]string, 0, len(os.Environ())+5)
+	for _, kv := range os.Environ() {
+		if setAPIKey && strings.HasPrefix(kv, "LLMMGR_API_KEY=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if setAPIKey && apiKey != "" {
+		env = append(env, "LLMMGR_API_KEY="+apiKey)
+	}
+	setXDG := func(key, home string) {
+		if filepath.Base(home) == config.AppDirName {
+			env = setOrReplaceEnv(env, key, filepath.Dir(home))
+		}
+	}
+	setXDG("XDG_CONFIG_HOME", paths.ConfigHome())
+	setXDG("XDG_DATA_HOME", paths.DataHome())
+	setXDG("XDG_CACHE_HOME", paths.CacheHome())
+	setXDG("XDG_STATE_HOME", paths.StateHome())
+	return env
+}
+
+func setOrReplaceEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func readTailString(path string, maxBytes int) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if len(data) > maxBytes {
+		data = data[len(data)-maxBytes:]
+	}
+	return string(data)
+}
+
+// stopVerifiedProcess sends SIGTERM to sess.PID ONLY after verifying that
+// ProcStartTime still matches (never signalling a recycled PID), then waits
+// up to 15s for the process to exit.
+func stopVerifiedProcess(ctx context.Context, sess DetachedSession) error {
+	if !isSessionAlive(sess) {
+		return nil // already exited
+	}
+	if err := signalProcess(sess.PID, syscall.SIGTERM); err != nil {
+		if !isSessionAlive(sess) {
+			return nil
+		}
+		return fmt.Errorf("tui: signal pid %d: %w", sess.PID, err)
+	}
+	deadline := time.NewTimer(15 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if !isSessionAlive(sess) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("tui: stop pid %d: %w", sess.PID, ctx.Err())
+		case <-deadline.C:
+			return fmt.Errorf("tui: timed out waiting for pid %d to stop", sess.PID)
+		case <-ticker.C:
+		}
+	}
+}
+
+// fetchMetricsSnapshot fetches GET http://<addr>/metrics?format=json with a
+// short timeout. The bearer key (if any) travels only in the request header.
+func fetchMetricsSnapshot(ctx context.Context, addr, apiKey string) (router.MetricsSnapshot, bool) {
+	if strings.TrimSpace(addr) == "" {
+		return router.MetricsSnapshot{}, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+addr+"/metrics?format=json", nil)
+	if err != nil {
+		return router.MetricsSnapshot{}, false
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return router.MetricsSnapshot{}, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return router.MetricsSnapshot{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return router.MetricsSnapshot{}, false
+	}
+	var snap router.MetricsSnapshot
+	if err := json.Unmarshal(body, &snap); err != nil {
+		return router.MetricsSnapshot{}, false
+	}
+	return snap, true
+}

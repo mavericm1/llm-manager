@@ -444,8 +444,8 @@ func TestQuitGate(t *testing.T) {
 		t.Error("no tea.Quit command without active runtime")
 	}
 
-	// With an active run handle, q opens the confirm modal instead
-	// (confirm/viewer modals return no focus command — safe in Batch).
+	// With an active in-process run handle, q opens the quit modal instead
+	// (confirming 's' stops all and quits).
 	m2 := newTestModel(t, TabDashboard)
 	fh := newNeverExitHandle()
 	m2.rt.mu.Lock()
@@ -453,15 +453,15 @@ func TestQuitGate(t *testing.T) {
 	m2.rt.mu.Unlock()
 	m2.requestQuit()
 	if m2.quitting {
-		t.Error("quit gate skipped the confirm modal with active runtime")
+		t.Error("quit gate skipped the quit modal with active runtime")
 	}
-	if _, ok := m2.modal.(*confirmModal); !ok {
-		t.Errorf("modal = %T, want *confirmModal", m2.modal)
+	if _, ok := m2.modal.(*quitModal); !ok {
+		t.Errorf("modal = %T, want *quitModal", m2.modal)
 	}
-	// Confirming the modal quits.
-	if cm, ok := m2.modal.(*confirmModal); ok {
-		if cmd := cm.onConfirm(m2); cmd == nil || !m2.quitting {
-			t.Error("confirm did not set quitting / return tea.Quit")
+	// Confirming Stop all & quit quits with Detached() == false.
+	if qm, ok := m2.modal.(*quitModal); ok {
+		if cmd := qm.onStopAll(m2); cmd == nil || !m2.quitting || m2.Detached() {
+			t.Error("onStopAll did not set quitting / Detached=false / return tea.Quit")
 		}
 	}
 }

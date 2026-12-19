@@ -760,9 +760,13 @@ func (m *Model) viewAliasesProfiles() string {
 				orDash(row.Details),
 			})
 		}
+		srcLabel := st.sourceFilter
+		if srcLabel == "" {
+			srcLabel = "all"
+		}
 		header := mutedStyle.Render(fmt.Sprintf(
 			"source: %s · filter: %s  (f source · / filter · n add global · C add catalog · e edit · d delete · p pull · q quants · r/Enter run · c catalog · t router · g/G top/bottom · v profiles)",
-			st.sourceFilter, orDash(st.filter))) + "\n"
+			srcLabel, orDash(st.filter))) + "\n"
 		return pane("Aliases (unified: catalog + model + global)", true, header+renderTable(
 			[]string{"name", "source", "target", "details"},
 			rows, st.cursor, m.height-12, m.paneTableWidth()), m.width, m.height-6)

@@ -77,6 +77,13 @@ type ServiceConfig struct {
 	// bench/optimize (tests inject fake.Loader).
 	LoaderOverride adapters.WorkloadLoader
 
+	// SelfBinary, when non-empty, is the absolute path to the `llmmgr`
+	// executable used to spawn detached `serve` and `run` sessions
+	// (Setsid: true) that can outlive the TUI and be reattached on the next
+	// launch. Empty (the unit-test default) runs the router and supervisor
+	// in-process.
+	SelfBinary string
+
 	// Warn, when non-nil, receives non-fatal warnings (best-effort
 	// bookkeeping failures) instead of printing to stderr.
 	Warn func(format string, args ...any)

@@ -151,8 +151,9 @@ lease stops, Hugging Face search with an interactive quant browser
 (pinned commit, advisory HOST FIT badges), engine installs/updates/builds
 (embedded prebuilt recipes & signed registry), scan-imports, catalog/alias/profile CRUD, bench &
 optimize with ranked reports, log tailing and a validated `config.toml`
-editor. Secrets stay masked and redacted; quitting guarantees zero orphan
-engine processes. Guide: **[docs/tui.md](docs/tui.md)**.
+editor. Secrets stay masked and redacted; quitting lets you **detach** and
+automatically **reattach** on the next `llmmgr tui`, or cleanly stop all
+active sessions with zero orphan engine processes. Guide: **[docs/tui.md](docs/tui.md)**.
 
 ## Engines, formats & linkage classes
 
