@@ -20,8 +20,15 @@ const (
 	// DefaultMaxQueueDepth bounds the number of queued waiters.
 	DefaultMaxQueueDepth = 32
 	// DefaultLoadTimeout bounds how long a waiter waits for cold-load
-	// readiness before a 504.
-	DefaultLoadTimeout = 60 * time.Second
+	// readiness before a 504 (generous enough for large cold models on
+	// first disk read).
+	DefaultLoadTimeout = 3 * time.Minute
+	// DefaultOrphanLoadGrace keeps an in-flight cold load alive briefly
+	// after its last waiter disconnects or times out (provided no other
+	// workload group is waiting for the slot), so a retrying client joins
+	// the already-loading or now-ready engine instead of killing it at 80%
+	// and restarting from scratch.
+	DefaultOrphanLoadGrace = 30 * time.Second
 	// DefaultMinResidency amortizes engine starts: a resident is not
 	// switched away from before this window elapses.
 	DefaultMinResidency = 10 * time.Second
@@ -55,6 +62,11 @@ type Config struct {
 	MaxQueueDepth int
 	// LoadTimeout bounds cold-load waiting per request (504 on expiry).
 	LoadTimeout time.Duration
+	// OrphanLoadGrace keeps an in-flight cold load alive for retries after
+	// its last waiter disconnects/times out when no other workload group
+	// is waiting for the slot (0 selects DefaultOrphanLoadGrace; negative
+	// values cancel immediately on last-waiter departure).
+	OrphanLoadGrace time.Duration
 	// MinResidency is the minimum time a resident stays before it becomes
 	// an eviction/drain candidate for another waiting workload group.
 	MinResidency time.Duration
@@ -103,6 +115,9 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.LoadTimeout <= 0 {
 		c.LoadTimeout = DefaultLoadTimeout
+	}
+	if c.OrphanLoadGrace == 0 {
+		c.OrphanLoadGrace = DefaultOrphanLoadGrace
 	}
 	if c.MinResidency <= 0 {
 		c.MinResidency = DefaultMinResidency
@@ -227,11 +242,12 @@ type waitGroup struct {
 	// estimate is the advisory memory estimate used for placement:
 	// CatalogEntry.MemoryEstimate when provided, else computed from the
 	// workload on the fly (workstream 3E).
-	estimate hwdetect.MemoryEstimate
-	waiters  []*waiter
-	loadCtx  context.Context // canceled only when ALL waiters have left
-	cancel   context.CancelFunc
-	resolved bool // outcome delivered or the group was abandoned
+	estimate    hwdetect.MemoryEstimate
+	waiters     []*waiter
+	loadCtx     context.Context // canceled on Close, competing demand, or OrphanLoadGrace expiry
+	cancel      context.CancelFunc
+	orphanTimer *time.Timer // armed while slotLoading has 0 waiters and no competing group
+	resolved    bool        // outcome delivered or the group was abandoned
 }
 
 // placementRequest builds the 3F placement request for the group's workload.
@@ -333,6 +349,11 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 		g = &waitGroup{key: key, workload: entry.Workload, estimate: s.estimateFor(entry)}
 		s.groupByKey[key] = g
 		s.groups = append(s.groups, g)
+	} else if g.orphanTimer != nil {
+		// A retrying request rescued an in-flight orphaned load during its
+		// grace window: disarm the timer so the load continues cleanly.
+		g.orphanTimer.Stop()
+		g.orphanTimer = nil
 	}
 	w := &waiter{group: g, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
@@ -425,9 +446,18 @@ func (s *scheduler) pumpLocked() {
 	s.progressDrainsLocked()
 	for {
 		progressed := false
-		// 1. Admit every group with a ready, non-draining slot.
+		// 1. Admit every group with a ready, non-draining slot, and abort
+		// any orphaned loading group immediately if a competing workload
+		// group now needs capacity.
 		for _, g := range append([]*waitGroup(nil), s.groups...) {
 			if len(g.waiters) == 0 {
+				if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
+					if s.hasCompetingWaitersLocked(g.key) {
+						s.abortLoadingGroupLocked(g)
+						progressed = true
+					}
+					continue // keep orphaned loading group alive during OrphanLoadGrace
+				}
 				s.removeGroupLocked(g)
 				progressed = true
 				continue
@@ -770,6 +800,10 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 		return
 	}
 	g.resolved = true
+	if g.orphanTimer != nil {
+		g.orphanTimer.Stop()
+		g.orphanTimer = nil
+	}
 	if g.cancel != nil {
 		g.cancel() // release the load context resources
 	}
@@ -790,11 +824,21 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 		return
 	}
 	// Install the resident and admit every waiter with the shared outcome.
+	// If the load finished during OrphanLoadGrace with zero waiters, start
+	// its idle-TTL clock immediately so it stays warm for incoming retries
+	// and unloads cleanly after IdleTTL if nobody arrives.
 	slot.handle = h
 	slot.readyAt = time.Now()
 	slot.lastUsedAt = slot.readyAt
+	slot.idleSince = slot.readyAt
 	slot.state = slotReady
 	s.admitGroupLocked(slot, g)
+	if slot.inFlight == 0 {
+		select {
+		case s.idleReset <- struct{}{}:
+		default:
+		}
+	}
 	go s.watchExit(slot)
 	s.pumpLocked()
 }
@@ -831,9 +875,13 @@ func (s *scheduler) failGroupLocked(g *waitGroup, err error) {
 }
 
 // dropWaiter removes one disconnected/timed-out waiter. It removes ONLY
-// that waiter: a shared load stays alive while other waiters still need it,
-// and the load context is canceled only when ALL waiters have left (which
-// releases the slot's reservation once the aborted load tears down).
+// that waiter: a shared load stays alive while other waiters still need it.
+// When the last waiter leaves a loading group:
+//   - if a competing workload group is waiting for a slot OR OrphanLoadGrace
+//     is disabled (< 0), the load is canceled immediately;
+//   - otherwise the load keeps running for up to OrphanLoadGrace so a
+//     retrying client can coalesce onto the already-loading (or newly ready)
+//     engine instead of killing it mid-load and restarting from 0%.
 func (s *scheduler) dropWaiter(w *waiter) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -849,16 +897,57 @@ func (s *scheduler) dropWaiter(w *waiter) {
 		}
 	}
 	if len(g.waiters) == 0 {
-		if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g {
-			// Last waiter gone: cancel the shared load cleanly and detach
-			// the abandoned group so a fresh request starts a new load.
-			g.resolved = true
-			if g.cancel != nil {
-				g.cancel()
+		if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
+			if s.cfg.OrphanLoadGrace < 0 || s.hasCompetingWaitersLocked(g.key) {
+				s.abortLoadingGroupLocked(g)
+			} else if g.orphanTimer == nil {
+				g.orphanTimer = time.AfterFunc(s.cfg.OrphanLoadGrace, func() {
+					s.onOrphanTimeout(g)
+				})
 			}
+		} else {
+			s.removeGroupLocked(g)
 		}
-		s.removeGroupLocked(g)
 	}
+	s.pumpLocked()
+}
+
+// hasCompetingWaitersLocked reports whether any group for a key other than
+// excludeKey currently has at least one active waiter. The caller must hold
+// s.mu.
+func (s *scheduler) hasCompetingWaitersLocked(excludeKey string) bool {
+	for _, other := range s.groups {
+		if other.key != excludeKey && len(other.waiters) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// abortLoadingGroupLocked marks a loading group resolved/abandoned, stops
+// any orphan timer, cancels its load context and detaches it from the
+// queue. The caller must hold s.mu.
+func (s *scheduler) abortLoadingGroupLocked(g *waitGroup) {
+	if g.orphanTimer != nil {
+		g.orphanTimer.Stop()
+		g.orphanTimer = nil
+	}
+	g.resolved = true
+	if g.cancel != nil {
+		g.cancel()
+	}
+	s.removeGroupLocked(g)
+}
+
+// onOrphanTimeout cancels an orphaned loading group if OrphanLoadGrace
+// elapsed with no retry arriving and the load still unfinished.
+func (s *scheduler) onOrphanTimeout(g *waitGroup) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || g.resolved || len(g.waiters) > 0 {
+		return
+	}
+	s.abortLoadingGroupLocked(g)
 	s.pumpLocked()
 }
 
@@ -1069,6 +1158,10 @@ func (s *scheduler) Close(ctx context.Context) error {
 	slots := make([]*residentSlot, 0, len(s.slots))
 	for _, slot := range s.slots {
 		if slot.state == slotLoading && slot.group != nil {
+			if slot.group.orphanTimer != nil {
+				slot.group.orphanTimer.Stop()
+				slot.group.orphanTimer = nil
+			}
 			slot.group.resolved = true
 			if slot.group.cancel != nil {
 				slot.group.cancel()

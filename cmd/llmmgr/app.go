@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -307,12 +308,20 @@ func (a *App) AdapterRegistry() *adapters.Registry {
 	return reg
 }
 
-// Supervisor builds the engine process supervisor (ARCHITECTURE.md §7).
+// Supervisor builds the engine process supervisor with default timeouts
+// (ARCHITECTURE.md §7).
 func (a *App) Supervisor() (*supervisor.Supervisor, error) {
+	return a.SupervisorWithTimeout(0)
+}
+
+// SupervisorWithTimeout builds the engine process supervisor with an
+// explicit startup readiness timeout (0 selects supervisor.DefaultStartupTimeout).
+func (a *App) SupervisorWithTimeout(startupTimeout time.Duration) (*supervisor.Supervisor, error) {
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:    a.Paths,
-		Store:    a.Stores(),
-		Registry: a.AdapterRegistry(),
+		Paths:          a.Paths,
+		Store:          a.Stores(),
+		Registry:       a.AdapterRegistry(),
+		StartupTimeout: startupTimeout,
 	})
 }
 
