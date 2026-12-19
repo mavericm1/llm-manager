@@ -798,6 +798,15 @@ class TestPrebuiltUpstreamMode(EngineBuildTestCase):
              "-o", str(lib_src), str(src / "lib.c")],
             check=True, capture_output=True,
         )
+        # The Nix cc wrapper bakes /nix/store RUNPATHs into shared
+        # libraries; the hardened verify-elf --class prebuilt-upstream
+        # gate rejects those on bundled .so files, and a genuine upstream
+        # bundle would never carry them. Strip them exactly as
+        # nix/verify-elf.nix does for its prebuilt-upstream fixtures.
+        subprocess.run(
+            ["patchelf", "--remove-rpath", str(lib_src)],
+            check=True, capture_output=True,
+        )
         exe_src = self.tmp / "llama-server-fixture"
         subprocess.run(
             ["cc", "-O2", "-o", str(exe_src), str(src / "main.c"), str(lib_src),
