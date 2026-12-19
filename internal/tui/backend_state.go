@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -771,8 +772,10 @@ func (s *Service) ListLogIDs() ([]string, error) {
 	return ids, nil
 }
 
-// ReadLog reads the tail of one instance log (maxBytes bounds the read).
-// The instance ID is validated against the log directory (no traversal).
+// ReadLog reads the tail of one instance log (maxBytes bounds the read) by
+// seeking directly near EOF so tailing large multi-megabyte active logs
+// stays instantaneous and bounded in memory. The instance ID is validated
+// against the log directory (no traversal).
 func (s *Service) ReadLog(instanceID string, maxBytes int) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = 64 * 1024
@@ -781,15 +784,40 @@ func (s *Service) ReadLog(instanceID string, maxBytes int) (string, error) {
 		return "", fmt.Errorf("tui: invalid instance id %q: %w", instanceID, err)
 	}
 	path := filepath.Join(s.cfg.Paths.LogsDir(), instanceID+".log")
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("tui: log for %s does not exist", instanceID)
 		}
 		return "", fmt.Errorf("tui: read log %s: %w", instanceID, err)
 	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("tui: stat log %s: %w", instanceID, err)
+	}
+	truncated := false
+	if size := info.Size(); size > int64(maxBytes) {
+		if _, err := f.Seek(size-int64(maxBytes), io.SeekStart); err != nil {
+			return "", fmt.Errorf("tui: seek log %s: %w", instanceID, err)
+		}
+		truncated = true
+	}
+	// Cap read at maxBytes+64KiB so a rapidly growing file cannot cause
+	// unbounded allocation in one refresh tick.
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+64*1024))
+	if err != nil {
+		return "", fmt.Errorf("tui: read log %s: %w", instanceID, err)
+	}
 	if int64(len(data)) > int64(maxBytes) {
 		data = data[int64(len(data))-int64(maxBytes):]
+		truncated = true
+	}
+	if truncated {
+		if nl := strings.IndexByte(string(data), '\n'); nl >= 0 && nl+1 < len(data) {
+			data = data[nl+1:]
+		}
 	}
 	return string(data), nil
 }

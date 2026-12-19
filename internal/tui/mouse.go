@@ -310,15 +310,28 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[d Delete]", Key: "d"},
 		}
 	case TabLogs:
-		return []uiButton{
+		liveBtn := uiButton{Label: "[a Live Only]", Key: "a"}
+		if m.logs.liveOnly {
+			liveBtn = uiButton{Label: "[a All Logs]", Key: "a"}
+		}
+		viewBtn := uiButton{Label: "[v Activity]", Key: "v"}
+		if m.logs.showActivity {
+			viewBtn = uiButton{Label: "[v Preview]", Key: "v"}
+		}
+		buttons := []uiButton{
 			{Label: "[Enter Open]", Key: "enter"},
+			liveBtn,
+			viewBtn,
 			{Label: "[f Follow]", Key: "f"},
 			{Label: "[+ Tail]", Key: "+"},
 			{Label: "[- Tail]", Key: "-"},
 			{Label: "[/ Filter]", Key: "/"},
-			{Label: "[c Clear]", Key: "c"},
 			{Label: "[r Refresh]", Key: "r"},
 		}
+		if m.logs.showActivity {
+			buttons = append(buttons, uiButton{Label: "[c Clear]", Key: "c"})
+		}
+		return buttons
 	case TabBench:
 		return []uiButton{
 			{Label: "[Enter Detail]", Key: "enter"},
@@ -596,7 +609,7 @@ func (m *Model) tableGeometry() *tableGeom {
 			// optional filter line at row 6, then the table header.
 			firstRowY: 7 + boolInt(m.logs.filter != ""),
 			maxRows:   m.logsTableMaxRows(),
-			total:     len(m.filteredLogIDs()),
+			total:     len(m.filteredLogEntries()),
 			minX:      0, maxX: m.width / 2, // left pane only
 		}
 	case TabBench:
@@ -787,6 +800,9 @@ func (m *Model) clickTableRow(msg tea.MouseMsg, geom *tableGeom) (tea.Cmd, bool)
 	m.lastClickTab = m.tab
 	m.lastClickRow = row
 	m.lastClickAt = time.Now()
+	if m.tab == TabLogs {
+		return m.loadSelectedLogPreview(), true
+	}
 	return nil, true
 }
 

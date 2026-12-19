@@ -546,12 +546,15 @@ func TestNarrowHeadersNeverDriftTableRows(t *testing.T) {
 		// wrap if not clamped.
 		ml := newTestModel(t, TabLogs)
 		ml.width = width
-		ml.logs.ids = []string{"tui-serve-1", "tui-serve-2"}
+		ml.logs.entries = []LogEntry{
+			{ID: "tui-serve-1", Active: true, WriterPID: 4242, Source: "router server", Size: 2048},
+			{ID: "tui-serve-2", Active: false, Source: "router server", Size: 1024},
+		}
 		geom := ml.tableGeometry()
 		if geom == nil {
 			t.Fatalf("width=%d logs: nil tableGeometry", width)
 		}
-		if y := selectedRowY(t, ml.View(), "tui-serve-1"); y != geom.firstRowY {
+		if y := selectedRowY(t, ml.View(), "LIVE"); y != geom.firstRowY {
 			t.Errorf("width=%d logs: rendered row Y=%d, geom.firstRowY=%d", width, y, geom.firstRowY)
 		}
 		ml = updateMouse(t, ml, mousePress(4, geom.firstRowY+1))

@@ -309,15 +309,24 @@ refresh, `Enter`/`s` open the detail viewer (fingerprint + tri-state
 runtime options). Profile renames are atomic the same way, and a rename
 onto an existing name is refused.
 
-### 7. Logs — instance logs & the activity feed
+### 7. Logs — live instance logs, inline preview & activity feed
+
+Logs currently being written to by open `llmmgr` or engine processes
+(detected via active runtime sessions, engine leases and open write file
+descriptors on Linux) are highlighted with a green **`● LIVE`** badge,
+show their writer PID and resolved model/engine source, and are pinned to
+the top of the list (followed by closed logs newest-first). Moving the
+cursor streams an inline tail preview in the right pane automatically.
 
 | Key | Action |
 | --- | --- |
-| `j`/`k`, `g`/`G` | move / top / bottom |
-| `Enter` | open the selected log in the viewer |
-| `f` | follow-tail toggle |
+| `j`/`k`, `g`/`G` | move / top / bottom (updates the inline preview) |
+| `Enter` | open the selected log in the full-screen scrollable viewer |
+| `a` | toggle **LIVE-only** filter (only logs currently being written) |
+| `v` | switch right pane between **Live Log Preview** and **Activity Feed** |
+| `f` | follow-tail toggle (enabled by default) |
 | `+` / `=` / `-` | grow / shrink the tail size (default 64 KiB) |
-| `/` | search filter |
+| `/` | search filter (matches ID, model/source, writer process or PID) |
 | `c` | clear the activity feed |
 | `r` | refresh |
 

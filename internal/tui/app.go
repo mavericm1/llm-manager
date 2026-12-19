@@ -185,6 +185,7 @@ func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 	m.input.CharLimit = 256
 	m.input.Width = 60
 	m.logs.tailBytes = 64 * 1024
+	m.logs.follow = true
 	m.hub.format = aliases.SearchFormatGGUF
 	m.hub.sort = aliases.SearchSortDownloads
 	m.hub.limit = aliases.SearchDefaultLimit
@@ -392,6 +393,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.instances = []InstanceInfo(msg)
 		return m, nil
 
+	case logEntriesMsg:
+		if msg.err != nil {
+			m.setStatusErr("logs: %v", msg.err)
+			return m, nil
+		}
+		return m, m.applyLogEntries(msg.entries)
+
+	case logPreviewMsg:
+		if cur, ok := m.selectedLogEntry(); ok && cur.ID == msg.id {
+			m.logs.previewID = msg.id
+			m.logs.previewContent = msg.content
+			m.logs.previewErr = msg.err
+		}
+		return m, nil
+
 	case logContentMsg:
 		if msg.err != "" {
 			m.setStatusErr("log %s: %s", msg.id, msg.err)
@@ -399,7 +415,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.id == m.logs.openedID {
 			m.logs.content = msg.content
-			if vm, ok := m.modal.(*viewerModal); ok && vm.title == "Log — "+msg.id {
+			if vm, ok := m.modal.(*viewerModal); ok && strings.Contains(vm.title, msg.id) {
 				vm.vp.SetContent(msg.content)
 				vm.vp.GotoBottom()
 			}
@@ -572,7 +588,7 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 	case TabLogs:
 		m.logs.filter = value
 		m.logs.cursor = 0
-		return nil
+		return m.loadSelectedLogPreview()
 	}
 	return nil
 }
@@ -771,7 +787,7 @@ func (m *Model) tabHint() string {
 		}
 		return "v switch view · n add · e edit · d delete · r refresh · g/G top/bottom · Enter/s show"
 	case TabLogs:
-		return "Enter open · f follow · / filter · g/G top/bottom · c clear activity · r refresh"
+		return "Enter full viewer · a live only · v preview/activity · f follow · +/- tail · / filter · c clear activity · r refresh"
 	case TabBench:
 		return "b benchmark · o optimize · c import community · / filter"
 	case TabConfig:
