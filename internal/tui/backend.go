@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
@@ -74,6 +76,10 @@ type ServiceConfig struct {
 	// the registry index and downloads (tests only; production never sets
 	// it).
 	AllowInsecureLoopback bool
+	// DisableEmbeddedKeys omits the production Minisign public keys
+	// embedded in registry/keys/*.pub from TrustedKeys() (hermetic tests
+	// only; production always leaves this false).
+	DisableEmbeddedKeys bool
 	// LoaderOverride replaces the supervisor-backed workload loader for
 	// bench/optimize (tests inject fake.Loader).
 	LoaderOverride adapters.WorkloadLoader
@@ -275,13 +281,55 @@ func (s *Service) ModelManager() (*modelstore.Manager, error) {
 	return modelstore.NewManager(s.cfg.Paths, s.stores, aliases.NewResolver(al, hub), s.DownloadClient()), nil
 }
 
-// TrustedKeys resolves the trusted Minisign public key set: the session
-// pubkeys, then LLMMGR_TRUSTED_PUBKEY, then (no embedded production keys
-// yet — the v1 placeholder hook of the CLI). Malformed keys are rejected
-// loudly.
+// embeddedTrustedKeysPattern selects every trusted Minisign Ed25519 public
+// key embedded in llmmanager.EmbeddedRegistryKeys (overlapping key rotation:
+// docs/contracts/registry-schema.md §10).
+const embeddedTrustedKeysPattern = "registry/keys/*.pub"
+
+// embeddedTrustedKeys parses the production trusted Minisign public keys
+// embedded in the binary from registry/keys/*.pub.
+func embeddedTrustedKeys() []index.PublicKey {
+	matches, err := fs.Glob(llmmanager.EmbeddedRegistryKeys, embeddedTrustedKeysPattern)
+	if err != nil {
+		panic(fmt.Sprintf("tui: glob embedded public keys (%s): %v", embeddedTrustedKeysPattern, err))
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	sort.Strings(matches)
+	keys := make([]index.PublicKey, 0, len(matches))
+	for _, path := range matches {
+		data, rerr := fs.ReadFile(llmmanager.EmbeddedRegistryKeys, path)
+		if rerr != nil {
+			panic(fmt.Sprintf("tui: read embedded public key %s: %v", path, rerr))
+		}
+		k, perr := index.ParsePublicKey(data)
+		if perr != nil {
+			panic(fmt.Sprintf("tui: parse embedded public key %s: %v", path, perr))
+		}
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// EmbeddedPubkeyCount returns the number of production Minisign public keys
+// embedded in this binary (0 when DisableEmbeddedKeys is set).
+func (s *Service) EmbeddedPubkeyCount() int {
+	if s.cfg.DisableEmbeddedKeys {
+		return 0
+	}
+	return len(embeddedTrustedKeys())
+}
+
+// TrustedKeys resolves the trusted Minisign public key set, matching the
+// CLI's exact precedence order: session --pubkey overrides, then
+// LLMMGR_TRUSTED_PUBKEY, then the embedded production keys from
+// registry/keys/*.pub (unless DisableEmbeddedKeys is set for hermetic
+// tests). Malformed keys are rejected loudly.
 func (s *Service) TrustedKeys() ([]index.PublicKey, error) {
 	s.mu.RLock()
 	pubkeys := append([]string(nil), s.cfg.Pubkeys...)
+	disableEmbedded := s.cfg.DisableEmbeddedKeys
 	s.mu.RUnlock()
 	var keys []index.PublicKey
 	appendKey := func(raw string) error {
@@ -313,6 +361,9 @@ func (s *Service) TrustedKeys() ([]index.PublicKey, error) {
 		if err := appendKey(env); err != nil {
 			return nil, err
 		}
+	}
+	if !disableEmbedded {
+		keys = append(keys, embeddedTrustedKeys()...)
 	}
 	return keys, nil
 }

@@ -91,6 +91,7 @@ func runTUI(app *App, startTab tui.Tab, profilesView, noMouse bool) int {
 		RecipesFS:             app.RecipesFS,
 		RecipesRoot:           app.RecipesRoot,
 		AllowInsecureLoopback: app.AllowInsecureLoopback,
+		DisableEmbeddedKeys:   app.DisableEmbeddedKeys,
 		LoaderOverride:        app.loaderOverride,
 		SelfBinary:            selfBin,
 		Warn: func(format string, args ...any) {

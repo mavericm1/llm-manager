@@ -146,7 +146,7 @@ func (m *Model) viewConfig() string {
 	b.WriteString("registry overrides (R to edit):\n")
 	fmt.Fprintf(&b, "  registry-url: %s\n", m.svc.ResolvedRegistryURL())
 	fmt.Fprintf(&b, "  channel:      %s\n", m.svc.ChannelOrDefault())
-	fmt.Fprintf(&b, "  pubkeys:      %d key(s)\n", len(m.svc.pubkeysSnapshot()))
+	fmt.Fprintf(&b, "  pubkeys:      %d embedded · %d override(s)\n", m.svc.EmbeddedPubkeyCount(), len(m.svc.pubkeysSnapshot()))
 
 	return pane("Config & About (version)", true, b.String(), m.width, m.bodyBudget())
 }

@@ -333,6 +333,42 @@ func TestServiceSetRegistryOverrides(t *testing.T) {
 	}
 }
 
+func TestServiceEmbedsTrustedRegistryKeys(t *testing.T) {
+	t.Setenv("LLMMGR_TRUSTED_PUBKEY", "")
+	// Production default embeds registry/keys/release-trusted.pub and points
+	// at config.DefaultRegistryURL.
+	svc, err := NewService(ServiceConfig{Paths: config.PathsFromRoot(t.TempDir())})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if got := svc.ResolvedRegistryURL(); got != config.DefaultRegistryURL {
+		t.Errorf("default ResolvedRegistryURL() = %q, want %q", got, config.DefaultRegistryURL)
+	}
+	keys, err := svc.TrustedKeys()
+	if err != nil {
+		t.Fatalf("TrustedKeys: %v", err)
+	}
+	if len(keys) == 0 || svc.EmbeddedPubkeyCount() == 0 {
+		t.Fatalf("expected embedded production registry key(s), got len=%d embedded=%d", len(keys), svc.EmbeddedPubkeyCount())
+	}
+
+	// Hermetic tests can opt out via DisableEmbeddedKeys.
+	isolated, err := NewService(ServiceConfig{
+		Paths:               config.PathsFromRoot(t.TempDir()),
+		DisableEmbeddedKeys: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService(isolated): %v", err)
+	}
+	isoKeys, err := isolated.TrustedKeys()
+	if err != nil {
+		t.Fatalf("isolated TrustedKeys: %v", err)
+	}
+	if len(isoKeys) != 0 || isolated.EmbeddedPubkeyCount() != 0 {
+		t.Errorf("DisableEmbeddedKeys returned %d key(s) (embedded=%d), want 0", len(isoKeys), isolated.EmbeddedPubkeyCount())
+	}
+}
+
 func TestClampColumnWidths(t *testing.T) {
 	// maxWidth <= 0 disables clamping.
 	w := []int{50, 50}

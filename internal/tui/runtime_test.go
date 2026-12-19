@@ -27,7 +27,10 @@ import (
 // newTestRuntime builds a RuntimeManager over a temp-rooted service.
 func newTestRuntime(t *testing.T) (*Service, *RuntimeManager) {
 	t.Helper()
-	svc, err := NewService(ServiceConfig{Paths: config.PathsFromRoot(t.TempDir())})
+	svc, err := NewService(ServiceConfig{
+		Paths:               config.PathsFromRoot(t.TempDir()),
+		DisableEmbeddedKeys: true,
+	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
