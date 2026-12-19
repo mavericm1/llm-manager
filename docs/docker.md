@@ -98,9 +98,9 @@ symlink — no copying, no duplication:
 # then inside the container:
 docker compose -f docker-compose.serve.yml exec llmmgr \
   llmmgr import --scan /models --catalog
-# plain docker run equivalent:
-docker run --rm -v /path/to/your/models:/models:ro ghcr.io/mavericm1/llm-manager:latest \
-  import --scan /models --catalog
+# plain docker run equivalent (pass the same /data volume so state persists):
+docker run --rm -v llmmgr-data:/data -v /path/to/your/models:/models:ro \
+  ghcr.io/mavericm1/llm-manager:latest import --scan /models --catalog
 ```
 
 ### Replacing `/data` with a host bind mount
@@ -256,8 +256,8 @@ $C llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
 $C llmmgr import --scan /models --catalog
 $C llmmgr pull hf:<org>/<repo>:<quant>     # HF_TOKEN env unlocks gated repos
 
-# 4. Expose models through the OpenAI-compatible router:
-$C llmmgr catalog add <model-ref>
+# 4. Expose models through the OpenAI-compatible router (with optional engine/context overrides):
+$C llmmgr catalog add <catalog-id> <model-ref> --engine-policy llama.cpp --ctx 8192
 
 # 5. Hot-reload the catalog/state without restarting:
 docker compose -f docker-compose.serve.yml kill -s HUP llmmgr

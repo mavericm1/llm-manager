@@ -59,8 +59,10 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
+          VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Release tag: ${TAG}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG} (version: ${VERSION})"
 
       - name: Nix flake check (release gate)
         run: nix flake check
@@ -107,7 +109,7 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=raw,value=${{ steps.tag.outputs.tag }}
-            type=semver,pattern={{version}},value=${{ steps.tag.outputs.tag }}
+            type=raw,value=${{ steps.tag.outputs.version }}
             type=raw,value=latest,enable=${{ !contains(steps.tag.outputs.tag, '-') }}
 
       - name: Build & push container image
