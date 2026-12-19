@@ -158,8 +158,12 @@ dep = []
 
 // autoInstallVariantTOML renders one mode = "prebuilt" variant TOML: the
 // pinned https asset, the fully-static linkage (no glibc floor) and the
-// SPDX upstream license.
+// SPDX upstream license. The compatibility os/arch target the CURRENT test
+// host (testHostOSArch): the cold-start tests resolve against the LIVE host
+// probe, so the fixture recipe must fit linux/x86_64 AND darwin/arm64
+// runners alike (fully-static linkage carries no glibc floor on either).
 func autoInstallVariantTOML(r autoInstallRecipe) string {
+	hostOS, hostArch := testHostOSArch()
 	formats := make([]string, len(r.Formats))
 	for i, f := range r.Formats {
 		formats[i] = fmt.Sprintf("%q", f)
@@ -177,8 +181,8 @@ executable_path = %q
 executable_sha256 = %q
 
 [compatibility]
-os = "linux"
-arch = "x86_64"
+os = %q
+arch = %q
 backend = %q
 cpu_features = []
 linkage = "fully-static"
@@ -190,7 +194,7 @@ adapter = %q
 adapter_version = 1
 upstream_license = "MIT"
 `, r.Variant, r.URL, sha256Bytes(r.Archive), r.ExecPath, sha256Bytes(r.ExecBytes),
-		r.Backend, strings.Join(formats, ", "), filepath.Base(r.ExecPath), r.Adapter)
+		hostOS, hostArch, r.Backend, strings.Join(formats, ", "), filepath.Base(r.ExecPath), r.Adapter)
 }
 
 // writeAutoInstallCatalog materializes the synthetic recipe catalog under

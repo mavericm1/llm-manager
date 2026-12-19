@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,12 +163,22 @@ func TestCLICommunityEvidenceFlow(t *testing.T) {
 	set := importBenchModel(t, app)
 	ctx := context.Background()
 
-	// Two cpu candidates: the static order prefers cpu-avx2, so a
-	// community measurement for cpu-generic must visibly change the pick.
+	// Two cpu candidates: the static order prefers the feature-carrying
+	// build (isaScore beats the generic baseline), so a community
+	// measurement for cpu-generic must visibly change the pick. The second
+	// candidate's ISA features must be VERIFIED on the current test host:
+	// AVX2/FMA on x86_64, NEON on Apple Silicon (ProbeDarwinCPU verifies
+	// neon via sysctl hw.optional.neon) — otherwise the candidate would be
+	// rejected at compatibility stage and the re-ranking would never be
+	// exercised.
 	generic := makeTestArtifact([]byte("generic-archive-bytes"), sha256Bytes([]byte("generic-exe")), []string{"https://example.invalid/generic.tar.zst"})
 	avx2 := makeTestArtifact([]byte("avx2-archive-bytes"), sha256Bytes([]byte("avx2-exe")), []string{"https://example.invalid/avx2.tar.zst"})
 	avx2.Variant = "cpu-avx2"
-	avx2.CPUFeatures = []string{"avx2", "fma"}
+	if runtime.GOARCH == "arm64" {
+		avx2.CPUFeatures = []string{"neon"}
+	} else {
+		avx2.CPUFeatures = []string{"avx2", "fma"}
+	}
 	seedEngineChannel(t, app, avx2, generic)
 
 	dir := t.TempDir()

@@ -11,6 +11,22 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
+// realTempDir returns a fresh temp directory with its symlinks resolved.
+// On macOS t.TempDir() lives under /var/folders/..., which is a symlink to
+// /private/var/folders/...; production code canonicalizes paths via
+// filepath.EvalSymlinks, so any test that compares recorded paths
+// (symlink targets, cache keys, scan output) against a temp path must
+// canonicalize the same way or the comparison fails on Darwin.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
+	return real
+}
+
 // TestImportCopyMode verifies managed-copy import: the content is streamed
 // into the reserved local namespace, and deleting the original file leaves
 // the imported copy fully valid.
@@ -146,7 +162,7 @@ func TestImportCopyMode(t *testing.T) {
 // managed symlink and preserves the user's original file.
 func TestImportSymlinkMode(t *testing.T) {
 	fixture := readFixture(t)
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	src := filepath.Join(dir, "linked.gguf")
 	if err := os.WriteFile(src, fixture, 0o644); err != nil {
 		t.Fatalf("write source: %v", err)

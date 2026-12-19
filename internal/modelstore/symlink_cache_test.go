@@ -50,7 +50,7 @@ func TestSymlinkVerifyCacheSkipsRehash(t *testing.T) {
 		t.Skip("the unreadable-target fast-path probe requires a non-root user")
 	}
 	data := bigSyntheticGGUF(t)
-	src := filepath.Join(t.TempDir(), "big.gguf")
+	src := filepath.Join(realTempDir(t), "big.gguf")
 	writeFile(t, src, data)
 
 	ms, paths := newTestManager(t, "", nil)
@@ -123,7 +123,7 @@ func TestSymlinkVerifyCacheSkipsRehash(t *testing.T) {
 // validation, even same-tick writes).
 func TestSymlinkVerifyCacheSmallFilesAlwaysRehash(t *testing.T) {
 	fixture := readFixture(t) // small test fixture (< 16 MiB)
-	src := filepath.Join(t.TempDir(), "small.gguf")
+	src := filepath.Join(realTempDir(t), "small.gguf")
 	writeFile(t, src, fixture)
 
 	ms, paths := newTestManager(t, "", nil)
@@ -150,7 +150,7 @@ func TestSymlinkVerifyCacheSmallFilesAlwaysRehash(t *testing.T) {
 // entry.
 func TestSymlinkVerifyCacheMissRehashes(t *testing.T) {
 	data := bigSyntheticGGUF(t)
-	src := filepath.Join(t.TempDir(), "big2.gguf")
+	src := filepath.Join(realTempDir(t), "big2.gguf")
 	writeFile(t, src, data)
 
 	ms, paths := newTestManager(t, "", nil)

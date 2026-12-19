@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -74,11 +75,26 @@ func newTestApp(t *testing.T) *App {
 
 const testCommit40 = "0123456789abcdef0123456789abcdef01234567"
 
+// testHostOSArch returns the running test host's OS and normalized
+// architecture ("aarch64" on arm64, else "x86_64"), so synthetic registry
+// and recipe fixtures match the LIVE host probe on every CI runner
+// (linux/x86_64 and darwin/arm64 alike).
+func testHostOSArch() (string, string) {
+	arch := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		arch = "aarch64"
+	}
+	return runtime.GOOS, arch
+}
+
 // makeTestArtifact builds a schema-valid llama.cpp cpu-generic artifact for
-// the given archive bytes and executable digest. urls must be https (the
-// frozen registry schema requires it); tests that need a local archive seed
-// the store directly instead (seedEngineChannel).
+// the given archive bytes and executable digest, targeting the CURRENT test
+// host (the resolver rejects artifacts whose os/arch differ from the host
+// probe). urls must be https (the frozen registry schema requires it);
+// tests that need a local archive seed the store directly instead
+// (seedEngineChannel).
 func makeTestArtifact(archiveBytes []byte, executableDigest string, urls []string) store.RegistryArtifact {
+	hostOS, hostArch := testHostOSArch()
 	return store.RegistryArtifact{
 		Name:             "llama.cpp",
 		Variant:          "cpu-generic",
@@ -89,8 +105,8 @@ func makeTestArtifact(archiveBytes []byte, executableDigest string, urls []strin
 		Adapter:          "llama-server",
 		AdapterVersion:   1,
 		Executable:       "llama-server",
-		OS:               "linux",
-		Arch:             "x86_64",
+		OS:               hostOS,
+		Arch:             hostArch,
 		Backend:          "cpu",
 		Linkage:          "fully-static",
 		CPUFeatures:      []string{},
