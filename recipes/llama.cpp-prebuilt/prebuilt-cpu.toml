@@ -1,14 +1,14 @@
 # recipes/llama.cpp-prebuilt/prebuilt-cpu.toml — zero-compile CPU variant
-# from the official upstream llama.cpp b13467 GitHub Release.
+# from the official upstream llama.cpp b13494 GitHub Release.
 #
 # Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
 # upstream Linux release binary is consumed directly under
-# linkage = "prebuilt-upstream". Re-verified 2026-12-18 against b13467 (the
+# linkage = "prebuilt-upstream". Re-verified 2026-12-19 against b13494 (the
 # amendment proof doc records b13465:
 # docs/evidence/option1-prebuilt-upstream-proof.md):
 #
-#   - asset llama-b13467-bin-ubuntu-x64.tar.gz: 62 entries, one wrapper
-#     directory llama-b13467/ holding llama-server + 28 distinct bundled
+#   - asset llama-b13494-bin-ubuntu-x64.tar.gz: 62 entries, one wrapper
+#     directory llama-b13494/ holding llama-server + 28 distinct bundled
 #     .so files + 10 in-root relative symlink version-chain entries
 #     (libggml.so -> libggml.so.1 -> libggml.so.1.3.0) + LICENSE;
 #   - llama-server: ELF64 x86-64 PIE, standard /lib64/ld-linux-x86-64.so.2
@@ -34,16 +34,16 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13467/llama-b13467-bin-ubuntu-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-x64.tar.gz",
 ]
 # Measured 2026-12-18: sha256sum of the downloaded asset (curl, GitHub
 # release CDN), verified against the release API asset listing.
-sha256 = "05dcac78261de3e4fc38cd64f09fe748534924a3e639e4e59f24023ae5642253"
+sha256 = "915b07b75f909bde5609a7632738b19c3beff3f802b0af9cf014d39669248cb1"
 archive_format = "tar.gz"
-executable_path = "llama-b13467/llama-server"
+executable_path = "llama-b13494/llama-server"
 # Pinned executable digest: the exact llama-server inside the verified
 # archive (re-checked at install time against the extracted file).
-executable_sha256 = "9c1cf15dd5c9ac7b85657f7573233d039244c7dd7d9af1642f5bb96c77ce356d"
+executable_sha256 = "bc9fb120c4c7d5e28e3cfdd5f6aac8dd3a0d4b10e2b8e646900c9585596083c0"
 
 [compatibility]
 os = "linux"
@@ -64,5 +64,5 @@ adapter_version = 1
 # The verified upstream archive ships its LICENSE inside the bundle; the
 # license text is staged verbatim (no upstream_license reference needed).
 license_files = [
-  "llama-b13467/LICENSE",
+  "llama-b13494/LICENSE",
 ]

@@ -108,11 +108,16 @@ var fileTypes = map[uint32]string{
 	36: "TQ1_0",
 	37: "TQ2_0",
 	38: "MXFP4_MOE",
+	39: "NVFP4",
+	40: "Q1_0",
+	41: "Q2_0",
+	42: "F8_E4M3",
+	143: "PTQ1_0",
 }
 
 // FileTypeName maps a standard llama.cpp general.file_type enum value to its
-// canonical quant name (0=F32, 1=F16, 2=Q4_0, …, 38=MXFP4_MOE). Unknown IDs
-// fall back cleanly to "FT_<n>".
+// canonical quant name (0=F32, 1=F16, 2=Q4_0, …, 38=MXFP4_MOE, 39=NVFP4,
+// 143=PTQ1_0). Unknown IDs fall back cleanly to "FT_<n>".
 func FileTypeName(ft uint32) string {
 	if name, ok := fileTypes[ft]; ok {
 		return name
@@ -166,6 +171,11 @@ type Info struct {
 	// IsProjector is true for clip / vision-projector architectures
 	// (general.architecture "clip" or "clip.*", or any "clip.*" key).
 	IsProjector bool
+	// IsDrafter is true for speculative-decoding drafter architectures
+	// (general.architecture "dflash" or "dflash.*", e.g. the Muse Glimmer
+	// 1.5 DFlash-2 drafter files). Drafter files are auxiliary companions,
+	// never standalone model weights.
+	IsDrafter bool
 }
 
 // ToStoreMetadata converts Info to the frozen 1A store.GGUFMetadata shape

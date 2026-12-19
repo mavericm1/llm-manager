@@ -97,7 +97,10 @@ type RepoQuantsReport struct {
 //  1. Validate every entry path and reject duplicate paths (the plan.go
 //     rules). Non-"file" entries are skipped.
 //  2. Separate vision projectors (basenames containing "mmproj",
-//     case-insensitive — isMMProjBasename) from weight .gguf files.
+//     case-insensitive — isMMProjBasename) from weight .gguf files, and
+//     exclude auxiliary GGUF files (classifyAuxiliaryGGUF: speculative-
+//     decoding drafters, MTP draft heads, calibration imatrix data, LoRA
+//     adapters) with an advisory note.
 //  3. GGUF repositories: group the weight files with the exact plan.go
 //     shard grouping ("-NNNNN-of-MMMMM.gguf", same directory + prefix),
 //     label each set with detectSetQuantLabel, validate split-group
@@ -129,9 +132,10 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 	}
 
 	// 1–2. Classify the tree (plan.go rules: path validation, duplicate
-	// rejection, mmproj separation).
+	// rejection, mmproj separation, auxiliary exclusion).
 	seenPaths := make(map[string]bool, len(tree))
 	var weights, projectors, safetensors []TreeEntry
+	var auxNotes []string
 	for _, e := range tree {
 		if err := validateTreePath(e.Path); err != nil {
 			return RepoQuantsReport{}, err
@@ -148,9 +152,17 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 		case strings.HasSuffix(strings.ToLower(b), ".gguf"):
 			if isMMProjBasename(b) {
 				projectors = append(projectors, e)
-			} else {
-				weights = append(weights, e)
+				continue
 			}
+			// Auxiliary GGUF files (speculative-decoding drafters, MTP
+			// draft heads, calibration imatrix data, LoRA adapters) are
+			// never standalone weight sets: excluded with an advisory note.
+			if kind := classifyAuxiliaryGGUF(e.Path); kind != "" {
+				auxNotes = append(auxNotes, fmt.Sprintf(
+					"excluded %s: %s", auxKindDescription(kind), e.Path))
+				continue
+			}
+			weights = append(weights, e)
 		case strings.HasSuffix(strings.ToLower(b), ".safetensors"):
 			// Weight tensor files only: model.safetensors.index.json is a
 			// JSON index, not a weight file, and never matches this suffix.
@@ -169,6 +181,7 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 		report.Notes = append(report.Notes, fmt.Sprintf(
 			"reference selects quant %q; every quant of the repository is listed", ref.Quant))
 	}
+	report.Notes = append(report.Notes, auxNotes...)
 
 	// 3. GGUF repositories: reuse the exact plan.go grouping and labeling.
 	if len(weights) > 0 {

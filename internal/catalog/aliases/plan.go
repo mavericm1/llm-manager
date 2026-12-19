@@ -188,9 +188,81 @@ var shardPattern = regexp.MustCompile(`(?i)-(\d{5})-of-(\d{5})\.gguf$`)
 
 // quantLikePattern is a conservative heuristic used ONLY to label candidate
 // sets in error reporting and in MemberPlan.Quant for auto-selected sets
-// (e.g. Q4_K_M, IQ4_XS, F16, BF16). Quant matching itself is exact
-// token-boundary equality and does not use this pattern.
-var quantLikePattern = regexp.MustCompile(`^(?:IQ?[0-9][0-9A-Za-z_]*|BF[0-9]{2,3}|F[0-9]{2,3}|Q[0-9][0-9A-Za-z_]*)$`)
+// (e.g. Q4_K_M, IQ4_XS, F16, BF16, NVFP4, MXFP4_MOE, TQ1_0, F8_E4M3,
+// PTQ1_0). Quant matching itself is exact token-boundary equality and does
+// not use this pattern.
+var quantLikePattern = regexp.MustCompile(`^(?:IQ?[0-9][0-9A-Za-z_]*|BF[0-9]{2,3}|F[0-9]{2,3}|Q[0-9][0-9A-Za-z_]*|NVFP4|MXFP4(?:_MOE)?|TQ[12]_0|F8_E4M3|PTQ1_0)$`)
+
+// Auxiliary GGUF kinds: non-standalone files that are never weight-set
+// candidates (classifyAuxiliaryGGUF).
+const (
+	// auxKindDrafter marks speculative-decoding drafter files (DFlash /
+	// MTP draft heads), e.g. dflash-<model>.gguf or files under a
+	// dflash/ directory (Muse Glimmer 1.5 DFlash-2 drafters).
+	auxKindDrafter = "drafter"
+	// auxKindImatrix marks calibration imatrix data files.
+	auxKindImatrix = "imatrix"
+	// auxKindLoRA marks LoRA adapter GGUF files
+	// (e.g. Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf).
+	auxKindLoRA = "lora"
+)
+
+var (
+	// auxMtpPattern matches MTP / speculative-decoding draft heads on a
+	// basename (the same convention as the local model scanner,
+	// internal/modelstore/scan.go).
+	auxMtpPattern = regexp.MustCompile(`(?i)^mtp[-_.]|[-_.]mtp[-_.]`)
+	// auxLoRAPattern matches a "lora" token in a GGUF basename stem:
+	// "-LoRA", ".lora", "_lora" or a bare "lora" stem (case-insensitive).
+	auxLoRAPattern = regexp.MustCompile(`(?i)(?:^|[-_.])lora(?:[-_.]|$)`)
+)
+
+// classifyAuxiliaryGGUF classifies a non-projector GGUF repository path as
+// a non-standalone auxiliary file, or "" for a standalone weight file:
+//
+//   - speculative-decoding drafter (auxKindDrafter): any path segment or
+//     the basename contains "dflash" (case-insensitive —
+//     "dflash-<model>.gguf" or "dflash/<file>.gguf"), or the basename
+//     matches the MTP pattern;
+//   - calibration imatrix (auxKindImatrix): the basename contains
+//     "imatrix" (case-insensitive);
+//   - LoRA adapter (auxKindLoRA): the basename stem carries a "lora"
+//     token.
+func classifyAuxiliaryGGUF(relPath string) string {
+	b := path.Base(relPath)
+	if auxMtpPattern.MatchString(b) {
+		return auxKindDrafter
+	}
+	// The basename is the last segment: one loop covers every segment and
+	// the basename itself.
+	for _, seg := range strings.Split(relPath, "/") {
+		if strings.Contains(strings.ToLower(seg), "dflash") {
+			return auxKindDrafter
+		}
+	}
+	if strings.Contains(strings.ToLower(b), "imatrix") {
+		return auxKindImatrix
+	}
+	if auxLoRAPattern.MatchString(stripGGUFExt(b)) {
+		return auxKindLoRA
+	}
+	return ""
+}
+
+// auxKindDescription returns the human-readable description of an auxiliary
+// GGUF kind (advisory report notes).
+func auxKindDescription(kind string) string {
+	switch kind {
+	case auxKindDrafter:
+		return "speculative-decoding drafter"
+	case auxKindImatrix:
+		return "calibration imatrix data"
+	case auxKindLoRA:
+		return "LoRA adapter"
+	default:
+		return "auxiliary file"
+	}
+}
 
 // weightSet is one candidate GGUF weight set: a single file or a complete
 // split-shard group.
@@ -213,7 +285,9 @@ type weightSet struct {
 //     entries (directories, symlinks) are skipped; non-.gguf files are
 //     ignored.
 //  2. Separate vision projectors (basenames containing "mmproj",
-//     case-insensitive) from weight .gguf files.
+//     case-insensitive) from weight .gguf files, excluding auxiliary GGUF
+//     files (classifyAuxiliaryGGUF: speculative-decoding drafters, MTP
+//     draft heads, calibration imatrix data, LoRA adapters).
 //  3. Group split GGUF shards BEFORE quant matching
 //     ("-NNNNN-of-MMMMM.gguf" suffixes, case-insensitive) and validate the
 //     completeness of every split group that becomes a matched candidate:
@@ -279,9 +353,15 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 		}
 		if isMMProjBasename(b) {
 			projectors = append(projectors, e)
-		} else {
-			weights = append(weights, e)
+			continue
 		}
+		// Auxiliary GGUF files (speculative-decoding drafters, MTP draft
+		// heads, calibration imatrix data, LoRA adapters) are never
+		// weight-set candidates: they are not standalone weights.
+		if classifyAuxiliaryGGUF(e.Path) != "" {
+			continue
+		}
+		weights = append(weights, e)
 	}
 
 	// 2. Group weight files into candidate sets (shards grouped by
@@ -443,7 +523,11 @@ func groupWeightSets(files []TreeEntry) []weightSet {
 
 // collectQuantTokens gathers quant tokens from the members' directory
 // segments and file stems (split on "-" and "."; "_" is part of quant names
-// and never splits).
+// and never splits). Additionally, unsloth Dynamic compound quants are
+// collected: when "UD" is immediately followed by a quant-like token within
+// the same segment, "UD-"+T (e.g. "UD-Q4_K_XL", "UD-IQ2_M") is added as a
+// token too. Strict boundaries are preserved: "Q4_K" still never matches
+// "Q4_K_M", "Q4_K_S" or "Q4_K_XL".
 func collectQuantTokens(members []TreeEntry) []string {
 	seen := map[string]bool{}
 	var tokens []string
@@ -454,19 +538,25 @@ func collectQuantTokens(members []TreeEntry) []string {
 		seen[t] = true
 		tokens = append(tokens, t)
 	}
+	addSegment := func(seg string) {
+		parts := splitQuantTokens(seg)
+		for i, t := range parts {
+			add(t)
+			// Compound Dynamic quant: "UD" adjacent to a quant-like token.
+			if i+1 < len(parts) && strings.EqualFold(t, "UD") && quantLikePattern.MatchString(strings.ToUpper(parts[i+1])) {
+				add("UD-" + parts[i+1])
+			}
+		}
+	}
 	for _, m := range members {
 		dir := path.Dir(m.Path)
 		if dir != "." && dir != "" {
 			for _, seg := range strings.Split(dir, "/") {
-				for _, t := range splitQuantTokens(seg) {
-					add(t)
-				}
+				addSegment(seg)
 			}
 		}
 		stem := stripGGUFExt(path.Base(m.Path))
-		for _, t := range splitQuantTokens(stem) {
-			add(t)
-		}
+		addSegment(stem)
 	}
 	sort.Strings(tokens)
 	return tokens

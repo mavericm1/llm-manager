@@ -498,6 +498,11 @@ var errorPatterns = []errorPattern{
 			"failed to load model",
 			"unsupported architecture",
 			"incompatible weights",
+			// llama.cpp b13494 (Muse Glimmer 1.5): an older engine build
+			// rejects the muse-glimmer-1.5 vision projector or fails to
+			// load the clip model — the file set does not fit this build.
+			"unknown projector type",
+			"failed to load clip model",
 		},
 	},
 	{

@@ -630,6 +630,12 @@ func (st *parseState) finalize() {
 	if st.sawClipKey || info.Architecture == "clip" || strings.HasPrefix(info.Architecture, "clip.") {
 		info.IsProjector = true
 	}
+	// Speculative-decoding drafters (e.g. the Muse Glimmer 1.5 DFlash-2
+	// files, general.architecture "dflash"): auxiliary companions, never
+	// standalone weights.
+	if info.Architecture == "dflash" || strings.HasPrefix(info.Architecture, "dflash.") {
+		info.IsDrafter = true
+	}
 }
 
 func (p *parser) readFull(buf []byte) error {

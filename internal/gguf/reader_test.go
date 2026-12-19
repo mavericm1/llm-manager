@@ -435,6 +435,120 @@ func TestParseProjectorDetection(t *testing.T) {
 	})
 }
 
+// ---------------------------------------------------------------------------
+// Muse Glimmer 1.5 (30B dense multimodal, llama.cpp b13494): the main
+// "muse-glimmer" weights, the "clip" vision projector with the
+// "muse-glimmer-1.5" projector type and the "dflash" DFlash-2
+// speculative-decoding drafter.
+// ---------------------------------------------------------------------------
+
+func TestParseMuseGlimmer15MainModel(t *testing.T) {
+	// Realistic synthetic header of Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+	// (meta-models/Muse-Glimmer-1.5-30B-GGUF, general.file_type 14 =
+	// Q4_K_S, 52 layers, 6656 embedding, 32 query / 2 KV heads,
+	// key_length 128, 1048576 context, sliding-window pattern bool[52]).
+	b := newBuilder(Version3, 512, 11)
+	b.kvString("general.architecture", "muse-glimmer")
+	b.kvString("general.name", "Muse-Glimmer-1.5-30B-INT4-Q4_K")
+	b.kvUint("general.file_type", TypeUInt32, 14) // Q4_K_S
+	b.kvUint("muse-glimmer.block_count", TypeUInt32, 52)
+	b.kvUint("muse-glimmer.embedding_length", TypeUInt32, 6656)
+	b.kvUint("muse-glimmer.attention.head_count", TypeUInt32, 32)
+	b.kvUint("muse-glimmer.attention.head_count_kv", TypeUInt32, 2)
+	b.kvUint("muse-glimmer.attention.key_length", TypeUInt32, 128)
+	b.kvUint("muse-glimmer.context_length", TypeUInt32, 1048576)
+	b.kvUint("muse-glimmer.attention.sliding_window", TypeUInt32, 2048)
+	b.kvArray("muse-glimmer.attention.sliding_window_pattern", TypeBool, 52, encodeBoolElem)
+
+	info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if info.Architecture != "muse-glimmer" {
+		t.Errorf("Architecture = %q, want muse-glimmer", info.Architecture)
+	}
+	if info.LayerCount != 52 {
+		t.Errorf("LayerCount = %d, want 52", info.LayerCount)
+	}
+	if info.EmbeddingLength != 6656 {
+		t.Errorf("EmbeddingLength = %d, want 6656", info.EmbeddingLength)
+	}
+	if info.AttentionHeads != 32 || info.KVHeads != 2 {
+		t.Errorf("heads = %d/%d, want 32/2", info.AttentionHeads, info.KVHeads)
+	}
+	if info.HeadDim != 128 {
+		t.Errorf("HeadDim = %d, want 128 (explicit key_length)", info.HeadDim)
+	}
+	if info.ContextLength != 1048576 {
+		t.Errorf("ContextLength = %d, want 1048576", info.ContextLength)
+	}
+	if !info.HasFileType || info.FileType != 14 || info.QuantType != "Q4_K_S" {
+		t.Errorf("file type = %d (has %v), QuantType = %q, want 14/Q4_K_S", info.FileType, info.HasFileType, info.QuantType)
+	}
+	if info.IsProjector || info.IsDrafter {
+		t.Errorf("IsProjector/IsDrafter = %v/%v, want false/false for the main weights", info.IsProjector, info.IsDrafter)
+	}
+}
+
+func TestParseMuseGlimmer15Projector(t *testing.T) {
+	// mmproj-Muse-Glimmer-1.5-30B-INT4.gguf: clip architecture carrying
+	// the muse-glimmer-1.5 vision projector type.
+	b := newBuilder(Version3, 200, 4)
+	b.kvString("general.architecture", "clip")
+	b.kvString("general.name", "mmproj-Muse-Glimmer-1.5-30B-INT4")
+	b.kvString("clip.vision.projector_type", "muse-glimmer-1.5")
+	b.kvUint("clip.embedding_length", TypeUInt32, 1536)
+
+	info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if info.Architecture != "clip" {
+		t.Errorf("Architecture = %q, want clip", info.Architecture)
+	}
+	if !info.IsProjector {
+		t.Error("IsProjector = false, want true for the muse-glimmer-1.5 projector")
+	}
+	if info.IsDrafter {
+		t.Error("IsDrafter = true, want false for the vision projector")
+	}
+}
+
+func TestParseMuseGlimmer15Drafter(t *testing.T) {
+	// dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf: the 5-layer DFlash-2
+	// speculative drafter (general.architecture "dflash").
+	b := newBuilder(Version3, 40, 3)
+	b.kvString("general.architecture", "dflash")
+	b.kvString("general.name", "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K")
+	b.kvArray("dflash.target_layers", TypeInt32, 5, encodeUint32Elem)
+
+	info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if info.Architecture != "dflash" {
+		t.Errorf("Architecture = %q, want dflash", info.Architecture)
+	}
+	if !info.IsDrafter {
+		t.Error("IsDrafter = false, want true for the dflash drafter")
+	}
+	if info.IsProjector {
+		t.Error("IsProjector = true, want false for the drafter")
+	}
+
+	t.Run("dflash.* architecture prefix", func(t *testing.T) {
+		b := newBuilder(Version3, 1, 1)
+		b.kvString("general.architecture", "dflash.v2")
+		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		if !info.IsDrafter {
+			t.Error("IsDrafter = false, want true for a dflash.* architecture")
+		}
+	})
+}
+
 func TestParseSplitKeys(t *testing.T) {
 	b := newBuilder(Version3, 10, 4)
 	b.kvString("general.architecture", "llama")

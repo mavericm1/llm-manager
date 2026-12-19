@@ -1,14 +1,14 @@
 # recipes/llama.cpp-prebuilt/prebuilt-cuda12.toml — zero-compile CUDA 12
-# variant from the official upstream llama.cpp b13467 GitHub Release.
+# variant from the official upstream llama.cpp b13494 GitHub Release.
 #
 # Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
 # upstream Linux release binary is consumed directly under
-# linkage = "prebuilt-upstream". Re-verified 2026-12-18 against b13467 (the
+# linkage = "prebuilt-upstream". Re-verified 2026-12-19 against b13494 (the
 # amendment proof doc records b13465:
 # docs/evidence/option1-prebuilt-upstream-proof.md):
 #
-#   - asset llama-b13467-bin-ubuntu-cuda-12.8-x64.tar.gz: same wrapper-
-#     directory layout as the CPU/Vulkan assets (llama-b13467/, 10 in-root
+#   - asset llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz: same wrapper-
+#     directory layout as the CPU/Vulkan assets (llama-b13494/, 10 in-root
 #     symlink chain entries, LICENSE; 29 distinct bundled .so files)
 #     carrying the CUDA backend library libggml-cuda.so;
 #   - libggml-cuda.so DT_NEEDED includes libcudart.so.12, libcublas.so.12
@@ -42,28 +42,28 @@
 # CUDA 12.8 branch): SASS for 86-real, 89-real, 120a-real; PTX (virtual)
 # for 50, 61, 70, 75, 80, 90.
 
-revision = 2
+revision = 1
 variant = "prebuilt-cuda12"
 mode = "prebuilt"
 patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13467/llama-b13467-bin-ubuntu-cuda-12.8-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz",
 ]
 # Measured 2026-12-18 (sha256sum of the downloaded asset).
-sha256 = "5b39064d8a98305d038e820ad1cac8a463540c698f9ddfdd69cde0777ea9d0e8"
+sha256 = "61188948e25ae88fb22334c82de41ef35598121f562ccccae15a93f0f92a5b4f"
 archive_format = "tar.gz"
-executable_path = "llama-b13467/llama-server"
-executable_sha256 = "980de9f7c0314e897b165f5b05bd943510b5cb567967c72e8d57861b29f8909c"
+executable_path = "llama-b13494/llama-server"
+executable_sha256 = "bdfb0e90cc5e2994cbff57e696be571bb6059cc83145e8cc63fdf6ea4f0facf5"
 
 # The split CUDA runtime bundle (libcudart.so.12, libcublas.so.12,
 # libcublasLt.so.12 in one wrapper directory). Measured 2026-12-18.
 [[prebuilt.companions]]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13467/cudart-llama-b13467-bin-ubuntu-cuda-12.8-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13494/cudart-llama-b13494-bin-ubuntu-cuda-12.8-x64.tar.gz",
 ]
-sha256 = "62402ed0c4a5425267c73fe14e765b71138ae77a2d4d78af1a7326439f47749f"
+sha256 = "c772979a0a63b34178b93a1b073ac85d5fd0679f27d05b3a33c021dd42080908"
 archive_format = "tar.gz"
 
 [compatibility]
@@ -101,5 +101,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13467/LICENSE",
+  "llama-b13494/LICENSE",
 ]

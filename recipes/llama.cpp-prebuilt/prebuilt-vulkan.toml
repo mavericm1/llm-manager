@@ -1,14 +1,14 @@
 # recipes/llama.cpp-prebuilt/prebuilt-vulkan.toml — zero-compile Vulkan
-# variant from the official upstream llama.cpp b13467 GitHub Release.
+# variant from the official upstream llama.cpp b13494 GitHub Release.
 #
 # Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
 # upstream Linux release binary is consumed directly under
-# linkage = "prebuilt-upstream". Re-verified 2026-12-18 against b13467 (the
+# linkage = "prebuilt-upstream". Re-verified 2026-12-19 against b13494 (the
 # amendment proof doc records b13465:
 # docs/evidence/option1-prebuilt-upstream-proof.md):
 #
-#   - asset llama-b13467-bin-ubuntu-vulkan-x64.tar.gz: same wrapper-directory
-#     layout as the CPU asset (llama-b13467/, 10 in-root symlink chain
+#   - asset llama-b13494-bin-ubuntu-vulkan-x64.tar.gz: same wrapper-directory
+#     layout as the CPU asset (llama-b13494/, 10 in-root symlink chain
 #     entries, LICENSE), carrying the Vulkan backend: 29 distinct bundled
 #     .so files including libggml-vulkan.so;
 #   - libggml-vulkan.so DT_NEEDED includes libvulkan.so.1: the Vulkan
@@ -30,13 +30,13 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13467/llama-b13467-bin-ubuntu-vulkan-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-vulkan-x64.tar.gz",
 ]
 # Measured 2026-12-18 (sha256sum of the downloaded asset).
-sha256 = "edeedee5e539846d621f11b57e1c7812a7efabea979d695b65f2174ff43a8c5d"
+sha256 = "02f80114263ec5af6f4f63a2d981d592a878aba49e28a331ba198afcb650f2a2"
 archive_format = "tar.gz"
-executable_path = "llama-b13467/llama-server"
-executable_sha256 = "9c1cf15dd5c9ac7b85657f7573233d039244c7dd7d9af1642f5bb96c77ce356d"
+executable_path = "llama-b13494/llama-server"
+executable_sha256 = "bc9fb120c4c7d5e28e3cfdd5f6aac8dd3a0d4b10e2b8e646900c9585596083c0"
 
 [compatibility]
 os = "linux"
@@ -62,5 +62,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13467/LICENSE",
+  "llama-b13494/LICENSE",
 ]
