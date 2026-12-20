@@ -139,6 +139,114 @@ func TestLookupLocalAndSHA256Refs(t *testing.T) {
 	})
 }
 
+// seedHubSetWithSource publishes one Hub-origin set directly into the
+// inventory with an explicit canonical Source reference (no network).
+func seedHubSetWithSource(t *testing.T, ms *Manager, org, repo, source, rev, quant string) store.ModelSet {
+	t.Helper()
+	content := buildSyntheticGGUF(t, "llama", 0, nil)
+	members := []store.FileMember{{
+		Role:         "model",
+		RelativePath: "hub.gguf",
+		Size:         int64(len(content)),
+		SHA256:       sha256Hex(content),
+	}}
+	digest, err := store.ComputeSetDigest(members)
+	if err != nil {
+		t.Fatalf("compute digest: %v", err)
+	}
+	set := store.ModelSet{
+		SetDigest: digest,
+		Source:    source,
+		Org:       org,
+		Repo:      repo,
+		Revision:  rev,
+		Quant:     quant,
+		Format:    "gguf",
+		Origin:    store.OriginHub,
+		BaseDir:   filepath.Join("models", org, repo, rev),
+		Members:   members,
+	}
+	if err := ms.Stores().ModelInventory().Update(context.Background(), func(d *store.ModelInventoryDoc) error {
+		d.Sets[digest] = set
+		return nil
+	}); err != nil {
+		t.Fatalf("seed hub set: %v", err)
+	}
+	return set
+}
+
+// TestLookupCanonicalRefFloatingRevision verifies the catalog-registration
+// flow of pulled sets (the "model is not found" bug): a set pulled from a
+// floating revision records Source "hf:<org>/<repo>[:<quant>]@main" while
+// Revision pins the resolved 40-hex commit. A catalog entry built from
+// that source reference ("hf:...@main") must resolve back to the very set;
+// an explicit commit SHA still pins exactly; a DIFFERENT floating revision
+// never matches.
+func TestLookupCanonicalRefFloatingRevision(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	ctx := context.Background()
+	commit := "0123456789abcdef0123456789abcdef01234567"
+
+	set := seedHubSetWithSource(t, ms, "testorg", "stories", "hf:testorg/stories:UD-Q4_K_XL@main", commit, "UD-Q4_K_XL")
+
+	t.Run("floating rev from the source reference resolves", func(t *testing.T) {
+		got, err := ms.Lookup(ctx, "hf:testorg/stories:UD-Q4_K_XL@main")
+		if err != nil {
+			t.Fatalf("Lookup(hf:testorg/stories:UD-Q4_K_XL@main): %v", err)
+		}
+		if got.SetDigest != set.SetDigest {
+			t.Errorf("digest = %q, want %q", got.SetDigest, set.SetDigest)
+		}
+	})
+
+	t.Run("pinned commit rev resolves", func(t *testing.T) {
+		got, err := ms.Lookup(ctx, "hf:testorg/stories:UD-Q4_K_XL@"+commit)
+		if err != nil {
+			t.Fatalf("Lookup(hf:...@commit): %v", err)
+		}
+		if got.SetDigest != set.SetDigest {
+			t.Errorf("digest = %q, want %q", got.SetDigest, set.SetDigest)
+		}
+	})
+
+	t.Run("missing rev matches any revision", func(t *testing.T) {
+		got, err := ms.Lookup(ctx, "hf:testorg/stories:UD-Q4_K_XL")
+		if err != nil {
+			t.Fatalf("Lookup(hf:testorg/stories:UD-Q4_K_XL): %v", err)
+		}
+		if got.SetDigest != set.SetDigest {
+			t.Errorf("digest = %q, want %q", got.SetDigest, set.SetDigest)
+		}
+	})
+
+	t.Run("a different floating rev does not match", func(t *testing.T) {
+		if _, err := ms.Lookup(ctx, "hf:testorg/stories:UD-Q4_K_XL@v2.0"); !errors.Is(err, ErrModelNotFound) {
+			t.Errorf("Lookup(hf:...@v2.0) = %v, want ErrModelNotFound", err)
+		}
+	})
+
+	t.Run("a wrong commit does not match", func(t *testing.T) {
+		other := "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+		if _, err := ms.Lookup(ctx, "hf:testorg/stories:UD-Q4_K_XL@"+other); !errors.Is(err, ErrModelNotFound) {
+			t.Errorf("Lookup(hf:...@wrongcommit) = %v, want ErrModelNotFound", err)
+		}
+	})
+
+	t.Run("a set pulled from a tag resolves only its own revs", func(t *testing.T) {
+		tagged := seedHubSetWithSource(t, ms, "testorg", "tags", "hf:testorg/tags:Q4_K_M@v1.0", commit, "Q4_K_M")
+		got, err := ms.Lookup(ctx, "hf:testorg/tags:Q4_K_M@v1.0")
+		if err != nil {
+			t.Fatalf("Lookup(hf:testorg/tags:Q4_K_M@v1.0): %v", err)
+		}
+		if got.SetDigest != tagged.SetDigest {
+			t.Errorf("digest = %q, want %q", got.SetDigest, tagged.SetDigest)
+		}
+		if _, err := ms.Lookup(ctx, "hf:testorg/tags:Q4_K_M@main"); !errors.Is(err, ErrModelNotFound) {
+			t.Errorf("Lookup(hf:testorg/tags:Q4_K_M@main) = %v, want ErrModelNotFound", err)
+		}
+	})
+}
+
 // TestLookupLocalRefAmbiguousAndNamespaces proves:
 //   - two sets under the same local repo make a bare "local:<repo>" query
 //     ambiguous (ErrAmbiguousModel), while "@<rev>" and ":<quant>" narrow
