@@ -257,6 +257,8 @@ func tabButtons(m *Model) []uiButton {
 			return []uiButton{
 				{Label: "[v Recipes]", Key: "v"},
 				{Label: "[A Activate]", Key: "A"},
+				{Label: "[D Deactivate]", Key: "D"},
+				{Label: "[d Delete]", Key: "d"},
 				{Label: "[p Pin]", Key: "p"},
 				{Label: "[u Unpin]", Key: "u"},
 				{Label: "[b Rollback]", Key: "b"},

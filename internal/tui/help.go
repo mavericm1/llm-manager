@@ -62,7 +62,7 @@ func helpText() string {
 	b.WriteString("  U           update engines from the signed registry\n")
 	b.WriteString("  P           prune unreferenced engines\n")
 	b.WriteString("  S           sync knownRecipes.json\n")
-	b.WriteString("  installed:  A activate/promote · p pin · u unpin family · b rollback\n")
+	b.WriteString("  installed:  A activate/promote · D deactivate · d delete · p pin · u unpin · b rollback\n")
 	b.WriteString("              x export offline bundle · m import offline bundle\n")
 	b.WriteString("              I install from the signed registry · B build / ingest --staged-dir\n")
 	b.WriteString("  recipes:    enter/a install prebuilt (activate) · i install prebuilt (staged)\n")

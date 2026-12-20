@@ -309,6 +309,27 @@ func (s *Service) PromoteEngine(ctx context.Context, digest string) error {
 	return inst.Promote(ctx, digest)
 }
 
+// DeactivateEngine clears the active pointer of one (name, variant) family.
+func (s *Service) DeactivateEngine(ctx context.Context, name, variant string) error {
+	inst, err := s.Installer()
+	if err != nil {
+		return err
+	}
+	return inst.Deactivate(ctx, name, variant)
+}
+
+// EngineRemoveResult re-exports the installer remove outcome.
+type EngineRemoveResult = installer.RemoveResult
+
+// RemoveEngine deletes one installed engine package by digest.
+func (s *Service) RemoveEngine(ctx context.Context, digest string, force bool) (EngineRemoveResult, error) {
+	inst, err := s.Installer()
+	if err != nil {
+		return EngineRemoveResult{}, err
+	}
+	return inst.Remove(ctx, digest, force)
+}
+
 // PinEngine pins one (name, variant) family to a digest.
 func (s *Service) PinEngine(ctx context.Context, name, variant, digest string) error {
 	inst, err := s.Installer()

@@ -215,3 +215,67 @@ func TestExtractLogErrorLine(t *testing.T) {
 		t.Fatalf("extractLogErrorLine(oom) = %q, want out of memory line", got)
 	}
 }
+
+func TestTUIEngineDeactivateAndRemoveParity(t *testing.T) {
+	ctx := context.Background()
+	svc, rt := newTestRuntime(t)
+
+	installDir := filepath.Join(svc.effPaths().EnginesDir(), "llama.cpp", "cuda", "digest-111111111111")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		t.Fatalf("mkdir install dir: %v", err)
+	}
+	if err := svc.Stores().EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		doc.Installs["digest-111111111111"] = store.EngineInstall{
+			Digest:     "digest-111111111111",
+			Name:       "llama.cpp",
+			Variant:    "cuda",
+			Version:    "b1000",
+			Origin:     "registry",
+			InstallDir: installDir,
+		}
+		doc.Pointers["llama.cpp/cuda"] = store.EnginePointer{ActiveDigest: "digest-111111111111"}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed engine: %v", err)
+	}
+
+	// Verify Engines tab exposes [D Deactivate] and [d Delete] buttons.
+	m := New(svc, rt, TabEngines)
+	buttons := tabButtons(m)
+	var hasDeactivate, hasDelete bool
+	for _, b := range buttons {
+		if b.Key == "D" {
+			hasDeactivate = true
+		}
+		if b.Key == "d" {
+			hasDelete = true
+		}
+	}
+	if !hasDeactivate || !hasDelete {
+		t.Fatalf("Engines action buttons missing Deactivate/Delete: %+v", buttons)
+	}
+
+	// Deactivate via Service.
+	if err := svc.DeactivateEngine(ctx, "llama.cpp", "cuda"); err != nil {
+		t.Fatalf("DeactivateEngine: %v", err)
+	}
+	views, err := svc.ListInstalledEngines(ctx)
+	if err != nil {
+		t.Fatalf("ListInstalledEngines: %v", err)
+	}
+	if len(views) != 1 || views[0].Active {
+		t.Fatalf("expected 1 inactive engine, got %+v", views)
+	}
+
+	// Remove via Service.
+	res, err := svc.RemoveEngine(ctx, "digest-111111111111", false)
+	if err != nil {
+		t.Fatalf("RemoveEngine: %v", err)
+	}
+	if res.Digest != "digest-111111111111" {
+		t.Fatalf("RemoveEngine digest = %q", res.Digest)
+	}
+	if _, statErr := os.Stat(installDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected %s deleted, stat err = %v", installDir, statErr)
+	}
+}

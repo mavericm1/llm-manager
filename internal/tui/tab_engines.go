@@ -195,6 +195,29 @@ func (m *Model) updateEnginesInstalled(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("activated %s", ShortDigest(digest))
 			return m.refreshEngines()
 		})
+	case "D": // deactivate family
+		if !ok {
+			m.setStatusErr("no engine selected")
+			return m, nil
+		}
+		svc := m.svc
+		in := view.Install
+		return m, m.startJob("deactivate", func(ctx context.Context, _ jobEmitter) (any, error) {
+			return nil, svc.DeactivateEngine(ctx, in.Name, in.Variant)
+		}, func(_ any, err error) tea.Cmd {
+			if err != nil {
+				m.setStatusErr("deactivate: %v", err)
+				return nil
+			}
+			m.setStatus("deactivated %s/%s", in.Name, in.Variant)
+			return m.refreshEngines()
+		})
+	case "d", "delete", "backspace": // delete installed engine
+		if !ok {
+			m.setStatusErr("no engine selected")
+			return m, nil
+		}
+		return m, m.openRemoveEngineConfirm(view)
 	case "p": // pin
 		if !ok {
 			m.setStatusErr("no engine selected")
@@ -509,6 +532,43 @@ func (m *Model) openUpdateConfirm() tea.Cmd {
 		},
 	}
 	return m.openModal(f)
+}
+
+// openRemoveEngineConfirm confirms deleting one installed engine package.
+func (m *Model) openRemoveEngineConfirm(view installer.InstalledView) tea.Cmd {
+	svc := m.svc
+	in := view.Install
+	force := view.Active || view.Pinned
+	body := fmt.Sprintf("Delete engine %s/%s %s (%s)?\nThis removes the install record and files from disk.",
+		in.Name, in.Variant, in.Version, ShortDigest(in.Digest))
+	if force {
+		var flags []string
+		if view.Active {
+			flags = append(flags, "active")
+		}
+		if view.Pinned {
+			flags = append(flags, "pinned")
+		}
+		body += fmt.Sprintf("\n\nWarning: this install is currently %s — confirming will clear its pointer(s) and delete it.\n(Engines held by a running process lease cannot be deleted until stopped.)",
+			strings.Join(flags, " and "))
+	}
+	return m.openModal(&confirmModal{
+		title: "Delete engine",
+		body:  body,
+		onConfirm: func(m *Model) tea.Cmd {
+			return m.startJob("delete engine", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return svc.RemoveEngine(ctx, in.Digest, force)
+			}, func(value any, err error) tea.Cmd {
+				if err != nil {
+					m.setStatusErr("delete engine: %v", err)
+					return nil
+				}
+				res, _ := value.(EngineRemoveResult)
+				m.setStatus("deleted %s/%s %s (%s)", res.Name, res.Variant, res.Version, ShortDigest(res.Digest))
+				return m.refreshEngines()
+			})
+		},
+	})
 }
 
 // openPruneConfirm confirms the prune (removes unreferenced installs).
