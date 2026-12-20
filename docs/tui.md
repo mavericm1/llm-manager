@@ -217,7 +217,12 @@ memory is unknown), and vision projectors. In the browser,
 `Enter`/`p` pull the exact quant set, `a` saves an alias with a
 store-valid name, `c` adds a catalog entry (router-exposed, auto engine
 policy — the `catalog add` defaults), `q`/`s` browse another reference and
-`r` reloads.
+`r` reloads. When a repository contains multiple vision projectors
+(`mmproj-*.gguf`) and you enable `include-vision`, the pull form offers a
+selectable list of the available projectors (with file sizes) and opens a
+filterable picker modal on submit rather than requiring you to type a
+filename — including when pulling directly from search results or other
+tabs.
 
 ### 4. Downloads — transfers, partials & revision checks
 

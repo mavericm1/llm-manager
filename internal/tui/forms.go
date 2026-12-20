@@ -990,9 +990,10 @@ type paletteAction struct {
 	Run func(m *Model) tea.Cmd
 }
 
-// paletteModal is the filterable command palette (":" or Ctrl+P): every
-// quick action across the entire app.
+// paletteModal is the filterable command palette (":" or Ctrl+P) and
+// reusable list-picker modal (e.g. vision projector selection).
 type paletteModal struct {
+	title   string
 	actions []paletteAction
 	filter  textinput.Model
 	cursor  int
@@ -1000,12 +1001,16 @@ type paletteModal struct {
 }
 
 func newPaletteModal(actions []paletteAction) *paletteModal {
+	return newPickerModal("Command Palette", actions)
+}
+
+func newPickerModal(title string, actions []paletteAction) *paletteModal {
 	ti := textinput.New()
 	ti.Prompt = ": "
 	ti.CharLimit = 128
 	ti.Width = 60
 	ti.Focus()
-	p := &paletteModal{actions: actions, filter: ti}
+	p := &paletteModal{title: title, actions: actions, filter: ti}
 	p.recompute()
 	return p
 }
@@ -1064,7 +1069,11 @@ const paletteLimit = 12
 // hit-testing).
 func (p *paletteModal) paletteContent() string {
 	var b strings.Builder
-	b.WriteString(modalTitleStyle.Render("Command Palette") + "\n")
+	title := p.title
+	if title == "" {
+		title = "Command Palette"
+	}
+	b.WriteString(modalTitleStyle.Render(title) + "\n")
 	b.WriteString(p.filter.View() + "\n\n")
 	for i, idx := range p.matches {
 		if i >= paletteLimit {

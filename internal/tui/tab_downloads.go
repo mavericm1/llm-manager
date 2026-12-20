@@ -16,6 +16,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -159,14 +160,34 @@ func (m *Model) downloadsRows() []downloadRow {
 			rows = append(rows, row)
 		}
 	}
-	// Interrupted / resumable partial transfers.
+	// Interrupted / resumable partial transfers. Skip any .partial whose
+	// destination is actively being written by a live tracked transfer so it
+	// does not appear twice or get discarded out from under a running pull.
 	modelsDir := ""
+	activeDests := map[string]bool{}
 	if m.svc != nil {
 		modelsDir = m.svc.effPaths().ModelsDir()
+		for _, tr := range m.svc.DownloadTracker().Snapshot() {
+			if tr.DestPath != "" {
+				activeDests[filepath.Clean(tr.DestPath)] = true
+			}
+		}
 	}
 	for _, pt := range m.downloads.partials {
+		if activeDests[filepath.Clean(pt.DestPath)] {
+			continue
+		}
+		org, repo, rev := partialOrgRepoRev(modelsDir, pt.DestPath)
+		ref := ""
+		if org != "" && repo != "" {
+			ref = store.RefPrefixHub + org + "/" + repo
+			if aliases.IsCommitSHA(rev) {
+				ref += "@" + rev
+			}
+		}
 		row := downloadRow{
 			Kind:            downloadKindPartial,
+			Ref:             ref,
 			Label:           filepath.Base(pt.DestPath),
 			DestPath:        pt.DestPath,
 			PartialPath:     pt.PartialPath,
@@ -174,8 +195,9 @@ func (m *Model) downloadsRows() []downloadRow {
 			Age:             pt.Age,
 			BookkeepingPath: pt.BookkeepingPath,
 			ExpectedSize:    pt.ExpectedSize,
+			Org:             org,
+			Repo:            repo,
 		}
-		row.Org, row.Repo = partialOrgRepo(modelsDir, pt.DestPath)
 		rows = append(rows, row)
 	}
 	// Recent completions / failures (newest first).
@@ -239,18 +261,22 @@ func hfRefOrgRepo(ref string) (string, string) {
 	return org, repo
 }
 
-// partialOrgRepo derives the org/repo of a partial transfer from its
-// destination path under the model store (<models>/<org>/<repo>/<rev>/…).
-func partialOrgRepo(modelsDir, dest string) (string, string) {
+// partialOrgRepoRev derives the org, repo and revision of a partial transfer
+// from its destination path under the model store (<models>/<org>/<repo>/<rev>/…).
+func partialOrgRepoRev(modelsDir, dest string) (string, string, string) {
 	rel, err := filepath.Rel(modelsDir, dest)
 	if err != nil {
-		return "", ""
+		return "", "", ""
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) < 3 || parts[0] == "" || parts[1] == "" {
-		return "", ""
+	if len(parts) < 3 || parts[0] == "" || parts[1] == "" || parts[0] == ".." {
+		return "", "", ""
 	}
-	return parts[0], parts[1]
+	rev := ""
+	if len(parts) >= 4 {
+		rev = parts[2]
+	}
+	return parts[0], parts[1], rev
 }
 
 // updateDownloads routes the downloads tab keys.
@@ -340,6 +366,14 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatusErr("discard applies to interrupted partial transfers")
 			return m, nil
 		}
+		if m.svc != nil {
+			for _, tr := range m.svc.DownloadTracker().Snapshot() {
+				if filepath.Clean(tr.DestPath) == filepath.Clean(row.DestPath) {
+					m.setStatusErr("cannot discard a partial while its download is active — stop it first (x)")
+					return m, nil
+				}
+			}
+		}
 		svc := m.svc
 		partialPath := row.PartialPath
 		return m, m.openModal(&confirmModal{
@@ -382,6 +416,9 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			kept = append(kept, h)
 		}
 		m.downloads.recent = kept
+		if count := len(m.downloadsRows()); m.downloads.cursor >= count {
+			m.downloads.cursor = max(0, count-1)
+		}
 		m.setStatus("removed %s from the recent list (files untouched)", row.Ref)
 		return m, nil
 	}

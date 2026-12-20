@@ -265,8 +265,8 @@ func (m *Model) updateHubQuants(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	quant := strings.ToLower(q.Quant)
 	switch key.String() {
-	case "enter", "p": // pull this exact quant set
-		return m, m.openPullForm(q.PullRef)
+	case "enter", "p": // pull this exact quant set (with known vision projectors)
+		return m, m.openPullFormWithProjectors(q.PullRef, l.Report.Projectors)
 	case "a": // alias for this quant (safe name from the lowercased repo)
 		ref := l.Report.CanonicalRef
 		name := safeAliasName(l.Report.Org + "/" + l.Report.Repo)

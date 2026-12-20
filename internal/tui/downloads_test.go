@@ -16,6 +16,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -377,8 +378,8 @@ func TestListPartialTransfersAndDiscard(t *testing.T) {
 	if pt.BookkeepingPath != bkPath || pt.ExpectedSize != 4096 {
 		t.Errorf("bookkeeping join = %q / %d", pt.BookkeepingPath, pt.ExpectedSize)
 	}
-	if org, repo := partialOrgRepo(paths.ModelsDir(), dest); org != "testorg" || repo != "testrepo" {
-		t.Errorf("partialOrgRepo = %q/%q", org, repo)
+	if org, repo, gotRev := partialOrgRepoRev(paths.ModelsDir(), dest); org != "testorg" || repo != "testrepo" || gotRev != rev {
+		t.Errorf("partialOrgRepoRev = %q/%q@%q, want testorg/testrepo@%q", org, repo, gotRev, rev)
 	}
 
 	// Discard refuses paths outside the model store and non-partials.
@@ -401,5 +402,190 @@ func TestListPartialTransfersAndDiscard(t *testing.T) {
 	}
 	if list, err := svc.ListPartialTransfers(); err != nil || len(list) != 0 {
 		t.Errorf("partials after discard = %d (%v), want 0", len(list), err)
+	}
+}
+
+func TestPartialRowDerivesRefAndHidesActiveDest(t *testing.T) {
+	m := newTestModel(t, TabDownloads)
+	rev := strings.Repeat("e", 40)
+	dest := filepath.Join(m.svc.effPaths().ModelsDir(), "org", "repo", rev, "model.gguf")
+	m.downloads.loaded = true
+	m.downloads.partials = []PartialTransfer{{
+		PartialPath: dest + ".partial",
+		DestPath:    dest,
+		Size:        128,
+		ModifiedAt:  time.Now(),
+	}}
+
+	rows := m.downloadsRows()
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	wantRef := "hf:org/repo@" + rev
+	if rows[0].Ref != wantRef {
+		t.Errorf("partial row Ref = %q, want %q", rows[0].Ref, wantRef)
+	}
+
+	// Registering an active transfer for the exact same destination hides
+	// the duplicate partial row until the transfer finishes/unregisters.
+	trID := m.svc.DownloadTracker().Register(download.TransferMeta{
+		DestPath: dest,
+		Label:    wantRef,
+	})
+	defer m.svc.DownloadTracker().Unregister(trID)
+	if got := m.downloadsRows(); len(got) != 0 {
+		t.Errorf("rows while dest is actively tracked = %d, want 0", len(got))
+	}
+}
+
+func TestHubMultiMMProjPicker(t *testing.T) {
+	m := newTestModel(t, TabHub)
+	projectors := []aliases.ProjectorSummary{
+		{Filename: "mmproj-BF16.gguf", RelativePath: "mmproj-BF16.gguf", Size: 1024 * 1024 * 500},
+		{Filename: "mmproj-F16.gguf", RelativePath: "mmproj-F16.gguf", Size: 1024 * 1024 * 600},
+		{Filename: "mmproj-Q8_0.gguf", RelativePath: "mmproj-Q8_0.gguf", Size: 1024 * 1024 * 300},
+	}
+
+	// Opening the pull form with multiple projectors uses a choice field
+	// instead of forcing the user to type a filename.
+	m.openPullFormWithProjectors("hf:org/vlm:q4_k_m", projectors)
+	fm, ok := m.modal.(*formModal)
+	if !ok {
+		t.Fatalf("modal = %T, want *formModal", m.modal)
+	}
+	var mmField *formField
+	for i := range fm.fields {
+		if fm.fields[i].Label == "mmproj" {
+			mmField = &fm.fields[i]
+			break
+		}
+	}
+	if mmField == nil {
+		t.Fatal("pull form missing mmproj field")
+	}
+	if mmField.Kind != fieldChoice {
+		t.Fatalf("mmproj field kind = %v, want fieldChoice", mmField.Kind)
+	}
+	if len(mmField.options) != len(projectors)+1 {
+		t.Fatalf("mmproj options = %d, want %d", len(mmField.options), len(projectors)+1)
+	}
+
+	// Submitting with include-vision=true and choice=0 ("choose from list")
+	// opens the vertical picker modal listing every projector.
+	fm.onSubmit(m,
+		map[string]string{"model ref": "hf:org/vlm:q4_k_m"},
+		map[string]bool{"include-vision": true},
+		map[string]int{"mmproj": 0},
+	)
+	pm, ok := m.modal.(*paletteModal)
+	if !ok {
+		t.Fatalf("modal after submit = %T, want *paletteModal picker", m.modal)
+	}
+	if pm.title != "Select Vision Projector (mmproj)" {
+		t.Errorf("picker title = %q, want Select Vision Projector (mmproj)", pm.title)
+	}
+	if len(pm.actions) != len(projectors) {
+		t.Fatalf("picker actions = %d, want %d", len(pm.actions), len(projectors))
+	}
+	for i, p := range projectors {
+		if pm.actions[i].Title != p.Filename {
+			t.Errorf("picker action[%d].Title = %q, want %q", i, pm.actions[i].Title, p.Filename)
+		}
+	}
+}
+
+func TestCatalogEditMultiMMProjSelector(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	ctx := context.Background()
+	rev := strings.Repeat("a", 40)
+	modelDir := filepath.Join(m.svc.effPaths().ModelsDir(), "vlmorg", "vlmrepo", rev)
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	weightsPath := filepath.Join(modelDir, "model-q4_k_m.gguf")
+	mmA := filepath.Join(modelDir, "mmproj-BF16.gguf")
+	mmB := filepath.Join(modelDir, "mmproj-F16.gguf")
+	for _, p := range []string{weightsPath, mmA, mmB} {
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed a local model set referencing weights + one mmproj; the second
+	// mmproj sits in the same model directory.
+	members := []store.FileMember{
+		{Role: "model", RelativePath: "model-q4_k_m.gguf", Size: 4, SHA256: strings.Repeat("1", 64)},
+		{Role: "mmproj", RelativePath: "mmproj-BF16.gguf", Size: 4, SHA256: strings.Repeat("2", 64)},
+	}
+	digest, err := store.ComputeSetDigest(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := store.ModelSet{
+		SetDigest: digest,
+		Source:    "hf:vlmorg/vlmrepo",
+		Org:       "vlmorg",
+		Repo:      "vlmrepo",
+		Revision:  rev,
+		Quant:     "q4_k_m",
+		Format:    "gguf",
+		Origin:    store.OriginHub,
+		BaseDir:   "models/vlmorg/vlmrepo/" + rev,
+		Members:   members,
+	}
+	if err := m.svc.Stores().ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
+		d.Sets[set.SetDigest] = set
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := m.svc.ListModelMMProjs(ctx, "hf:vlmorg/vlmrepo:q4_k_m")
+	if len(got) != 2 {
+		t.Fatalf("ListModelMMProjs = %d, want 2 (%+v)", len(got), got)
+	}
+	if got[0].Filename != "mmproj-BF16.gguf" || got[1].Filename != "mmproj-F16.gguf" {
+		t.Fatalf("ListModelMMProjs filenames = [%s, %s]", got[0].Filename, got[1].Filename)
+	}
+
+	// Open the catalog edit form with an existing --mmproj override for mmB:
+	// the mmproj choice field must appear with "(auto)" + both projectors,
+	// pre-selected to mmB (index 2), and --mmproj stripped from extra-arg.
+	pre := catalogPrefill{
+		ID:            "vlm-test",
+		Ref:           "hf:vlmorg/vlmrepo",
+		Quant:         "q4_k_m",
+		EnginePolicy:  "auto",
+		RouterExposed: true,
+		Existing:      true,
+		Options: &presetOptions{
+			Vision:    true,
+			ExtraArgs: []string{"--mmproj", mmB, "--temp", "0.7"},
+		},
+	}
+	m.openCatalogForm(pre)
+	fm, ok := m.modal.(*formModal)
+	if !ok {
+		t.Fatalf("modal = %T, want *formModal", m.modal)
+	}
+	var mmField, extraField *formField
+	for i := range fm.fields {
+		switch fm.fields[i].Label {
+		case "mmproj":
+			mmField = &fm.fields[i]
+		case "extra-arg":
+			extraField = &fm.fields[i]
+		}
+	}
+	if mmField == nil || mmField.Kind != fieldChoice {
+		t.Fatalf("catalog edit form missing choice mmproj field: %+v", mmField)
+	}
+	if len(mmField.options) != 3 || mmField.options[0] != "(auto)" {
+		t.Fatalf("mmproj options = %v, want [(auto), mmproj-BF16..., mmproj-F16...]", mmField.options)
+	}
+	if mmField.idx != 2 {
+		t.Errorf("mmproj pre-selected idx = %d, want 2 (mmproj-F16.gguf)", mmField.idx)
+	}
+	if extraField == nil || strings.Contains(extraField.input.Value(), "--mmproj") {
+		t.Errorf("extra-arg should have --mmproj stripped when managed by choice field, got %q", extraField.input.Value())
 	}
 }
