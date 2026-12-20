@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -69,6 +70,156 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	return views, nil
 }
 
+// Deactivate clears the active pointer for the <name>/<variant> family so
+// new workloads no longer select it. Existing running processes keep their
+// leases until stopped. Idempotent when the family is already inactive.
+func (in *Installer) Deactivate(ctx context.Context, name, variant string) error {
+	name = strings.TrimSpace(name)
+	variant = strings.TrimSpace(variant)
+	if name == "" || variant == "" {
+		return fmt.Errorf("installer: deactivate requires both name and variant")
+	}
+	return in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		key := name + "/" + variant
+		ptr, ok := doc.Pointers[key]
+		if !ok || ptr.ActiveDigest == "" {
+			return nil // already inactive: idempotent no-op
+		}
+		ptr.ActiveDigest = ""
+		if ptr.ActiveDigest == "" && ptr.LastKnownGoodDigest == "" && ptr.PinnedDigest == "" {
+			delete(doc.Pointers, key)
+		} else {
+			doc.Pointers[key] = ptr
+		}
+		return nil
+	})
+}
+
+// RemoveResult reports what Remove deleted.
+type RemoveResult struct {
+	Digest           string
+	Name             string
+	Variant          string
+	Version          string
+	RemovedDir       string
+	LeasesReconciled int
+}
+
+// Remove deletes one installed engine package by exact 64-hex digest or
+// unique digest prefix (>= 8 hex chars). Stale leases are reconciled first.
+// Live process leases ALWAYS block removal (even with force=true). Without
+// force, active and pinned digests are refused with an actionable error; with
+// force=true, matching pointer references are cleared. The engineInventory.json
+// update is committed atomically BEFORE any directory is deleted on disk.
+func (in *Installer) Remove(ctx context.Context, digestQuery string, force bool) (RemoveResult, error) {
+	digestQuery = strings.TrimSpace(digestQuery)
+	if digestQuery == "" {
+		return RemoveResult{}, fmt.Errorf("installer: remove requires an engine digest")
+	}
+	var result RemoveResult
+	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		removedLeases, err := store.ReconcileStaleLeases(doc)
+		if err != nil {
+			return err
+		}
+		result.LeasesReconciled = len(removedLeases)
+
+		digest, install, err := resolveInstalledDigest(doc, digestQuery)
+		if err != nil {
+			return err
+		}
+		for _, lease := range doc.Leases {
+			if lease.EngineDigest == digest {
+				return fmt.Errorf("engine %s is held by a running process lease (pid %d); stop it first", shortDigest(digest), lease.PID)
+			}
+		}
+		if !force {
+			for key, ptr := range doc.Pointers {
+				if ptr.ActiveDigest == digest {
+					return fmt.Errorf("engine %s is active for %s (deactivate first or pass --force)", shortDigest(digest), key)
+				}
+				if ptr.PinnedDigest == digest {
+					return fmt.Errorf("engine %s is pinned for %s (unpin first or pass --force)", shortDigest(digest), key)
+				}
+			}
+		}
+		for key, ptr := range doc.Pointers {
+			changed := false
+			if ptr.ActiveDigest == digest {
+				ptr.ActiveDigest = ""
+				changed = true
+			}
+			if ptr.LastKnownGoodDigest == digest {
+				ptr.LastKnownGoodDigest = ""
+				changed = true
+			}
+			if ptr.PinnedDigest == digest {
+				ptr.PinnedDigest = ""
+				changed = true
+			}
+			if changed {
+				if ptr.ActiveDigest == "" && ptr.LastKnownGoodDigest == "" && ptr.PinnedDigest == "" {
+					delete(doc.Pointers, key)
+				} else {
+					doc.Pointers[key] = ptr
+				}
+			}
+		}
+		delete(doc.Installs, digest)
+		result.Digest = digest
+		result.Name = install.Name
+		result.Variant = install.Variant
+		result.Version = install.Version
+		result.RemovedDir = install.InstallDir
+		return nil
+	})
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("installer: remove %s: %w", digestQuery, err)
+	}
+	if result.RemovedDir != "" {
+		enginesDir := in.Paths.EnginesDir()
+		if clean, werr := withinRoot(enginesDir, result.RemovedDir); werr == nil {
+			if rerr := os.RemoveAll(clean); rerr != nil {
+				return result, fmt.Errorf("installer: remove install dir %s: %w", clean, rerr)
+			}
+			pruneEmptyParents(enginesDir, filepath.Dir(clean))
+		}
+	}
+	return result, nil
+}
+
+// resolveInstalledDigest resolves an exact digest or unique >=8-char hex
+// prefix against doc.Installs.
+func resolveInstalledDigest(doc *store.EngineInventoryDoc, query string) (string, store.EngineInstall, error) {
+	if install, ok := doc.Installs[query]; ok {
+		return query, install, nil
+	}
+	if len(query) >= 8 {
+		var matches []string
+		for d := range doc.Installs {
+			if strings.HasPrefix(d, query) {
+				matches = append(matches, d)
+			}
+		}
+		sort.Strings(matches)
+		if len(matches) == 1 {
+			d := matches[0]
+			return d, doc.Installs[d], nil
+		}
+		if len(matches) > 1 {
+			return "", store.EngineInstall{}, fmt.Errorf("digest prefix %q is ambiguous (%d matching installs)", query, len(matches))
+		}
+	}
+	return "", store.EngineInstall{}, fmt.Errorf("%w: %s", ErrNotInstalled, query)
+}
+
+func shortDigest(d string) string {
+	if len(d) > 12 {
+		return d[:12]
+	}
+	return d
+}
+
 // Promote makes an installed, non-revoked, on-disk-verified digest the
 // active engine of its family, shifting the previous active digest to
 // last-known-good (ARCHITECTURE.md §6: promote after validated startup;
@@ -79,6 +230,7 @@ func (in *Installer) Promote(ctx context.Context, digest string) error {
 	if err != nil {
 		return err
 	}
+	digest = install.Digest
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		key := install.Name + "/" + install.Variant
 		ptr := doc.Pointers[key]
@@ -284,16 +436,16 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", err)
 	}
-	install, ok := doc.Installs[digest]
-	if !ok {
-		return store.EngineInstall{}, fmt.Errorf("%w: %s", ErrNotInstalled, digest)
+	resolved, install, err := resolveInstalledDigest(doc, digest)
+	if err != nil {
+		return store.EngineInstall{}, err
 	}
-	revoked, err := in.checkRevokedPair(ctx, digest, install.ExecutableSHA256)
+	revoked, err := in.checkRevokedPair(ctx, resolved, install.ExecutableSHA256)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
 	if revoked {
-		return store.EngineInstall{}, fmt.Errorf("%w: %s (or its executable %s)", ErrArtifactRevoked, digest, install.ExecutableSHA256)
+		return store.EngineInstall{}, fmt.Errorf("%w: %s (or its executable %s)", ErrArtifactRevoked, resolved, install.ExecutableSHA256)
 	}
 	if err := verifyInstalledExecutable(install); err != nil {
 		return store.EngineInstall{}, err

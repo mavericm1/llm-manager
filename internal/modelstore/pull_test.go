@@ -440,3 +440,96 @@ func TestPullRequiresClients(t *testing.T) {
 		t.Fatal("offline Pull succeeded, want configuration error")
 	}
 }
+
+// TestPullNestedQuantLayoutCatalogResolution reproduces the bug-report
+// flow end to end: pull the nested Hugging Face layout
+//
+//	<org>/<repo>/<commit>/mmproj-F32.gguf
+//	<org>/<repo>/<commit>/UD-Q4_K_XL/<prefix>-0000{1,2}-of-00002.gguf
+//
+// then "add the model from the model list to the catalog" (the entry
+// records the set's canonical source reference, the quant lowercased) and
+// resolve that catalog entry exactly the way serve/the TUI resolve it
+// (catalogModelRef → Lookup → ResolveMembers). Before the fix the
+// floating "@main" revision in the source reference never matched the
+// pinned-commit Revision and the lookup failed with ErrModelNotFound.
+func TestPullNestedQuantLayoutCatalogResolution(t *testing.T) {
+	hub, srv := newMockHub(t)
+	s1 := buildShardGGUF(t, 0, 2, 4)
+	s2 := buildShardGGUF(t, 1, 2, 4)
+	mm := buildMMProjGGUF(t)
+	hub.addFile("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", s1)
+	hub.addFile("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", s2)
+	hub.addFile("mmproj-F32.gguf", mm)
+
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ctx := context.Background()
+
+	set := mustPull(t, ms, "hf:unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", PullOptions{IncludeVision: true})
+
+	// The pull preserves the repository layout under the pinned revision
+	// directory (the on-disk tree from the bug report).
+	if set.Source != "hf:unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL@main" {
+		t.Errorf("Source = %q, want hf:unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL@main", set.Source)
+	}
+	if set.Revision != hub.commit {
+		t.Errorf("Revision = %q, want pinned commit %q", set.Revision, hub.commit)
+	}
+	base := filepath.Join(paths.DataHome(), "models", "unsloth", "Qwen4-35B-A3B-GGUF", hub.commit)
+	for _, rel := range []string{
+		filepath.Join("UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+		filepath.Join("UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"),
+		"mmproj-F32.gguf",
+	} {
+		if _, err := os.Stat(filepath.Join(base, rel)); err != nil {
+			t.Errorf("expected on-disk member %s: %v", rel, err)
+		}
+	}
+	if len(set.Members) != 3 {
+		t.Fatalf("Members = %d, want 3 (2 shards + mmproj)", len(set.Members))
+	}
+
+	// "Add from the model list to the catalog": the entry records the
+	// set's canonical source (TUI catalogPrefillFromSet / CLI catalog add
+	// resolution), quant lowercased, no separate revision.
+	entry := store.DownloadableModel{
+		ID:            "unsloth/Qwen4-35B-A3B-GGUF:ud-q4_k_xl",
+		HFRef:         set.Source,
+		Quant:         strings.ToLower(set.Quant),
+		EnginePolicy:  "auto",
+		RouterExposed: true,
+	}
+	// The catalog query construction (cmd_serve.go catalogModelRef /
+	// internal/tui workload.go CatalogModelRef): the ref already carries
+	// the quant and the "@main" revision, so it passes through verbatim.
+	query := entry.HFRef
+	got, err := ms.Lookup(ctx, query)
+	if err != nil {
+		t.Fatalf("Lookup(%q) after catalog add: %v", query, err)
+	}
+	if got.SetDigest != set.SetDigest {
+		t.Errorf("Lookup resolved %q, want the pulled set %s", got.SetDigest, set.SetDigest)
+	}
+
+	// The resolved set materializes for the runtime adapter: 2 weights
+	// shards + 1 mmproj, every member path on disk.
+	resolved, rerr := ms.ResolveMembers(ctx, got)
+	if rerr != nil {
+		t.Fatalf("ResolveMembers: %v", rerr)
+	}
+	shards, projs := 0, 0
+	for _, r := range resolved {
+		switch r.Role {
+		case "weights-shard":
+			shards++
+		case "mmproj":
+			projs++
+		}
+		if _, serr := os.Stat(r.AbsPath); serr != nil {
+			t.Errorf("resolved member %s missing on disk: %v", r.RelativePath, serr)
+		}
+	}
+	if shards != 2 || projs != 1 {
+		t.Errorf("resolved roles = %d weights-shard + %d mmproj, want 2 + 1", shards, projs)
+	}
+}

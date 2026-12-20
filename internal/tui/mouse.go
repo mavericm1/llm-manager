@@ -257,6 +257,8 @@ func tabButtons(m *Model) []uiButton {
 			return []uiButton{
 				{Label: "[v Recipes]", Key: "v"},
 				{Label: "[A Activate]", Key: "A"},
+				{Label: "[D Deactivate]", Key: "D"},
+				{Label: "[d Delete]", Key: "d"},
 				{Label: "[p Pin]", Key: "p"},
 				{Label: "[u Unpin]", Key: "u"},
 				{Label: "[b Rollback]", Key: "b"},
@@ -325,6 +327,8 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[Enter Open]", Key: "enter"},
 			liveBtn,
 			viewBtn,
+			{Label: "[d Delete]", Key: "d"},
+			{Label: "[P Prune]", Key: "P"},
 			{Label: "[f Follow]", Key: "f"},
 			{Label: "[+ Tail]", Key: "+"},
 			{Label: "[- Tail]", Key: "-"},

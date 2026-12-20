@@ -81,9 +81,15 @@ var (
 // companions) and safetensors snapshot directories. Hidden directories
 // (".cache", ".git", ...) are skipped; non-standalone auxiliary GGUF files
 // (imatrix calibration data, MTP / dflash draft heads — by name or by the
-// GGUF header's dflash architecture, LoRA adapters, projectors without an
-// unambiguous weight partner, incomplete split sets) are recorded in
-// Skipped with a clear reason instead of crashing the scan.
+// GGUF header's dflash architecture, LoRA adapters, incomplete split sets)
+// are recorded in Skipped with a clear reason instead of crashing the scan.
+//
+// An mmproj projector pairs with the weight group of its own directory;
+// when its directory holds no weight group it instead pairs with the
+// unambiguous weight group strictly BELOW it (the Hugging Face
+// "<org>/<repo>-GGUF/<commit>/mmproj-*.gguf" layout around quantization
+// subdirectories), and only projectors left without any partner are
+// skipped.
 //
 // The top-level rootDir may itself be a symlink (it is followed); nested
 // symlinks are not traversed. Candidates are returned in deterministic
@@ -110,7 +116,13 @@ func ScanDirectory(rootDir string) (ScanResult, error) {
 	}
 
 	res := ScanResult{}
-	scanDirTree(root, &res)
+	run := &scanRun{res: &res}
+	scanDirTree(root, run)
+	// Ancestor pairing pass: projectors without a weight group in their own
+	// directory pair with the unambiguous weight group strictly below them
+	// (the Hugging Face "<org>/<repo>-GGUF/<commit>/mmproj-*.gguf" layout
+	// around quantization subdirectories).
+	run.pairPendingMMProjs()
 
 	// Deterministic order + unique aliases.
 	sort.Slice(res.Candidates, func(i, j int) bool {
@@ -124,20 +136,35 @@ func ScanDirectory(rootDir string) (ScanResult, error) {
 	return res, nil
 }
 
+// scanRun is one ScanDirectory walk: the result under construction plus the
+// projector files that had no weight group in their own directory and are
+// deferred to the ancestor pairing pass.
+type scanRun struct {
+	res     *ScanResult
+	pending []pendingMMProj
+}
+
+// pendingMMProj is one unpaired projector file awaiting the ancestor
+// pairing pass, with the directory it was found in.
+type pendingMMProj struct {
+	path string
+	dir  string
+}
+
 // scanDirTree scans one directory and recurses into its non-hidden
 // subdirectories.
-func scanDirTree(dir string, res *ScanResult) {
+func scanDirTree(dir string, run *scanRun) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		res.Skipped = append(res.Skipped, ScannedFile{Path: dir, Reason: fmt.Sprintf("unreadable directory: %v", err)})
+		run.res.Skipped = append(run.res.Skipped, ScannedFile{Path: dir, Reason: fmt.Sprintf("unreadable directory: %v", err)})
 		return
 	}
-	scanOneDir(dir, entries, res)
+	scanOneDir(dir, entries, run)
 	for _, e := range entries {
 		if !e.IsDir() || isHiddenName(e.Name()) {
 			continue
 		}
-		scanDirTree(filepath.Join(dir, e.Name()), res)
+		scanDirTree(filepath.Join(dir, e.Name()), run)
 	}
 }
 
@@ -149,6 +176,9 @@ func isHiddenName(name string) bool {
 
 // dirScan is one directory's classified contents.
 type dirScan struct {
+	// dir is the scanned directory's path (the ancestor pairing pass
+	// needs it for projectors deferred out of this directory).
+	dir string
 	// weightGroups are the standalone/split GGUF weight groups, each with
 	// its ordered shard paths and detected quant.
 	weightGroups []scanWeightGroup
@@ -173,8 +203,9 @@ type scanWeightGroup struct {
 // scanOneDir classifies one directory's files into weight groups, projector
 // files and safetensors snapshot markers, emitting candidates and skipped
 // records.
-func scanOneDir(dir string, entries []os.DirEntry, res *ScanResult) {
-	ds := dirScan{}
+func scanOneDir(dir string, entries []os.DirEntry, run *scanRun) {
+	res := run.res
+	ds := dirScan{dir: dir}
 	for _, e := range entries {
 		if e.IsDir() || isHiddenName(e.Name()) {
 			continue
@@ -243,7 +274,7 @@ func scanOneDir(dir string, entries []os.DirEntry, res *ScanResult) {
 	ds.groupSplitShards(res)
 
 	// Auto-pair the mmproj companion(s).
-	ds.pairMMProj(res)
+	ds.pairMMProj(run)
 
 	// Emit one candidate per complete GGUF weight group.
 	for _, g := range ds.weightGroups {
@@ -384,15 +415,19 @@ func (ds *dirScan) groupSplitShards(res *ScanResult) {
 // mmproj with exactly one weight group pairs unconditionally; with multiple
 // weight groups it pairs only when the stem prefixes match exactly one
 // group; anything else (no weight group, several projectors, ambiguous
-// stems) is skipped with a clear reason — a wrong projector is NEVER
-// attached.
-func (ds *dirScan) pairMMProj(res *ScanResult) {
+// stems) is deferred or skipped with a clear reason — a wrong projector is
+// NEVER attached. A projector with no weight group in its own directory is
+// DEFERRED to the ancestor pairing pass (a projector in a parent directory
+// may still own the unambiguous weight group below it, as in the Hugging
+// Face "<org>/<repo>-GGUF/<commit>/mmproj-*.gguf" + quant-subdirectory
+// layout); everything else is skipped here.
+func (ds *dirScan) pairMMProj(run *scanRun) {
 	if len(ds.mmprojs) == 0 {
 		return
 	}
 	if len(ds.mmprojs) > 1 {
 		for _, mm := range ds.mmprojs {
-			res.Skipped = append(res.Skipped, ScannedFile{Path: mm, Reason: "multiple projector files in this directory (cannot auto-pair unambiguously)"})
+			run.res.Skipped = append(run.res.Skipped, ScannedFile{Path: mm, Reason: "multiple projector files in this directory (cannot auto-pair unambiguously)"})
 		}
 		ds.mmprojs = nil
 		return
@@ -400,7 +435,9 @@ func (ds *dirScan) pairMMProj(res *ScanResult) {
 	mm := ds.mmprojs[0]
 	switch len(ds.weightGroups) {
 	case 0:
-		res.Skipped = append(res.Skipped, ScannedFile{Path: mm, Reason: "vision projector without a weight model in this directory"})
+		// Deferred: the ancestor pairing pass looks for an unambiguous
+		// weight group strictly below this directory.
+		run.pending = append(run.pending, pendingMMProj{path: mm, dir: ds.dir})
 	case 1:
 		ds.weightGroups[0].mmproj = mm
 	default:
@@ -414,10 +451,92 @@ func (ds *dirScan) pairMMProj(res *ScanResult) {
 		if matches == 1 {
 			ds.weightGroups[matched].mmproj = mm
 		} else {
-			res.Skipped = append(res.Skipped, ScannedFile{Path: mm, Reason: "vision projector without an unambiguous weight model in this directory"})
+			run.res.Skipped = append(run.res.Skipped, ScannedFile{Path: mm, Reason: "vision projector without an unambiguous weight model in this directory"})
 		}
 	}
 	ds.mmprojs = nil
+}
+
+// pairPendingMMProjs runs the ancestor pairing pass over the whole scanned
+// tree: every projector deferred because its own directory held no weight
+// group is paired with the unpaired GGUF weight candidates strictly BELOW
+// its directory. Exactly one candidate pairs unconditionally (the
+// "<org>/<repo>-GGUF/<commit>/mmproj-*.gguf" + quant-subdirectory layout);
+// several candidates pair only when the projector's stem prefixes match
+// exactly one group; anything else is skipped with a clear reason — a wrong
+// projector is NEVER attached. Projectors are processed deepest-directory
+// first so the closest projector claims a candidate before any ancestor.
+func (run *scanRun) pairPendingMMProjs() {
+	if len(run.pending) == 0 {
+		return
+	}
+	sort.Slice(run.pending, func(i, j int) bool {
+		di := strings.Count(run.pending[i].dir, string(os.PathSeparator))
+		dj := strings.Count(run.pending[j].dir, string(os.PathSeparator))
+		if di != dj {
+			return di > dj // deepest first
+		}
+		return run.pending[i].path < run.pending[j].path
+	})
+	for _, p := range run.pending {
+		matches := run.unpairedCandidatesUnder(p.dir)
+		switch len(matches) {
+		case 0:
+			run.res.Skipped = append(run.res.Skipped, ScannedFile{Path: p.path, Reason: "vision projector without a weight model in this directory"})
+			continue
+		case 1:
+			run.attachMMProj(p.path, matches[0])
+			continue
+		}
+		core := mmprojCoreStem(filepath.Base(p.path))
+		sel, count := -1, 0
+		for _, i := range matches {
+			if stemPrefixMatch(core, groupStem(run.res.Candidates[i].PrimaryPath)) {
+				sel, count = i, count+1
+			}
+		}
+		if count == 1 {
+			run.attachMMProj(p.path, sel)
+		} else {
+			run.res.Skipped = append(run.res.Skipped, ScannedFile{Path: p.path, Reason: "vision projector without an unambiguous weight model below this directory"})
+		}
+	}
+}
+
+// unpairedCandidatesUnder returns the indices of the GGUF weight candidates
+// strictly inside dir that have no mmproj yet.
+func (run *scanRun) unpairedCandidatesUnder(dir string) []int {
+	var out []int
+	for i := range run.res.Candidates {
+		c := &run.res.Candidates[i]
+		if c.Format != aliases.FormatGGUF || c.MMProjPath != "" {
+			continue
+		}
+		if isUnderDir(dir, c.PrimaryPath) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// attachMMProj pairs the projector file with one weight candidate and adds
+// the projector's size to the candidate's total.
+func (run *scanRun) attachMMProj(mmProjPath string, candidateIdx int) {
+	c := &run.res.Candidates[candidateIdx]
+	c.MMProjPath = mmProjPath
+	if fi, err := os.Stat(mmProjPath); err == nil {
+		c.TotalBytes += fi.Size()
+	}
+}
+
+// isUnderDir reports whether path lies strictly inside dir (dir itself and
+// anything above or beside it are excluded).
+func isUnderDir(dir, path string) bool {
+	rel, err := filepath.Rel(dir, filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 // emitSafetensorsCandidate emits one safetensors snapshot candidate for a

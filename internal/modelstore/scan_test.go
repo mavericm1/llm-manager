@@ -450,6 +450,185 @@ func TestScanDirectoryOrgWalkStopsBelowRoot(t *testing.T) {
 	}
 }
 
+// TestScanDirectoryNestedQuantSubdirMMProj verifies the Hugging Face pull
+// layout of the bug report: a pinned revision directory holding
+// mmproj-F32.gguf at its root plus a quantization subdirectory with a
+// complete split-shard set. The ancestor projector pairs with the shard
+// set below it, the shards form ONE candidate (never duplicated per
+// shard) and the projector is never reported as skipped.
+func TestScanDirectoryNestedQuantSubdirMMProj(t *testing.T) {
+	root := realTempDir(t)
+	revDir := filepath.Join(root, "unsloth", "Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad")
+	mm := filepath.Join(revDir, "mmproj-F32.gguf")
+	s1 := filepath.Join(revDir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
+	s2 := filepath.Join(revDir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf")
+	writeFile(t, mm, buildMMProjGGUF(t))
+	writeFile(t, s1, buildShardGGUF(t, 0, 2, 4))
+	writeFile(t, s2, buildShardGGUF(t, 1, 2, 4))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 1 {
+		t.Fatalf("candidates = %d (%v), want exactly 1 (the shard set is ONE model)", len(res.Candidates), candidateAliases(res))
+	}
+	c := res.Candidates[0]
+	if c.Alias != "qwen4-35b-a3b-ud-q4_k_xl" {
+		t.Errorf("alias = %q, want qwen4-35b-a3b-ud-q4_k_xl", c.Alias)
+	}
+	if c.Quant != "Q4_K_XL" {
+		t.Errorf("quant = %q, want Q4_K_XL", c.Quant)
+	}
+	if len(c.ShardPaths) != 2 || c.ShardPaths[0] != s1 || c.ShardPaths[1] != s2 {
+		t.Errorf("shards = %v, want [%s %s] in index order", c.ShardPaths, s1, s2)
+	}
+	if c.MMProjPath != mm {
+		t.Errorf("mmproj = %q, want the ancestor projector %q", c.MMProjPath, mm)
+	}
+	// TotalBytes covers every shard PLUS the paired ancestor projector.
+	var want int64
+	for _, p := range []string{s1, s2, mm} {
+		fi, serr := os.Stat(p)
+		if serr != nil {
+			t.Fatalf("stat %s: %v", p, serr)
+		}
+		want += fi.Size()
+	}
+	if c.TotalBytes != want {
+		t.Errorf("TotalBytes = %d, want %d (shards + mmproj)", c.TotalBytes, want)
+	}
+	// The paired projector is never a skipped file.
+	for _, s := range res.Skipped {
+		if s.Path == mm {
+			t.Errorf("paired projector reported as skipped: %s", s.Reason)
+		}
+	}
+	if len(res.Skipped) != 0 {
+		t.Errorf("skipped = %+v, want none for this layout", res.Skipped)
+	}
+}
+
+// TestScanDirectoryAncestorMMProjAmbiguous verifies that an ancestor
+// projector with SEVERAL unpaired weight groups below it and no stem
+// match is skipped — a wrong projector is NEVER attached.
+func TestScanDirectoryAncestorMMProjAmbiguous(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "repo", "mmproj-F32.gguf"), buildMMProjGGUF(t))
+	writeFile(t, filepath.Join(root, "repo", "q4", "Alpha-Model-Q4_K_M.gguf"), buildLLaMaGGUF(t, 15))
+	writeFile(t, filepath.Join(root, "repo", "q8", "Beta-Model-Q8_0.gguf"), buildLLaMaGGUF(t, 8))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 2 {
+		t.Fatalf("candidates = %d (%v), want 2", len(res.Candidates), candidateAliases(res))
+	}
+	for _, c := range res.Candidates {
+		if c.MMProjPath != "" {
+			t.Errorf("candidate %s got projector %q, want none (ambiguous)", c.Alias, c.MMProjPath)
+		}
+	}
+	found := false
+	for _, s := range res.Skipped {
+		if strings.Contains(s.Reason, "vision projector") && strings.Contains(s.Reason, "unambiguous") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("skipped = %+v, want an ambiguous-projector skip", res.Skipped)
+	}
+}
+
+// TestScanDirectoryAncestorMMProjStemMatch verifies that an ancestor
+// projector with several unpaired weight groups below it pairs with the
+// exactly-one group whose stem prefixes match.
+func TestScanDirectoryAncestorMMProjStemMatch(t *testing.T) {
+	root := realTempDir(t)
+	writeFile(t, filepath.Join(root, "repo", "mmproj-VL-Model-F16.gguf"), buildMMProjGGUF(t))
+	writeFile(t, filepath.Join(root, "repo", "q4", "VL-Model-Q4_K_M.gguf"), buildLLaMaGGUF(t, 15))
+	writeFile(t, filepath.Join(root, "repo", "q8", "Other-Model-Q8_0.gguf"), buildLLaMaGGUF(t, 8))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	byAlias := map[string]ScannedCandidate{}
+	for _, c := range res.Candidates {
+		byAlias[c.Alias] = c
+	}
+	vl := byAlias["vl-model-q4_k_m"]
+	if vl.MMProjPath != filepath.Join(root, "repo", "mmproj-VL-Model-F16.gguf") {
+		t.Errorf("vl candidate mmproj = %q, want the stem-matched ancestor projector", vl.MMProjPath)
+	}
+	if other := byAlias["other-model-q8_0"]; other.MMProjPath != "" {
+		t.Errorf("other candidate mmproj = %q, want none", other.MMProjPath)
+	}
+}
+
+// TestScanDirectoryAncestorMMProjDeepestWins verifies that when several
+// deferred projectors could claim the same weight group below them, the
+// DEEPEST (closest) projector wins and the ancestor stays skipped.
+func TestScanDirectoryAncestorMMProjDeepestWins(t *testing.T) {
+	root := realTempDir(t)
+	outer := filepath.Join(root, "repo", "mmproj-Outer.gguf")
+	inner := filepath.Join(root, "repo", "sub", "mmproj-Inner.gguf")
+	model := filepath.Join(root, "repo", "sub", "deep", "Model.gguf")
+	writeFile(t, outer, buildMMProjGGUF(t))
+	writeFile(t, inner, buildMMProjGGUF(t))
+	writeFile(t, model, buildLLaMaGGUF(t, 15))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 1 {
+		t.Fatalf("candidates = %d (%v), want 1", len(res.Candidates), candidateAliases(res))
+	}
+	if got := res.Candidates[0].MMProjPath; got != inner {
+		t.Errorf("mmproj = %q, want the deepest projector %q", got, inner)
+	}
+	skippedOuter := false
+	for _, s := range res.Skipped {
+		if s.Path == outer {
+			skippedOuter = true
+		}
+	}
+	if !skippedOuter {
+		t.Errorf("ancestor projector %s should be skipped once the closest projector claimed the model", outer)
+	}
+}
+
+// TestScanDirectoryAncestorMMProjNeverLateral verifies a projector only
+// ever pairs DOWNWARD: a projector in one directory never claims a weight
+// group in a sibling directory.
+func TestScanDirectoryAncestorMMProjNeverLateral(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a", "Model.gguf"), buildLLaMaGGUF(t, 15))
+	writeFile(t, filepath.Join(root, "b", "mmproj-F16.gguf"), buildMMProjGGUF(t))
+
+	res, err := ScanDirectory(root)
+	if err != nil {
+		t.Fatalf("ScanDirectory: %v", err)
+	}
+	if len(res.Candidates) != 1 {
+		t.Fatalf("candidates = %d (%v), want 1", len(res.Candidates), candidateAliases(res))
+	}
+	if res.Candidates[0].MMProjPath != "" {
+		t.Errorf("lateral pairing happened: %s claimed %q", "b/mmproj-F16.gguf", res.Candidates[0].MMProjPath)
+	}
+	found := false
+	for _, s := range res.Skipped {
+		if strings.Contains(s.Reason, "vision projector without a weight model") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("skipped = %+v, want the lone projector skipped", res.Skipped)
+	}
+}
+
 // TestImportSplitShardsWithMMProj verifies a split shard set imports
 // together with its companion mmproj (roles model+mmproj, ResolveMembers
 // maps shards to weights-shard and mmproj to mmproj).

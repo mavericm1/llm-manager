@@ -197,12 +197,31 @@ func matchCanonicalRef(sets map[string]store.ModelSet, query string) []store.Mod
 		if ref.Quant != "" && !strings.EqualFold(s.Quant, ref.Quant) {
 			continue
 		}
-		if hasRev && !strings.EqualFold(s.Revision, ref.Rev) {
+		if hasRev && !revisionSelectsSet(s, ref.Rev) {
 			continue
 		}
 		matches = append(matches, s)
 	}
 	return matches
+}
+
+// revisionSelectsSet reports whether the queried revision "<rev>" selects
+// the set s. A 40-hex commit SHA must equal the set's pinned revision
+// exactly. A floating revision (a branch or tag name) instead matches the
+// revision recorded in the set's canonical source reference — the rev the
+// set was pulled at ("hf:<org>/<repo>[:<quant>]@<rev>") — because the
+// store pins every Hub set to its resolved commit and a floating query can
+// never equal that pin (a catalog entry registered from a pulled set's own
+// source reference must resolve to that very set). A source without a
+// recorded revision matches any floating query.
+func revisionSelectsSet(s store.ModelSet, rev string) bool {
+	if aliases.IsCommitSHA(rev) {
+		return strings.EqualFold(s.Revision, rev)
+	}
+	if i := strings.LastIndex(s.Source, "@"); i >= 0 {
+		return strings.EqualFold(s.Source[i+1:], rev)
+	}
+	return true
 }
 
 // matchLocalRef matches locally imported sets against the local reference

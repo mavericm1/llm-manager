@@ -249,7 +249,7 @@ func runtimeFormFields() []formField {
 		newChoiceField("kv-cache-type-v", kvCacheTypeOptions, 0),
 		newBoolField("embeddings", false),
 		newBoolField("vision", false),
-		newTextField("extra-arg", "", "additional engine arguments, comma-separated (optional)"),
+		newTextField("extra-arg", "", "additional engine arguments, space-separated (e.g. --temp 1.0 --top-p 0.95)"),
 	}
 }
 
@@ -294,8 +294,109 @@ func runtimeOptionsFromForm(values map[string]string, checks map[string]bool) (a
 	}
 	opts.Embeddings = checks["embeddings"]
 	opts.Vision = checks["vision"]
-	opts.ExtraArgs = parseCSV(values["extra-arg"])
+	opts.ExtraArgs = parseExtraArgs(values["extra-arg"])
 	return opts, nil
+}
+
+// parseExtraArgs splits a user-entered extra-arg field into individual argv
+// tokens. It accepts standard shell-style whitespace-separated flags (with
+// single/double quotes for values containing spaces, preserving commas inside
+// values such as "--tensor-split 0.5,0.5") as well as legacy comma-separated
+// flag lists (such as "--no-mmap, --mlock" or "--no-mmap,--mlock").
+func parseExtraArgs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	type token struct {
+		val    string
+		quoted bool
+	}
+	var tokens []token
+	var cur strings.Builder
+	inToken := false
+	tokenQuoted := false
+	var quote byte
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(raw) && (raw[i+1] == '"' || raw[i+1] == '\\') {
+				i++
+				cur.WriteByte(raw[i])
+				continue
+			}
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			inToken = true
+			tokenQuoted = true
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				tokens = append(tokens, token{val: cur.String(), quoted: tokenQuoted})
+				cur.Reset()
+				inToken = false
+				tokenQuoted = false
+			}
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if inToken {
+		tokens = append(tokens, token{val: cur.String(), quoted: tokenQuoted})
+	}
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok.quoted {
+			if tok.val != "" {
+				out = append(out, tok.val)
+			}
+			continue
+		}
+		v := strings.TrimSuffix(tok.val, ",")
+		if v == "" {
+			continue
+		}
+		// Legacy comma-separated flags with no spaces (e.g. "--no-mmap,--mlock").
+		// Values like "0.5,0.5" don't start with "-" and stay intact.
+		if strings.HasPrefix(v, "-") && strings.Contains(v, ",") {
+			for _, part := range strings.Split(v, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					out = append(out, p)
+				}
+			}
+			continue
+		}
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// formatExtraArgs renders persisted argv tokens back into a single editable
+// text field, quoting any token that contains whitespace.
+func formatExtraArgs(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		if strings.ContainsAny(a, " \t\r\n\"'") {
+			parts = append(parts, strconv.Quote(a))
+		} else {
+			parts = append(parts, a)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // runtimeIntentPresent reports whether any runtime-option field was
@@ -424,14 +525,11 @@ func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) 
 // gpu-layers, …, extra-arg) via applyPresetToForm. Bound on Tab 5
 // (Catalog) "r" and on "catalog" rows in Tab 6.
 func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
-	engineFamily := strings.TrimSpace(entry.EnginePolicy)
-	if engineFamily == "" || engineFamily == "auto" {
-		engineFamily = "auto"
-	}
+	engineFamily, engineVariant := parseEnginePolicy(entry.EnginePolicy)
 	fields := []formField{
 		newRequiredTextField("model ref", CatalogModelRef(entry), "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
 		newTextField("engine family", engineFamily, "auto or an explicit name (e.g. llama.cpp)"),
-		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
+		newTextField("variant", engineVariant, "explicit variant filter (e.g. cpu-avx2)"),
 		newChoiceField("backend", backendOptions, 0),
 		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
 		newTextField("quant", entry.Quant, "quantization override for the pull fallback"),

@@ -51,6 +51,9 @@ Subcommands:
   install            Install a channel artifact for one family (<name>/<variant>)
   install-prebuilt   Install a mode = "prebuilt" recipe directly (verified upstream release asset)
   update             Refresh the channel index and update installed families
+  activate           Promote an installed engine digest to active for its family
+  deactivate         Clear a family's active engine pointer so new workloads do not select it
+  rm                 Delete an installed engine package by digest (--force clears active/pin pointers)
   pin                Pin a family to an exact artifact digest
   unpin              Remove a family pin
   rollback           Promote the family's last-known-good digest back to active
@@ -76,7 +79,7 @@ func engineCommand(app *App, args []string) int {
 		return 0
 	}
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, recipes, update, pin, unpin, rollback, prune, build, export, import)")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import)")
 		return 2
 	}
 	switch args[0] {
@@ -90,6 +93,12 @@ func engineCommand(app *App, args []string) int {
 		return engineRecipesCommand(app, args[1:])
 	case "update":
 		return engineUpdateCommand(app, args[1:])
+	case "activate", "promote":
+		return engineActivateCommand(app, args[1:])
+	case "deactivate":
+		return engineDeactivateCommand(app, args[1:])
+	case "rm", "remove", "delete":
+		return engineRmCommand(app, args[1:])
 	case "pin":
 		return enginePinCommand(app, args[1:])
 	case "unpin":
@@ -814,6 +823,96 @@ func engineUpdateCommand(app *App, args []string) int {
 }
 
 // enginePinCommand implements `llmmgr engine pin <name> <variant> <digest>`.
+// engineActivateCommand implements `llmmgr engine activate <digest>`:
+// promote an installed engine digest to active for its family.
+func engineActivateCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine activate", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if _, err := parseInterspersed(fs, args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine activate <digest>")
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	digest := fs.Arg(0)
+	if err := inst.Promote(ctx, digest); err != nil {
+		return fail(app, fmt.Errorf("activate: %w", err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: activated %s\n", shortDigest(digest))
+	return 0
+}
+
+// engineDeactivateCommand implements `llmmgr engine deactivate <name> <variant>`
+// (also accepting `<name>/<variant>` as a single positional argument).
+func engineDeactivateCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine deactivate", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	if _, err := parseInterspersed(fs, args); err != nil {
+		return 2
+	}
+	var name, variant string
+	switch fs.NArg() {
+	case 1:
+		parts := strings.SplitN(fs.Arg(0), "/", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine deactivate <name> <variant>")
+			return 2
+		}
+		name, variant = parts[0], parts[1]
+	case 2:
+		name, variant = fs.Arg(0), fs.Arg(1)
+	default:
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine deactivate <name> <variant>")
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	if err := inst.Deactivate(ctx, name, variant); err != nil {
+		return fail(app, fmt.Errorf("deactivate: %w", err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: deactivated %s/%s\n", name, variant)
+	return 0
+}
+
+// engineRmCommand implements `llmmgr engine rm [--force] <digest>`: delete
+// one installed engine package (refuses live process leases even with --force;
+// without --force also refuses active or pinned installs).
+func engineRmCommand(app *App, args []string) int {
+	fs := flag.NewFlagSet("engine rm", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	force := fs.Bool("force", false, "clear active/pin pointers if the engine is currently active or pinned")
+	if _, err := parseInterspersed(fs, args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine rm [--force] <digest>")
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	inst, err := app.Installer()
+	if err != nil {
+		return fail(app, err)
+	}
+	res, err := inst.Remove(ctx, fs.Arg(0), *force)
+	if err != nil {
+		return fail(app, fmt.Errorf("rm: %w", err))
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: removed %s/%s %s (%s)\n", res.Name, res.Variant, res.Version, shortDigest(res.Digest))
+	return 0
+}
+
 func enginePinCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine pin", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)

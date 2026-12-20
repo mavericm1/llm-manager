@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/tui"
 )
 
 // psCommand implements `llmmgr ps` (ARCHITECTURE.md §2: "shows managed
@@ -62,14 +64,47 @@ func psCommand(app *App, args []string) int {
 	return 0
 }
 
+// logsHelpText is the structured `llmmgr logs --help` usage printed to
+// stdout (exit 0).
+const logsHelpText = `llmmgr logs — read, prune and delete engine/server logs
+
+Usage:
+  llmmgr logs                               List available log files
+  llmmgr logs [--tail <bytes>] <instance>   Print the tail of one log file
+  llmmgr logs prune [--dry-run]             Delete all inactive log files (keeps active logs)
+  llmmgr logs rm [--force] <log-id>...      Delete chosen log file(s) (refuses active logs without --force)
+
+Aliases:
+  rm: delete, remove
+
+Run "llmmgr logs prune --help" or "llmmgr logs rm --help" for subcommand-specific options.
+`
+
 // logsCommand implements `llmmgr logs <instance>` (ARCHITECTURE.md §2:
-// "logs reads the corresponding log, including the last failed start").
+// "logs reads the corresponding log, including the last failed start"), plus
+// `llmmgr logs prune [--dry-run]` and `llmmgr logs rm [--force] <log-id>...`.
 // Without an argument it lists the available instance log files.
 func logsCommand(app *App, args []string) int {
+	if parentHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, logsHelpText)
+		return 0
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "prune":
+			return logsPruneCommand(app, args[1:])
+		case "rm", "delete", "remove":
+			return logsRmCommand(app, args[1:])
+		}
+	}
+
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	tail := fs.Int("tail", 64*1024, "maximum bytes of log to print")
 	if _, err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *tail <= 0 {
@@ -117,6 +152,132 @@ func logsCommand(app *App, args []string) int {
 	_, _ = fmt.Fprint(app.Stdout, content)
 	if !strings.HasSuffix(content, "\n") {
 		_, _ = fmt.Fprintln(app.Stdout)
+	}
+	return 0
+}
+
+// logsPruneCommand implements `llmmgr logs prune [--dry-run]`: removes every
+// inactive .log file in LogsDir while preserving active logs (open write FDs,
+// live verified process leases, and live verified detached TUI sessions).
+func logsPruneCommand(app *App, args []string) int {
+	const pruneUsage = `usage: llmmgr logs prune [--dry-run]
+
+Delete all inactive .log files in the logs directory while keeping active logs.
+
+options:
+  --dry-run    show inactive logs that would be removed without deleting them
+`
+	if flagHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, pruneUsage)
+		return 0
+	}
+	fs := flag.NewFlagSet("logs prune", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	dryRun := fs.Bool("dry-run", false, "show inactive logs that would be removed without deleting them")
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(app.Stderr, pruneUsage)
+	}
+	if _, err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr logs prune: unexpected positional arguments")
+		fs.Usage()
+		return 2
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	res, err := tui.PruneLogFiles(ctx, app.Paths, app.Stores(), nil, *dryRun)
+	if err != nil {
+		return fail(app, fmt.Errorf("logs prune: %w", err))
+	}
+	if len(res.Removed) == 0 {
+		if len(res.KeptActive) > 0 {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: nothing to prune (%d active log(s) kept)\n", len(res.KeptActive))
+		} else {
+			_, _ = fmt.Fprintln(app.Stdout, "llmmgr: nothing to prune")
+		}
+		return 0
+	}
+	if *dryRun {
+		if len(res.KeptActive) > 0 {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: would prune %d inactive log(s) (%s), keeping %d active\n",
+				len(res.Removed), tui.HumanBytes(res.BytesFreed), len(res.KeptActive))
+		} else {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: would prune %d inactive log(s) (%s)\n",
+				len(res.Removed), tui.HumanBytes(res.BytesFreed))
+		}
+		for _, item := range res.Removed {
+			_, _ = fmt.Fprintf(app.Stdout, "  would remove %s (%s)\n", item.ID, tui.HumanBytes(item.Bytes))
+		}
+		return 0
+	}
+	if len(res.KeptActive) > 0 {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: pruned %d inactive log(s), freed %s (kept %d active)\n",
+			len(res.Removed), tui.HumanBytes(res.BytesFreed), len(res.KeptActive))
+	} else {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: pruned %d inactive log(s), freed %s\n",
+			len(res.Removed), tui.HumanBytes(res.BytesFreed))
+	}
+	for _, item := range res.Removed {
+		_, _ = fmt.Fprintf(app.Stdout, "  removed %s (%s)\n", item.ID, tui.HumanBytes(item.Bytes))
+	}
+	return 0
+}
+
+// logsRmCommand implements `llmmgr logs rm [--force] <log-id>...` (with
+// `delete` and `remove` aliases): deletes chosen log file(s) by ID/stem
+// (with or without `.log`), refusing active logs unless --force is set.
+func logsRmCommand(app *App, args []string) int {
+	const rmUsage = `usage: llmmgr logs rm [--force] <log-id>...
+
+Delete chosen log file(s) by ID/stem (accepts with or without .log suffix).
+Active logs are refused unless --force is passed.
+
+options:
+  --force    delete even if the log is currently active
+`
+	if flagHelpRequested(args) {
+		_, _ = fmt.Fprint(app.Stdout, rmUsage)
+		return 0
+	}
+	fs := flag.NewFlagSet("logs rm", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	force := fs.Bool("force", false, "delete even if the log is currently active")
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(app.Stderr, rmUsage)
+	}
+	if _, err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() < 1 {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr logs rm: at least one log id is required")
+		fs.Usage()
+		return 2
+	}
+
+	ctx, cancel := app.commandContext()
+	defer cancel()
+
+	failed := false
+	for _, rawID := range fs.Args() {
+		res, err := tui.DeleteLogFile(ctx, app.Paths, app.Stores(), nil, rawID, *force)
+		if err != nil {
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: logs rm %s: %v\n", rawID, err)
+			failed = true
+			continue
+		}
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: removed log %s (%s)\n", res.ID, tui.HumanBytes(res.BytesFreed))
+	}
+	if failed {
+		return 1
 	}
 	return 0
 }

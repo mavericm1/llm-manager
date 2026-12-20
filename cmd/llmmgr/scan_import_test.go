@@ -94,6 +94,22 @@ func buildScanShardGGUF(t *testing.T, splitNo, splitCount uint32, fileType uint3
 	return b.bytes()
 }
 
+// scanRealTempDir returns a fresh temp directory with its symlinks resolved
+// (mirrors modelstore.realTempDir): on macOS t.TempDir() lives under
+// /var/folders/..., a symlink to /private/var/folders/..., and ScanDirectory
+// canonicalizes its root via filepath.EvalSymlinks — any test comparing scan
+// output paths against temp paths must canonicalize the same way or the
+// comparison fails on Darwin.
+func scanRealTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
+	return real
+}
+
 func writeScanFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -270,6 +286,106 @@ func TestScanImportCatalog(t *testing.T) {
 		if _, rerr := models.ResolveMembers(t.Context(), resolvedSet); rerr != nil {
 			t.Errorf("catalog %s: ResolveMembers: %v", id, rerr)
 		}
+	}
+}
+
+// TestScanImportNestedQuantLayoutCatalog verifies the bug-report tree:
+//
+//	<root>/unsloth/Qwen4-35B-A3B-GGUF/<rev>/mmproj-F32.gguf
+//	<root>/unsloth/Qwen4-35B-A3B-GGUF/<rev>/UD-Q4_K_XL/
+//	    Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf
+//
+// `import --scan --catalog` discovers the split shard set as ONE candidate
+// (shards never duplicated), pairs the ancestor mmproj-F32.gguf with it,
+// imports the complete set (2 model shards + 1 mmproj member) and registers
+// a catalog entry that resolves exactly the way `llmmgr serve` resolves it
+// (catalogModelRef → Lookup → ResolveMembers).
+func TestScanImportNestedQuantLayoutCatalog(t *testing.T) {
+	app := newTestApp(t)
+	root := scanRealTempDir(t)
+	revDir := filepath.Join(root, "unsloth", "Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad")
+	writeScanFile(t, filepath.Join(revDir, "mmproj-F32.gguf"), buildScanShardGGUF(t, 0, 0, 0))
+	writeScanFile(t, filepath.Join(revDir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"), buildScanShardGGUF(t, 0, 2, 0))
+	writeScanFile(t, filepath.Join(revDir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"), buildScanShardGGUF(t, 1, 2, 0))
+
+	// Dry run first: exactly one candidate with the ancestor mmproj paired.
+	code := dispatchCLI(app, "import", "--scan", root, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("scan --dry-run --json = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	var scan modelstore.ScanResult
+	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &scan); err != nil {
+		t.Fatalf("parse scan JSON: %v", err)
+	}
+	if len(scan.Candidates) != 1 {
+		t.Fatalf("candidates = %d, want 1 (the shard set is ONE model, never one per shard)", len(scan.Candidates))
+	}
+	cand := scan.Candidates[0]
+	if cand.Alias != "qwen4-35b-a3b-ud-q4_k_xl" || cand.Quant != "Q4_K_XL" || len(cand.ShardPaths) != 2 {
+		t.Errorf("candidate = %+v, want alias qwen4-35b-a3b-ud-q4_k_xl quant Q4_K_XL with 2 shards", cand)
+	}
+	if !strings.HasSuffix(cand.MMProjPath, "mmproj-F32.gguf") ||
+		filepath.Dir(cand.MMProjPath) != revDir {
+		t.Errorf("mmproj = %q, want the ancestor %s/mmproj-F32.gguf", cand.MMProjPath, revDir)
+	}
+	if len(scan.Skipped) != 0 {
+		t.Errorf("skipped = %+v, want none (the paired projector is not skipped)", scan.Skipped)
+	}
+
+	// Real scan import with catalog registration.
+	app.Stdout = &safeBuffer{}
+	app.Stderr = &safeBuffer{}
+	code = dispatchCLI(app, "import", "--scan", root, "--catalog")
+	if code != 0 {
+		t.Fatalf("scan --catalog = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+
+	invDoc, err := app.Stores().ModelInventory().Read(t.Context())
+	if err != nil {
+		t.Fatalf("read inventory: %v", err)
+	}
+	if len(invDoc.Sets) != 1 {
+		t.Fatalf("inventory sets = %d, want 1", len(invDoc.Sets))
+	}
+	var set store.ModelSet
+	for _, s := range invDoc.Sets {
+		set = s
+	}
+	if len(set.Members) != 3 {
+		t.Fatalf("set members = %d, want 3 (2 model shards + mmproj): %+v", len(set.Members), set.Members)
+	}
+	roles := map[string]int{}
+	for _, mem := range set.Members {
+		roles[mem.Role]++
+	}
+	if roles["model"] != 2 || roles["mmproj"] != 1 {
+		t.Errorf("member roles = %v, want 2 model + 1 mmproj", roles)
+	}
+
+	// The catalog entry resolves exactly like serve resolves it.
+	catDoc, err := app.Stores().DownloadableModels().Read(t.Context())
+	if err != nil {
+		t.Fatalf("read catalog: %v", err)
+	}
+	if len(catDoc.Models) != 1 {
+		t.Fatalf("catalog entries = %d, want 1", len(catDoc.Models))
+	}
+	m := catDoc.Models["qwen4-35b-a3b-ud-q4_k_xl"]
+	models := mustModelManager(t, app)
+	ref := catalogModelRef(m)
+	resolvedSet, lerr := models.Lookup(t.Context(), ref)
+	if lerr != nil {
+		t.Fatalf("catalog %s: Lookup(%q): %v", m.ID, ref, lerr)
+	}
+	if resolvedSet.SetDigest != set.SetDigest {
+		t.Errorf("Lookup(%q) resolved %s, want %s", ref, resolvedSet.SetDigest, set.SetDigest)
+	}
+	resolved, rerr := models.ResolveMembers(t.Context(), resolvedSet)
+	if rerr != nil {
+		t.Fatalf("ResolveMembers: %v", rerr)
+	}
+	if len(resolved) != 3 {
+		t.Errorf("resolved members = %d, want 3", len(resolved))
 	}
 }
 

@@ -371,6 +371,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case runtimeEventMsg:
 		m.addActivity(msg.event.Message)
+		if msg.event.IsError {
+			m.setStatusErr("%s", msg.event.Message)
+		}
 		// Re-arm the (single) event subscription; lifecycle events
 		// also refresh the instance table.
 		cmd := m.watchEvents()
@@ -846,7 +849,7 @@ func (m *Model) tabHint() string {
 		}
 		return "v switch view · n add · e edit · d delete · r refresh · g/G top/bottom · Enter/s show"
 	case TabLogs:
-		return "Enter full viewer · a live only · v preview/activity · f follow · +/- tail · / filter · c clear activity · r refresh"
+		return "Enter full viewer · d delete · P prune · a live only · v preview/activity · f follow · +/- tail · / filter · c clear activity · r refresh"
 	case TabBench:
 		return "b benchmark · o optimize · c import community · / filter"
 	case TabConfig:
