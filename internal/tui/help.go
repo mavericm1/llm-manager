@@ -75,6 +75,7 @@ func helpText() string {
 	b.WriteString("  enter       full catalog-entry detail viewer (runtime options)\n")
 	b.WriteString("  n / a       add a catalog entry (full runtime options)\n")
 	b.WriteString("  e           edit the selected entry\n")
+	b.WriteString("  c           clone the selected entry (prefilled, new non-colliding ID)\n")
 	b.WriteString("  t           toggle router-exposed\n")
 	b.WriteString("  d           remove the selected entry\n")
 	b.WriteString("  R           hot-reload the running server catalog\n")

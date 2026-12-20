@@ -54,7 +54,7 @@
         in
         pkgs.buildGoModule {
           pname = "llmmgr";
-          version = "0.4.2";
+          version = "0.4.3";
           src = self;
           subPackages = [ "cmd/llmmgr" ];
           vendorHash = "sha256-0s4UQoyb3gTx6e5WnQwwmiH5FPwU7Zy7L4CWUjy81+I=";
@@ -63,7 +63,7 @@
             "-s"
             "-w"
             "-X"
-            "main.version=0.4.2"
+            "main.version=0.4.3"
             "-X"
             "main.commit=${self.shortRev or self.dirtyShortRev or "unknown"}"
             "-X"

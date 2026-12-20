@@ -842,7 +842,7 @@ func (m *Model) tabHint() string {
 		}
 		return "v switch view · A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync"
 	case TabCatalog:
-		return "Enter detail · r run · n add · e edit · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
+		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:
 		if m.aliasesProfiles.view == 0 {
 			return "f source filter · / filter · g/G top/bottom · e edit · d delete · p pull · q quants · r run · Enter detail · c catalog · t router · n add global · C add catalog · v profiles"

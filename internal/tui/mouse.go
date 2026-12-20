@@ -287,6 +287,7 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[r Run]", Key: "r"},
 			{Label: "[n Add]", Key: "n"},
 			{Label: "[e Edit]", Key: "e"},
+			{Label: "[c Clone]", Key: "c"},
 			{Label: "[t Toggle]", Key: "t"},
 			{Label: "[R Reload]", Key: "R"},
 			{Label: "[p Pull]", Key: "p"},

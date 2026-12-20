@@ -41,6 +41,10 @@ type catalogPrefill struct {
 	// (nil = no persisted options).
 	Options  *presetOptions
 	Existing bool
+	// CloneFrom is the source ID of a clone prefill ("" = not a clone):
+	// the modal title names the entry being cloned rather than the new
+	// (non-colliding) clone ID.
+	CloneFrom string
 }
 
 // presetOptions is the parsed preset carried into the form.
@@ -174,6 +178,8 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "e": // edit
 		return m, m.openCatalogForm(catalogPrefillFromEntry(row.Model))
+	case "c": // clone into a new entry (prefilled, non-colliding ID)
+		return m, m.openCatalogForm(m.cloneCatalogPrefill(row.Model))
 	case "t": // toggle router-exposed
 		svc := m.svc
 		id := row.Model.ID
@@ -258,6 +264,39 @@ func catalogPrefillFromEntry(mm store.DownloadableModel) catalogPrefill {
 	return p
 }
 
+// cloneCatalogPrefill derives the CLONE prefill of one catalog entry: every
+// field of the source (runtime options included) is copied, the source ID
+// names the modal title (CloneFrom) and the clone ID defaults to a
+// non-colliding "<id>-copy" variant, so submitting the form immediately
+// never overwrites the source entry.
+func (m *Model) cloneCatalogPrefill(mm store.DownloadableModel) catalogPrefill {
+	p := catalogPrefillFromEntry(mm)
+	p.Existing = false
+	p.CloneFrom = mm.ID
+	p.ID = m.uniqueCloneID(mm.ID)
+	return p
+}
+
+// uniqueCloneID returns the first clone ID for sourceID that is free in the
+// loaded catalog: "<id>-copy" first, then "<id>-copy-2", "<id>-copy-3", …
+// so repeated clones never collide with each other or with the source.
+func (m *Model) uniqueCloneID(sourceID string) string {
+	taken := make(map[string]bool, len(m.catalog.rows)+1)
+	for _, row := range m.catalog.rows {
+		taken[row.Model.ID] = true
+	}
+	taken[sourceID] = true
+	for n := 1; ; n++ {
+		cand := sourceID + "-copy"
+		if n > 1 {
+			cand = fmt.Sprintf("%s-copy-%d", sourceID, n)
+		}
+		if !taken[cand] {
+			return cand
+		}
+	}
+}
+
 // catalogEnginePolicyOptions returns the selectable engine-policy choices for
 // the catalog form ("auto" followed by every active, non-revoked installed
 // engine "<name>/<variant>") and the index matching current. When editing an
@@ -331,8 +370,11 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 	fields = append(fields, rtFields...)
 
 	title := "Add catalog entry (catalog add)"
-	if pre.Existing {
+	switch {
+	case pre.Existing:
 		title = "Edit catalog entry — " + pre.ID
+	case pre.CloneFrom != "":
+		title = "Clone catalog entry — " + pre.CloneFrom
 	}
 	f := &formModal{
 		title:  title,
