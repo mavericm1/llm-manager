@@ -217,12 +217,19 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	if o.Embeddings {
 		args = append(args, "--embeddings")
 	}
+	extraArgs := o.ExtraArgs
 	if mmproj, ok := w.MMProjPath(); ok {
 		args = append(args, "--mmproj", mmproj)
+		// A persisted profile may repeat the very same projector in
+		// extra_args (e.g. captured from a hand-written argv); passing
+		// --mmproj twice makes llama-server warn "only last value will
+		// be used". Drop the redundant occurrences of THIS projector;
+		// differing --mmproj values (a deliberate override) pass through.
+		extraArgs = dropRepeatedFlagValue(extraArgs, "--mmproj", mmproj)
 	}
 	// Validated extra args (no NUL bytes, enforced by Workload.Validate)
 	// are appended verbatim, last.
-	args = append(args, o.ExtraArgs...)
+	args = append(args, extraArgs...)
 
 	return adapters.CmdSpec{
 		Executable: w.Engine.ExecutablePath,
@@ -230,6 +237,24 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 		Env:        sanitizedEnv(),
 		WorkDir:    filepath.Dir(primary),
 	}, nil
+}
+
+// dropRepeatedFlagValue removes "--flag value" pairs (and the
+// "--flag=value" form) whose value equals want, preserving every other
+// argument verbatim and in order.
+func dropRepeatedFlagValue(args []string, flag, want string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == flag && i+1 < len(args) && args[i+1] == want {
+			i++ // consume the redundant value
+			continue
+		}
+		if args[i] == flag+"="+want {
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
 }
 
 // gpuLayersArg maps the contract GPULayers value onto the b13449
