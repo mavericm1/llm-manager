@@ -81,6 +81,10 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	// like the rest of the protected surface (ARCHITECTURE.md §9).
 	rt.mux.Handle("GET /metrics", rt.requireBearerAuth(http.HandlerFunc(rt.handleMetrics)))
 	rt.mux.Handle("GET /v1/models", rt.requireBearerAuth(http.HandlerFunc(rt.handleModels)))
+	// Single-model lookup (OpenAI GET /v1/models/{model}); the {id...}
+	// multi-segment wildcard keeps slash-bearing public IDs such as
+	// "unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl" addressable.
+	rt.mux.Handle("GET /v1/models/{id...}", rt.requireBearerAuth(http.HandlerFunc(rt.handleModel)))
 	rt.mux.Handle("POST /v1/chat/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointChatCompletions)))
 	rt.mux.Handle("POST /v1/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointCompletions)))
 	rt.mux.Handle("POST /v1/embeddings", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointEmbeddings)))
@@ -117,12 +121,46 @@ func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
 }
 
 // modelEntryJSON is one GET /v1/models data entry: the OpenAI list shape
-// plus the availability status. It NEVER carries filesystem paths.
+// plus the availability status and the model's advertised modalities.
+// It NEVER carries filesystem paths. The capabilities/architecture fields
+// mirror what llama-server itself returns on its /v1/models: without them,
+// OpenAI-compatible clients that discover model capabilities from the
+// listing conclude a vision model is text-only and refuse to send images
+// (llama-server advertises input_modalities [text image video] for a
+// model with an mmproj projector; the router must not strip that).
 type modelEntryJSON struct {
 	ID      string      `json:"id"`
 	Object  string      `json:"object"`
 	Created int64       `json:"created"`
 	Status  ModelStatus `json:"status"`
+	// Capabilities are the compatibility capability slugs (the
+	// llama.cpp /v1/models convention: "completion", plus "multimodal"
+	// for vision models).
+	Capabilities []string `json:"capabilities,omitempty"`
+	// Architecture carries the input/output modalities (the
+	// llama.cpp /v1/models convention).
+	Architecture *modelArchitectureJSON `json:"architecture,omitempty"`
+}
+
+// modelArchitectureJSON advertises a model's input/output modalities.
+type modelArchitectureJSON struct {
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
+}
+
+// visionAdvertised reports whether an entry should be advertised as
+// image-capable: it is provisioned, its workload carries an mmproj
+// projector member, and the selected engine (or the workload options)
+// supports vision. Unprovisioned stubs carry no members and stay
+// text-only.
+func visionAdvertised(e CatalogEntry) bool {
+	if !e.Provisioned {
+		return false
+	}
+	if _, ok := e.Workload.MMProjPath(); !ok {
+		return false
+	}
+	return e.Capabilities.SupportsVision || e.Workload.Options.Vision
 }
 
 // modelsResponseJSON is the OpenAI list envelope.
@@ -138,6 +176,27 @@ func (rt *Router) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"ok"}`))
 }
 
+// modelEntryJSONFor builds one /v1/models entry for a catalog record.
+func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
+	entry := modelEntryJSON{
+		ID:           e.PublicID,
+		Object:       "model",
+		Created:      now,
+		Status:       rt.sched.statusFor(e),
+		Capabilities: []string{"completion"},
+	}
+	inputModalities := []string{"text"}
+	if visionAdvertised(e) {
+		entry.Capabilities = append(entry.Capabilities, "multimodal")
+		inputModalities = append(inputModalities, "image")
+	}
+	entry.Architecture = &modelArchitectureJSON{
+		InputModalities:  inputModalities,
+		OutputModalities: []string{"text"},
+	}
+	return entry
+}
+
 // handleModels lists the configured public IDs with availability metadata.
 func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
 	entries := rt.catalog.List()
@@ -147,16 +206,27 @@ func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
 	}
 	now := time.Now().Unix()
 	for _, e := range entries {
-		resp.Data = append(resp.Data, modelEntryJSON{
-			ID:      e.PublicID,
-			Object:  "model",
-			Created: now,
-			Status:  rt.sched.statusFor(e),
-		})
+		resp.Data = append(resp.Data, rt.modelEntryJSONFor(e, now))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// handleModel returns the single GET /v1/models/{id} entry, or an
+// OpenAI-shaped 404 for an ID outside the catalog.
+func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	entry, ok := rt.catalog.Get(id)
+	if !ok {
+		WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest,
+			"model_not_found", "model",
+			"the model "+id+" is not in the provisioned catalog; configure it in downloadableModels.json")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(rt.modelEntryJSONFor(entry, time.Now().Unix()))
 }
 
 // makeInferenceHandler builds the handler for one OpenAI inference

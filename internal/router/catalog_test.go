@@ -240,6 +240,129 @@ func TestUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
 	}
 }
 
+// TestModelsAdvertiseVisionModalities locks in capability discovery: a
+// provisioned workload with an mmproj member must be advertised as
+// multimodal with image input on GET /v1/models (and the single-model
+// GET /v1/models/{id}, slashes included), while text-only and
+// unprovisioned entries stay text-only. Clients gate image attachments
+// on this metadata; llama-server advertises the same on its own
+// /v1/models and the router must not strip it.
+func TestModelsAdvertiseVisionModalities(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	caps := fake.DefaultCapabilities()
+
+	vision := newTestWorkload(t, "vision-model", "unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl")
+	vision.Members = append(vision.Members, adapters.ResolvedMember{
+		Role:         adapters.RoleMMProj,
+		RelativePath: "mmproj-F32.gguf",
+		AbsPath:      "/models/vision-model/mmproj-F32.gguf",
+		Size:         1024,
+		SHA256:       strings.Repeat("c", 64),
+	})
+	vision.Options.Vision = true
+
+	unprovVision := newTestWorkload(t, "vision-stub", "vision-stub")
+	unprovVision.Members = append(unprovVision.Members, adapters.ResolvedMember{
+		Role:         adapters.RoleMMProj,
+		RelativePath: "mmproj-F32.gguf",
+		AbsPath:      "/models/vision-stub/mmproj-F32.gguf",
+		Size:         1024,
+		SHA256:       strings.Repeat("d", 64),
+	})
+	unprovVision.Options.Vision = true
+
+	entries := []CatalogEntry{
+		{PublicID: "unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl", Workload: vision, Capabilities: caps, Provisioned: true},
+		{PublicID: "text-model", Workload: newTestWorkload(t, "text-model", "text-model"), Capabilities: caps, Provisioned: true},
+		{PublicID: "vision-stub", Workload: unprovVision, Capabilities: caps, Provisioned: false, ProvisionError: "not pulled"},
+	}
+	_, srv := testRouter(t, Config{}, loader, entries...)
+
+	type arch struct {
+		InputModalities  []string `json:"input_modalities"`
+		OutputModalities []string `json:"output_modalities"`
+	}
+	type entry struct {
+		ID           string   `json:"id"`
+		Capabilities []string `json:"capabilities"`
+		Architecture arch     `json:"architecture"`
+	}
+	byID := map[string]entry{}
+	resp, err := srv.Client().Get(srv.URL + "/v1/models")
+	if err != nil {
+		t.Fatalf("GET /v1/models: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/models = %d: %s", resp.StatusCode, body)
+	}
+	var list struct {
+		Data []entry `json:"data"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("parse /v1/models: %v", err)
+	}
+	for _, e := range list.Data {
+		byID[e.ID] = e
+	}
+
+	contains := func(list []string, want string) bool {
+		for _, s := range list {
+			if s == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	vis := byID["unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl"]
+	if !contains(vis.Capabilities, "multimodal") {
+		t.Errorf("vision model capabilities = %v, want multimodal advertised", vis.Capabilities)
+	}
+	if !contains(vis.Architecture.InputModalities, "image") || !contains(vis.Architecture.InputModalities, "text") {
+		t.Errorf("vision model input_modalities = %v, want text+image", vis.Architecture.InputModalities)
+	}
+
+	txt := byID["text-model"]
+	if contains(txt.Capabilities, "multimodal") || contains(txt.Architecture.InputModalities, "image") {
+		t.Errorf("text model advertised as vision: capabilities=%v modalities=%v", txt.Capabilities, txt.Architecture.InputModalities)
+	}
+
+	stub := byID["vision-stub"]
+	if contains(stub.Architecture.InputModalities, "image") {
+		t.Errorf("unprovisioned stub advertised as vision: %v", stub.Architecture.InputModalities)
+	}
+
+	// Single-model lookup, including a slash-bearing public ID.
+	resp, err = srv.Client().Get(srv.URL + "/v1/models/unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl")
+	if err != nil {
+		t.Fatalf("GET /v1/models/{id}: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/models/{id} = %d: %s", resp.StatusCode, body)
+	}
+	var single entry
+	if err := json.Unmarshal(body, &single); err != nil {
+		t.Fatalf("parse /v1/models/{id}: %v", err)
+	}
+	if single.ID != "unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl" || !contains(single.Architecture.InputModalities, "image") {
+		t.Errorf("single model entry = %+v, want the vision model with image input", single)
+	}
+
+	// Unknown ID: OpenAI-shaped 404.
+	resp, err = srv.Client().Get(srv.URL + "/v1/models/nope")
+	if err != nil {
+		t.Fatalf("GET /v1/models/nope: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /v1/models/nope = %d, want 404", resp.StatusCode)
+	}
+}
+
 func TestUnprovisionedEntryIs503(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{

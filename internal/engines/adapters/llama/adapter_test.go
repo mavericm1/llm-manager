@@ -236,6 +236,52 @@ func TestLlamaBuildCmdVision(t *testing.T) {
 	if _, err := a.BuildCmd(noMM, "127.0.0.1", 8080); err == nil {
 		t.Error("vision workload without mmproj member accepted")
 	}
+
+	// A persisted profile repeating the auto-added --mmproj in ExtraArgs
+	// must not pass the flag twice (llama-server warns that only the
+	// last value is used); a DIFFERING --mmproj override passes through.
+	dup := testWorkload()
+	dup.Members = append(dup.Members, adapters.ResolvedMember{
+		Role:         adapters.RoleMMProj,
+		RelativePath: "mmproj-model-f16.gguf",
+		AbsPath:      "/models/test/mmproj-model-f16.gguf",
+		Size:         1,
+		SHA256:       strings.Repeat("a", 64),
+	})
+	dup.Options.Vision = true
+	dup.Options.ExtraArgs = []string{
+		"--spec-type", "draft-mtp",
+		"--mmproj", "/models/test/mmproj-model-f16.gguf",
+		"--mmproj=/models/test/other.gguf",
+	}
+	cmd, err = a.BuildCmd(dup, "127.0.0.1", 8080)
+	if err != nil {
+		t.Fatalf("BuildCmd (duplicate mmproj): %v", err)
+	}
+	count := 0
+	for _, arg := range cmd.Args {
+		if arg == "/models/test/mmproj-model-f16.gguf" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("--mmproj value appears %d times, want exactly 1: %v", count, cmd.Args)
+	}
+	if !hasFlagPair(cmd.Args, "--mmproj", "/models/test/mmproj-model-f16.gguf") {
+		t.Errorf("auto --mmproj dropped by dedupe: %v", cmd.Args)
+	}
+	if !hasFlagPair(cmd.Args, "--spec-type", "draft-mtp") {
+		t.Errorf("unrelated extra args mangled by dedupe: %v", cmd.Args)
+	}
+	foundOther := false
+	for _, arg := range cmd.Args {
+		if arg == "--mmproj=/models/test/other.gguf" {
+			foundOther = true
+		}
+	}
+	if !foundOther {
+		t.Errorf("differing --mmproj override was dropped: %v", cmd.Args)
+	}
 }
 
 // TestLlamaBuildCmdMuseGlimmer verifies the Muse Glimmer 1.5 workload: the
