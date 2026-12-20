@@ -96,6 +96,7 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 				r.startedAt = startedAt
 				r.lastError = ""
 				r.detachedMetrics = metrics
+				r.lastLoadFailures = metrics.LoadFailuresTotal
 				r.provisionedCount = prov
 				r.catalogCount = total
 				summary.Server = &sess
@@ -143,6 +144,7 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 				r.serverAuthEnabled = false
 				r.serverAPIKey = ""
 				r.detachedMetrics = router.MetricsSnapshot{}
+				r.lastLoadFailures = 0
 				cleared = true
 			}
 			r.mu.Unlock()
@@ -151,13 +153,27 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 				r.emit(EventServer, fmt.Sprintf("detached router server (pid %d) exited", srvCopy.PID), "")
 			}
 		} else if snap, ok := fetchMetricsSnapshot(ctx, srvCopy.Address, key); ok {
+			var newFailureCount uint64
 			r.mu.Lock()
 			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
 				r.detachedMetrics = snap
 				r.provisionedCount = snap.CatalogModelsProvisioned
 				r.catalogCount = snap.CatalogModelsTotal
+				if snap.LoadFailuresTotal > r.lastLoadFailures {
+					r.lastLoadFailures = snap.LoadFailuresTotal
+					newFailureCount = snap.LoadFailuresTotal
+				}
 			}
 			r.mu.Unlock()
+			if newFailureCount > 0 {
+				detail := r.recentEngineFailureSummary(ctx)
+				msg := fmt.Sprintf("engine startup failed (%d total) — press 7 for Logs", newFailureCount)
+				if detail != "" {
+					msg = fmt.Sprintf("engine startup failed (%d total): %s — press 7 for Logs", newFailureCount, detail)
+				}
+				r.setLastError(msg)
+				r.emitErr(EventServer, msg, "")
+			}
 		}
 	}
 
@@ -872,6 +888,96 @@ func stopVerifiedProcess(ctx context.Context, sess DetachedSession) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// engineLogErrorSummary reads the tail of one engine instance's log file
+// (<LogsDir>/<instanceID>.log) and extracts the most informative error line.
+func (r *RuntimeManager) engineLogErrorSummary(instanceID string) string {
+	id := strings.TrimSpace(instanceID)
+	if id == "" || strings.ContainsAny(id, "/\\") {
+		return ""
+	}
+	logPath := filepath.Join(r.svc.effPaths().LogsDir(), id+".log")
+	return extractLogErrorLine(readTailString(logPath, 8192))
+}
+
+// recentEngineFailureSummary inspects the most recently modified non-server
+// engine log in <LogsDir> and returns a compact "<source>: <error>" summary
+// for startup-failure notifications in the TUI.
+func (r *RuntimeManager) recentEngineFailureSummary(ctx context.Context) string {
+	logsDir := r.svc.effPaths().LogsDir()
+	entries, err := os.ReadDir(logsDir)
+	if err != nil {
+		return ""
+	}
+	var newestPath, newestID string
+	var newestMod time.Time
+	for _, de := range entries {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".log") {
+			continue
+		}
+		id := strings.TrimSuffix(de.Name(), ".log")
+		if strings.HasPrefix(id, "tui-serve-") {
+			continue
+		}
+		info, ierr := de.Info()
+		if ierr != nil || info.Size() == 0 {
+			continue
+		}
+		if info.ModTime().After(newestMod) {
+			newestMod = info.ModTime()
+			newestID = id
+			newestPath = filepath.Join(logsDir, de.Name())
+		}
+	}
+	if newestPath == "" {
+		return ""
+	}
+	errLine := extractLogErrorLine(readTailString(newestPath, 8192))
+	if errLine == "" {
+		return ""
+	}
+	modelByPrefix, engineByPrefix := r.svc.logDigestLabels(ctx)
+	src := inferLogSource(newestID, modelByPrefix, engineByPrefix)
+	if src != "" {
+		return src + ": " + errLine
+	}
+	return newestID + ": " + errLine
+}
+
+// extractLogErrorLine picks the most informative single-line failure reason
+// from an engine log tail (preferring lines mentioning invalid arguments,
+// out-of-memory, or explicit errors; falling back to the last non-empty line).
+func extractLogErrorLine(tail string) string {
+	lines := strings.Split(tail, "\n")
+	var lastNonEmpty, bestErr string
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		lastNonEmpty = line
+		low := strings.ToLower(line)
+		switch {
+		case strings.Contains(low, "invalid argument"),
+			strings.Contains(low, "out of memory"),
+			strings.Contains(low, "failed to allocate"),
+			strings.Contains(low, "error:"),
+			strings.Contains(low, "fatal"),
+			strings.Contains(low, "panic:"),
+			strings.Contains(low, "failed to load"):
+			bestErr = line
+		}
+	}
+	out := bestErr
+	if out == "" {
+		out = lastNonEmpty
+	}
+	const maxLen = 140
+	if len(out) > maxLen {
+		out = out[:maxLen-1] + "…"
+	}
+	return out
 }
 
 // fetchMetricsSnapshot fetches GET http://<addr>/metrics?format=json with a

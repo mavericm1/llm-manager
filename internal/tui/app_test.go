@@ -839,7 +839,7 @@ func TestUnifiedAliasesAndModelsCatalogLink(t *testing.T) {
 	if values["ctx"] != "256000" {
 		t.Errorf("ctx = %q, want 256000", values["ctx"])
 	}
-	if values["extra-arg"] != "--ple,/tmp/ple.gguf" {
-		t.Errorf("extra-arg = %q, want --ple,/tmp/ple.gguf", values["extra-arg"])
+	if values["extra-arg"] != "--ple /tmp/ple.gguf" {
+		t.Errorf("extra-arg = %q, want --ple /tmp/ple.gguf", values["extra-arg"])
 	}
 }

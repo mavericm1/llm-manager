@@ -9,9 +9,11 @@ package tui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -256,15 +258,59 @@ func catalogPrefillFromEntry(mm store.DownloadableModel) catalogPrefill {
 	return p
 }
 
+// catalogEnginePolicyOptions returns the selectable engine-policy choices for
+// the catalog form ("auto" followed by every active, non-revoked installed
+// engine family) and the index matching current. When editing an existing
+// entry whose engine_policy is not currently active, that policy is appended
+// and pre-selected so saving never silently overwrites it.
+func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
+	opts := []string{"auto"}
+	seen := map[string]bool{"auto": true}
+	var views []installer.InstalledView
+	if m.svc != nil {
+		if list, err := m.svc.ListInstalledEngines(context.Background()); err == nil {
+			views = list
+		}
+	}
+	if len(views) == 0 {
+		views = m.engines.installed
+	}
+	for _, v := range views {
+		if !v.Active || v.Revoked {
+			continue
+		}
+		name := strings.TrimSpace(v.Install.Name)
+		if name != "" && !seen[name] {
+			seen[name] = true
+			opts = append(opts, name)
+		}
+	}
+	if len(opts) > 2 {
+		sort.Strings(opts[1:])
+	}
+	cur := strings.TrimSpace(current)
+	if cur == "" || cur == "—" || cur == "auto" {
+		return opts, 0
+	}
+	for i, o := range opts {
+		if o == cur {
+			return opts, i
+		}
+	}
+	opts = append(opts, cur)
+	return opts, len(opts) - 1
+}
+
 // openCatalogForm opens the full catalog add/edit form.
 func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
+	policyOpts, policyIdx := m.catalogEnginePolicyOptions(pre.EnginePolicy)
 	fields := []formField{
 		newRequiredTextField("id", pre.ID, "catalog ID (client-facing model ID)"),
 		newRequiredTextField("ref", pre.Ref, "hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256: · or a local alias/digest"),
 		newTextField("quant", pre.Quant, "quantization (normalized to lowercase)"),
 		newTextField("revision", pre.Revision, "pinned revision or ref (default: main)"),
 		newTextField("description", pre.Description, "human-readable description"),
-		newTextField("engine-policy", pre.EnginePolicy, "auto or an explicit family"),
+		newChoiceField("engine-policy", policyOpts, policyIdx),
 		newTextField("capabilities", strings.Join(pre.Capabilities, ","), "comma-separated capability slugs (e.g. chat,completions)"),
 		newBoolField("router-exposed", pre.RouterExposed),
 		newTextField("profile", pre.ProfileName, "named runtime profile persisted with the entry (optional)"),
@@ -344,7 +390,7 @@ func applyPresetToForm(fields []formField, p presetOptions) {
 	setBool("embeddings", p.Embeddings)
 	setBool("vision", p.Vision)
 	if len(p.ExtraArgs) > 0 {
-		setText("extra-arg", strings.Join(p.ExtraArgs, ","))
+		setText("extra-arg", formatExtraArgs(p.ExtraArgs))
 	}
 }
 

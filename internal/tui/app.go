@@ -371,6 +371,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case runtimeEventMsg:
 		m.addActivity(msg.event.Message)
+		if msg.event.IsError {
+			m.setStatusErr("%s", msg.event.Message)
+		}
 		// Re-arm the (single) event subscription; lifecycle events
 		// also refresh the instance table.
 		cmd := m.watchEvents()

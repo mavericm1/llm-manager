@@ -57,6 +57,9 @@ type RuntimeEvent struct {
 	Message string
 	// InstanceID is the affected instance (runs and state events).
 	InstanceID string
+	// IsError marks a failure/crash notification that should also surface
+	// prominently in the TUI status bar.
+	IsError bool
 	// At is when the event was emitted.
 	At time.Time
 }
@@ -212,9 +215,10 @@ type RuntimeManager struct {
 	// detachedServer / detachedMetrics / detachedRuns hold detached
 	// (`Setsid: true`) `llmmgr serve` and `llmmgr run` subprocesses that
 	// survive TUI detachment and reattach on the next TUI launch.
-	detachedServer  *DetachedSession
-	detachedMetrics router.MetricsSnapshot
-	detachedRuns    map[string]DetachedSession
+	detachedServer   *DetachedSession
+	detachedMetrics  router.MetricsSnapshot
+	lastLoadFailures uint64
+	detachedRuns     map[string]DetachedSession
 }
 
 // NewRuntimeManager builds the runtime controller over the service.
@@ -233,13 +237,46 @@ func (r *RuntimeManager) Events() <-chan RuntimeEvent { return r.events }
 
 // emit pushes one event without ever blocking the producer.
 func (r *RuntimeManager) emit(kind, message, instanceID string) {
+	r.emitEvent(RuntimeEvent{Kind: kind, Message: message, InstanceID: instanceID, At: time.Now()})
+}
+
+// emitErr pushes one failure/error event without ever blocking the producer.
+func (r *RuntimeManager) emitErr(kind, message, instanceID string) {
+	r.emitEvent(RuntimeEvent{Kind: kind, Message: message, InstanceID: instanceID, IsError: true, At: time.Now()})
+}
+
+func (r *RuntimeManager) emitEvent(ev RuntimeEvent) {
 	select {
-	case r.events <- RuntimeEvent{Kind: kind, Message: message, InstanceID: instanceID, At: time.Now()}:
+	case r.events <- ev:
 	default:
 		// The channel is full: the TUI is behind; dropping a
 		// notification is strictly better than blocking an engine
 		// lifecycle callback.
 	}
+}
+
+// handleStateEvent processes a supervisor state transition, surfacing
+// startup failures and unexpected crashes in both lastError and the event
+// stream (enriched with the engine log's error line when available).
+func (r *RuntimeManager) handleStateEvent(e adapters.StateEvent) {
+	if e.State == adapters.StateCrashed {
+		detail := strings.TrimSpace(e.Message)
+		if logErr := r.engineLogErrorSummary(e.InstanceID); logErr != "" {
+			if detail == "" {
+				detail = logErr
+			} else if !strings.Contains(detail, logErr) {
+				detail = detail + " — " + logErr
+			}
+		}
+		if detail == "" {
+			detail = "engine exited unexpectedly"
+		}
+		msg := fmt.Sprintf("engine %s failed to start/crashed: %s (press 7 for Logs)", e.InstanceID, detail)
+		r.setLastError(msg)
+		r.emitErr(EventState, msg, e.InstanceID)
+		return
+	}
+	r.emit(EventState, fmt.Sprintf("%s → %s: %s", e.InstanceID, e.State, e.Message), e.InstanceID)
 }
 
 // supervisor lazily builds the shared supervisor with the state-change
@@ -250,9 +287,7 @@ func (r *RuntimeManager) supervisor() (*supervisor.Supervisor, error) {
 	if r.sup != nil {
 		return r.sup, nil
 	}
-	sup, err := r.svc.NewSupervisor(func(e adapters.StateEvent) {
-		r.emit(EventState, fmt.Sprintf("%s → %s: %s", e.InstanceID, e.State, e.Message), e.InstanceID)
-	})
+	sup, err := r.svc.NewSupervisor(r.handleStateEvent)
 	if err != nil {
 		return nil, fmt.Errorf("tui: supervisor: %w", err)
 	}
@@ -347,9 +382,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	}
 	var sup *supervisor.Supervisor
 	if effectiveStartupTimeout > 0 {
-		sup, err = r.svc.NewSupervisorWithTimeout(effectiveStartupTimeout, func(e adapters.StateEvent) {
-			r.emit(EventState, fmt.Sprintf("%s → %s: %s", e.InstanceID, e.State, e.Message), e.InstanceID)
-		})
+		sup, err = r.svc.NewSupervisorWithTimeout(effectiveStartupTimeout, r.handleStateEvent)
 	} else {
 		sup, err = r.supervisor()
 	}
@@ -494,6 +527,7 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 	r.srv, r.rt, r.ln = nil, nil, nil
 	r.detachedServer = nil
 	r.detachedMetrics = router.MetricsSnapshot{}
+	r.lastLoadFailures = 0
 	r.serverRunning = false
 	r.serverAuthEnabled = false
 	r.serverAPIKey = ""
@@ -775,9 +809,7 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 
 	var sup *supervisor.Supervisor
 	if opts.StartupTimeout > 0 {
-		sup, err = r.svc.NewSupervisorWithTimeout(opts.StartupTimeout, func(e adapters.StateEvent) {
-			r.emit(EventState, fmt.Sprintf("%s → %s: %s", e.InstanceID, e.State, e.Message), e.InstanceID)
-		})
+		sup, err = r.svc.NewSupervisorWithTimeout(opts.StartupTimeout, r.handleStateEvent)
 	} else {
 		sup, err = r.supervisor()
 	}
