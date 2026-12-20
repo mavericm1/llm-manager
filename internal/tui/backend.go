@@ -103,6 +103,11 @@ type Service struct {
 	cfg    ServiceConfig
 	stores *store.Manager
 
+	// dlTracker is the shared live transfer registry every DownloadClient
+	// reports into (the Downloads tab reads its snapshot for live progress,
+	// pause/resume and cancel control).
+	dlTracker *download.Tracker
+
 	// basePaths is the XDG layout WITHOUT config.toml [paths] overrides;
 	// paths is the EFFECTIVE layout (basePaths with cfg.Config.Paths
 	// applied). Both are rebuilt together on SaveConfig/ReloadConfig so
@@ -142,6 +147,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	return &Service{
 		cfg:       cfg,
 		stores:    store.NewManager(effective),
+		dlTracker: download.NewTracker(),
 		basePaths: cfg.Paths,
 		paths:     effective,
 		prober:    hwdetect.NewProber(),
@@ -328,13 +334,19 @@ func (s *Service) warn(format string, args ...any) {
 // ---------------------------------------------------------------------------
 
 // DownloadClient builds the verified transfer client with the configured
-// HF token (sent only to the trusted Hub origin).
+// HF token (sent only to the trusted Hub origin). Every client reports into
+// the shared transfer tracker (DownloadTracker).
 func (s *Service) DownloadClient() *download.Client {
 	return &download.Client{
 		Token:                 s.Secrets().HFToken,
 		AllowInsecureLoopback: s.cfg.AllowInsecureLoopback,
+		Tracker:               s.dlTracker,
 	}
 }
+
+// DownloadTracker returns the shared live transfer tracker: the snapshot of
+// in-flight transfers the Downloads tab reads for pause/resume/stop control.
+func (s *Service) DownloadTracker() *download.Tracker { return s.dlTracker }
 
 // HubClient builds the HF hub client with the configured endpoint and the
 // resolved HF_TOKEN (origin-safe request path; the token is never printed).

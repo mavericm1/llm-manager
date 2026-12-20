@@ -50,7 +50,7 @@ options:
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 	startTab, ok := tui.TabFromName(*tabName)
 	if !ok {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, downloads, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
 		return 2
 	}
 	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName), *noMouse)

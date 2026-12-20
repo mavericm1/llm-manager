@@ -70,6 +70,20 @@ type Client struct {
 	// (127.0.0.1, ::1, localhost) so unit tests can run local fixtures. It
 	// never permits non-loopback plaintext HTTP.
 	AllowInsecureLoopback bool
+	// Tracker is the OPTIONAL live transfer registry: when non-nil,
+	// Download registers the transfer on start, reports progress phases and
+	// byte counts, honors Pause between chunk writes and unregisters on
+	// return. A nil Tracker (the default) disables every hook.
+	Tracker *Tracker
+}
+
+// Transfers returns a snapshot of the live transfer registry (nil when no
+// Tracker is attached): the accessor the TUI Downloads tab reads.
+func (c *Client) Transfers() []TransferInfo {
+	if c == nil || c.Tracker == nil {
+		return nil
+	}
+	return c.Tracker.Snapshot()
 }
 
 // Do issues a request for rawURL with the additional header set, enforcing

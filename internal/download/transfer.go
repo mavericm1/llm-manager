@@ -87,6 +87,10 @@ type Request struct {
 	// StagingOverhead is extra free space (beyond the missing bytes) that
 	// must exist on the destination filesystem before downloading.
 	StagingOverhead int64
+	// Label is the optional human-readable transfer label recorded in the
+	// Client's Tracker (default: the destination base name). It must never
+	// contain URLs, signed query parameters or tokens.
+	Label string
 	// OnProgress, when non-nil, receives throttled progress events.
 	OnProgress func(ProgressEvent)
 }
@@ -129,7 +133,10 @@ type transferState struct {
 	bookkeepingPath string
 	urlOverride     string
 	emit            func(ProgressEvent)
-	lastErr         error
+	// gate, when non-nil, blocks between chunk writes while the transfer is
+	// paused in the Tracker (nil when no Tracker is attached).
+	gate    func() error
+	lastErr error
 }
 
 // discard deletes the corrupt .partial and its bookkeeping entry. DestPath
@@ -166,7 +173,14 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 	partialPath := dest + ".partial"
 	expectedSHA := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 
+	// trackID is the Tracker registry ID ("" when no Tracker is attached);
+	// the emit closure and the pause gate read it at call time.
+	var trackID string
+
 	emit := func(ev ProgressEvent) {
+		if trackID != "" {
+			c.Tracker.Update(trackID, ev.Phase, ev.BytesTransferred, ev.TotalBytes, ev.ResumedFrom)
+		}
 		if req.OnProgress != nil {
 			req.OnProgress(ev)
 		}
@@ -217,6 +231,28 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 		resumedFrom:     offset,
 		bookkeepingPath: bkPath,
 		emit:            emit,
+	}
+
+	// Live transfer registry (optional): register on start under a
+	// dedicated cancellable context (Tracker.Stop/Cancel abort through it)
+	// and uninstall on return. The gate blocks the streaming loop between
+	// chunk writes while the transfer is paused.
+	if c.Tracker != nil {
+		label := strings.TrimSpace(req.Label)
+		if label == "" {
+			label = filepath.Base(dest)
+		}
+		tctx, cancel := context.WithCancel(ctx)
+		ctx = tctx
+		defer cancel()
+		trackID = c.Tracker.Register(TransferMeta{
+			DestPath:        dest,
+			Label:           label,
+			BookkeepingPath: bkPath,
+			Cancel:          cancel,
+		})
+		defer c.Tracker.Unregister(trackID)
+		ts.gate = func() error { return c.Tracker.wait(trackID, ctx) }
 	}
 
 	for mi := 0; mi < len(req.URLs); mi++ {
@@ -317,7 +353,7 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 				claimed = resp.ContentLength
 			}
 		}
-		if err := streamToFile(ctx, resp, ts.partial, ts.offset, truncate, claimed, rawURL, ts.req.ExpectedSize, ts.emit); err != nil {
+		if err := streamToFile(ctx, resp, ts.partial, ts.offset, truncate, claimed, rawURL, ts.req.ExpectedSize, ts.emit, ts.gate); err != nil {
 			ts.lastErr = err
 			if ctx.Err() != nil {
 				return Result{}, outcomeFatal, ctx.Err()
@@ -424,8 +460,11 @@ func verifyAndPromote(ts *transferState, rawURL string) (Result, outcome, error)
 // appends at offset (after truncating any bytes beyond offset); for a 200 it
 // writes from byte 0. When claimed >= 0 the exact number of body bytes is
 // enforced: a mismatched stream resyncs the file to the declared length and
-// fails so the attempt can retry. Progress is emitted throttled.
-func streamToFile(ctx context.Context, resp *http.Response, partialPath string, offset int64, truncate bool, claimed int64, rawURL string, totalBytes int64, emit func(ProgressEvent)) error {
+// fails so the attempt can retry. Progress is emitted throttled. The optional
+// gate blocks between chunk writes while the transfer is paused (Tracker);
+// a gate error aborts the attempt — the bytes already written to the
+// .partial remain valid for the resume.
+func streamToFile(ctx context.Context, resp *http.Response, partialPath string, offset int64, truncate bool, claimed int64, rawURL string, totalBytes int64, emit func(ProgressEvent), gate func() error) error {
 	flags := os.O_WRONLY | os.O_CREATE
 	if truncate {
 		flags |= os.O_TRUNC
@@ -453,12 +492,22 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if gate != nil {
+			if err := gate(); err != nil {
+				return err
+			}
+		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return fmt.Errorf("download: write %s: %w", partialPath, werr)
 			}
 			written += int64(n)
+			if gate != nil {
+				if err := gate(); err != nil {
+					return err
+				}
+			}
 			if written-lastEmit >= progressEmitInterval {
 				lastEmit = written
 				emit(ProgressEvent{

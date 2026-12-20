@@ -1,8 +1,9 @@
 # TUI — the interactive control plane (`llmmgr tui`)
 
 `llmmgr tui` is the built-in Bubble Tea terminal user interface: **every
-llmmgr capability — serve, run, search, pull, import, engines, catalog,
-aliases, profiles, bench, optimize, logs and config — in one screen**, over
+llmmgr capability — serve, run, search, pull, downloads, import, engines,
+catalog, aliases, profiles, bench, optimize, logs and config — in one
+screen**, over
 the exact same internal packages and invariants as the CLI (no behavior
 fork). Every keybinding, flag and behavior in this guide is verified
 against the source (`cmd/llmmgr/cmd_tui.go`, `internal/tui/*.go`).
@@ -25,10 +26,11 @@ options:
   -h                print this help
 ```
 
-Valid `--tab` values: `dashboard`, `models`, `hub`, `engines`, `catalog`,
-`aliases`, `profiles`, `logs`, `bench`, `config`. An unknown `--tab` exits
-with status 2 (like every other flag error); `--tab profiles` opens Tab 6
-directly on the **Profiles** sub-view; `llmmgr tui --help` exits 0. The
+Valid `--tab` values: `dashboard`, `models`, `hub`, `downloads`, `engines`,
+`catalog`, `aliases`, `profiles`, `logs`, `bench`, `config`. An unknown
+`--tab` exits with status 2 (like every other flag error); `--tab profiles`
+opens Tab 7 directly on the **Profiles** sub-view; `llmmgr tui --help`
+exits 0. The
 registry flags behave exactly like the same flags on every other networked
 command and can also be changed mid-session (Config tab, `R`).
 
@@ -36,7 +38,7 @@ command and can also be changed mid-session (Config tab, `R`).
 
 ```text
 llmmgr 0.4.4  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
-[1] Dashboard [2] Models [3] Hub [4] Engines [5] Catalog [6] Aliases/Profiles [7] Logs [8] Bench [9] Config
+[1] Dashboard [2] Models [3] Hub [4] Downloads [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
@@ -47,10 +49,10 @@ llmmgr 0.4.4  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
   background-job indicator: spinner, label, phase, percent and a progress
   bar. Percentages are **byte-based** whenever a transfer total is known
   (`BytesTransferred/TotalBytes`), with a member-count fallback otherwise.
-- **Tab strip** — nine tabs, `[1]`–`[9]` digits jump directly. On narrow
-  terminals (100–120 columns) the strip automatically switches to compact
-  `1:Dash … 9:Config` labels so **every** tab stays visible on one line.
-  Tabs are clickable in both layouts.
+- **Tab strip** — ten tabs, `1`–`9` and `0` digits jump directly (`0` is
+  the tenth tab, Config). On narrow terminals the strip automatically
+  switches to compact `1:Dash … 0:Config` labels so **every** tab stays
+  visible on one line. Tabs are clickable in both layouts.
 - **Action bar** — the contextual action buttons of the active tab
   (`[s Start]`, `[/ Filter]`, …) directly under the tab strip; every
   button is clickable and dispatches the exact keyboard shortcut. Buttons
@@ -68,7 +70,7 @@ llmmgr 0.4.4  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 
 | Key | Action |
 | --- | --- |
-| `1`–`9` | jump to tab |
+| `1`–`9` / `0` | jump to tab (`0` = the tenth tab, Config) |
 | `Tab` / `Shift+Tab` | next / previous tab |
 | `:` or `Ctrl+P` | command palette |
 | `?` | keyboard-shortcuts overlay |
@@ -217,7 +219,38 @@ store-valid name, `c` adds a catalog entry (router-exposed, auto engine
 policy — the `catalog add` defaults), `q`/`s` browse another reference and
 `r` reloads.
 
-### 4. Engines — installed packages & recipes
+### 4. Downloads — transfers, partials & revision checks
+
+One table with **three kinds of rows**: **active** downloads (running pull
+jobs with live byte-based progress from the job registry and the shared
+download tracker), **interrupted/resumable** `.partial` transfers (scanned
+from the model store and joined with their resume bookkeeping — dest, size
+and age) and **recent** completions/failures (a bounded in-session list fed
+by the pull job handlers). Pulls resume natively: re-pulling a reference
+resumes its `.partial` mid-file.
+
+| Key | Action |
+| --- | --- |
+| `j`/`k`, `g`/`G` | move / top / bottom |
+| `/` | filter (label / ref / phase / path) — `Esc` clears |
+| `p` | pull / resume the selected ref (opens the pull form when no ref is known) |
+| `x` | stop the selected active download (cancels the job; re-pull resumes from the `.partial`) |
+| `Space` | pause / resume the selected active download — the tracker pauses the streaming transfer **between chunk writes**; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
+| `Enter` | detail viewer (bytes, resumed-from, phase, elapsed, bookkeeping path) |
+| `D` | discard the selected partial (confirm; deletes the `.partial` **and** its bookkeeping — the next pull starts from byte 0; the final destination is never touched) |
+| `U` / `u` | check the selected model / **all** local models for a newer Hub revision (see below) |
+| `d` | remove a finished row from the recent list (files untouched) |
+| `r` | refresh the partial scan |
+
+**Revision checks are strictly read-only**: every local model set whose
+source is a Hub reference and whose revision is a pinned 40-hex commit is
+compared against the repository's current `main` commit (one resolution per
+org/repo, bounded concurrency, rendered as a viewer report). A newer
+revision is **never applied automatically** — the report explains how to
+update (re-pull with the new revision or without the pinned revision so the
+reference re-resolves to main).
+
+### 5. Engines — installed packages & recipes
 
 `v` / `[` / `]` switch between the two views; `S` syncs `knownRecipes.json`
 in both; `r` refreshes.
@@ -250,7 +283,7 @@ in both; `r` refreshes.
 The status column combines the live badges (`active`, `pinned`, last-known-
 good; revoked wins; staged fallback).
 
-### 5. Catalog — the router-allowed model catalog
+### 6. Catalog — the router-allowed model catalog
 
 | Key | Action |
 | --- | --- |
@@ -268,7 +301,7 @@ good; revoked wins; staged fallback).
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
 
-### 6. Aliases & Profiles — unified aliases + `profiles.toml`
+### 7. Aliases & Profiles — unified aliases + `profiles.toml`
 
 The **Aliases** sub-view is a single unified, filterable table of **every
 alias across all three sources**:
@@ -310,7 +343,7 @@ refresh, `Enter`/`s` open the detail viewer (fingerprint + tri-state
 runtime options). Profile renames are atomic the same way, and a rename
 onto an existing name is refused.
 
-### 7. Logs — live instance logs, inline preview & activity feed
+### 8. Logs — live instance logs, inline preview & activity feed
 
 Logs currently being written to by open `llmmgr` or engine processes
 (detected via active runtime sessions, engine leases and open write file
@@ -334,7 +367,7 @@ cursor streams an inline tail preview in the right pane automatically.
 Instance logs include the last **failed start**, so crashes are diagnosable
 without leaving the TUI.
 
-### 8. Bench & Optimize
+### 9. Bench & Optimize
 
 | Key | Action |
 | --- | --- |
@@ -345,7 +378,7 @@ without leaving the TUI.
 | `c` | import a signed community benchmark bundle (bundle + optional Minisign signature) |
 | `Enter` | record detail viewer |
 
-### 9. Config & About
+### 10. Config & About
 
 | Key | Action |
 | --- | --- |
@@ -368,7 +401,7 @@ Every CLI subcommand is reachable from the TUI:
 | `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
 | `llmmgr search <query>` | Hub | `s` / `/` |
 | `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
-| `llmmgr pull <ref>` | Models / Hub / Catalog / Aliases | `p` |
+| `llmmgr pull <ref>` | Models / Hub / Catalog / Aliases / Downloads | `p` (Downloads: live progress, pause/resume, stop) |
 | `llmmgr import <file\|dir>` | Models | `i` |
 | `llmmgr import --scan <dir>` | Models | `I` (dry-run preview → bulk import) |
 | `llmmgr list` | Models | view |
@@ -399,8 +432,8 @@ Every CLI subcommand is reachable from the TUI:
 - **One implementation**: the TUI reuses the exact frozen internal packages
   the CLI uses (`modelstore`, `engines/{adapters,supervisor,installer,
   resolver,index}`, `router`, `bench`, `profiles`, `config`,
-  `catalog/aliases`, `hwdetect`, `store`) — it never forks CLI behavior and
-  never imports the `cmd` package.
+  `catalog/aliases`, `hwdetect`, `store`, `download`) — it never forks CLI
+  behavior and never imports the `cmd` package.
 - **Same state**: the five schema-1 JSON state files (`knownRecipes.json`,
   `downloadableModels.json`, `modelInventory.json`, `engineList.json`,
   `engineInventory.json`) plus atomic, validated TOML writes for

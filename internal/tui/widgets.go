@@ -581,6 +581,9 @@ func (m *Model) openPullForm(prefillRef string) tea.Cmd {
 				IncludeVision: checks["include-vision"],
 				MMProj:        strings.TrimSpace(values["mmproj"]),
 				Refresh:       checks["refresh"],
+				// The tracker label lets the Downloads tab pause/resume
+				// the live member transfer of THIS pull by reference.
+				Label: ref,
 			}
 			return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
 				opts.OnProgress = func(p modelstore.PullProgress) {
@@ -606,14 +609,30 @@ func (m *Model) openPullForm(prefillRef string) tea.Cmd {
 				}
 				return svc.PullModel(ctx, ref, opts)
 			}, func(value any, err error) tea.Cmd {
+				// Record the terminal outcome in the Downloads tab's
+				// bounded recent list (state mutations happen here, in
+				// Update — never in the job goroutine).
+				entry := downloadHistory{Ref: ref, At: time.Now()}
+				if err != nil {
+					entry.Err = err.Error()
+				} else if set, ok := value.(store.ModelSet); ok {
+					entry.Display = ModelDisplayID(set)
+				}
+				m.recordDownloadHistory(entry)
 				if err != nil {
 					m.setStatusErr("pull: %v", err)
+					if m.tab == TabDownloads {
+						return m.refreshDownloads()
+					}
 					return nil
 				}
 				set, _ := value.(store.ModelSet)
 				m.setStatus("pulled %s", ModelDisplayID(set))
 				if m.tab == TabModels {
 					m.models.filter = ""
+				}
+				if m.tab == TabDownloads {
+					return tea.Batch(m.refreshModels(), m.refreshDownloads())
 				}
 				return m.refreshModels()
 			})

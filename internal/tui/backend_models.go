@@ -27,7 +27,10 @@ type PullOpts struct {
 	IncludeVision bool
 	MMProj        string
 	Refresh       bool
-	OnProgress    func(modelstore.PullProgress)
+	// Label is the human-readable transfer label recorded in the shared
+	// download tracker (the Downloads tab matches pull jobs on it).
+	Label      string
+	OnProgress func(modelstore.PullProgress)
 }
 
 // ListModels returns every locally published model set.
@@ -60,6 +63,7 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProj,
 		Refresh:        opts.Refresh,
+		Label:          opts.Label,
 		OnProgress:     opts.OnProgress,
 	})
 }
