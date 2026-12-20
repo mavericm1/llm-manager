@@ -457,7 +457,7 @@ func TestScanDirectoryOrgWalkStopsBelowRoot(t *testing.T) {
 // set below it, the shards form ONE candidate (never duplicated per
 // shard) and the projector is never reported as skipped.
 func TestScanDirectoryNestedQuantSubdirMMProj(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 	revDir := filepath.Join(root, "unsloth", "Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad")
 	mm := filepath.Join(revDir, "mmproj-F32.gguf")
 	s1 := filepath.Join(revDir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")
@@ -545,7 +545,7 @@ func TestScanDirectoryAncestorMMProjAmbiguous(t *testing.T) {
 // projector with several unpaired weight groups below it pairs with the
 // exactly-one group whose stem prefixes match.
 func TestScanDirectoryAncestorMMProjStemMatch(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 	writeFile(t, filepath.Join(root, "repo", "mmproj-VL-Model-F16.gguf"), buildMMProjGGUF(t))
 	writeFile(t, filepath.Join(root, "repo", "q4", "VL-Model-Q4_K_M.gguf"), buildLLaMaGGUF(t, 15))
 	writeFile(t, filepath.Join(root, "repo", "q8", "Other-Model-Q8_0.gguf"), buildLLaMaGGUF(t, 8))
@@ -571,7 +571,7 @@ func TestScanDirectoryAncestorMMProjStemMatch(t *testing.T) {
 // deferred projectors could claim the same weight group below them, the
 // DEEPEST (closest) projector wins and the ancestor stays skipped.
 func TestScanDirectoryAncestorMMProjDeepestWins(t *testing.T) {
-	root := t.TempDir()
+	root := realTempDir(t)
 	outer := filepath.Join(root, "repo", "mmproj-Outer.gguf")
 	inner := filepath.Join(root, "repo", "sub", "mmproj-Inner.gguf")
 	model := filepath.Join(root, "repo", "sub", "deep", "Model.gguf")

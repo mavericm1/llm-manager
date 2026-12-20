@@ -94,6 +94,22 @@ func buildScanShardGGUF(t *testing.T, splitNo, splitCount uint32, fileType uint3
 	return b.bytes()
 }
 
+// scanRealTempDir returns a fresh temp directory with its symlinks resolved
+// (mirrors modelstore.realTempDir): on macOS t.TempDir() lives under
+// /var/folders/..., a symlink to /private/var/folders/..., and ScanDirectory
+// canonicalizes its root via filepath.EvalSymlinks — any test comparing scan
+// output paths against temp paths must canonicalize the same way or the
+// comparison fails on Darwin.
+func scanRealTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
+	return real
+}
+
 func writeScanFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -286,7 +302,7 @@ func TestScanImportCatalog(t *testing.T) {
 // (catalogModelRef → Lookup → ResolveMembers).
 func TestScanImportNestedQuantLayoutCatalog(t *testing.T) {
 	app := newTestApp(t)
-	root := t.TempDir()
+	root := scanRealTempDir(t)
 	revDir := filepath.Join(root, "unsloth", "Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad")
 	writeScanFile(t, filepath.Join(revDir, "mmproj-F32.gguf"), buildScanShardGGUF(t, 0, 0, 0))
 	writeScanFile(t, filepath.Join(revDir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"), buildScanShardGGUF(t, 0, 2, 0))
