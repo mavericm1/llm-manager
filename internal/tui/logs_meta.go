@@ -71,8 +71,17 @@ func (s *Service) ListLogEntries(ctx context.Context, instances []InstanceInfo) 
 		}
 	}
 
-	// Live OS-level open write FDs pointing directly into logsDir.
-	openWriters := findOpenLogWriters(logsDir)
+	// Live active logs combining open write FDs, verified leases, detached
+	// sessions, and caller-supplied instances (best-effort on store read
+	// errors so listing logs still works even if a store is unreadable).
+	activeLogs, err := FindActiveLogs(ctx, s.effPaths(), s.Stores(), instances, true)
+	if err != nil {
+		// Fall back to open write FDs only.
+		activeLogs = make(map[string]ActiveLogInfo)
+		for id, w := range findOpenLogWriters(logsDir) {
+			activeLogs[id] = ActiveLogInfo{PID: w.PID, Process: w.Process, Reason: "open writer"}
+		}
+	}
 
 	out := make([]LogEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
@@ -116,13 +125,13 @@ func (s *Service) ListLogEntries(ctx context.Context, instances []InstanceInfo) 
 				}
 			}
 		}
-		if w, ok := openWriters[id]; ok {
+		if a, ok := activeLogs[id]; ok {
 			entry.Active = true
-			if w.PID > 0 {
-				entry.WriterPID = w.PID
+			if a.PID > 0 {
+				entry.WriterPID = a.PID
 			}
-			if w.Process != "" {
-				entry.WriterProc = w.Process
+			if a.Process != "" && (entry.WriterProc == "" || a.Reason == "open writer") {
+				entry.WriterProc = a.Process
 			}
 		}
 		if entry.Source == "" {

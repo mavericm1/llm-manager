@@ -327,6 +327,8 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[Enter Open]", Key: "enter"},
 			liveBtn,
 			viewBtn,
+			{Label: "[d Delete]", Key: "d"},
+			{Label: "[P Prune]", Key: "P"},
 			{Label: "[f Follow]", Key: "f"},
 			{Label: "[+ Tail]", Key: "+"},
 			{Label: "[- Tail]", Key: "-"},

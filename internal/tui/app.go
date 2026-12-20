@@ -849,7 +849,7 @@ func (m *Model) tabHint() string {
 		}
 		return "v switch view · n add · e edit · d delete · r refresh · g/G top/bottom · Enter/s show"
 	case TabLogs:
-		return "Enter full viewer · a live only · v preview/activity · f follow · +/- tail · / filter · c clear activity · r refresh"
+		return "Enter full viewer · d delete · P prune · a live only · v preview/activity · f follow · +/- tail · / filter · c clear activity · r refresh"
 	case TabBench:
 		return "b benchmark · o optimize · c import community · / filter"
 	case TabConfig:

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -362,5 +363,404 @@ func TestLogsTabLiveFilterPreviewAndActivityToggle(t *testing.T) {
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.modal != nil || m.logs.openedID != "" {
 		t.Errorf("after Esc: modal=%v openedID=%q, want nil/empty", m.modal, m.logs.openedID)
+	}
+}
+
+// drainTUICmds executes returned Bubble Tea commands (including BatchMsg)
+// synchronously until no follow-up command remains (bounded to prevent loops).
+func drainTUICmds(t *testing.T, m *Model, cmd tea.Cmd) {
+	t.Helper()
+	queue := []tea.Cmd{}
+	if cmd != nil {
+		queue = append(queue, cmd)
+	}
+	for steps := 0; len(queue) > 0 && steps < 32; steps++ {
+		c := queue[0]
+		queue = queue[1:]
+		if c == nil {
+			continue
+		}
+		msg := c()
+		if msg == nil {
+			continue
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			queue = append(queue, batch...)
+			continue
+		}
+		_, next := m.Update(msg)
+		if next != nil {
+			queue = append(queue, next)
+		}
+	}
+}
+
+// TestDeleteLogFileSafetyAndActiveProtection verifies DeleteLogFile:
+//   - deletes inactive logs by stem or <stem>.log,
+//   - rejects path traversal and escaping/internal/dangling symlinks,
+//   - refuses active logs held by live verified leases, detached sessions,
+//     runtime instances, or open write FDs unless force=true,
+//   - reconciles stale leases so dead-PID logs can be deleted.
+func TestDeleteLogFileSafetyAndActiveProtection(t *testing.T) {
+	svc, _ := newTestRuntime(t)
+	ctx := context.Background()
+	logsDir := svc.Paths().LogsDir()
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+
+	// 1. Delete inactive logs by stem and by <stem>.log.
+	p1 := filepath.Join(logsDir, "idle-one.log")
+	p2 := filepath.Join(logsDir, "idle-two.log")
+	_ = os.WriteFile(p1, []byte("hello world\n"), 0o600)
+	_ = os.WriteFile(p2, []byte("second log\n"), 0o600)
+
+	res1, err := svc.DeleteLog(ctx, nil, "idle-one", false)
+	if err != nil {
+		t.Fatalf("DeleteLog(idle-one): %v", err)
+	}
+	if res1.ID != "idle-one" || res1.BytesFreed != 12 {
+		t.Errorf("res1 = %+v, want ID=idle-one BytesFreed=12", res1)
+	}
+	if _, err := os.Stat(p1); !os.IsNotExist(err) {
+		t.Errorf("idle-one.log still exists after delete")
+	}
+
+	res2, err := svc.DeleteLog(ctx, nil, "idle-two.log", false)
+	if err != nil {
+		t.Fatalf("DeleteLog(idle-two.log): %v", err)
+	}
+	if res2.ID != "idle-two" || res2.BytesFreed != 11 {
+		t.Errorf("res2 = %+v, want ID=idle-two BytesFreed=11", res2)
+	}
+
+	// 2. Reject path traversal inputs.
+	for _, bad := range []string{"", ".", "..", "../escape", "sub/file", `a\b`, "bad\x00id"} {
+		if _, err := svc.DeleteLog(ctx, nil, bad, true); err == nil {
+			t.Errorf("DeleteLog(%q) succeeded, want validation error", bad)
+		}
+	}
+
+	// 3. Reject escaping, internal, and dangling symlinks (never delete target).
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	_ = os.WriteFile(outside, []byte("secret\n"), 0o600)
+	if err := os.Symlink(outside, filepath.Join(logsDir, "escape.log")); err == nil {
+		if _, err := svc.DeleteLog(ctx, nil, "escape", true); err == nil {
+			t.Fatal("DeleteLog allowed escaping symlink")
+		}
+		if _, err := os.Stat(outside); err != nil {
+			t.Fatalf("outside target was damaged: %v", err)
+		}
+	}
+	realTarget := filepath.Join(logsDir, "real-target.log")
+	_ = os.WriteFile(realTarget, []byte("keep me\n"), 0o600)
+	if err := os.Symlink(realTarget, filepath.Join(logsDir, "internal-link.log")); err == nil {
+		if _, err := svc.DeleteLog(ctx, nil, "internal-link", true); err == nil {
+			t.Fatal("DeleteLog allowed internal symlink")
+		}
+		if _, err := os.Stat(realTarget); err != nil {
+			t.Fatalf("internal symlink target was damaged: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(logsDir, "does-not-exist.log"), filepath.Join(logsDir, "dangling.log")); err == nil {
+		if _, err := svc.DeleteLog(ctx, nil, "dangling", true); err == nil {
+			t.Fatal("DeleteLog allowed dangling symlink")
+		}
+	}
+
+	// 4. Active live verified engine lease refuses delete unless forced.
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatalf("ReadProcStartTime: %v", err)
+	}
+	leasedPath := filepath.Join(logsDir, "leased-1.log")
+	_ = os.WriteFile(leasedPath, []byte("running engine\n"), 0o600)
+	stalePath := filepath.Join(logsDir, "stale-1.log")
+	_ = os.WriteFile(stalePath, []byte("dead engine\n"), 0o600)
+	if err := svc.Stores().EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		doc.Leases = append(doc.Leases,
+			store.ProcessLease{
+				LeaseID:        "leased-1",
+				WorkloadID:     "leased",
+				ModelSetDigest: strings.Repeat("a", 64),
+				EngineDigest:   strings.Repeat("b", 64),
+				PID:            os.Getpid(),
+				ProcStartTime:  start,
+				Endpoint:       "127.0.0.1:18080",
+				State:          "ready",
+				CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+			},
+			store.ProcessLease{
+				LeaseID:        "stale-1",
+				WorkloadID:     "stale",
+				ModelSetDigest: strings.Repeat("a", 64),
+				EngineDigest:   strings.Repeat("b", 64),
+				PID:            os.Getpid(),
+				ProcStartTime:  start + 99999, // mismatched start time = recycled/stale
+				Endpoint:       "127.0.0.1:18081",
+				State:          "ready",
+				CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+			},
+		)
+		return nil
+	}); err != nil {
+		t.Fatalf("seed leases: %v", err)
+	}
+
+	if _, err := svc.DeleteLog(ctx, nil, "leased-1", false); !errors.Is(err, ErrLogActive) {
+		t.Fatalf("DeleteLog(leased-1, force=false) err = %v, want ErrLogActive", err)
+	}
+	if _, err := os.Stat(leasedPath); err != nil {
+		t.Fatalf("leased-1.log was removed despite refusal: %v", err)
+	}
+	// Stale lease is reconciled and its log can be deleted.
+	if _, err := svc.DeleteLog(ctx, nil, "stale-1", false); err != nil {
+		t.Fatalf("DeleteLog(stale-1, force=false) failed: %v", err)
+	}
+	// Force deletes active leased log.
+	resForce, err := svc.DeleteLog(ctx, nil, "leased-1", true)
+	if err != nil {
+		t.Fatalf("DeleteLog(leased-1, force=true): %v", err)
+	}
+	if !resForce.Forced {
+		t.Errorf("resForce.Forced = false, want true")
+	}
+
+	// 5. Active detached session refuses delete unless forced.
+	sessPath := filepath.Join(logsDir, "tui-serve-live.log")
+	_ = os.WriteFile(sessPath, []byte("serving\n"), 0o600)
+	if err := UpsertSession(svc.Paths(), DetachedSession{
+		ID:            "serve-1",
+		Kind:          SessionKindServe,
+		PID:           os.Getpid(),
+		ProcStartTime: start,
+		Address:       "127.0.0.1:8080",
+		LogID:         "tui-serve-live",
+		StartedAt:     time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("UpsertSession: %v", err)
+	}
+	if _, err := svc.DeleteLog(ctx, nil, "tui-serve-live", false); !errors.Is(err, ErrLogActive) {
+		t.Fatalf("DeleteLog(tui-serve-live) err = %v, want ErrLogActive", err)
+	}
+
+	// 6. Active InstanceInfo refuses delete unless forced.
+	instPath := filepath.Join(logsDir, "inst-active.log")
+	_ = os.WriteFile(instPath, []byte("active instance\n"), 0o600)
+	instances := []InstanceInfo{{InstanceID: "inst-active", LogID: "inst-active", PID: 4242, Source: "tui-run"}}
+	if _, err := svc.DeleteLog(ctx, instances, "inst-active", false); !errors.Is(err, ErrLogActive) {
+		t.Fatalf("DeleteLog(inst-active) err = %v, want ErrLogActive", err)
+	}
+
+	// 7. On Linux: open write FD refuses delete, read-only FD allows delete.
+	if runtime.GOOS == "linux" {
+		wrPath := filepath.Join(logsDir, "open-writer.log")
+		wrF, err := os.OpenFile(wrPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatalf("open writer: %v", err)
+		}
+		defer func() { _ = wrF.Close() }()
+		if _, err := svc.DeleteLog(ctx, nil, "open-writer", false); !errors.Is(err, ErrLogActive) {
+			t.Fatalf("DeleteLog(open-writer) err = %v, want ErrLogActive", err)
+		}
+
+		roPath := filepath.Join(logsDir, "open-reader.log")
+		_ = os.WriteFile(roPath, []byte("reader\n"), 0o600)
+		roF, err := os.Open(roPath)
+		if err != nil {
+			t.Fatalf("open reader: %v", err)
+		}
+		defer func() { _ = roF.Close() }()
+		if _, err := svc.DeleteLog(ctx, nil, "open-reader", false); err != nil {
+			t.Fatalf("DeleteLog(open-reader) err = %v, want nil", err)
+		}
+	}
+}
+
+// TestPruneLogFilesPreservesActiveAndDryRun verifies PruneLogFiles skips
+// active logs and symlinks, supports side-effect-free dry-run, and reports
+// exact counts and freed bytes.
+func TestPruneLogFilesPreservesActiveAndDryRun(t *testing.T) {
+	svc, _ := newTestRuntime(t)
+	ctx := context.Background()
+	logsDir := svc.Paths().LogsDir()
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+
+	// Inactive regular logs.
+	_ = os.WriteFile(filepath.Join(logsDir, "old-a.log"), []byte("12345"), 0o600)
+	_ = os.WriteFile(filepath.Join(logsDir, "old-b.log"), []byte("1234567890"), 0o600)
+	// Active leased log.
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatalf("ReadProcStartTime: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(logsDir, "active-lease.log"), []byte("live"), 0o600)
+	if err := svc.Stores().EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		doc.Leases = append(doc.Leases, store.ProcessLease{
+			LeaseID:        "active-lease",
+			WorkloadID:     "active",
+			ModelSetDigest: strings.Repeat("a", 64),
+			EngineDigest:   strings.Repeat("b", 64),
+			PID:            os.Getpid(),
+			ProcStartTime:  start,
+			Endpoint:       "127.0.0.1:18082",
+			State:          "ready",
+			CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("seed lease: %v", err)
+	}
+	// Escaping symlink (must be ignored, target untouched).
+	outside := filepath.Join(t.TempDir(), "keep.txt")
+	_ = os.WriteFile(outside, []byte("preserve\n"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(logsDir, "escape.log"))
+
+	// Dry-run removes nothing.
+	dry, err := svc.PruneLogs(ctx, nil, true)
+	if err != nil {
+		t.Fatalf("PruneLogs(dryRun=true): %v", err)
+	}
+	if !dry.DryRun || len(dry.Removed) != 2 || dry.BytesFreed != 15 {
+		t.Fatalf("dry = %+v, want 2 removed, 15 bytes", dry)
+	}
+	if len(dry.KeptActive) != 1 || dry.KeptActive[0] != "active-lease" {
+		t.Errorf("dry.KeptActive = %v, want [active-lease]", dry.KeptActive)
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "old-a.log")); err != nil {
+		t.Fatalf("dry-run deleted old-a.log: %v", err)
+	}
+
+	// Real prune deletes inactive logs and preserves active + outside target.
+	res, err := svc.PruneLogs(ctx, nil, false)
+	if err != nil {
+		t.Fatalf("PruneLogs(dryRun=false): %v", err)
+	}
+	if len(res.Removed) != 2 || res.BytesFreed != 15 {
+		t.Fatalf("res = %+v, want 2 removed, 15 bytes", res)
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "old-a.log")); !os.IsNotExist(err) {
+		t.Errorf("old-a.log should be deleted")
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "old-b.log")); !os.IsNotExist(err) {
+		t.Errorf("old-b.log should be deleted")
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "active-lease.log")); err != nil {
+		t.Errorf("active-lease.log must be preserved: %v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("outside symlink target must be preserved: %v", err)
+	}
+}
+
+// TestLogsTabDeleteAndPruneModalsAndButtons verifies TUI TabLogs parity:
+//   - [d Delete] button / d / delete / backspace refuses active logs with an
+//     error status and confirms+deletes inactive logs,
+//   - [P Prune] button / P opens confirm modal with count & bytes, prunes
+//     inactive logs while keeping active logs, and shows a friendly status
+//     when 0 inactive logs remain,
+//   - helpText() documents both shortcuts.
+func TestLogsTabDeleteAndPruneModalsAndButtons(t *testing.T) {
+	m := newTestModel(t, TabLogs)
+	m.width = 140
+	m.height = 36
+	logsDir := m.svc.Paths().LogsDir()
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(logsDir, "live-1.log"), []byte("live data\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(logsDir, "idle-1.log"), []byte("idle one\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(logsDir, "idle-2.log"), []byte("idle two!!\n"), 0o600)
+
+	m.instances = []InstanceInfo{{InstanceID: "live-1", LogID: "live-1", PID: 9001, Source: "tui-run"}}
+	entries := []LogEntry{
+		{ID: "live-1", Active: true, WriterPID: 9001, WriterProc: "llmmgr run", Source: "model run", Size: 10, ModTime: time.Now()},
+		{ID: "idle-1", Active: false, Source: "instance", Size: 9, ModTime: time.Now().Add(-time.Minute)},
+		{ID: "idle-2", Active: false, Source: "instance", Size: 11, ModTime: time.Now().Add(-2 * time.Minute)},
+	}
+	_, cmd := m.Update(logEntriesMsg{entries: entries})
+	drainTUICmds(t, m, cmd)
+
+	// Verify [d Delete] and [P Prune] buttons are laid out on row 2.
+	spans := layoutButtonBar(tabButtons(m), m.width, 0)
+	var delBtn, pruneBtn *buttonSpan
+	for i := range spans {
+		switch spans[i].Key {
+		case "d":
+			delBtn = &spans[i]
+		case "P":
+			pruneBtn = &spans[i]
+		}
+	}
+	if delBtn == nil || pruneBtn == nil {
+		t.Fatalf("TabLogs button bar missing [d Delete] or [P Prune]: %+v", spans)
+	}
+
+	// 1. Clicking [d Delete] on active log refuses with clear error status.
+	m.logs.cursor = 0
+	_, cmd = m.Update(tea.MouseMsg{X: delBtn.startX + 1, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	drainTUICmds(t, m, cmd)
+	if m.modal != nil {
+		t.Fatalf("clicking Delete on active log opened modal %T, want nil", m.modal)
+	}
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "cannot delete active log") {
+		t.Errorf("status = (%v, %q), want error refusing active log", m.statusIsErr, m.statusMsg)
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "live-1.log")); err != nil {
+		t.Fatalf("active log live-1.log was deleted")
+	}
+
+	// 2. Selecting idle-1 and pressing backspace opens confirm modal; confirming deletes it.
+	m.logs.cursor = 1
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	cm, ok := m.modal.(*confirmModal)
+	if !ok {
+		t.Fatalf("backspace on inactive log opened %T, want *confirmModal", m.modal)
+	}
+	if !strings.Contains(cm.body, "idle-1") {
+		t.Errorf("confirm body = %q, want idle-1", cm.body)
+	}
+	_, cmd = m.Update(keyMsgFromString("y"))
+	drainTUICmds(t, m, cmd)
+	if _, err := os.Stat(filepath.Join(logsDir, "idle-1.log")); !os.IsNotExist(err) {
+		t.Fatalf("idle-1.log still exists after confirmed delete")
+	}
+	if m.statusIsErr || !strings.Contains(m.statusMsg, "deleted log idle-1") {
+		t.Errorf("status after delete = (%v, %q)", m.statusIsErr, m.statusMsg)
+	}
+
+	// 3. Clicking [P Prune] opens confirm modal showing remaining inactive count & bytes; confirming prunes idle-2 and keeps live-1.
+	_, _ = m.Update(tea.MouseMsg{X: pruneBtn.startX + 1, Y: 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	pcm, ok := m.modal.(*confirmModal)
+	if !ok {
+		t.Fatalf("clicking [P Prune] opened %T, want *confirmModal", m.modal)
+	}
+	if !strings.Contains(pcm.body, "1 inactive log(s)") || !strings.Contains(pcm.body, "11 B") {
+		t.Errorf("prune confirm body = %q, want count and bytes", pcm.body)
+	}
+	_, cmd = m.Update(keyMsgFromString("y"))
+	drainTUICmds(t, m, cmd)
+	if _, err := os.Stat(filepath.Join(logsDir, "idle-2.log")); !os.IsNotExist(err) {
+		t.Fatalf("idle-2.log still exists after confirmed prune")
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "live-1.log")); err != nil {
+		t.Fatalf("live-1.log must be preserved after prune: %v", err)
+	}
+
+	// 4. Pressing P when 0 inactive logs remain shows friendly status without modal.
+	_, _ = m.Update(keyMsgFromString("P"))
+	if m.modal != nil {
+		t.Fatalf("pressing P with 0 inactive logs opened modal %T, want nil", m.modal)
+	}
+	if m.statusIsErr || !strings.Contains(m.statusMsg, "no inactive logs to prune") {
+		t.Errorf("status with 0 inactive = (%v, %q)", m.statusIsErr, m.statusMsg)
+	}
+
+	// 5. Help text documents d and P under Logs.
+	help := helpText()
+	if !strings.Contains(help, "delete the selected inactive log") || !strings.Contains(help, "prune all inactive logs") {
+		t.Errorf("helpText missing Logs delete/prune entries")
 	}
 }

@@ -284,6 +284,10 @@ func (m *Model) updateLogs(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.readLog()
 		return m, nil
+	case "d", "delete", "backspace": // delete selected inactive log
+		return m, m.openDeleteLogConfirm()
+	case "P": // prune all inactive logs
+		return m, m.openPruneLogsConfirm()
 	case "a": // toggle live-only filter
 		m.logs.liveOnly = !m.logs.liveOnly
 		m.logs.cursor = 0
@@ -329,6 +333,106 @@ func (m *Model) updateLogs(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.loadSelectedLogPreview()
 	}
 	return m, nil
+}
+
+// openDeleteLogConfirm validates that the selected log is inactive and opens
+// a confirmation modal before deleting it. Active logs are refused immediately
+// with a clear error status (and re-verified inside Service.DeleteLog).
+func (m *Model) openDeleteLogConfirm() tea.Cmd {
+	entry, ok := m.selectedLogEntry()
+	if !ok {
+		m.setStatusErr("no log selected")
+		return nil
+	}
+	if entry.Active {
+		if entry.WriterPID > 0 {
+			m.setStatusErr("cannot delete active log %s (still written by pid %d)", entry.ID, entry.WriterPID)
+		} else {
+			m.setStatusErr("cannot delete active log %s (still active)", entry.ID)
+		}
+		return nil
+	}
+	svc := m.svc
+	instances := append([]InstanceInfo(nil), m.instances...)
+	body := fmt.Sprintf("Delete log %s (%s)?\nSource: %s",
+		entry.ID, HumanBytes(entry.Size), orDash(entry.Source))
+	return m.openModal(&confirmModal{
+		title: "Delete log",
+		body:  body,
+		onConfirm: func(m *Model) tea.Cmd {
+			return m.startJob("delete log", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return svc.DeleteLog(ctx, instances, entry.ID, false)
+			}, func(value any, err error) tea.Cmd {
+				if err != nil {
+					m.setStatusErr("delete log: %v", err)
+					return m.refreshLogs()
+				}
+				res, _ := value.(DeleteLogResult)
+				if m.logs.previewID == res.ID {
+					m.logs.previewID = ""
+					m.logs.previewContent = ""
+					m.logs.previewErr = ""
+				}
+				m.setStatus("deleted log %s (%s freed)", res.ID, HumanBytes(res.BytesFreed))
+				m.addActivity(fmt.Sprintf("deleted log %s (%s)", res.ID, HumanBytes(res.BytesFreed)))
+				return m.refreshLogs()
+			})
+		},
+	})
+}
+
+// openPruneLogsConfirm counts inactive logs and opens a confirmation modal
+// showing how many files and bytes will be freed, or reports a friendly status
+// when there are 0 inactive logs to prune.
+func (m *Model) openPruneLogsConfirm() tea.Cmd {
+	var inactiveCount, activeCount int
+	var inactiveBytes int64
+	for _, e := range m.logs.entries {
+		if e.Active {
+			activeCount++
+			continue
+		}
+		inactiveCount++
+		inactiveBytes += e.Size
+	}
+	if inactiveCount == 0 {
+		if activeCount > 0 {
+			m.setStatus("no inactive logs to prune (%d active kept)", activeCount)
+		} else {
+			m.setStatus("no inactive logs to prune")
+		}
+		return nil
+	}
+	body := fmt.Sprintf("Delete %d inactive log(s) (%s)?", inactiveCount, HumanBytes(inactiveBytes))
+	if activeCount > 0 {
+		body += fmt.Sprintf("\n(%d active LIVE log(s) will be kept.)", activeCount)
+	} else {
+		body += "\n(Active logs are never pruned.)"
+	}
+	svc := m.svc
+	instances := append([]InstanceInfo(nil), m.instances...)
+	return m.openModal(&confirmModal{
+		title: "Prune inactive logs",
+		body:  body,
+		onConfirm: func(m *Model) tea.Cmd {
+			return m.startJob("prune logs", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return svc.PruneLogs(ctx, instances, false)
+			}, func(value any, err error) tea.Cmd {
+				if err != nil {
+					m.setStatusErr("prune logs: %v", err)
+					return m.refreshLogs()
+				}
+				res, _ := value.(PruneLogsResult)
+				if len(res.Removed) == 0 {
+					m.setStatus("no inactive logs to prune")
+				} else {
+					m.setStatus("pruned %d log(s), freed %s", len(res.Removed), HumanBytes(res.BytesFreed))
+					m.addActivity(fmt.Sprintf("pruned %d inactive log(s), freed %s", len(res.Removed), HumanBytes(res.BytesFreed)))
+				}
+				return m.refreshLogs()
+			})
+		},
+	})
 }
 
 // formatLogRowSource builds the concise human-readable source column for a

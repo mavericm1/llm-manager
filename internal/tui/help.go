@@ -101,6 +101,8 @@ func helpText() string {
 	b.WriteString("  ● LIVE logs (open llmmgr/engine writers) are highlighted & sorted first\n")
 	b.WriteString("  j/k         move (live tail preview updates automatically) · g/G top/bottom\n")
 	b.WriteString("  enter       open the selected log in the full-screen scrollable viewer\n")
+	b.WriteString("  d / Del     delete the selected inactive log (confirm; refuses active logs)\n")
+	b.WriteString("  P           prune all inactive logs (confirm; keeps active logs)\n")
 	b.WriteString("  a           toggle LIVE-only filter (only currently written logs)\n")
 	b.WriteString("  v           toggle right pane: Live Log Preview ↔ Activity Feed\n")
 	b.WriteString("  f           follow-tail toggle (on by default)\n")
