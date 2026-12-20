@@ -141,8 +141,9 @@ func (*Adapter) Version() int { return AdapterVersion }
 //
 // The capability set reflects what the pinned ik_llama.cpp build actually
 // supports (verified against the binary's --help and source, workstream
-// 2E): GGUF file sets, the full frozen endpoint set (/health, /v1/models,
-// /v1/chat/completions, /v1/completions, /v1/embeddings), --mmproj vision,
+// 2E): GGUF file sets, the text-generation endpoint set (/health,
+// /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings — no
+// image endpoints), --mmproj vision,
 // --embeddings, --flash-attn (auto|on|off|0|1), --cache-type-k/-v KV-cache
 // quantization and SSE streaming.
 //
@@ -163,16 +164,28 @@ func (a *Adapter) Capabilities(engine adapters.EngineRef) adapters.Capabilities 
 		// Frozen nil-vs-empty distinction: passed through untouched.
 		Architectures: engine.SupportedArchitectures,
 		Backends:      nil,
-		// The fork serves the full frozen endpoint set:
+		// The fork serves ONLY the text-generation endpoint set:
 		// /health, /v1/models, /v1/chat/completions, /v1/completions,
 		// /v1/embeddings (the last gated on --embeddings, which
-		// BuildCmd emits for embeddings workloads).
-		Endpoints:              append([]adapters.Endpoint(nil), adapters.AllEndpoints...),
-		SupportsVision:         true, // --mmproj multimodal projector support
-		SupportsEmbeddings:     true, // --embeddings enables /v1/embeddings
-		SupportsFlashAttention: true, // --flash-attn (auto|on|off|0|1)
-		SupportsKVCacheQuant:   true, // --cache-type-k / --cache-type-v
-		SupportsStreaming:      true, // SSE stream: true
+		// BuildCmd emits for embeddings workloads). The image endpoints
+		// (images.generations, images.edits) belong to diffusion
+		// engines and must NEVER be advertised here: the router's
+		// pre-residency capability gate would otherwise cold-load an
+		// LLM for a POST /v1/images/generations request that can only
+		// 404 upstream.
+		Endpoints: []adapters.Endpoint{
+			adapters.EndpointHealth,
+			adapters.EndpointModels,
+			adapters.EndpointChatCompletions,
+			adapters.EndpointCompletions,
+			adapters.EndpointEmbeddings,
+		},
+		SupportsVision:          true,  // --mmproj multimodal projector support
+		SupportsEmbeddings:      true,  // --embeddings enables /v1/embeddings
+		SupportsFlashAttention:  true,  // --flash-attn (auto|on|off|0|1)
+		SupportsKVCacheQuant:    true,  // --cache-type-k / --cache-type-v
+		SupportsStreaming:       true,  // SSE stream: true
+		SupportsImageGeneration: false, // ik-llama-server serves no image endpoints
 		// A CPU-only build ignores --gpu-layers (warning + no effect);
 		// nonzero offload is rejected pre-spawn on such engines.
 		SupportsGPULayers: engine.Backend != "cpu",

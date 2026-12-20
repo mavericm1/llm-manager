@@ -114,15 +114,27 @@ func (a *Adapter) Capabilities(engine adapters.EngineRef) adapters.Capabilities 
 		// Frozen nil-vs-empty distinction: passed through untouched.
 		Architectures: engine.SupportedArchitectures,
 		Backends:      nil,
-		// llama-server serves the full frozen endpoint set:
+		// llama-server serves ONLY the text-generation endpoint set:
 		// /health, /v1/models, /v1/chat/completions, /v1/completions,
-		// /v1/embeddings.
-		Endpoints:              append([]adapters.Endpoint(nil), adapters.AllEndpoints...),
-		SupportsVision:         true, // --mmproj multimodal projector support
-		SupportsEmbeddings:     true, // --embeddings
-		SupportsFlashAttention: true, // --flash-attn [on|off|auto]
-		SupportsKVCacheQuant:   true, // --cache-type-k / --cache-type-v
-		SupportsStreaming:      true, // SSE stream: true
+		// /v1/embeddings. The image endpoints (images.generations,
+		// images.edits) belong to diffusion engines and must NEVER be
+		// advertised here: the router's pre-residency capability gate
+		// would otherwise cold-load an LLM for a
+		// POST /v1/images/generations request that can only 404
+		// upstream.
+		Endpoints: []adapters.Endpoint{
+			adapters.EndpointHealth,
+			adapters.EndpointModels,
+			adapters.EndpointChatCompletions,
+			adapters.EndpointCompletions,
+			adapters.EndpointEmbeddings,
+		},
+		SupportsVision:          true,  // --mmproj multimodal projector support
+		SupportsEmbeddings:      true,  // --embeddings
+		SupportsFlashAttention:  true,  // --flash-attn [on|off|auto]
+		SupportsKVCacheQuant:    true,  // --cache-type-k / --cache-type-v
+		SupportsStreaming:       true,  // SSE stream: true
+		SupportsImageGeneration: false, // llama-server serves no image endpoints
 		// A CPU-only build cannot offload layers; nonzero
 		// --n-gpu-layers is rejected pre-spawn on such engines. An
 		// unknown backend ("" on external binaries) is not known to be

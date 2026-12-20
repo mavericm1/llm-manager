@@ -22,6 +22,12 @@ const (
 	EndpointCompletions Endpoint = "completions"
 	// EndpointEmbeddings is the embeddings endpoint.
 	EndpointEmbeddings Endpoint = "embeddings"
+	// EndpointImagesGenerations is the OpenAI-compatible image
+	// generation endpoint (POST /v1/images/generations).
+	EndpointImagesGenerations Endpoint = "images.generations"
+	// EndpointImagesEdits is the OpenAI-compatible image editing
+	// endpoint (POST /v1/images/edits).
+	EndpointImagesEdits Endpoint = "images.edits"
 )
 
 // AllEndpoints is the full set of contract endpoints, in stable order.
@@ -31,6 +37,8 @@ var AllEndpoints = []Endpoint{
 	EndpointChatCompletions,
 	EndpointCompletions,
 	EndpointEmbeddings,
+	EndpointImagesGenerations,
+	EndpointImagesEdits,
 }
 
 // Capabilities describes what a specific engine build supports. The manager
@@ -69,6 +77,12 @@ type Capabilities struct {
 	// SupportsGPULayers reports GPU layer offload support. A CPU-only
 	// engine must report false.
 	SupportsGPULayers bool `json:"supports_gpu_layers"`
+	// SupportsImageGeneration reports OpenAI-compatible image
+	// generation support (POST /v1/images/generations, with image
+	// editing via EndpointImagesEdits). Diffusion engines (e.g.
+	// stable-diffusion.cpp's sd-server) report true; chat engines
+	// report false.
+	SupportsImageGeneration bool `json:"supports_image_generation"`
 }
 
 // SupportsEndpoint reports whether the endpoint is served.

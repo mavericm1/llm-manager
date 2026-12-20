@@ -1,0 +1,25 @@
+# recipes/stable-diffusion.cpp/source.toml — shared source identity for the
+# prebuilt-upstream stable-diffusion.cpp variant recipes.
+#
+# This recipe family consumes the official upstream stable-diffusion.cpp
+# (leejet/stable-diffusion.cpp) GitHub Release binary assets directly
+# (mode = "prebuilt", linkage = "prebuilt-upstream", zero compilation),
+# following the same pattern as recipes/llama.cpp-prebuilt/. The engine
+# serves the sd-server image-generation API, handled by the sdcpp adapter
+# (adapter = "sd-server", internal/engines/adapters/sdcpp/).
+
+schema = 1
+name = "stable-diffusion.cpp"
+
+[source]
+repo = "https://github.com/leejet/stable-diffusion.cpp.git"
+# Pinned rolling-release snapshot master-1260-4aaf34b — the upstream repo
+# publishes per-commit "master-<build>-<shortsha>" release tags; the full
+# commit SHA is pinned even when tracking a tag (ARCHITECTURE.md §4).
+commit = "4aaf34b9868d73d60405e241e1f448428e38f941"
+upstream_version = "master-1260-4aaf34b"
+# No git submodules to pin for the prebuilt asset consumption.
+submodules = []
+# No dependency pins: a mode = "prebuilt" recipe consumes the verified
+# release ASSETS, never the source tree.
+dep = []

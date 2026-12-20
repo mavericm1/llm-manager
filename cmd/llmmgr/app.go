@@ -20,6 +20,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
@@ -355,10 +356,12 @@ func (a *App) Installer() (*installer.Installer, error) {
 }
 
 // AdapterRegistry builds the adapter registry with the v1 llama-server
-// adapter, the experimental ik-llama-server adapter AND the workstream 3B
-// mistral.rs adapter registered (ARCHITECTURE.md §7). mistral.rs is a
-// separate engine family with its own adapter record (§5 P2 "Rust driver,
-// safetensors set support and adapter conformance", §11 Phase 3 task 3B):
+// adapter, the experimental ik-llama-server adapter, the workstream 3B
+// mistral.rs adapter AND the stable-diffusion.cpp sd-server adapter
+// registered (ARCHITECTURE.md §7). mistral.rs is a separate engine family
+// with its own adapter record (§5 P2 "Rust driver, safetensors set support
+// and adapter conformance", §11 Phase 3 task 3B); sd-server is the
+// diffusion engine family serving the OpenAI-compatible image endpoints:
 // all adapters coexist side by side, resolved by (name, version).
 func (a *App) AdapterRegistry() *adapters.Registry {
 	reg := adapters.NewRegistry()
@@ -379,6 +382,11 @@ func (a *App) AdapterRegistry() *adapters.Registry {
 		// Unreachable for the built-in adapter; panic loudly rather
 		// than serve a broken registry.
 		panic(fmt.Sprintf("llmmgr: register mistralrs adapter: %v", err))
+	}
+	if err := sdcpp.NewAdapter(nil).Register(reg); err != nil {
+		// Unreachable for the built-in adapter; panic loudly rather
+		// than serve a broken registry.
+		panic(fmt.Sprintf("llmmgr: register sd-server adapter: %v", err))
 	}
 	return reg
 }
