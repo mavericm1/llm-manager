@@ -369,7 +369,7 @@ func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manage
 		return unprovisioned(fmt.Sprintf("model %s: %v", m.ID, err))
 	}
 
-	family := resolverFamily(m.EnginePolicy)
+	family, variant := parseEnginePolicy(m.EnginePolicy)
 	// Persisted runtime profile (2A): downloadableModels.json carries the
 	// normalized options (plus the fingerprint metadata key). A malformed
 	// record keeps the entry registered but unprovisioned with an
@@ -385,6 +385,7 @@ func (a *App) resolveCatalogEntry(ctx context.Context, models *modelstore.Manage
 	w, err := a.ResolveWorkload(ctx, workloadRequest{
 		Set:           set,
 		EngineFamily:  family,
+		Variant:       variant,
 		Options:       opts,
 		AllowAcquire:  false, // the router never downloads
 		PublicModelID: m.ID,
@@ -422,15 +423,25 @@ func catalogEntryStatus(e router.CatalogEntry) string {
 	return "missing"
 }
 
-// resolverFamily maps a catalog engine_policy onto the resolver family
-// filter: "" or "auto" selects among all candidates, any other value
-// restricts strictly to that family.
-func resolverFamily(policy string) string {
+// parseEnginePolicy maps a catalog engine_policy onto the resolver's
+// (EngineFamily, Variant) filter:
+//   - "" or "auto" -> ("auto", "")
+//   - "<family>/<variant>" (e.g. "llama.cpp/prebuilt-cuda12") -> ("<family>", "<variant>")
+//   - "<family>" (legacy family-only policy) -> ("<family>", "")
+func parseEnginePolicy(policy string) (string, string) {
 	p := strings.TrimSpace(policy)
 	if p == "" || p == "auto" {
-		return "auto"
+		return "auto", ""
 	}
-	return p
+	if family, variant, ok := strings.Cut(p, "/"); ok {
+		family = strings.TrimSpace(family)
+		variant = strings.TrimSpace(variant)
+		if family == "" {
+			return "auto", variant
+		}
+		return family, variant
+	}
+	return p, ""
 }
 
 // splitBind splits a "host:port" bind string into its parts, applying the

@@ -525,14 +525,11 @@ func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) 
 // gpu-layers, …, extra-arg) via applyPresetToForm. Bound on Tab 5
 // (Catalog) "r" and on "catalog" rows in Tab 6.
 func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
-	engineFamily := strings.TrimSpace(entry.EnginePolicy)
-	if engineFamily == "" || engineFamily == "auto" {
-		engineFamily = "auto"
-	}
+	engineFamily, engineVariant := parseEnginePolicy(entry.EnginePolicy)
 	fields := []formField{
 		newRequiredTextField("model ref", CatalogModelRef(entry), "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
 		newTextField("engine family", engineFamily, "auto or an explicit name (e.g. llama.cpp)"),
-		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
+		newTextField("variant", engineVariant, "explicit variant filter (e.g. cpu-avx2)"),
 		newChoiceField("backend", backendOptions, 0),
 		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
 		newTextField("quant", entry.Quant, "quantization override for the pull fallback"),

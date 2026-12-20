@@ -260,9 +260,10 @@ func catalogPrefillFromEntry(mm store.DownloadableModel) catalogPrefill {
 
 // catalogEnginePolicyOptions returns the selectable engine-policy choices for
 // the catalog form ("auto" followed by every active, non-revoked installed
-// engine family) and the index matching current. When editing an existing
-// entry whose engine_policy is not currently active, that policy is appended
-// and pre-selected so saving never silently overwrites it.
+// engine "<name>/<variant>") and the index matching current. When editing an
+// existing entry whose engine_policy is not currently active (or uses a
+// legacy family-only name), that policy is appended and pre-selected so
+// saving never silently overwrites it.
 func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
 	opts := []string{"auto"}
 	seen := map[string]bool{"auto": true}
@@ -280,9 +281,17 @@ func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
 			continue
 		}
 		name := strings.TrimSpace(v.Install.Name)
-		if name != "" && !seen[name] {
-			seen[name] = true
-			opts = append(opts, name)
+		variant := strings.TrimSpace(v.Install.Variant)
+		if name == "" {
+			continue
+		}
+		key := name
+		if variant != "" {
+			key = name + "/" + variant
+		}
+		if !seen[key] {
+			seen[key] = true
+			opts = append(opts, key)
 		}
 	}
 	if len(opts) > 2 {

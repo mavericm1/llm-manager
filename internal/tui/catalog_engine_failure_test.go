@@ -79,15 +79,18 @@ func TestCatalogFormEnginePolicyUsesActiveEngines(t *testing.T) {
 	ctx := context.Background()
 	svc, rt := newTestRuntime(t)
 
-	// Seed engine inventory: two active families (llama.cpp, llamAmpere),
-	// one inactive-only family (ik_llama.cpp), and one revoked active digest.
+	// Seed engine inventory: two active variants of llama.cpp (cuda13 + vulkan),
+	// one active llamAmpere (cuda13), one inactive-only family (ik_llama.cpp),
+	// and one revoked active digest.
 	err := svc.Stores().EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
-		doc.Installs["digest-llama"] = store.EngineInstall{Digest: "digest-llama", Name: "llama.cpp", Variant: "cuda", Origin: "registry"}
-		doc.Installs["digest-ampere"] = store.EngineInstall{Digest: "digest-ampere", Name: "llamAmpere", Variant: "cuda", Origin: "registry"}
+		doc.Installs["digest-llama-cuda13"] = store.EngineInstall{Digest: "digest-llama-cuda13", Name: "llama.cpp", Variant: "cuda13", Origin: "registry"}
+		doc.Installs["digest-llama-vulkan"] = store.EngineInstall{Digest: "digest-llama-vulkan", Name: "llama.cpp", Variant: "vulkan", Origin: "registry"}
+		doc.Installs["digest-ampere"] = store.EngineInstall{Digest: "digest-ampere", Name: "llamAmpere", Variant: "cuda13", Origin: "registry"}
 		doc.Installs["digest-ik"] = store.EngineInstall{Digest: "digest-ik", Name: "ik_llama.cpp", Variant: "cpu", Origin: "registry"}
 		doc.Installs["digest-revoked"] = store.EngineInstall{Digest: "digest-revoked", Name: "revoked-eng", Variant: "cpu", Origin: "registry"}
-		doc.Pointers["llama.cpp/cuda"] = store.EnginePointer{ActiveDigest: "digest-llama"}
-		doc.Pointers["llamAmpere/cuda"] = store.EnginePointer{ActiveDigest: "digest-ampere"}
+		doc.Pointers["llama.cpp/cuda13"] = store.EnginePointer{ActiveDigest: "digest-llama-cuda13"}
+		doc.Pointers["llama.cpp/vulkan"] = store.EnginePointer{ActiveDigest: "digest-llama-vulkan"}
+		doc.Pointers["llamAmpere/cuda13"] = store.EnginePointer{ActiveDigest: "digest-ampere"}
 		doc.Pointers["revoked-eng/cpu"] = store.EnginePointer{ActiveDigest: "digest-revoked"}
 		return nil
 	})
@@ -104,7 +107,7 @@ func TestCatalogFormEnginePolicyUsesActiveEngines(t *testing.T) {
 
 	m := New(svc, rt, TabCatalog)
 
-	// Adding a new entry offers "auto" + active non-revoked engines only.
+	// Adding a new entry offers "auto" + exact active non-revoked "<name>/<variant>" engines only.
 	_ = m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
 	f, ok := m.modal.(*formModal)
 	if !ok {
@@ -123,7 +126,7 @@ func TestCatalogFormEnginePolicyUsesActiveEngines(t *testing.T) {
 	if policyField.Kind != fieldChoice {
 		t.Fatalf("engine-policy field kind = %v, want fieldChoice", policyField.Kind)
 	}
-	wantOpts := []string{"auto", "llamAmpere", "llama.cpp"}
+	wantOpts := []string{"auto", "llamAmpere/cuda13", "llama.cpp/cuda13", "llama.cpp/vulkan"}
 	if !reflect.DeepEqual(policyField.options, wantOpts) {
 		t.Fatalf("engine-policy options = %v, want %v", policyField.options, wantOpts)
 	}
@@ -131,17 +134,28 @@ func TestCatalogFormEnginePolicyUsesActiveEngines(t *testing.T) {
 		t.Fatalf("engine-policy idx = %d, want 0 (auto)", policyField.idx)
 	}
 
-	// Editing an entry with an active engine pre-selects it.
-	opts, idx := m.catalogEnginePolicyOptions("llama.cpp")
-	if !reflect.DeepEqual(opts, wantOpts) || idx != 2 {
-		t.Fatalf("catalogEnginePolicyOptions(llama.cpp) = (%v, %d), want (%v, 2)", opts, idx, wantOpts)
+	// Editing an entry with an exact active engine/variant pre-selects it.
+	opts, idx := m.catalogEnginePolicyOptions("llama.cpp/vulkan")
+	if !reflect.DeepEqual(opts, wantOpts) || idx != 3 {
+		t.Fatalf("catalogEnginePolicyOptions(llama.cpp/vulkan) = (%v, %d), want (%v, 3)", opts, idx, wantOpts)
 	}
 
-	// Editing an entry with a non-active engine preserves it as the selected option.
-	opts, idx = m.catalogEnginePolicyOptions("custom-family")
-	wantPreserved := []string{"auto", "llamAmpere", "llama.cpp", "custom-family"}
-	if !reflect.DeepEqual(opts, wantPreserved) || idx != 3 {
-		t.Fatalf("catalogEnginePolicyOptions(custom-family) = (%v, %d), want (%v, 3)", opts, idx, wantPreserved)
+	// Editing an entry with a legacy family-only or non-active policy preserves it.
+	opts, idx = m.catalogEnginePolicyOptions("llamAmpere")
+	wantPreserved := []string{"auto", "llamAmpere/cuda13", "llama.cpp/cuda13", "llama.cpp/vulkan", "llamAmpere"}
+	if !reflect.DeepEqual(opts, wantPreserved) || idx != 4 {
+		t.Fatalf("catalogEnginePolicyOptions(llamAmpere) = (%v, %d), want (%v, 4)", opts, idx, wantPreserved)
+	}
+
+	// parseEnginePolicy splits <name>/<variant> accurately and stays compatible with legacy policies.
+	if fam, v := parseEnginePolicy("llama.cpp/cuda13"); fam != "llama.cpp" || v != "cuda13" {
+		t.Fatalf("parseEnginePolicy(llama.cpp/cuda13) = (%q, %q)", fam, v)
+	}
+	if fam, v := parseEnginePolicy("llamAmpere"); fam != "llamAmpere" || v != "" {
+		t.Fatalf("parseEnginePolicy(llamAmpere) = (%q, %q)", fam, v)
+	}
+	if fam, v := parseEnginePolicy("auto"); fam != "auto" || v != "" {
+		t.Fatalf("parseEnginePolicy(auto) = (%q, %q)", fam, v)
 	}
 }
 
