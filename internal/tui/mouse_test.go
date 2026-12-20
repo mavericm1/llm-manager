@@ -75,7 +75,7 @@ func seedModels(m *Model, n int) {
 // "n:Name") terminal widths.
 func TestTabSpansClickEveryTab(t *testing.T) {
 	for _, size := range []struct{ width, height int }{
-		{140, 35}, // full strip fits
+		{150, 35}, // full strip fits (ten tabs)
 		{100, 30}, // compact strip
 		{80, 30},  // compact strip
 	} {
@@ -124,13 +124,22 @@ func TestTabSpansMatchRenderedStrip(t *testing.T) {
 // tabSpans matches viewTabs.
 func TestTabStripLayoutChoice(t *testing.T) {
 	m := newTestModel(t, TabDashboard)
-	m.width, m.height = 140, 30
+	m.width, m.height = 150, 30
 	if label := ansiSGR.ReplaceAllString(m.tabSpans()[0].rendered, ""); !strings.Contains(label, "[1] Dashboard") {
 		t.Errorf("wide terminal: first tab label = %q, want the full [1] Dashboard layout", label)
 	}
 	m.width = 80
 	if label := ansiSGR.ReplaceAllString(m.tabSpans()[0].rendered, ""); !strings.Contains(label, "1:Dash") {
 		t.Errorf("narrow terminal: first tab label = %q, want the compact 1:Dash layout", label)
+	}
+	// The tenth tab (Config) keeps a digit: '0' in both layouts.
+	m.width = 80
+	if label := ansiSGR.ReplaceAllString(m.tabSpans()[TabConfig].rendered, ""); !strings.Contains(label, "0:Config") {
+		t.Errorf("compact strip: tenth tab label = %q, want 0:Config", label)
+	}
+	m.width = 150
+	if label := ansiSGR.ReplaceAllString(m.tabSpans()[TabConfig].rendered, ""); !strings.Contains(label, "[0] Config") {
+		t.Errorf("full strip: tenth tab label = %q, want [0] Config", label)
 	}
 }
 

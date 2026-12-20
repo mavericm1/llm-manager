@@ -69,9 +69,12 @@ func (m *Model) layoutTabStrip(compact bool) ([]tabLayout, string) {
 	var b strings.Builder
 	x := 0
 	for i := range tabNames {
-		label := fmt.Sprintf("[%d] %s", i+1, tabNames[i])
+		// Digit label: 1-9 for the first nine tabs, 0 for the tenth
+		// (Config) — the same digit the jump keybinding uses.
+		digit := (i + 1) % 10
+		label := fmt.Sprintf("[%d] %s", digit, tabNames[i])
 		if compact {
-			label = fmt.Sprintf("%d:%s", i+1, compactTabNames[i])
+			label = fmt.Sprintf("%d:%s", digit, compactTabNames[i])
 		}
 		style := normal
 		if Tab(i) == m.tab {
@@ -251,6 +254,19 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[p Pull]", Key: "p"},
 			{Label: "[a Alias]", Key: "a"},
 			{Label: "[c Catalog]", Key: "c"},
+		}
+	case TabDownloads:
+		return []uiButton{
+			{Label: "[p Pull/Resume]", Key: "p"},
+			{Label: "[x Stop]", Key: "x"},
+			{Label: "[Space Pause]", Key: " "},
+			{Label: "[Enter Detail]", Key: "enter"},
+			{Label: "[D Discard]", Key: "D"},
+			{Label: "[U Check]", Key: "U"},
+			{Label: "[u Check All]", Key: "u"},
+			{Label: "[/ Filter]", Key: "/"},
+			{Label: "[r Refresh]", Key: "r"},
+			{Label: "[d Drop]", Key: "d"},
 		}
 	case TabEngines:
 		if m.engines.view == 0 {
@@ -572,6 +588,16 @@ func (m *Model) tableGeometry() *tableGeom {
 			total:     len(m.hub.results),
 			minX:      0, maxX: m.width,
 		}
+	case TabDownloads:
+		if !m.downloads.loaded {
+			return nil
+		}
+		return &tableGeom{
+			firstRowY: 6 + boolInt(m.downloads.filter != ""),
+			maxRows:   m.height - 12,
+			total:     len(m.downloadsRows()),
+			minX:      0, maxX: m.width,
+		}
 	case TabEngines:
 		if m.engines.view == 0 {
 			return &tableGeom{
@@ -682,6 +708,8 @@ func (m *Model) tableCursor() int {
 			return m.hub.quantCursor
 		}
 		return m.hub.cursor
+	case TabDownloads:
+		return m.downloads.cursor
 	case TabEngines:
 		return m.engines.cursor
 	case TabCatalog:
@@ -712,6 +740,8 @@ func (m *Model) setTableCursor(row int) {
 		} else {
 			m.hub.cursor = row
 		}
+	case TabDownloads:
+		m.downloads.cursor = row
 	case TabEngines:
 		m.engines.cursor = row
 	case TabCatalog:

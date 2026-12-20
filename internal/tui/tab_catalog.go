@@ -9,6 +9,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -364,8 +365,58 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 		newTextField("profile", pre.ProfileName, "named runtime profile persisted with the entry (optional)"),
 	}
 	rtFields := runtimeFormFields()
-	if pre.Options != nil {
-		applyPresetToForm(rtFields, *pre.Options)
+
+	// Discover local vision projectors for this model: when more than one
+	// mmproj file exists, expose a selectable "mmproj" choice right after
+	// "vision" ("(auto)" lets the engine auto-pick one).
+	var mmprojs []LocalMMProj
+	if m.svc != nil && strings.TrimSpace(pre.Ref) != "" {
+		query := CatalogModelRef(store.DownloadableModel{
+			HFRef:    pre.Ref,
+			Quant:    pre.Quant,
+			Revision: pre.Revision,
+		})
+		mmprojs = m.svc.ListModelMMProjs(context.Background(), query)
+	}
+	mmprojIdx := 0
+	presetCopy := pre.Options
+	if len(mmprojs) > 1 && presetCopy != nil {
+		cp := *presetCopy
+		var selected string
+		selected, cp.ExtraArgs = extractMMProjFlag(cp.ExtraArgs)
+		if selected != "" {
+			for i, p := range mmprojs {
+				if filepath.Clean(selected) == p.AbsPath || filepath.Base(selected) == p.Filename {
+					mmprojIdx = i + 1
+					break
+				}
+			}
+		}
+		presetCopy = &cp
+	}
+	if presetCopy != nil {
+		applyPresetToForm(rtFields, *presetCopy)
+	}
+	if len(mmprojs) > 1 {
+		mmOpts := make([]string, 0, len(mmprojs)+1)
+		mmOpts = append(mmOpts, "(auto)")
+		for _, p := range mmprojs {
+			mmOpts = append(mmOpts, fmt.Sprintf("%s (%s)", p.Filename, HumanBytes(p.Size)))
+		}
+		mmField := newChoiceField("mmproj", mmOpts, mmprojIdx)
+		inserted := false
+		withMM := make([]formField, 0, len(rtFields)+1)
+		for _, rf := range rtFields {
+			withMM = append(withMM, rf)
+			if rf.Label == "vision" {
+				withMM = append(withMM, mmField)
+				inserted = true
+			}
+		}
+		if !inserted {
+			withMM = append(withMM, mmField)
+		}
+		rtFields = withMM
 	}
 	fields = append(fields, rtFields...)
 
@@ -379,11 +430,34 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 	f := &formModal{
 		title:  title,
 		fields: fields,
-		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
-			return m.submitCatalogForm(pre.Existing, values, checks)
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd {
+			return m.submitCatalogForm(pre.Existing, values, checks, choices, mmprojs)
 		},
 	}
 	return m.openModal(f)
+}
+
+// extractMMProjFlag removes any "--mmproj <val>" / "--mmproj=<val>" pair from
+// args, returning the last value found (if any) and the remaining args.
+func extractMMProjFlag(args []string) (string, []string) {
+	if len(args) == 0 {
+		return "", nil
+	}
+	var last string
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--mmproj" && i+1 < len(args) {
+			last = args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "--mmproj=") {
+			last = strings.TrimPrefix(args[i], "--mmproj=")
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return last, out
 }
 
 // applyPresetToForm pre-fills the runtime-option fields from a persisted
@@ -447,7 +521,7 @@ func applyPresetToForm(fields []formField, p presetOptions) {
 
 // submitCatalogForm validates and writes the catalog entry (the CLI's
 // catalog add resolution rules verbatim).
-func (m *Model) submitCatalogForm(existing bool, values map[string]string, checks map[string]bool) tea.Cmd {
+func (m *Model) submitCatalogForm(existing bool, values map[string]string, checks map[string]bool, choices map[string]int, mmprojs []LocalMMProj) tea.Cmd {
 	id := strings.TrimSpace(values["id"])
 	ref := strings.TrimSpace(values["ref"])
 	if id == "" || ref == "" {
@@ -458,6 +532,17 @@ func (m *Model) submitCatalogForm(existing bool, values map[string]string, check
 	if err != nil {
 		m.setStatusErr("%v", err)
 		return nil
+	}
+	// When multiple local mmproj files were presented via the choice field,
+	// apply the chosen projector when vision is enabled (index 0 = "(auto)"
+	// leaves --mmproj unset so the engine auto-picks the model's projector).
+	if len(mmprojs) > 1 {
+		_, opts.ExtraArgs = extractMMProjFlag(opts.ExtraArgs)
+		if checks["vision"] {
+			if idx := choices["mmproj"]; idx > 0 && idx <= len(mmprojs) {
+				opts.ExtraArgs = append(opts.ExtraArgs, "--mmproj", mmprojs[idx-1].AbsPath)
+			}
+		}
 	}
 	quantValue := strings.ToLower(strings.TrimSpace(values["quant"]))
 	profileName := strings.TrimSpace(values["profile"])

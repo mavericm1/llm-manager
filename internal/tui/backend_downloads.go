@@ -1,0 +1,319 @@
+package tui
+
+// Downloads backend: interrupted-transfer scanning (staged .partial files
+// plus their resume bookkeeping) and the read-only model revision (update)
+// checks of the Downloads tab. The revision checks NEVER update anything:
+// they only resolve the Hub's current main commit and compare it with the
+// locally pinned revision.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// updateCheckConcurrency bounds the parallel Hub revision resolutions of
+// CheckModelUpdates.
+const updateCheckConcurrency = 4
+
+// ---------------------------------------------------------------------------
+// Model revision (update) checks — read-only.
+// ---------------------------------------------------------------------------
+
+// ModelUpdateReport is the read-only revision check of one local model set.
+type ModelUpdateReport struct {
+	// DisplayID is the ModelDisplayID of the checked set.
+	DisplayID string
+	// Org / Repo are the repository components (per-model filtering).
+	Org  string
+	Repo string
+	// LocalRev / RemoteRev are 12-character shortened commit SHAs.
+	LocalRev  string
+	RemoteRev string
+	// Newer reports whether the Hub's main branch moved past LocalRev.
+	Newer bool
+	// Err is the resolution error, when any.
+	Err string
+}
+
+// CheckModelUpdates checks every local model set whose source is a pinned
+// Hub reference (hf:… with a 40-hex commit revision) for a newer upstream
+// revision: it resolves "main" once per repository (bounded concurrency)
+// and compares with the locally pinned revision. It is strictly READ-ONLY —
+// nothing is ever updated automatically; the report explains how to update.
+func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, error) {
+	sets, err := s.ListModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hub, err := s.HubClient()
+	if err != nil {
+		return nil, err
+	}
+
+	// Collect the pinned Hub sets, deduplicated per repository (one Hub
+	// resolution per org/repo regardless of how many quants are local).
+	type repoTarget struct{ org, repo string }
+	var targets []repoTarget
+	seen := map[repoTarget]bool{}
+	for _, set := range sets {
+		if !isPinnedHubSet(set) {
+			continue
+		}
+		t := repoTarget{org: set.Org, repo: set.Repo}
+		if !seen[t] {
+			seen[t] = true
+			targets = append(targets, t)
+		}
+	}
+
+	// Resolve every repository's main commit with bounded concurrency.
+	remote := make(map[repoTarget]string, len(targets))
+	remoteErr := make(map[repoTarget]string, len(targets))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, updateCheckConcurrency)
+	for _, t := range targets {
+		wg.Add(1)
+		go func(t repoTarget) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			sha, rerr := hub.ResolveCommit(ctx, t.org, t.repo, "main")
+			mu.Lock()
+			if rerr != nil {
+				remoteErr[t] = rerr.Error()
+			} else {
+				remote[t] = sha
+			}
+			mu.Unlock()
+		}(t)
+	}
+	wg.Wait()
+
+	// One report row per pinned set (deterministic display-ID order).
+	sort.Slice(sets, func(i, j int) bool { return ModelDisplayID(sets[i]) < ModelDisplayID(sets[j]) })
+	reports := make([]ModelUpdateReport, 0, len(sets))
+	for _, set := range sets {
+		if !isPinnedHubSet(set) {
+			continue
+		}
+		t := repoTarget{org: set.Org, repo: set.Repo}
+		r := ModelUpdateReport{
+			DisplayID: ModelDisplayID(set),
+			Org:       set.Org,
+			Repo:      set.Repo,
+			LocalRev:  shortRev(set.Revision),
+		}
+		if e, ok := remoteErr[t]; ok {
+			r.Err = e
+		} else if sha := remote[t]; sha != "" {
+			r.RemoteRev = shortRev(sha)
+			r.Newer = sha != set.Revision
+		}
+		reports = append(reports, r)
+	}
+	return reports, nil
+}
+
+// isPinnedHubSet reports whether a model set is a Hub-pulled set pinned to
+// an exact commit (the only sets a revision check can meaningfully compare).
+func isPinnedHubSet(set store.ModelSet) bool {
+	return strings.HasPrefix(set.Source, store.RefPrefixHub) && aliases.IsCommitSHA(set.Revision)
+}
+
+// shortRev shortens a commit SHA for display (12 characters).
+func shortRev(rev string) string {
+	if len(rev) > 12 {
+		return rev[:12]
+	}
+	return rev
+}
+
+// formatModelUpdateReports renders the revision-check report, including how
+// to update the sets whose upstream moved (re-pull with the new revision or
+// without the pinned revision — never automatically).
+func formatModelUpdateReports(reports []ModelUpdateReport) string {
+	var b strings.Builder
+	if len(reports) == 0 {
+		b.WriteString("No local models pinned to a Hub commit were found.\n")
+		return b.String()
+	}
+	newer := 0
+	for _, r := range reports {
+		status := fmt.Sprintf("up to date (%s)", orDash(r.LocalRev))
+		switch {
+		case r.Err != "":
+			status = "check failed: " + r.Err
+		case r.Newer:
+			status = "NEWER — remote main is at " + r.RemoteRev
+			newer++
+		}
+		fmt.Fprintf(&b, "%s\n  local %s → remote %s · %s\n", r.DisplayID, orDash(r.LocalRev), orDash(r.RemoteRev), status)
+	}
+	fmt.Fprintf(&b, "\n%d model set(s) checked · %d with a newer revision.\n", len(reports), newer)
+	if newer > 0 {
+		b.WriteString("\nUpdates are NEVER applied automatically. To update a set, re-pull it\n")
+		b.WriteString("with the new revision (hf:<org>/<repo>@<remote-rev>) or without the\n")
+		b.WriteString("pinned revision (hf:<org>/<repo>) so the reference re-resolves to main.\n")
+	}
+	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// Interrupted / resumable transfers (staged .partial files).
+// ---------------------------------------------------------------------------
+
+// PartialTransfer is one interrupted/resumable staged transfer found on
+// disk: a <dest>.partial file, optionally with its resume-identity
+// bookkeeping entry in the downloads cache directory.
+type PartialTransfer struct {
+	// PartialPath is the .partial file path.
+	PartialPath string
+	// DestPath is the final destination the partial stages for.
+	DestPath string
+	// Size is the current .partial size in bytes.
+	Size int64
+	// ModifiedAt is the .partial file's last write time.
+	ModifiedAt time.Time
+	// Age is how long ago the partial was last written.
+	Age time.Duration
+	// BookkeepingPath is the resume-identity file ("" when none exists).
+	BookkeepingPath string
+	// ExpectedSize is the bookkeeping-recorded total size (0 = unknown).
+	ExpectedSize int64
+}
+
+// ListPartialTransfers scans the model store for staged .partial files and
+// joins them with the resume-identity bookkeeping entries of the downloads
+// cache directory (dest, size and age). It is strictly read-only.
+func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
+	paths := s.effPaths()
+	bkByDest, bkSizes := s.partialBookkeepingIndex()
+
+	var out []PartialTransfer
+	_ = filepath.WalkDir(paths.ModelsDir(), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".partial") {
+			return nil
+		}
+		fi, serr := d.Info()
+		if serr != nil {
+			return nil
+		}
+		pt := PartialTransfer{
+			PartialPath: p,
+			DestPath:    strings.TrimSuffix(p, ".partial"),
+			Size:        fi.Size(),
+			ModifiedAt:  fi.ModTime(),
+			Age:         time.Since(fi.ModTime()),
+		}
+		if bk, ok := bkByDest[pt.DestPath]; ok {
+			pt.BookkeepingPath = bk
+			pt.ExpectedSize = bkSizes[pt.DestPath]
+		}
+		out = append(out, pt)
+		return nil
+	})
+	// Newest partials first.
+	sort.Slice(out, func(i, j int) bool { return out[i].ModifiedAt.After(out[j].ModifiedAt) })
+	return out, nil
+}
+
+// partialBookkeeping is the wire shape of one downloads-cache bookkeeping
+// file (mirrors the frozen internal/download bookkeeping record).
+type partialBookkeeping struct {
+	ExpectedSHA256 string `json:"expected_sha256"`
+	ExpectedSize   int64  `json:"expected_size"`
+	DestPath       string `json:"dest_path"`
+}
+
+// partialBookkeepingIndex reads every bookkeeping entry of the downloads
+// cache directory, keyed by its destination path (unreadable files are
+// skipped — the scan is best-effort and read-only).
+func (s *Service) partialBookkeepingIndex() (map[string]string, map[string]int64) {
+	byDest := map[string]string{}
+	sizes := map[string]int64{}
+	dir := s.effPaths().DownloadsCacheDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return byDest, sizes
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
+		if rerr != nil {
+			continue
+		}
+		var bk partialBookkeeping
+		if json.Unmarshal(data, &bk) != nil || bk.DestPath == "" {
+			continue
+		}
+		byDest[bk.DestPath] = filepath.Join(dir, e.Name())
+		sizes[bk.DestPath] = bk.ExpectedSize
+	}
+	return byDest, sizes
+}
+
+// DiscardPartialTransfer deletes one staged .partial file and its resume-
+// bookkeeping entry (the final destination is NEVER touched). The path must
+// be a .partial file inside the model store directory.
+func (s *Service) DiscardPartialTransfer(partialPath string) error {
+	partialPath = filepath.Clean(partialPath)
+	if !strings.HasSuffix(partialPath, ".partial") {
+		return fmt.Errorf("tui: discard: %q is not a .partial file", partialPath)
+	}
+	modelsDir := s.effPaths().ModelsDir()
+	rel, err := filepath.Rel(modelsDir, partialPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("tui: discard: %q is outside the model store", partialPath)
+	}
+	if err := os.Remove(partialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("tui: discard %s: %w", partialPath, err)
+	}
+	// Remove the matching bookkeeping entry (keyed by the destination path).
+	dest := strings.TrimSuffix(partialPath, ".partial")
+	dir := s.effPaths().DownloadsCacheDir()
+	entries, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		return nil
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			continue
+		}
+		var bk partialBookkeeping
+		if json.Unmarshal(data, &bk) != nil || bk.DestPath != dest {
+			continue
+		}
+		_ = os.Remove(path)
+	}
+	return nil
+}
+
+// bookkeepingPathFor mirrors the frozen internal/download bookkeeping file
+// naming (SHA-256 of the cleaned destination path) — used by tests and any
+// caller that needs the exact entry path of one destination.
+func bookkeepingPathFor(dir, dest string) string {
+	sum := sha256.Sum256([]byte(dest))
+	return filepath.Join(dir, hex.EncodeToString(sum[:])+".json")
+}

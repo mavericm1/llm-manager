@@ -81,6 +81,10 @@ type PullOptions struct {
 	// reference is explicit via pull"). Without it, a fully verified pinned
 	// set already on disk is reused without any Hub access.
 	Refresh bool
+	// Label is the optional human-readable transfer label recorded in the
+	// download tracker (additive: it never influences resolution, resume or
+	// verification; empty derives the label from the member file name).
+	Label string
 	// OnProgress, when non-nil, receives aggregate and per-file progress.
 	OnProgress func(PullProgress)
 }
@@ -214,11 +218,11 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		}
 	}
 
-	return m.pullPlanned(ctx, input, plan, dests, emit)
+	return m.pullPlanned(ctx, input, plan, dests, emit, opts.Label)
 }
 
 // pullPlanned runs transaction steps 3–6 under the per-model flock.
-func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.MemberPlan, dests []string, emit func(PullProgress)) (store.ModelSet, error) {
+func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.MemberPlan, dests []string, emit func(PullProgress), label string) (store.ModelSet, error) {
 	// Step 1 (cont.): acquire the per-model flock; released on EVERY exit
 	// path. It serializes Pull/Remove mutations of shared members.
 	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(plan.Org, plan.Repo, plan.ResolvedCommit))
@@ -314,6 +318,7 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 			ExpectedSHA256: mem.ExpectedSHA256,
 			ExpectedSize:   mem.ExpectedSize,
 			RequireSHA256:  requireSHA,
+			Label:          label,
 			OnProgress: func(ev download.ProgressEvent) {
 				emit(PullProgress{
 					Phase:            mapPullPhase(ev.Phase),

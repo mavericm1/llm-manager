@@ -113,6 +113,9 @@ The first-class form is `hf:<org>/<repo>[:<quant>][@<rev>]`. Resolve a floating
 revision to a full commit **once** before enumerating files. Use that commit for
 every subsequent metadata and content request. A locally resolved reference
 can be reused offline; refreshing a moving reference is explicit via `pull`.
+Read-only revision checks may resolve a pinned Hub model's upstream `main`
+commit to report newer revisions without modifying local state or
+auto-updating.
 
 `aliases.toml` beside `config.toml` maps names such as `qwen3:8b` to a repository
 and `qwen3:8b-q4_k_m` to a specific quantization. Ship example mappings only;
@@ -234,7 +237,11 @@ rather than guessing or silently dropping fields.
    for the same expected identity. Check `206` and `Content-Range`; restart on
    a full `200`. Re-resolve expired signed URLs at the pinned origin. Retry
    transient failures with bounded backoff and jitter. Report per-file and
-   aggregate bytes, resumed progress and verification state.
+   aggregate bytes, resumed progress and verification state. An optional
+   in-memory transfer tracker (`download.Tracker`) may observe in-flight
+   transfers (without recording URLs or tokens) to support live progress,
+   between-chunk pause/resume, context stop (keeping `.partial` resumable) and
+   explicit cancel/discard (deleting `.partial` and its bookkeeping entry).
 5. Hash the entire file, including resumed bytes, compare size and digest, then
    atomically rename it. Discard corrupt partials. Parse GGUF headers with
    bounded reads for architecture, trained context length, quant type and
@@ -721,7 +728,7 @@ internal/
   store/                     typed JSON stores: the five schema-versioned files,
                              migrations, atomic writes, flock locking
   modelstore/                file sets, transactions, locks and imports
-  download/                  HTTP transfers, resume and integrity
+  download/                  HTTP transfers, resume, integrity and optional live tracker
   gguf/                      bounded metadata reader
   catalog/aliases/           model references and local aliases
   engines/

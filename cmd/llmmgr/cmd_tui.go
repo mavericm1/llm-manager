@@ -21,7 +21,7 @@ import (
 func tuiCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	tabName := fs.String("tab", "dashboard", "initial tab: dashboard, models, hub, engines, catalog, aliases, profiles, logs, bench or config")
+	tabName := fs.String("tab", "dashboard", "initial tab: dashboard, models, hub, downloads, engines, catalog, aliases, profiles, logs, bench or config")
 	// The common registry flags of every other networked command, so
 	// `llmmgr tui --registry-url ... --channel ... --pubkey ...` behaves
 	// exactly like the CLI commands.
@@ -50,7 +50,7 @@ options:
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 	startTab, ok := tui.TabFromName(*tabName)
 	if !ok {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, downloads, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
 		return 2
 	}
 	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName), *noMouse)

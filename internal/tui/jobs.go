@@ -20,6 +20,8 @@ import (
 // jobProgress is one live progress snapshot of a running job (read by the
 // app tick for the header indicator and the job detail pane).
 type jobProgress struct {
+	// ID is the job ID (jobRunner.Cancel and the Downloads tab match on it).
+	ID int
 	// Label is the job label.
 	Label string
 	// Phase is the current phase ("resolving", "downloading", ...).
@@ -36,6 +38,8 @@ type jobProgress struct {
 	StartedAt time.Time
 	// Done marks the job finished (kept briefly for the summary).
 	Done bool
+	// Canceled marks a job whose context was cancelled through jobRunner.Cancel.
+	Canceled bool
 	// Err is the terminal error, when any.
 	Err string
 }
@@ -95,7 +99,7 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 	id := int(r.seq.Add(1))
 	ctx, cancel := context.WithCancel(context.Background())
 	r.mu.Lock()
-	r.jobs[id] = &jobProgress{Label: label, StartedAt: time.Now(), Percent: -1}
+	r.jobs[id] = &jobProgress{ID: id, Label: label, StartedAt: time.Now(), Percent: -1}
 	r.cancels[id] = cancel
 	r.order = append(r.order, id)
 	// Keep the registry bounded: drop the oldest jobs beyond 32.
@@ -139,6 +143,23 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 		cancel()
 		return jobResult{ID: id, Label: label, Value: value, Err: err, At: time.Now()}
 	}
+}
+
+// Cancel cancels one running job by ID: it invokes the stored CancelFunc
+// (aborting the job's context) and marks the job canceled. The terminal
+// jobResult still arrives (with the context error) so completion handlers
+// run normally. It reports whether the job was known.
+func (r *jobRunner) Cancel(id int) bool {
+	r.mu.Lock()
+	cancel, ok := r.cancels[id]
+	if j, exists := r.jobs[id]; exists && !j.Done {
+		j.Canceled = true
+	}
+	r.mu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+	}
+	return ok
 }
 
 // snapshot returns a consistent copy of the live job table (newest first).

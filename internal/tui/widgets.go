@@ -6,12 +6,14 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -32,7 +34,7 @@ var flashAttentionOptions = []string{"engine default", "on", "off"}
 // lower floor (tableMinColWidthTight) applies when the table is still too
 // wide after every column hit the first floor.
 const (
-	tableMinColWidth     = 6
+	tableMinColWidth      = 6
 	tableMinColWidthTight = 4
 )
 
@@ -560,64 +562,167 @@ func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
 // openPullForm opens the full pull form (every `llmmgr pull` flag) with
 // live progress rendering in the header.
 func (m *Model) openPullForm(prefillRef string) tea.Cmd {
+	return m.openPullFormWithProjectors(prefillRef, nil)
+}
+
+// openPullFormWithProjectors opens the pull form aware of the repository's
+// discovered vision projectors (mmproj files). When multiple projectors are
+// known, the mmproj field is a selectable choice (plus an option to open the
+// vertical projector list on submit) so the user never has to type a filename.
+func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []aliases.ProjectorSummary) tea.Cmd {
+	var mmprojField formField
+	multiProjector := len(projectors) > 1
+	switch {
+	case multiProjector:
+		opts := make([]string, 0, len(projectors)+1)
+		opts = append(opts, "(choose from list on submit)")
+		for _, p := range projectors {
+			opts = append(opts, fmt.Sprintf("%s (%s)", p.Filename, HumanBytes(p.Size)))
+		}
+		mmprojField = newChoiceField("mmproj", opts, 0)
+	case len(projectors) == 1:
+		mmprojField = newTextField("mmproj", "", fmt.Sprintf("auto: %s (%s)", projectors[0].Filename, HumanBytes(projectors[0].Size)))
+	default:
+		mmprojField = newTextField("mmproj", "", "projector disambiguator (leave blank to pick from list if multiple)")
+	}
 	f := &formModal{
 		title: "Pull model — every llmmgr pull flag",
 		fields: []formField{
 			newRequiredTextField("model ref", prefillRef, "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
 			newTextField("quant", "", "quantization override (merged with the reference quant)"),
 			newBoolField("include-vision", false),
-			newTextField("mmproj", "", "projector disambiguator when the repo has several"),
+			mmprojField,
 			newBoolField("refresh", false),
 		},
-		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd {
 			ref := strings.TrimSpace(values["model ref"])
 			if ref == "" {
 				m.setStatusErr("pull: model reference is required")
 				return nil
 			}
-			svc := m.svc
 			opts := PullOpts{
 				Quant:         strings.TrimSpace(values["quant"]),
 				IncludeVision: checks["include-vision"],
-				MMProj:        strings.TrimSpace(values["mmproj"]),
 				Refresh:       checks["refresh"],
+				// The tracker label lets the Downloads tab pause/resume
+				// the live member transfer of THIS pull by reference.
+				Label: ref,
 			}
-			return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
-				opts.OnProgress = func(p modelstore.PullProgress) {
-					detail := p.RelativePath
-					if p.MembersTotal > 0 {
-						detail = fmt.Sprintf("%s (%d/%d)", detail, p.MembersDone, p.MembersTotal)
+			if multiProjector {
+				if opts.IncludeVision {
+					idx := choices["mmproj"]
+					if idx <= 0 || idx > len(projectors) {
+						return m.openMMProjPicker(ref, opts, projectors)
 					}
-					if p.Phase != "" {
-						detail = string(p.Phase) + " " + detail
-					}
-					// Byte-based percentage when the total is known,
-					// member-count fallback otherwise.
-					percent := -1.0
-					if p.TotalBytes > 0 {
-						percent = float64(p.BytesTransferred) / float64(p.TotalBytes) * 100
-						if percent > 100 {
-							percent = 100
-						}
-					} else if p.MembersTotal > 0 {
-						percent = float64(p.MembersDone) / float64(p.MembersTotal) * 100
-					}
-					emit("download", detail, percent, p.BytesTransferred, p.TotalBytes)
+					opts.MMProj = projectors[idx-1].Filename
 				}
-				return svc.PullModel(ctx, ref, opts)
-			}, func(value any, err error) tea.Cmd {
-				if err != nil {
-					m.setStatusErr("pull: %v", err)
-					return nil
-				}
-				set, _ := value.(store.ModelSet)
-				m.setStatus("pulled %s", ModelDisplayID(set))
-				if m.tab == TabModels {
-					m.models.filter = ""
-				}
-				return m.refreshModels()
-			})
+			} else {
+				opts.MMProj = strings.TrimSpace(values["mmproj"])
+			}
+			return m.startPullJob(ref, opts)
 		},
 	}
 	return m.openModal(f)
+}
+
+// openMMProjPicker opens a filterable, mouse-clickable list of the
+// repository's vision projector (mmproj) files; choosing one starts the pull
+// with that exact projector selected.
+func (m *Model) openMMProjPicker(ref string, opts PullOpts, projectors []aliases.ProjectorSummary) tea.Cmd {
+	actions := make([]paletteAction, 0, len(projectors))
+	for _, proj := range projectors {
+		p := proj
+		actions = append(actions, paletteAction{
+			Title: p.Filename,
+			Hint:  HumanBytes(p.Size),
+			Run: func(m *Model) tea.Cmd {
+				picked := opts
+				picked.IncludeVision = true
+				picked.MMProj = p.Filename
+				return m.startPullJob(ref, picked)
+			},
+		})
+	}
+	m.setStatus("select a vision projector (mmproj) for %s", ref)
+	return m.openModal(newPickerModal("Select Vision Projector (mmproj)", actions))
+}
+
+// startPullJob executes a model pull in the background with live progress,
+// recent-history recording, and automatic multi-mmproj picker fallback when
+// include-vision hits an ambiguous projector repository.
+func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
+	svc := m.svc
+	if opts.Label == "" {
+		opts.Label = ref
+	}
+	return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
+		opts.OnProgress = func(p modelstore.PullProgress) {
+			detail := p.RelativePath
+			if p.MembersTotal > 0 {
+				detail = fmt.Sprintf("%s (%d/%d)", detail, p.MembersDone, p.MembersTotal)
+			}
+			if p.Phase != "" {
+				detail = string(p.Phase) + " " + detail
+			}
+			// Byte-based percentage when the total is known,
+			// member-count fallback otherwise.
+			percent := -1.0
+			if p.TotalBytes > 0 {
+				percent = float64(p.BytesTransferred) / float64(p.TotalBytes) * 100
+				if percent > 100 {
+					percent = 100
+				}
+			} else if p.MembersTotal > 0 {
+				percent = float64(p.MembersDone) / float64(p.MembersTotal) * 100
+			}
+			emit("download", detail, percent, p.BytesTransferred, p.TotalBytes)
+		}
+		return svc.PullModel(ctx, ref, opts)
+	}, func(value any, err error) tea.Cmd {
+		// When include-vision was requested on a repo with multiple mmproj
+		// files and no unambiguous selector was given, fetch the projector
+		// list and present a picker modal instead of forcing the user to
+		// type a filename.
+		if err != nil && opts.IncludeVision && errors.Is(err, aliases.ErrAmbiguousMMProj) {
+			origErr := err
+			return m.startJob("projectors "+ref, func(ctx context.Context, _ jobEmitter) (any, error) {
+				return svc.ListRepoQuants(ctx, ref)
+			}, func(v any, lerr error) tea.Cmd {
+				if lerr == nil {
+					if listing, ok := v.(QuantListing); ok && len(listing.Report.Projectors) > 0 {
+						return m.openMMProjPicker(ref, opts, listing.Report.Projectors)
+					}
+				}
+				m.recordDownloadHistory(downloadHistory{Ref: ref, Err: origErr.Error(), At: time.Now()})
+				m.setStatusErr("pull: %v", origErr)
+				return nil
+			})
+		}
+		// Record the terminal outcome in the Downloads tab's
+		// bounded recent list (state mutations happen here, in
+		// Update — never in the job goroutine).
+		entry := downloadHistory{Ref: ref, At: time.Now()}
+		if err != nil {
+			entry.Err = err.Error()
+		} else if set, ok := value.(store.ModelSet); ok {
+			entry.Display = ModelDisplayID(set)
+		}
+		m.recordDownloadHistory(entry)
+		if err != nil {
+			m.setStatusErr("pull: %v", err)
+			if m.tab == TabDownloads {
+				return m.refreshDownloads()
+			}
+			return nil
+		}
+		set, _ := value.(store.ModelSet)
+		m.setStatus("pulled %s", ModelDisplayID(set))
+		if m.tab == TabModels {
+			m.models.filter = ""
+		}
+		if m.tab == TabDownloads {
+			return tea.Batch(m.refreshModels(), m.refreshDownloads())
+		}
+		return m.refreshModels()
+	})
 }

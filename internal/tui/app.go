@@ -2,7 +2,7 @@ package tui
 
 // The root Bubble Tea model: the persistent header (brand, hardware badge,
 // live server pill, active runs pill, job indicator), the tab strip, the
-// nine tab views, the global keybindings, the modal stack and the
+// ten tab views, the global keybindings, the modal stack and the
 // background-job plumbing.
 
 import (
@@ -24,6 +24,7 @@ const (
 	TabDashboard Tab = iota
 	TabModels
 	TabHub
+	TabDownloads
 	TabEngines
 	TabCatalog
 	TabAliasesProfiles
@@ -34,7 +35,7 @@ const (
 
 // tabNames lists the tabs in strip order.
 var tabNames = []string{
-	"Dashboard", "Models", "Hub", "Engines", "Catalog", "Aliases/Profiles", "Logs", "Bench", "Config",
+	"Dashboard", "Models", "Hub", "Downloads", "Engines", "Catalog", "Aliases/Profiles", "Logs", "Bench", "Config",
 }
 
 // TabFromName maps a --tab name onto a tab ID.
@@ -46,6 +47,8 @@ func TabFromName(name string) (Tab, bool) {
 		return TabModels, true
 	case "hub":
 		return TabHub, true
+	case "downloads":
+		return TabDownloads, true
 	case "engines":
 		return TabEngines, true
 	case "catalog":
@@ -129,6 +132,7 @@ type Model struct {
 	dash            dashboardState
 	models          modelsState
 	hub             hubState
+	downloads       downloadsState
 	engines         enginesState
 	catalog         catalogState
 	aliasesProfiles aliasesProfilesState
@@ -336,6 +340,8 @@ func (m *Model) refreshTab() tea.Cmd {
 		return m.refreshModels()
 	case TabHub:
 		return m.refreshHub()
+	case TabDownloads:
+		return m.refreshDownloads()
 	case TabEngines:
 		return m.refreshEngines()
 	case TabCatalog:
@@ -518,6 +524,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if d >= '1' && d <= '9' {
 				return m, m.setTab(Tab(int(d) - '1'))
 			}
+			// With ten tabs the tenth (Config) keeps a digit: '0'.
+			if d == '0' && len(tabNames) >= 10 {
+				return m, m.setTab(Tab(len(tabNames) - 1))
+			}
 		}
 		// Tab-specific keys.
 		return m.updateTab(keyMsg)
@@ -534,6 +544,8 @@ func (m *Model) viewTab() string {
 		return m.viewModels()
 	case TabHub:
 		return m.viewHub()
+	case TabDownloads:
+		return m.viewDownloads()
 	case TabEngines:
 		return m.viewEngines()
 	case TabCatalog:
@@ -570,6 +582,7 @@ func (m *Model) paletteActions() []paletteAction {
 		paletteAction{Title: "Stop router server", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.stopServer() }},
 		paletteAction{Title: "Hot-reload server catalog", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.reloadServerCatalog() }},
 		paletteAction{Title: "Pull a model", Hint: "pull", Run: func(m *Model) tea.Cmd { return m.openPullForm("") }},
+		paletteAction{Title: "Check model updates", Hint: "downloads", Run: func(m *Model) tea.Cmd { return m.checkModelUpdatesJob("", "") }},
 		paletteAction{Title: "Import a local model", Hint: "import", Run: func(m *Model) tea.Cmd { return m.openImportForm("") }},
 		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
 		paletteAction{Title: "Edit storage paths (config.toml overrides)", Hint: "config", Run: func(m *Model) tea.Cmd { return m.openPathsForm() }},
@@ -590,6 +603,10 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 	case TabModels:
 		m.models.filter = value
 		return m.refreshModels()
+	case TabDownloads:
+		m.downloads.filter = value
+		m.downloads.cursor = 0
+		return nil
 	case TabCatalog:
 		m.catalog.filter = value
 		m.catalog.cursor = 0
@@ -622,6 +639,13 @@ func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
 			m.models.cursor = 0
 			m.setStatus("filter cleared")
 			return m.refreshModels(), true
+		}
+	case TabDownloads:
+		if m.downloads.filter != "" {
+			m.downloads.filter = ""
+			m.downloads.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
 		}
 	case TabCatalog:
 		if m.catalog.filter != "" {
@@ -664,6 +688,8 @@ func (m *Model) updateTab(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateModels(key)
 	case TabHub:
 		return m.updateHub(key)
+	case TabDownloads:
+		return m.updateDownloads(key)
 	case TabEngines:
 		return m.updateEngines(key)
 	case TabCatalog:
@@ -789,12 +815,12 @@ func (m *Model) viewHeader() string {
 // strip does not fit the terminal (100–120 column terminals keep every tab
 // visible, Config included).
 var compactTabNames = []string{
-	"Dash", "Models", "Hub", "Engines", "Catalog", "Aliases", "Logs", "Bench", "Config",
+	"Dash", "Models", "Hub", "Dl", "Engines", "Catalog", "Aliases", "Logs", "Bench", "Config",
 }
 
 // viewTabs renders the tab strip: the full "[n] Name" labels while they
 // fit the terminal width, otherwise the compact "n:Name" labels with zero
-// padding so all nine tabs (Config included) stay on one line.
+// padding so all ten tabs (Config included) stay on one line.
 func (m *Model) viewTabs() string {
 	full := m.renderTabStrip(false)
 	if m.width <= 0 || lipglossWidth(full) <= m.width {
@@ -836,6 +862,8 @@ func (m *Model) tabHint() string {
 			return "j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back"
 		}
 		return "s search · f format · o sort · Enter quants · q quant ref · p pull · a alias · c catalog"
+	case TabDownloads:
+		return "j/k move · g/G top/bottom · p pull/resume · x stop · space pause/resume · Enter detail · D discard partial · U/u check updates · / filter · r refresh · d drop finished"
 	case TabEngines:
 		if m.engines.view == 1 {
 			return "v switch view · Enter/a install+activate · i install · I advanced · B build · D details · m mode · f compat · S sync"

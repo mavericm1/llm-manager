@@ -105,11 +105,21 @@ func TestTabNavigationKeys(t *testing.T) {
 		t.Errorf("Shift+Tab: tab = %d, want %d", m.tab, want)
 	}
 
-	// Digit keys jump directly.
-	updated, _ = m.Update(key('5'))
+	// Digit keys jump directly ('0' is the tenth tab, Config).
+	updated, _ = m.Update(key('6'))
 	m = updated.(*Model)
-	if m.tab != Tab(4) {
-		t.Errorf("key 5 landed on tab %d, want 4 (Catalog)", m.tab)
+	if m.tab != TabCatalog {
+		t.Errorf("key 6 landed on tab %d, want Catalog", m.tab)
+	}
+	updated, _ = m.Update(key('4'))
+	m = updated.(*Model)
+	if m.tab != TabDownloads {
+		t.Errorf("key 4 landed on tab %d, want Downloads", m.tab)
+	}
+	updated, _ = m.Update(key('0'))
+	m = updated.(*Model)
+	if m.tab != TabConfig {
+		t.Errorf("key 0 landed on tab %d, want Config", m.tab)
 	}
 }
 

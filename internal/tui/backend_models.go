@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,7 +28,10 @@ type PullOpts struct {
 	IncludeVision bool
 	MMProj        string
 	Refresh       bool
-	OnProgress    func(modelstore.PullProgress)
+	// Label is the human-readable transfer label recorded in the shared
+	// download tracker (the Downloads tab matches pull jobs on it).
+	Label      string
+	OnProgress func(modelstore.PullProgress)
 }
 
 // ListModels returns every locally published model set.
@@ -60,6 +64,7 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProj,
 		Refresh:        opts.Refresh,
+		Label:          opts.Label,
 		OnProgress:     opts.OnProgress,
 	})
 }
@@ -440,4 +445,97 @@ func ModelQueryLabel(set store.ModelSet) string {
 		return set.Org + "/" + set.Repo + ":" + set.Quant
 	}
 	return set.Org + "/" + set.Repo
+}
+
+// LocalMMProj describes one local vision projector (mmproj) file discovered
+// for a model set.
+type LocalMMProj struct {
+	// AbsPath is the absolute filesystem path passed to --mmproj.
+	AbsPath string
+	// Filename is the base filename displayed to the user.
+	Filename string
+	// Size is the file size in bytes (0 when stat fails).
+	Size int64
+}
+
+// ListModelMMProjs discovers all local vision projector (*mmproj*.gguf) files
+// available for a model reference: any mmproj member recorded in the model
+// set plus any sibling *mmproj*.gguf files residing in the model's directory
+// (and, for symlinked imports, the symlink target's directory). Results are
+// deduplicated and sorted by filename ascending.
+func (s *Service) ListModelMMProjs(ctx context.Context, modelRef string) []LocalMMProj {
+	if strings.TrimSpace(modelRef) == "" {
+		return nil
+	}
+	s.mu.RLock()
+	al := s.cfg.Aliases
+	paths := s.paths
+	s.mu.RUnlock()
+	models := modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, nil), nil)
+	report, err := models.Inspect(ctx, modelRef)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []LocalMMProj
+	addFile := func(p string) {
+		p = filepath.Clean(p)
+		if p == "" || seen[p] {
+			return
+		}
+		info, serr := os.Stat(p)
+		if serr != nil || info.IsDir() {
+			return
+		}
+		seen[p] = true
+		out = append(out, LocalMMProj{
+			AbsPath:  p,
+			Filename: filepath.Base(p),
+			Size:     info.Size(),
+		})
+	}
+	scanDir := func(dir string) {
+		if dir == "" {
+			return
+		}
+		entries, rerr := os.ReadDir(dir)
+		if rerr != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			low := strings.ToLower(e.Name())
+			if strings.HasSuffix(low, ".gguf") && strings.Contains(low, "mmproj") {
+				addFile(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+
+	dirs := map[string]bool{}
+	if report.BaseDir != "" {
+		dirs[filepath.Clean(report.BaseDir)] = true
+	}
+	for _, mem := range report.Members {
+		if mem.Role == "mmproj" && mem.AbsPath != "" {
+			addFile(mem.AbsPath)
+		}
+		if mem.AbsPath != "" {
+			dirs[filepath.Dir(mem.AbsPath)] = true
+		}
+		if mem.SymlinkTarget != "" {
+			dirs[filepath.Dir(mem.SymlinkTarget)] = true
+		}
+	}
+	for dir := range dirs {
+		scanDir(dir)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Filename != out[j].Filename {
+			return out[i].Filename < out[j].Filename
+		}
+		return out[i].AbsPath < out[j].AbsPath
+	})
+	return out
 }
