@@ -59,6 +59,53 @@ jobs:
       - name: Python tests (build/tests, recipes, registry)
         run: nix develop --command python3 -m unittest discover -s build/tests -v
 
+      - name: Release pipeline tests (build/release)
+        run: nix develop --command python3 -m unittest discover -s build/release -v
+
+      - name: Prebuilt release dry-run (publish-status gate + artifact emission)
+        # Mirrors the release-engines workflow's "Emit prebuilt artifact
+        # entries from validated recipes" step with synthetic sizes: every
+        # mode = "prebuilt" recipe must pass the frozen 0A validator AND be
+        # listed as PUBLISH in docs/licensing/publish-status.json, or this
+        # fails exactly like the signing workflow would (UNLISTED/HOLD
+        # targets are refused). Zero network I/O.
+        run: |
+          set -euo pipefail
+          nix develop --command python3 - <<'PYEOF'
+          import json, subprocess, sys
+          from pathlib import Path
+
+          repo = Path.cwd()
+          sizes = {}
+          count = 0
+          for p in sorted((repo / "recipes").glob("*/*.toml")):
+              if p.name == "source.toml":
+                  continue
+              proc = subprocess.run(
+                  [sys.executable, str(repo / "recipes/schema/v1/validate-recipe.py"), str(p)],
+                  capture_output=True, text=True, check=True, timeout=60,
+              )
+              doc = json.loads(proc.stdout)
+              if doc.get("mode") != "prebuilt":
+                  continue
+              count += 1
+              pb = doc["prebuilt"]
+              for url in pb["urls"]:
+                  sizes[url] = 50_000_000 + count
+              for idx, comp in enumerate(pb.get("companions") or []):
+                  for url in comp["urls"]:
+                      sizes[url] = 10_000_000 + count * 10 + idx
+
+          sizes_path = Path("/tmp/prebuilt-dry-run-sizes.json")
+          sizes_path.write_text(json.dumps(sizes))
+          print(f"dry-run: {count} prebuilt recipes, {len(sizes)} pinned URLs")
+          PYEOF
+          nix develop --command ./scripts/prebuilt-artifacts.sh \
+            --out-dir /tmp/prebuilt-dry-run-artifacts \
+            --sizes-json /tmp/prebuilt-dry-run-sizes.json
+          echo "prebuilt release dry-run: PASS"
+
+
       - name: Release packaging smoke test (all platforms)
         run: nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --target all --out-dir /tmp/llmmgr-ci-dist
 
