@@ -403,3 +403,69 @@ func TestAliasesSourceFilterDefaultsToAll(t *testing.T) {
 		t.Errorf("Aliases view missing 'source: all' default:\n%s", view)
 	}
 }
+
+func TestRefreshDetachedPicksUpExternalCLIServe(t *testing.T) {
+	paths := config.PathsFromRoot(t.TempDir())
+	st, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatalf("ReadProcStartTime: %v", err)
+	}
+
+	// Verify detachedChildEnv sets LLMMGR_TUI_MANAGED=1 so TUI-spawned
+	// children don't double-register a CLI session.
+	env := detachedChildEnv(paths, "", false)
+	foundManaged := false
+	for _, kv := range env {
+		if kv == EnvTUIManaged+"=1" {
+			foundManaged = true
+			break
+		}
+	}
+	if !foundManaged {
+		t.Fatalf("detachedChildEnv did not set %s=1", EnvTUIManaged)
+	}
+
+	// Start a RuntimeManager with no running server (simulates an already-open TUI).
+	svc, err := NewService(ServiceConfig{Paths: paths})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	rt := NewRuntimeManager(svc)
+	if rt.ServerStatus().Running {
+		t.Fatal("expected server not running before external serve registers")
+	}
+
+	// Simulate an externally started CLI `llmmgr serve` registering itself.
+	ext := DetachedSession{
+		ID:            "cli-serve-ext",
+		Kind:          SessionKindServe,
+		PID:           os.Getpid(),
+		ProcStartTime: st,
+		Address:       "127.0.0.1:18080",
+		External:      true,
+		StartedAt:     time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := UpsertSession(paths, ext); err != nil {
+		t.Fatalf("UpsertSession: %v", err)
+	}
+	// Upserting another ID for the same live PID+ProcStartTime+Kind deduplicates.
+	ext2 := ext
+	ext2.ID = "cli-serve-ext-dup"
+	if err := UpsertSession(paths, ext2); err != nil {
+		t.Fatalf("UpsertSession dup: %v", err)
+	}
+	reconciled, err := ReconcileSessions(paths)
+	if err != nil {
+		t.Fatalf("ReconcileSessions: %v", err)
+	}
+	if len(reconciled) != 1 || reconciled[0].ID != ext2.ID {
+		t.Fatalf("ReconcileSessions = %+v, want single deduplicated entry %q", reconciled, ext2.ID)
+	}
+
+	// RefreshDetached picks up the externally started server automatically.
+	rt.RefreshDetached(context.Background())
+	status := rt.ServerStatus()
+	if !status.Running || status.Address != "127.0.0.1:18080" {
+		t.Fatalf("ServerStatus after RefreshDetached = %+v, want running on 127.0.0.1:18080", status)
+	}
+}
