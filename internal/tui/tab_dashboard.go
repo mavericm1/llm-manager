@@ -85,6 +85,8 @@ func (m *Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.showMetrics()
 	case "r": // refresh
 		return m, m.refreshTab()
+	case "q": // quit
+		return m.requestQuit()
 	}
 	return m, nil
 }

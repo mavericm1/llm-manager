@@ -190,3 +190,47 @@ func TestLogsPreviewShowsModelAndEngine(t *testing.T) {
 		t.Errorf("filteredLogEntries(cuda12) = %+v, want 1 matching engine log", filtered)
 	}
 }
+
+// TestDashboardQKeyQuits verifies that pressing 'q' on the Dashboard tab
+// quits immediately when idle, still quits after switching from a tab with an
+// open inline filter, and detaches/quits cleanly on a second 'q' when a
+// detached server is running.
+func TestDashboardQKeyQuits(t *testing.T) {
+	// 1. Idle Dashboard: 'q' quits immediately.
+	m := newTestModel(t, TabDashboard)
+	updated, cmd := m.Update(key('q'))
+	m = updated.(*Model)
+	if !m.quitting || cmd == nil {
+		t.Fatalf("idle dashboard 'q': quitting=%v cmd=%v, want true + tea.Quit", m.quitting, cmd != nil)
+	}
+
+	// 2. Switching from a filtered tab to Dashboard clears inputMode so 'q' quits.
+	m2 := newTestModel(t, TabLogs)
+	m2.inputMode = "filter logs"
+	m2.setTab(TabDashboard)
+	if m2.inputMode != "" {
+		t.Fatalf("setTab(TabDashboard) left inputMode=%q", m2.inputMode)
+	}
+	updated2, cmd2 := m2.Update(key('q'))
+	m2 = updated2.(*Model)
+	if !m2.quitting || cmd2 == nil {
+		t.Fatalf("dashboard 'q' after tab switch: quitting=%v cmd=%v, want true + tea.Quit", m2.quitting, cmd2 != nil)
+	}
+
+	// 3. Active detached server: first 'q' opens quitModal, second 'q' detaches & quits.
+	m3 := newTestModel(t, TabDashboard)
+	m3.rt.mu.Lock()
+	m3.rt.serverRunning = true
+	m3.rt.detachedServer = &DetachedSession{ID: "srv-1", Kind: SessionKindServe, PID: os.Getpid(), Address: "127.0.0.1:18080"}
+	m3.rt.mu.Unlock()
+	updated3, _ := m3.Update(key('q'))
+	m3 = updated3.(*Model)
+	if _, ok := m3.modal.(*quitModal); !ok {
+		t.Fatalf("active dashboard first 'q': modal=%T, want *quitModal", m3.modal)
+	}
+	updated3, cmd3 := m3.Update(key('q'))
+	m3 = updated3.(*Model)
+	if !m3.quitting || !m3.Detached() || cmd3 == nil {
+		t.Fatalf("active dashboard second 'q': quitting=%v detached=%v cmd=%v, want true/true/tea.Quit", m3.quitting, m3.Detached(), cmd3 != nil)
+	}
+}

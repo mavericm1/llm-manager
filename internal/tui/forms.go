@@ -806,12 +806,12 @@ func (q *quitModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	switch {
 	case keyMsg.Type == tea.KeyEsc || r == "c" || (!q.canDetach && r == "n"):
 		return nil, true
-	case q.canDetach && r == "d":
+	case q.canDetach && (r == "d" || r == "q" || keyMsg.Type == tea.KeyCtrlC):
 		if q.onDetach != nil {
 			return q.onDetach(m), true
 		}
 		return nil, true
-	case r == "s" || (!q.canDetach && (r == "y" || keyMsg.Type == tea.KeyEnter)):
+	case r == "s" || (!q.canDetach && (r == "y" || r == "q" || keyMsg.Type == tea.KeyEnter || keyMsg.Type == tea.KeyCtrlC)):
 		if q.onStopAll != nil {
 			return q.onStopAll(m), true
 		}

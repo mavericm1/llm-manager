@@ -327,6 +327,11 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 	if m.tab == t {
 		return m.refreshTab()
 	}
+	if m.inputMode != "" {
+		m.inputMode = ""
+		m.input.Blur()
+		m.input.SetValue("")
+	}
 	m.tab = t
 	return m.refreshTab()
 }
@@ -475,6 +480,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.inputMode != "" {
 		if keyMsg, ok := msg.(tea.KeyMsg); ok {
 			switch keyMsg.Type {
+			case tea.KeyCtrlC:
+				m.inputMode = ""
+				m.input.Blur()
+				m.input.SetValue("")
+				return m.requestQuit()
 			case tea.KeyEsc:
 				m.inputMode = ""
 				m.input.Blur()
