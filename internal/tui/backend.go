@@ -32,6 +32,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
@@ -490,8 +491,8 @@ func (s *Service) Installer() (*installer.Installer, error) {
 }
 
 // AdapterRegistry builds the adapter registry with the llama-server,
-// ik-llama-server and mistral.rs adapters registered (the same registry
-// the CLI serves).
+// ik-llama-server, mistral.rs and stable-diffusion.cpp sd-server adapters
+// registered (the same registry the CLI serves).
 func (s *Service) AdapterRegistry() *adapters.Registry {
 	reg := adapters.NewRegistry()
 	if err := llama.NewAdapter(nil).Register(reg); err != nil {
@@ -502,6 +503,9 @@ func (s *Service) AdapterRegistry() *adapters.Registry {
 	}
 	if err := mistralrs.NewAdapter(nil).Register(reg); err != nil {
 		panic(fmt.Sprintf("tui: register mistralrs adapter: %v", err))
+	}
+	if err := sdcpp.NewAdapter(nil).Register(reg); err != nil {
+		panic(fmt.Sprintf("tui: register sd-server adapter: %v", err))
 	}
 	return reg
 }

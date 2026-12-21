@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -411,7 +413,7 @@ func externalEngineRef(bin string) (adapters.EngineRef, error) {
 		ExecutablePath:   bin,
 		Name:             "external",
 		Version:          "external",
-		Adapter:          "llama-server",
+		Adapter:          externalAdapterName(bin),
 		AdapterVersion:   1,
 		Linkage:          adapters.LinkageExternal,
 		Origin:           adapters.OriginExternal,
@@ -419,6 +421,20 @@ func externalEngineRef(bin string) (adapters.EngineRef, error) {
 		// binary reports no registry-tested compatibility (unknown, not
 		// negative evidence).
 	}, nil
+}
+
+// externalAdapterName maps an external engine binary onto the adapter
+// that can drive it. Without a registry artifact the binary name is the
+// only signal available: stable-diffusion.cpp's sd-server gets its own
+// adapter (image generation/editing argv, health and error contract);
+// every other binary keeps the v1 default llama-server adapter
+// (ARCHITECTURE.md §2: "--engine-bin ... uses the selected adapter
+// (default: llama-server in v1)").
+func externalAdapterName(bin string) string {
+	if strings.EqualFold(filepath.Base(bin), sdcpp.AdapterName) {
+		return sdcpp.AdapterName
+	}
+	return "llama-server"
 }
 
 // hashFile returns the SHA-256 of the file content as 64-char lowercase

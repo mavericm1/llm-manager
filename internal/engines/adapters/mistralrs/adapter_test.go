@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,8 +137,27 @@ func TestCapabilities(t *testing.T) {
 	if caps.Architectures != nil {
 		t.Errorf("Architectures = %v, want nil (preserved)", caps.Architectures)
 	}
-	if len(caps.Endpoints) != len(adapters.AllEndpoints) {
-		t.Errorf("Endpoints = %v, want all %d contract endpoints", caps.Endpoints, len(adapters.AllEndpoints))
+	// mistralrs advertises exactly its text-generation endpoint set —
+	// and NEVER the image endpoints (the router's pre-residency
+	// capability gate must reject image requests on chat models before
+	// any cold-load).
+	wantEndpoints := []adapters.Endpoint{
+		adapters.EndpointHealth,
+		adapters.EndpointModels,
+		adapters.EndpointChatCompletions,
+		adapters.EndpointCompletions,
+		adapters.EndpointEmbeddings,
+	}
+	if !slices.Equal(caps.Endpoints, wantEndpoints) {
+		t.Errorf("Endpoints = %v, want exactly %v", caps.Endpoints, wantEndpoints)
+	}
+	for _, e := range []adapters.Endpoint{adapters.EndpointImagesGenerations, adapters.EndpointImagesEdits} {
+		if caps.SupportsEndpoint(e) {
+			t.Errorf("chat engine must not advertise endpoint %q", e)
+		}
+	}
+	if caps.SupportsImageGeneration {
+		t.Error("mistralrs must report SupportsImageGeneration false")
 	}
 	if !caps.SupportsVision || !caps.SupportsEmbeddings || !caps.SupportsStreaming {
 		t.Error("vision/embeddings/streaming must be supported (verified v0.9.5 flags/routes)")

@@ -29,9 +29,10 @@ import (
 // Router is the OpenAI-compatible HTTP surface: GET /healthz (always open,
 // independent of cold model state), GET /metrics (Prometheus + JSON
 // telemetry, ARCHITECTURE.md §9), GET /v1/models and the inference
-// endpoints POST /v1/chat/completions, POST /v1/completions and
-// POST /v1/embeddings, protected by bearer authentication when an API key
-// is configured.
+// endpoints POST /v1/chat/completions, POST /v1/completions,
+// POST /v1/embeddings and the OpenAI-compatible image endpoints
+// POST /v1/images/generations / POST /v1/images/edits, protected by
+// bearer authentication when an API key is configured.
 type Router struct {
 	catalog *Catalog
 	sched   *scheduler
@@ -88,6 +89,13 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	rt.mux.Handle("POST /v1/chat/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointChatCompletions)))
 	rt.mux.Handle("POST /v1/completions", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointCompletions)))
 	rt.mux.Handle("POST /v1/embeddings", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointEmbeddings)))
+	// OpenAI-compatible image endpoints (diffusion engines such as
+	// stable-diffusion.cpp's sd-server). Same bearer auth, body limiter,
+	// exact catalog lookup, capability gate, residency scheduler and
+	// metrics as the inference endpoints above; /v1/images/edits bodies
+	// may be multipart/form-data (the model is a form field).
+	rt.mux.Handle("POST /v1/images/generations", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointImagesGenerations)))
+	rt.mux.Handle("POST /v1/images/edits", rt.requireBearerAuth(rt.makeInferenceHandler(adapters.EndpointImagesEdits)))
 	// Any other /v1/ route: OpenAI-shaped 404 (authenticated surface).
 	rt.mux.Handle("/v1/", rt.requireBearerAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest, "not_found", "", "unknown router endpoint")
@@ -177,22 +185,65 @@ func (rt *Router) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 // modelEntryJSONFor builds one /v1/models entry for a catalog record.
+// The advertisement mirrors what the engine actually serves:
+//
+//   - "completion" is advertised ONLY when the engine serves a text
+//     generation endpoint (chat.completions or completions); a pure
+//     image-generation engine (Capabilities.SupportsImageGeneration
+//     without any text endpoint, e.g. stable-diffusion.cpp's sd-server)
+//     advertises "image_generation" alone and outputs image only.
+//   - "multimodal" + image INPUT modality when the workload carries an
+//     mmproj projector on a vision-capable engine (visionAdvertised).
+//   - "image_generation" + image OUTPUT modality when the engine
+//     supports image generation; image INPUT modality additionally when
+//     the engine also serves the image-edits endpoint (image edits take
+//     an input image). An engine serving BOTH text generation and image
+//     generation keeps "completion" + "image_generation" with text+image
+//     modalities; "image" is never duplicated in either modality list.
 func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
+	caps := e.Capabilities
+	servesTextGeneration := caps.SupportsEndpoint(adapters.EndpointChatCompletions) ||
+		caps.SupportsEndpoint(adapters.EndpointCompletions)
+	vision := visionAdvertised(e)
+	imageGeneration := caps.SupportsImageGeneration
+
 	entry := modelEntryJSON{
-		ID:           e.PublicID,
-		Object:       "model",
-		Created:      now,
-		Status:       rt.sched.statusFor(e),
-		Capabilities: []string{"completion"},
+		ID:      e.PublicID,
+		Object:  "model",
+		Created: now,
+		Status:  rt.sched.statusFor(e),
 	}
-	inputModalities := []string{"text"}
-	if visionAdvertised(e) {
+	if servesTextGeneration {
+		entry.Capabilities = append(entry.Capabilities, "completion")
+	}
+	if vision {
 		entry.Capabilities = append(entry.Capabilities, "multimodal")
+	}
+	if imageGeneration {
+		entry.Capabilities = append(entry.Capabilities, "image_generation")
+	}
+
+	// Input modalities: text always (the prompt); image when the engine
+	// is vision-advertised OR serves image generation with the edits
+	// endpoint. A single boolean guard keeps "image" from ever being
+	// duplicated when both apply.
+	inputModalities := []string{"text"}
+	if vision || (imageGeneration && caps.SupportsEndpoint(adapters.EndpointImagesEdits)) {
 		inputModalities = append(inputModalities, "image")
+	}
+	// Output modalities: text only for text-generation engines; image
+	// for image-generation engines. A pure image-generation engine
+	// outputs image only (never "text").
+	var outputModalities []string
+	if servesTextGeneration {
+		outputModalities = append(outputModalities, "text")
+	}
+	if imageGeneration {
+		outputModalities = append(outputModalities, "image")
 	}
 	entry.Architecture = &modelArchitectureJSON{
 		InputModalities:  inputModalities,
-		OutputModalities: []string{"text"},
+		OutputModalities: outputModalities,
 	}
 	return entry
 }
@@ -263,8 +314,10 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 
 		// 2. Exact catalog lookup of the top-level "model" value: unknown
 		//    IDs answer with an OpenAI-shaped 404 and ZERO network fetch
-		//    and ZERO loader invocation.
-		m, err := extractModel(body)
+		//    and ZERO loader invocation. JSON bodies carry "model" as a
+		//    top-level field; multipart/form-data bodies (OpenAI image
+		//    edits) carry it as a form field.
+		m, err := extractModelForRequest(r, body)
 		if err != nil {
 			WriteOpenAIError(rec, http.StatusBadRequest, errTypeInvalidRequest,
 				"missing_model", "model", `request body must carry a top-level string "model" field`)
@@ -310,9 +363,11 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 
 		// 6. Translate the public model ID only when the adapter requires
 		//    a different engine-side identifier; the bounded body bytes
-		//    are otherwise preserved verbatim for proxying.
+		//    are otherwise preserved verbatim for proxying. Translation
+		//    rewrites JSON bodies only: a multipart/form-data body
+		//    (image edits) is preserved verbatim, never rewritten.
 		outBody := body
-		if entry.Adapter != nil {
+		if entry.Adapter != nil && m.json {
 			if translated := entry.Adapter.TranslateModelID(entry.PublicID, entry.Workload); translated != m.id {
 				outBody = rewriteModelID(body, m, translated)
 			}

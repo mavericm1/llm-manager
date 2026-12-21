@@ -1,0 +1,56 @@
+# recipes/stable-diffusion.cpp/prebuilt-metal.toml — zero-compile Apple
+# Silicon Metal variant from the official upstream stable-diffusion.cpp
+# master-1260-4aaf34b GitHub Release.
+#
+# The official upstream macOS release binary is consumed directly under
+# linkage = "prebuilt-upstream" (same Option 1 pattern as
+# recipes/llama.cpp-prebuilt/). All digests below were downloaded and
+# measured 2026-12-20 from release master-1260-4aaf34b (commit
+# 4aaf34b9868d73d60405e241e1f448428e38f941):
+#
+#   - asset sd-master-4aaf34b-bin-Darwin-macOS-26.7.3-arm64.zip: flat
+#     archive holding sd-server (Metal backend, arm64) plus the bundled
+#     runtime support files and license texts at the archive root.
+
+revision = 1
+variant = "prebuilt-metal"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): the official upstream
+# release asset IS the deliverable — no compilation happens anywhere.
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1260-4aaf34b/sd-master-4aaf34b-bin-Darwin-macOS-26.7.3-arm64.zip",
+]
+# Measured 2026-12-20: sha256sum of the downloaded asset.
+sha256 = "666377dec4ade35f26d8798b255a3666c43dd074f9a0affecc74714792071dab"
+archive_format = "zip"
+executable_path = "sd-server"
+# Pinned executable digest: the exact sd-server inside the verified
+# archive (re-checked at install time against the extracted file).
+executable_sha256 = "7b639eeb0e0a71d64d9f66020c5f1ff8d05d6921589a4fdb685bbcfede2bcdca"
+
+[compatibility]
+os = "darwin"
+arch = "aarch64"
+backend = "metal"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# The engine serves GGUF and safetensors diffusion checkpoints.
+formats = ["gguf", "safetensors"]
+
+[package]
+executable = "sd-server"
+adapter = "sd-server"
+adapter_version = 1
+# The verified upstream archive ships its license texts inside the bundle;
+# the license texts are staged verbatim (no upstream_license reference
+# needed). The macOS bundle links BoringSSL (not OpenSSL).
+license_files = [
+  "stable-diffusion.cpp.txt",
+  "ggml.txt",
+  "libwebm.txt",
+  "libwebp.txt",
+  "boringssl.txt",
+]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,8 +99,8 @@ func TestIKLlamaAdapterRegister(t *testing.T) {
 // adapters coexist in one registry.
 type llamaServerStub struct{}
 
-func (*llamaServerStub) Name() string    { return "llama-server" }
-func (*llamaServerStub) Version() int    { return 1 }
+func (*llamaServerStub) Name() string { return "llama-server" }
+func (*llamaServerStub) Version() int { return 1 }
 func (*llamaServerStub) Capabilities(adapters.EngineRef) adapters.Capabilities {
 	return adapters.Capabilities{}
 }
@@ -109,7 +110,9 @@ func (*llamaServerStub) BuildCmd(adapters.Workload, string, int) (adapters.CmdSp
 func (*llamaServerStub) HealthCheck(context.Context, string) adapters.HealthResult {
 	return adapters.HealthResult{}
 }
-func (*llamaServerStub) ParseError(string) adapters.ClassifiedError { return adapters.ClassifiedError{} }
+func (*llamaServerStub) ParseError(string) adapters.ClassifiedError {
+	return adapters.ClassifiedError{}
+}
 func (*llamaServerStub) TranslateModelID(string, adapters.Workload) string { return "" }
 
 func TestIKLlamaCapabilities(t *testing.T) {
@@ -123,10 +126,27 @@ func TestIKLlamaCapabilities(t *testing.T) {
 	if caps.Architectures != nil {
 		t.Errorf("Architectures = %v, want nil (unknown) preserved from the engine ref", caps.Architectures)
 	}
-	for _, e := range adapters.AllEndpoints {
-		if !caps.SupportsEndpoint(e) {
-			t.Errorf("endpoint %q not supported", e)
+	// ik-llama-server advertises exactly its text-generation endpoint
+	// set — and NEVER the image endpoints (the router's pre-residency
+	// capability gate must reject image requests on chat models before
+	// any cold-load).
+	wantEndpoints := []adapters.Endpoint{
+		adapters.EndpointHealth,
+		adapters.EndpointModels,
+		adapters.EndpointChatCompletions,
+		adapters.EndpointCompletions,
+		adapters.EndpointEmbeddings,
+	}
+	if !slices.Equal(caps.Endpoints, wantEndpoints) {
+		t.Errorf("Endpoints = %v, want exactly %v", caps.Endpoints, wantEndpoints)
+	}
+	for _, e := range []adapters.Endpoint{adapters.EndpointImagesGenerations, adapters.EndpointImagesEdits} {
+		if caps.SupportsEndpoint(e) {
+			t.Errorf("chat engine must not advertise endpoint %q", e)
 		}
+	}
+	if caps.SupportsImageGeneration {
+		t.Error("ik-llama-server must report SupportsImageGeneration false")
 	}
 	if !caps.SupportsVision || !caps.SupportsEmbeddings || !caps.SupportsFlashAttention ||
 		!caps.SupportsKVCacheQuant || !caps.SupportsStreaming {

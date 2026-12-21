@@ -5,7 +5,9 @@
 //     loading ticks → ready, or terminal 503 failure), /v1/models,
 //     /v1/chat/completions (non-streaming and SSE streaming with
 //     configurable chunk delay and client-disconnect cancellation
-//     tracking), /v1/completions and /v1/embeddings.
+//     tracking), /v1/completions, /v1/embeddings and the OpenAI-compatible
+//     image endpoints /v1/images/generations and /v1/images/edits (JSON
+//     and multipart/form-data).
 //   - Adapter: a fake adapters.Adapter with configurable capabilities and
 //     ParseError patterns covering every ErrorClass.
 //   - Loader / FakeHandle: a fake adapters.WorkloadLoader +
@@ -20,8 +22,11 @@ package fake
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -91,6 +96,8 @@ type Server struct {
 	chatRequests      int
 	completionsReqs   int
 	embeddingsReqs    int
+	imageGenReqs      int
+	imageEditsReqs    int
 	modelsRequests    int
 	lastModel         string
 	clientCancelCount int
@@ -106,6 +113,8 @@ func NewServer(cfg ServerConfig) *Server {
 	mux.HandleFunc("/v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("/v1/completions", s.handleCompletions)
 	mux.HandleFunc("/v1/embeddings", s.handleEmbeddings)
+	mux.HandleFunc("/v1/images/generations", s.handleImageGenerations)
+	mux.HandleFunc("/v1/images/edits", s.handleImageEdits)
 	s.srv = httptest.NewServer(mux)
 	return s
 }
@@ -142,6 +151,21 @@ func (s *Server) EmbeddingsRequests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.embeddingsReqs
+}
+
+// ImageGenerationsRequests returns how many /v1/images/generations requests
+// were served.
+func (s *Server) ImageGenerationsRequests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.imageGenReqs
+}
+
+// ImageEditsRequests returns how many /v1/images/edits requests were served.
+func (s *Server) ImageEditsRequests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.imageEditsReqs
 }
 
 // ModelsRequests returns how many /v1/models requests were served.
@@ -266,6 +290,22 @@ type modelEntry struct {
 	Object  string `json:"object"`
 	Created int64  `json:"created"`
 }
+
+// imagesResponse is the OpenAI-shaped image generation/editing response.
+type imagesResponse struct {
+	Created int64        `json:"created"`
+	Data    []imageEntry `json:"data"`
+}
+
+// imageEntry is one generated/edited image: a deterministic tiny PNG in
+// base64 (the fake engine never produces real image data).
+type imageEntry struct {
+	B64JSON string `json:"b64_json"`
+}
+
+// fakeImageB64JSON is a deterministic 1x1 PNG rendered as base64: every
+// fake image response carries exactly this payload.
+const fakeImageB64JSON = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
 type modelsResponse struct {
 	Object string       `json:"object"`
@@ -461,6 +501,112 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		Model: req.Model,
 		Usage: usageInfo{PromptTokens: 1, CompletionTokens: 0, TotalTokens: 1},
 	})
+}
+
+// handleImageGenerations serves POST /v1/images/generations with a
+// deterministic OpenAI-shaped response (JSON request body).
+func (s *Server) handleImageGenerations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error")
+		return
+	}
+	model, err := decodeImageModel(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid request body: "+err.Error(), "invalid_request_error")
+		return
+	}
+	s.recordRequest(&s.imageGenReqs, model)
+	if strings.TrimSpace(model) == "" {
+		writeAPIError(w, http.StatusBadRequest, "model is required", "invalid_request_error")
+		return
+	}
+	writeImageResponse(w)
+}
+
+// handleImageEdits serves POST /v1/images/edits. OpenAI image edits are
+// multipart/form-data (the model is a form field alongside the image
+// file); JSON edit requests are also accepted for router tests.
+func (s *Server) handleImageEdits(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed", "invalid_request_error")
+		return
+	}
+	model, err := decodeImageModel(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid request body: "+err.Error(), "invalid_request_error")
+		return
+	}
+	s.recordRequest(&s.imageEditsReqs, model)
+	if strings.TrimSpace(model) == "" {
+		writeAPIError(w, http.StatusBadRequest, "model is required", "invalid_request_error")
+		return
+	}
+	writeImageResponse(w)
+}
+
+// writeImageResponse writes the deterministic OpenAI image response.
+func writeImageResponse(w http.ResponseWriter) {
+	writeJSON(w, http.StatusOK, imagesResponse{
+		Created: time.Now().Unix(),
+		Data:    []imageEntry{{B64JSON: fakeImageB64JSON}},
+	})
+}
+
+// decodeImageModel extracts the "model" field of an image request: JSON
+// bodies are decoded structurally; multipart/form-data bodies (OpenAI
+// /v1/images/edits) are parsed with mime/multipart and the "model" form
+// field is returned. File parts are never buffered.
+func decodeImageModel(r *http.Request) (string, error) {
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		return decodeImageModelMultipart(r)
+	}
+	var req struct {
+		Model string `json:"model"`
+	}
+	if err := decodeRequest(r, &req); err != nil {
+		return "", err
+	}
+	return req.Model, nil
+}
+
+// maxFormValueBytes bounds a single multipart form-field value read by the
+// fake server (the "model" field is tiny; anything larger is an error).
+const maxFormValueBytes = 64 << 10
+
+// decodeImageModelMultipart parses a multipart/form-data body and returns
+// the first "model" form-field value. Parts other than "model" are closed
+// without buffering their (potentially large) content.
+func decodeImageModelMultipart(r *http.Request) (string, error) {
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return "", fmt.Errorf("malformed multipart Content-Type: %w", err)
+	}
+	boundary, ok := params["boundary"]
+	if !ok || boundary == "" {
+		return "", fmt.Errorf("multipart Content-Type has no boundary")
+	}
+	mr := multipart.NewReader(r.Body, boundary)
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return "", nil // no "model" field: the caller reports it missing
+			}
+			return "", err
+		}
+		if part.FormName() == "model" {
+			val, readErr := io.ReadAll(io.LimitReader(part, maxFormValueBytes+1))
+			_ = part.Close()
+			if readErr != nil {
+				return "", readErr
+			}
+			if len(val) > maxFormValueBytes {
+				return "", fmt.Errorf("multipart form field %q exceeds %d bytes", "model", maxFormValueBytes)
+			}
+			return string(val), nil
+		}
+		_ = part.Close()
+	}
 }
 
 // responseWords splits the canned reply into deterministic stream chunks.

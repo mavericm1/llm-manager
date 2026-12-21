@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -163,11 +166,16 @@ func (bl *BodyLimiter) Reserved() int64 {
 // body. spanStart/spanEnd are the byte offsets of the quoted value
 // (including quotes); id is the decoded model ID. Only the model value is
 // ever materialized — base64 vision payloads and other fields are never
-// decoded or copied.
+// decoded or copied. json reports whether the span points into a JSON
+// body and the value is rewritable via rewriteModelID; multipart/
+// form-data extractions (OpenAI POST /v1/images/edits) carry json false
+// and a zero span: their bounded body is preserved verbatim for proxying
+// and is never rewritten.
 type modelSpan struct {
 	id        string
 	spanStart int
 	spanEnd   int
+	json      bool
 }
 
 // ErrModelMissing marks a request body without a usable top-level string
@@ -223,7 +231,7 @@ func extractModel(body []byte) (modelSpan, error) {
 					if err != nil {
 						return modelSpan{}, err
 					}
-					return modelSpan{id: id, spanStart: k, spanEnd: vNext}, nil
+					return modelSpan{id: id, spanStart: k, spanEnd: vNext, json: true}, nil
 				}
 			}
 			i = next
@@ -289,4 +297,86 @@ func rewriteModelID(body []byte, m modelSpan, translated string) []byte {
 	out = append(out, quoted...)
 	out = append(out, body[m.spanEnd:]...)
 	return out
+}
+
+// ---------------------------------------------------------------------------
+// Content-type-aware extraction (JSON and multipart/form-data).
+// ---------------------------------------------------------------------------
+
+// maxMultipartModelValueBytes bounds the "model" form-field value read
+// from a multipart/form-data body: the field is a model ID, never more
+// than a few hundred bytes; anything larger is treated as missing.
+const maxMultipartModelValueBytes = 64 << 10
+
+// extractModelForRequest extracts the top-level "model" value of a bounded
+// request body, honoring the request Content-Type:
+//
+//   - multipart/form-data (OpenAI POST /v1/images/edits carries "model"
+//     as a form field alongside the image file): the form fields are
+//     parsed with mime/multipart; the returned span is NOT rewritable
+//     (json false) — the bounded multipart body is preserved verbatim for
+//     proxying (ARCHITECTURE.md §9 step 1: "Avoid decoding base64 vision
+//     payloads into extra copies. Preserve the bounded body for
+//     proxying").
+//   - anything else (application/json and friends): the minimal JSON
+//     structure walk of extractModel, with a rewritable span.
+//
+// A missing or unusable "model" value yields ErrModelMissing for both
+// shapes, so the caller answers the OpenAI-shaped 400 uniformly.
+func extractModelForRequest(r *http.Request, body []byte) (modelSpan, error) {
+	if isMultipartRequest(r) {
+		id, err := extractMultipartModel(r.Header.Get("Content-Type"), body)
+		if err != nil {
+			return modelSpan{}, err
+		}
+		return modelSpan{id: id}, nil
+	}
+	return extractModel(body)
+}
+
+// isMultipartRequest reports whether the request declares a
+// multipart/form-data Content-Type. mime.ParseMediaType lowercases the
+// media type and rejects malformed headers, so the comparison is exact
+// ("multipart/form-dataX" no longer matches) and a missing or malformed
+// Content-Type is safely not multipart.
+func isMultipartRequest(r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "multipart/form-data"
+}
+
+// extractMultipartModel parses a multipart/form-data body and returns the
+// first non-empty "model" form-field value. File parts (the image payload
+// of an OpenAI image edit) are closed without buffering their content:
+// only the small form fields are ever materialized.
+func extractMultipartModel(contentType string, body []byte) (string, error) {
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return "", ErrModelMissing
+	}
+	boundary := params["boundary"]
+	if boundary == "" {
+		return "", ErrModelMissing
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			// io.EOF (no more parts) and any parse error both mean
+			// "no usable model field": the caller answers 400.
+			return "", ErrModelMissing
+		}
+		if part.FormName() == "model" {
+			val, readErr := io.ReadAll(io.LimitReader(part, maxMultipartModelValueBytes+1))
+			_ = part.Close()
+			if readErr != nil || len(val) > maxMultipartModelValueBytes {
+				return "", ErrModelMissing
+			}
+			if id := strings.TrimSpace(string(val)); id != "" {
+				return id, nil
+			}
+			return "", ErrModelMissing
+		}
+		// Non-model fields (and file parts): close without buffering.
+		_ = part.Close()
+	}
 }

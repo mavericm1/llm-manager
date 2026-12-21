@@ -21,6 +21,7 @@ import (
 	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -739,11 +740,23 @@ func externalEngineRef(bin string) (adapters.EngineRef, error) {
 		ExecutablePath:   bin,
 		Name:             "external",
 		Version:          "external",
-		Adapter:          "llama-server",
+		Adapter:          externalAdapterName(bin),
 		AdapterVersion:   1,
 		Linkage:          adapters.LinkageExternal,
 		Origin:           adapters.OriginExternal,
 	}, nil
+}
+
+// externalAdapterName maps an external engine binary onto the adapter
+// that can drive it (the CLI's externalAdapterName): the binary name is
+// the only signal available without a registry artifact.
+// stable-diffusion.cpp's sd-server gets its own adapter; every other
+// binary keeps the v1 default llama-server adapter.
+func externalAdapterName(bin string) string {
+	if strings.EqualFold(filepath.Base(bin), sdcpp.AdapterName) {
+		return sdcpp.AdapterName
+	}
+	return "llama-server"
 }
 
 // hashFile returns the SHA-256 of the file content as 64-char lowercase hex.

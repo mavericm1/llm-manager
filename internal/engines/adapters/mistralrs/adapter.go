@@ -170,16 +170,28 @@ func (a *Adapter) Capabilities(engine adapters.EngineRef) adapters.Capabilities 
 		// Frozen nil-vs-empty distinction: passed through untouched.
 		Architectures: engine.SupportedArchitectures,
 		Backends:      nil,
-		// mistralrs serve exposes the full frozen endpoint set:
+		// mistralrs serve exposes ONLY the text-generation endpoint set:
 		// /health, /v1/models, /v1/chat/completions, /v1/completions,
-		// /v1/embeddings (verified route registry in v0.9.5).
-		Endpoints:              append([]adapters.Endpoint(nil), adapters.AllEndpoints...),
-		SupportsVision:         true,  // serve multimodal + --mmproj (GGUF)
-		SupportsEmbeddings:     true,  // /v1/embeddings + serve embedding
-		SupportsFlashAttention: false, // no flash-attn flag in v0.9.5
-		SupportsKVCacheQuant:   false, // unified --pa-cache-type only
-		SupportsStreaming:      true,  // SSE stream: true
-		SupportsGPULayers:      engine.Backend != "cpu",
+		// /v1/embeddings (verified route registry in v0.9.5). The image
+		// endpoints (images.generations, images.edits) belong to
+		// diffusion engines and must NEVER be advertised here: the
+		// router's pre-residency capability gate would otherwise
+		// cold-load an LLM for a POST /v1/images/generations request
+		// that can only 404 upstream.
+		Endpoints: []adapters.Endpoint{
+			adapters.EndpointHealth,
+			adapters.EndpointModels,
+			adapters.EndpointChatCompletions,
+			adapters.EndpointCompletions,
+			adapters.EndpointEmbeddings,
+		},
+		SupportsVision:          true,  // serve multimodal + --mmproj (GGUF)
+		SupportsEmbeddings:      true,  // /v1/embeddings + serve embedding
+		SupportsFlashAttention:  false, // no flash-attn flag in v0.9.5
+		SupportsKVCacheQuant:    false, // unified --pa-cache-type only
+		SupportsStreaming:       true,  // SSE stream: true
+		SupportsImageGeneration: false, // mistralrs serves no image endpoints
+		SupportsGPULayers:       engine.Backend != "cpu",
 	}
 	if engine.Backend != "" {
 		caps.Backends = []string{engine.Backend}
