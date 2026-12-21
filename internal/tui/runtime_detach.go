@@ -108,10 +108,15 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 
 		case SessionKindRun:
 			r.mu.Lock()
-			r.detachedRuns[sess.ID] = sess
+			_, already := r.detachedRuns[sess.ID]
+			if !already {
+				r.detachedRuns[sess.ID] = sess
+			}
 			r.mu.Unlock()
-			summary.Runs = append(summary.Runs, sess)
-			r.emit(EventRun, fmt.Sprintf("reattached to model run %s (pid %d, %s)", sess.ModelLabel, sess.PID, sess.Address), sess.ID)
+			if !already {
+				summary.Runs = append(summary.Runs, sess)
+				r.emit(EventRun, fmt.Sprintf("reattached to model run %s (pid %d, %s)", sess.ModelLabel, sess.PID, sess.Address), sess.ID)
+			}
 		}
 	}
 	return summary
@@ -123,6 +128,7 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 	r.mu.Lock()
 	var srvCopy *DetachedSession
+	serverRunning := r.serverRunning
 	if r.detachedServer != nil {
 		cp := *r.detachedServer
 		srvCopy = &cp
@@ -133,6 +139,12 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 		runs = append(runs, s)
 	}
 	r.mu.Unlock()
+
+	if srvCopy == nil && !serverRunning {
+		// Pick up an externally started `llmmgr serve` (e.g. launched from
+		// another terminal after the TUI was already open).
+		r.Reattach(ctx)
+	}
 
 	if srvCopy != nil {
 		if !isSessionAlive(*srvCopy) {
@@ -801,6 +813,7 @@ func detachedChildEnv(paths config.Paths, apiKey string, setAPIKey bool) []strin
 	setXDG("XDG_DATA_HOME", paths.DataHome())
 	setXDG("XDG_CACHE_HOME", paths.CacheHome())
 	setXDG("XDG_STATE_HOME", paths.StateHome())
+	env = setOrReplaceEnv(env, EnvTUIManaged, "1")
 	return env
 }
 
@@ -845,7 +858,14 @@ func stopVerifiedProcess(ctx context.Context, sess DetachedSession) error {
 	if !isSessionAlive(sess) {
 		return nil // already exited
 	}
-	if err := signalProcessGroup(sess.PID, syscall.SIGTERM); err != nil {
+	sendSig := signalProcessGroup
+	if sess.External {
+		// Externally started processes share their caller's process group;
+		// signal only the verified PID (llmmgr serve's SIGTERM handler shuts
+		// down its own supervised engine children cleanly).
+		sendSig = signalProcess
+	}
+	if err := sendSig(sess.PID, syscall.SIGTERM); err != nil {
 		if !isSessionAlive(sess) {
 			return nil
 		}
@@ -863,14 +883,14 @@ func stopVerifiedProcess(ctx context.Context, sess DetachedSession) error {
 		case <-ctx.Done():
 			// Re-verify identity before escalating on context expiry.
 			if isSessionAlive(sess) {
-				_ = signalProcessGroup(sess.PID, syscall.SIGKILL)
+				_ = sendSig(sess.PID, syscall.SIGKILL)
 			}
 			return fmt.Errorf("tui: stop pid %d: %w", sess.PID, ctx.Err())
 		case <-grace.C:
 			if !isSessionAlive(sess) {
 				return nil
 			}
-			if err := signalProcessGroup(sess.PID, syscall.SIGKILL); err != nil && isSessionAlive(sess) {
+			if err := sendSig(sess.PID, syscall.SIGKILL); err != nil && isSessionAlive(sess) {
 				return fmt.Errorf("tui: sigkill pid %d: %w", sess.PID, err)
 			}
 			killWait := time.NewTimer(3 * time.Second)

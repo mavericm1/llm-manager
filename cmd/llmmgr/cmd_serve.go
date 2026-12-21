@@ -22,6 +22,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
+	"github.com/mavericm1/llm-manager/internal/tui"
 )
 
 // serveCommand implements `llmmgr serve` (ARCHITECTURE.md §9): the
@@ -202,6 +203,30 @@ func serveCommand(app *App, args []string) int {
 	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
+
+	// Record standalone CLI `llmmgr serve` sessions in tui-sessions.json so
+	// `llmmgr tui` automatically reattaches to servers started outside the
+	// TUI. TUI-spawned children set LLMMGR_TUI_MANAGED=1 and are recorded
+	// with their TUI log file by the parent TUI instead.
+	if os.Getenv(tui.EnvTUIManaged) == "" {
+		pid := os.Getpid()
+		if startTime, stErr := store.ReadProcStartTime(pid); stErr == nil && startTime > 0 {
+			sessID := fmt.Sprintf("cli-serve-%d-%d", pid, startTime)
+			_ = tui.UpsertSession(app.Paths, tui.DetachedSession{
+				ID:            sessID,
+				Kind:          tui.SessionKindServe,
+				PID:           pid,
+				ProcStartTime: startTime,
+				Address:       ln.Addr().String(),
+				AuthEnabled:   key != "",
+				External:      true,
+				StartedAt:     time.Now().UTC().Format(time.RFC3339),
+			})
+			defer func() {
+				_ = tui.RemoveSession(app.Paths, sessID)
+			}()
+		}
+	}
 
 	select {
 	case err := <-serveErr:
