@@ -1,0 +1,46 @@
+# recipes/prism-llama.cpp-b12387/prebuilt-vulkan-aarch64-b12387.toml —
+# zero-compile Vulkan variant for Linux ARM64 from the official
+# prism-llama.cpp prism-b12387-38ae4ab release.
+#
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the fork's
+# official Linux release binary is consumed directly under
+# linkage = "prebuilt-upstream".
+
+revision = 1
+variant = "prebuilt-vulkan-aarch64-b12387"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12387-38ae4ab/llama-prism-b12387-38ae4ab-bin-ubuntu-vulkan-arm64.tar.gz",
+]
+# Measured 2026-12-21: sha256sum of the downloaded asset.
+sha256 = "79df63142698d45edefec907641cffd8ddbf690b28ee0659c0848fc5d15895d2"
+archive_format = "tar.gz"
+executable_path = "llama-prism-b12387-38ae4ab/llama-server"
+executable_sha256 = "a820b0880b45b7fecfd6de0c2f7e01decf06f762892b9dfd32f55c01e3ff3667"
+
+[compatibility]
+os = "linux"
+arch = "aarch64"
+backend = "vulkan"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.vulkan]
+# The fork's ggml-vulkan refuses instances below Vulkan 1.2 at runtime.
+min_api_version = "1.2.0"
+# Verified against the pinned release: libggml-vulkan.so carries DT_NEEDED
+# libvulkan.so.1 (direct loader link; no volk, no dlopen).
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-prism-b12387-38ae4ab/LICENSE",
+]

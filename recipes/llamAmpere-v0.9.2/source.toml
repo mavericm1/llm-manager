@@ -1,0 +1,28 @@
+# recipes/llamAmpere-v0.9.2/source.toml — shared source identity for the
+# prebuilt-upstream llamAmpere v0.9.2 variant recipes (owner-approved
+# Option 1 amendment, ARCHITECTURE.md §1/§4/§5).
+#
+# llamAmpere (github.com/JakeATX/llamAmpere) is a llama.cpp-derived
+# inference engine specialized for NVIDIA RTX 30-series (Ampere, SM 86)
+# GPUs. Its official Linux release is consumed directly under
+# linkage = "prebuilt-upstream" (mode = "prebuilt", zero compilation).
+
+schema = 1
+name = "llamAmpere"
+
+[source]
+repo = "https://github.com/JakeATX/llamAmpere.git"
+# Pinned release tag v0.9.2 — verified 2026-12-21 via
+# `git ls-remote --tags ... refs/tags/v0.9.2 refs/tags/v0.9.2^{}`:
+# v0.9.2 is an ANNOTATED tag (tag object
+# c7960d2f2d7f3964eb1f5753e27a911b44d20e15) that dereferences to this
+# commit; the GitHub API (git/ref/tags/v0.9.2) confirms object type
+# "tag" for the ref. Per ARCHITECTURE.md §4 the full commit is pinned
+# even when tracking a tag.
+commit = "cf55b6db8d7fcbb550f5380e997877f1cf8ceb1e"
+upstream_version = "v0.9.2"
+# .gitmodules is empty at this commit: there are no git submodules to pin.
+submodules = []
+# No dependency pins: a mode = "prebuilt" recipe consumes the verified
+# release ASSETS, never the source tree.
+dep = []

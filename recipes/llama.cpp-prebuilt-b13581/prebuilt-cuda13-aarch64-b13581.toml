@@ -1,0 +1,79 @@
+# recipes/llama.cpp-prebuilt-b13581/prebuilt-cuda13-aarch64-b13581.toml —
+# zero-compile CUDA 13.5 variant for Linux ARM64 from the official upstream
+# llama.cpp b13581 GitHub Release.
+#
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
+# upstream Linux release binary is consumed directly under
+# linkage = "prebuilt-upstream".
+#
+#   - asset llama-b13581-bin-ubuntu-cuda-13.5-arm64.tar.gz: wrapper directory
+#     llama-b13581/ carrying the CUDA backend library libggml-cuda.so;
+#     built in nvidia/cuda:13.5.0-devel-ubuntu24.04 on ubuntu-24.04-arm;
+#   - libggml-cuda.so DT_NEEDED includes libcudart.so.13, libcublas.so.13
+#     and libcublasLt.so.13 — shipped as the separate companion archive
+#     cudart-llama-b13581-bin-ubuntu-cuda-13.5-arm64.tar.gz;
+#   - libggml-cuda.so also DT_NEEDEDs libcuda.so.1: the HOST NVIDIA driver
+#     interface (never shipped);
+#   - llama-server: ELF64 AArch64, standard /lib/ld-linux-aarch64.so.1
+#     PT_INTERP, RUNPATH [$ORIGIN]; the executable requires at most
+#     GLIBC 2.34, but bundled .so files require GLIBC_2.38;
+#   - verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.38
+#     --arch aarch64 --package-root <tree>: PASS.
+#
+# SM/PTX coverage: identical build flags to the x86-64 CUDA 13.5 asset
+# (no CMAKE_CUDA_ARCHITECTURES), so the ggml-cuda default set for
+# CUDAToolkit_VERSION >= 13 applies.
+
+revision = 1
+variant = "prebuilt-cuda13-aarch64-b13581"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13581/llama-b13581-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+]
+# Measured 2026-12-21: sha256sum of the downloaded asset.
+sha256 = "336929b1c08e9822b613c1ed101d0a0303cc657e8e24caf53ec0094d789eb757"
+archive_format = "tar.gz"
+executable_path = "llama-b13581/llama-server"
+executable_sha256 = "ef1364bd932e5778ec529d5e22fb8b3548b092bff7d31d9293e689834abc7970"
+
+# The split CUDA 13 runtime bundle (aarch64 libcudart.so.13,
+# libcublas.so.13, libcublasLt.so.13 in one wrapper directory).
+[[prebuilt.companions]]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13581/cudart-llama-b13581-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+]
+sha256 = "0463c1928452e8ae8628a441f600e2ff3376225f14ea3c8fa00f215d7aec1def"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "linux"
+arch = "aarch64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# Truthful floor: bundled .so files require GLIBC_2.38 (ubuntu-24.04-arm
+# build baseline).
+glibc_min = "2.38"
+formats = ["gguf"]
+
+[compatibility.cuda]
+# The upstream release workflow builds in nvidia/cuda:13.5.0-devel-
+# ubuntu24.04.
+toolkit_version = "13.5.0"
+# CUDA 13.x minor-version-compatibility minimum driver (Linux).
+min_driver_version = "580.65.06"
+# SASS (real) architectures embedded in libggml-cuda.so.
+sm_targets = ["86", "89", "103", "120a", "121a"]
+# PTX (virtual) architectures for JIT forward-compatibility.
+ptx_targets = ["75", "80", "90"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-b13581/LICENSE",
+]

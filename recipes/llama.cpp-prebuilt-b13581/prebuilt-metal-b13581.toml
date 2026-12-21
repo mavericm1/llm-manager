@@ -1,0 +1,47 @@
+# recipes/llama.cpp-prebuilt-b13581/prebuilt-metal-b13581.toml — zero-compile
+# Apple Silicon Metal variant from the official upstream llama.cpp b13581
+# GitHub Release.
+#
+# Owner-approved Option 1 amendment (ARCHITECTURE.md §1/§4/§5): the official
+# upstream macOS release binary is consumed directly under
+# linkage = "prebuilt-upstream".
+#
+#   - asset llama-b13581-bin-macos-arm64.tar.gz: self-contained Mach-O arm64
+#     bundle under llama-b13581/ holding llama-server + bundled @rpath
+#     dylibs + LICENSE;
+#   - links only macOS system frameworks/libraries and bundled @rpath
+#     dylibs inside the immutable install directory — zero Python, zero
+#     Homebrew or external runtime dependencies.
+
+revision = 1
+variant = "prebuilt-metal-b13581"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13581/llama-b13581-bin-macos-arm64.tar.gz",
+]
+# Measured 2026-12-21: sha256sum of the downloaded asset.
+sha256 = "e7d2987f02ab75cd3d26a7fcdb5a342dc0598171625d631b4da5dd0fd1847fe7"
+archive_format = "tar.gz"
+executable_path = "llama-b13581/llama-server"
+# Pinned executable digest: the exact Mach-O arm64 llama-server inside the
+# verified archive.
+executable_sha256 = "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f"
+
+[compatibility]
+os = "darwin"
+arch = "aarch64"
+backend = "metal"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-b13581/LICENSE",
+]
