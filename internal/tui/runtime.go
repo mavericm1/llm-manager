@@ -637,6 +637,15 @@ func (r *RuntimeManager) ProbeEndpoint(ctx context.Context, endpoint string) (st
 }
 
 // ProbeServer performs an authenticated GET against a path of the RUNNING
+// ServerAPIKey returns the in-memory bearer key of the running router server
+// (empty when auth is disabled or the server is stopped). Never logged or
+// rendered by the TUI.
+func (r *RuntimeManager) ServerAPIKey() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.serverAPIKey
+}
+
 // router server ("/healthz" or "/v1/models") and summarizes the result.
 // The bearer key is set on the request header only — it is never rendered
 // or logged (the response body of /v1/models is summarized to the model ID
@@ -1015,18 +1024,32 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	sup, err := r.supervisor()
 	if err == nil {
 		if leases, lerr := sup.ListLeases(ctx); lerr == nil {
+			// Resolve human-readable model and engine names from local inventories.
+			modelByDigest, engineByDigest := r.svc.digestLabels(ctx)
+
 			for i := range leases {
 				l := leases[i]
 				if suppressedLeases[l.LeaseID] {
 					continue
 				}
 				leaseCopy := l
+
+				modelLabel := ShortDigest(l.ModelSetDigest)
+				if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
+					modelLabel = name
+				}
+
+				engineLabel := ShortDigest(l.EngineDigest)
+				if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
+					engineLabel = name
+				}
+
 				out = append(out, InstanceInfo{
 					InstanceID:  l.LeaseID,
 					LogID:       l.LeaseID,
 					Source:      "external",
-					ModelLabel:  ShortDigest(l.ModelSetDigest),
-					EngineLabel: ShortDigest(l.EngineDigest),
+					ModelLabel:  modelLabel,
+					EngineLabel: engineLabel,
 					State:       l.State,
 					PID:         l.PID,
 					Endpoint:    l.Endpoint,

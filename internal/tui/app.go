@@ -24,7 +24,7 @@ const (
 	TabDashboard Tab = iota
 	TabModels
 	TabHub
-	TabDownloads
+	TabInfer
 	TabEngines
 	TabCatalog
 	TabAliasesProfiles
@@ -35,7 +35,7 @@ const (
 
 // tabNames lists the tabs in strip order.
 var tabNames = []string{
-	"Dashboard", "Models", "Hub", "Downloads", "Engines", "Catalog", "Aliases/Profiles", "Logs", "Bench", "Config",
+	"Dashboard", "Models", "Hub", "Infer", "Engines", "Catalog", "Aliases/Profiles", "Logs", "Bench", "Config",
 }
 
 // TabFromName maps a --tab name onto a tab ID.
@@ -45,10 +45,10 @@ func TabFromName(name string) (Tab, bool) {
 		return TabDashboard, true
 	case "models":
 		return TabModels, true
-	case "hub":
+	case "hub", "downloads":
 		return TabHub, true
-	case "downloads":
-		return TabDownloads, true
+	case "infer", "inference", "chat":
+		return TabInfer, true
 	case "engines":
 		return TabEngines, true
 	case "catalog":
@@ -65,6 +65,20 @@ func TabFromName(name string) (Tab, bool) {
 		return TabConfig, true
 	}
 	return 0, false
+}
+
+// TabWantsDownloadsView reports whether a --tab name selects the DOWNLOADS
+// sub-view of the Hub tab.
+func TabWantsDownloadsView(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "downloads")
+}
+
+// SetHubDownloadsView presets the Hub Downloads sub-view.
+func (m *Model) SetHubDownloadsView(v bool) {
+	m.hub.inDownloads = v
+	if v {
+		m.hub.inQuants = false
+	}
 }
 
 // TabWantsProfilesView reports whether a --tab name selects the PROFILES
@@ -133,6 +147,7 @@ type Model struct {
 	models          modelsState
 	hub             hubState
 	downloads       downloadsState
+	infer           inferState
 	engines         enginesState
 	catalog         catalogState
 	aliasesProfiles aliasesProfilesState
@@ -193,6 +208,7 @@ func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 	m.hub.format = aliases.SearchFormatGGUF
 	m.hub.sort = aliases.SearchSortDownloads
 	m.hub.limit = aliases.SearchDefaultLimit
+	m.infer = initInferState()
 	return m
 }
 
@@ -212,7 +228,12 @@ func (m *Model) DetachedSummary() string { return m.rt.ActiveSummary() }
 
 // CancelJobs cancels every in-flight background job context (called on TUI
 // exit so background goroutines terminate cleanly).
-func (m *Model) CancelJobs() { m.jobs.CancelAll() }
+func (m *Model) CancelJobs() {
+	m.jobs.CancelAll()
+	if m.infer.cancel != nil {
+		m.infer.cancel()
+	}
+}
 
 // NotifyReattached seeds the model state and status banner when `llmmgr
 // tui` automatically reattaches to detached sessions on startup.
@@ -327,6 +348,15 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 	if m.tab == t {
 		return m.refreshTab()
 	}
+	if m.inputMode != "" {
+		m.inputMode = ""
+		m.input.Blur()
+		m.input.SetValue("")
+	}
+	if m.infer.inPrompt {
+		m.infer.inPrompt = false
+		m.infer.promptInput.Blur()
+	}
 	m.tab = t
 	return m.refreshTab()
 }
@@ -340,8 +370,8 @@ func (m *Model) refreshTab() tea.Cmd {
 		return m.refreshModels()
 	case TabHub:
 		return m.refreshHub()
-	case TabDownloads:
-		return m.refreshDownloads()
+	case TabInfer:
+		return m.refreshInfer()
 	case TabEngines:
 		return m.refreshEngines()
 	case TabCatalog:
@@ -439,6 +469,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.server = m.rt.ServerStatus()
 		return m, nil
 
+	case inferModelsMsg:
+		m.handleInferModelsMsg(msg)
+		return m, nil
+
+	case inferStreamMsg:
+		return m, m.handleInferStreamMsg(msg)
+
 	case tickMsg:
 		m.drainWarnings()
 		m.server = m.rt.ServerStatus()
@@ -475,6 +512,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.inputMode != "" {
 		if keyMsg, ok := msg.(tea.KeyMsg); ok {
 			switch keyMsg.Type {
+			case tea.KeyCtrlC:
+				m.inputMode = ""
+				m.input.Blur()
+				m.input.SetValue("")
+				return m.requestQuit()
 			case tea.KeyEsc:
 				m.inputMode = ""
 				m.input.Blur()
@@ -495,12 +537,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if keyMsg, ok := msg.(tea.KeyMsg); ok {
+		// Inline Infer prompt mode captures typing directly (Ctrl+C still quits).
+		if m.tab == TabInfer && m.infer.inPrompt {
+			if keyMsg.Type == tea.KeyCtrlC {
+				m.infer.inPrompt = false
+				m.infer.promptInput.Blur()
+				return m.requestQuit()
+			}
+			return m.updateInfer(keyMsg)
+		}
 		// Global keys. Tabs that bind "q" or "r" to their own actions
 		// (Hub quants, Models run, …) keep those bindings.
 		switch {
 		case keyMsg.Type == tea.KeyCtrlC:
 			return m.requestQuit()
-		case keyMsg.String() == "q" && m.tab != TabHub && m.tab != TabAliasesProfiles:
+		case keyMsg.String() == "q" && (m.tab != TabHub || m.hub.inDownloads) && m.tab != TabAliasesProfiles:
 			return m.requestQuit()
 		case keyMsg.Type == tea.KeyCtrlP || keyMsg.String() == ":":
 			return m, m.openModal(newPaletteModal(m.paletteActions()))
@@ -544,8 +595,8 @@ func (m *Model) viewTab() string {
 		return m.viewModels()
 	case TabHub:
 		return m.viewHub()
-	case TabDownloads:
-		return m.viewDownloads()
+	case TabInfer:
+		return m.viewInfer()
 	case TabEngines:
 		return m.viewEngines()
 	case TabCatalog:
@@ -603,9 +654,11 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 	case TabModels:
 		m.models.filter = value
 		return m.refreshModels()
-	case TabDownloads:
-		m.downloads.filter = value
-		m.downloads.cursor = 0
+	case TabHub:
+		if m.hub.inDownloads {
+			m.downloads.filter = value
+			m.downloads.cursor = 0
+		}
 		return nil
 	case TabCatalog:
 		m.catalog.filter = value
@@ -640,8 +693,8 @@ func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
 			m.setStatus("filter cleared")
 			return m.refreshModels(), true
 		}
-	case TabDownloads:
-		if m.downloads.filter != "" {
+	case TabHub:
+		if m.hub.inDownloads && m.downloads.filter != "" {
 			m.downloads.filter = ""
 			m.downloads.cursor = 0
 			m.setStatus("filter cleared")
@@ -688,8 +741,8 @@ func (m *Model) updateTab(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.updateModels(key)
 	case TabHub:
 		return m.updateHub(key)
-	case TabDownloads:
-		return m.updateDownloads(key)
+	case TabInfer:
+		return m.updateInfer(key)
 	case TabEngines:
 		return m.updateEngines(key)
 	case TabCatalog:
@@ -815,7 +868,7 @@ func (m *Model) viewHeader() string {
 // strip does not fit the terminal (100–120 column terminals keep every tab
 // visible, Config included).
 var compactTabNames = []string{
-	"Dash", "Models", "Hub", "Dl", "Engines", "Catalog", "Aliases", "Logs", "Bench", "Config",
+	"Dash", "Models", "Hub", "AI", "Engines", "Catalog", "Aliases", "Logs", "Bench", "Config",
 }
 
 // viewTabs renders the tab strip: the full "[n] Name" labels while they
@@ -858,12 +911,15 @@ func (m *Model) tabHint() string {
 	case TabModels:
 		return "enter inspect · r run · i import · I scan-import · p pull · a aliases · c catalog · e explain · b bench · o optimize · d remove · g/G top/bottom · / filter · ? help"
 	case TabHub:
-		if m.hub.inQuants {
-			return "j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back"
+		if m.hub.inDownloads {
+			return "Esc hub · j/k move · p pull/resume · x stop · space pause/resume · Enter detail · D discard partial · U/u check updates · / filter · r refresh · d drop finished"
 		}
-		return "s search · f format · o sort · Enter quants · q quant ref · p pull · a alias · c catalog"
-	case TabDownloads:
-		return "j/k move · g/G top/bottom · p pull/resume · x stop · space pause/resume · Enter detail · D discard partial · U/u check updates · / filter · r refresh · d drop finished"
+		if m.hub.inQuants {
+			return "j/k move · Enter/p pull · a alias · c catalog · q other ref · D downloads · r reload · Esc back"
+		}
+		return "s search · f format · o sort · Enter quants · q quant ref · p pull · a alias · c catalog · D downloads"
+	case TabInfer:
+		return "i/Enter prompt · t target · m model · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
 			return "v switch view · Enter/a install+activate · i install · I advanced · B build · D details · m mode · f compat · S sync"

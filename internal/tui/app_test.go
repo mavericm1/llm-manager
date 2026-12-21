@@ -113,8 +113,8 @@ func TestTabNavigationKeys(t *testing.T) {
 	}
 	updated, _ = m.Update(key('4'))
 	m = updated.(*Model)
-	if m.tab != TabDownloads {
-		t.Errorf("key 4 landed on tab %d, want Downloads", m.tab)
+	if m.tab != TabInfer {
+		t.Errorf("key 4 landed on tab %d, want Infer", m.tab)
 	}
 	updated, _ = m.Update(key('0'))
 	m = updated.(*Model)

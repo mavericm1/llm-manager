@@ -22,28 +22,41 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
+func newDownloadsTestModel(t *testing.T) *Model {
+	t.Helper()
+	m := newTestModel(t, TabHub)
+	m.SetHubDownloadsView(true)
+	return m
+}
+
 func TestTabFromNameDownloads(t *testing.T) {
 	tab, ok := TabFromName("downloads")
-	if !ok || tab != TabDownloads {
-		t.Fatalf("TabFromName(downloads) = (%v, %v), want (TabDownloads, true)", tab, ok)
+	if !ok || tab != TabHub || !TabWantsDownloadsView("downloads") {
+		t.Fatalf("TabFromName(downloads) = (%v, %v, wants=%v), want (TabHub, true, true)",
+			tab, ok, TabWantsDownloadsView("downloads"))
 	}
-	// The tab sits directly after Hub in the strip order.
-	if tabNames[TabDownloads] != "Downloads" || tabNames[TabHub] != "Hub" {
-		t.Errorf("strip order = %v, want Downloads directly after Hub", tabNames)
+	// Pressing D on Hub opens the Downloads sub-tab; Esc returns to Hub.
+	m := newTestModel(t, TabHub)
+	updated, _ := m.Update(key('D'))
+	m = updated.(*Model)
+	if !m.hub.inDownloads {
+		t.Fatal("pressing D in Hub did not open Downloads sub-tab")
 	}
-	if compactTabNames[TabDownloads] != "Dl" {
-		t.Errorf("compact label = %q, want Dl", compactTabNames[TabDownloads])
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(*Model)
+	if m.hub.inDownloads {
+		t.Fatal("pressing Esc in Hub Downloads did not return to Hub")
 	}
 }
 
 func TestDownloadsTabButtons(t *testing.T) {
-	m := newTestModel(t, TabDownloads)
+	m := newDownloadsTestModel(t)
 	m.width = 140
 	keys := map[string]bool{}
 	for _, b := range tabButtons(m) {
 		keys[b.Key] = true
 	}
-	for _, k := range []string{"p", "x", " ", "enter", "D", "U", "u", "/", "r", "d"} {
+	for _, k := range []string{"esc", "p", "x", " ", "enter", "D", "U", "u", "/", "r", "d"} {
 		if !keys[k] {
 			t.Errorf("downloads action bar missing the %q button", k)
 		}
@@ -83,7 +96,7 @@ func seedDownloads(m *Model) {
 }
 
 func TestDownloadsKeyRouting(t *testing.T) {
-	m := newTestModel(t, TabDownloads)
+	m := newDownloadsTestModel(t)
 	seedDownloads(m)
 
 	// Two rows: the partial first, then the recent completion.
@@ -199,7 +212,7 @@ func startBlockingPullJob(m *Model, ref string) (int, chan jobResult) {
 }
 
 func TestDownloadsActiveJobStopAndPause(t *testing.T) {
-	m := newTestModel(t, TabDownloads)
+	m := newDownloadsTestModel(t)
 
 	// An active pull job with NO registered transfer: space cancels it with
 	// the resume note (re-pulling resumes from the .partial).
@@ -406,7 +419,7 @@ func TestListPartialTransfersAndDiscard(t *testing.T) {
 }
 
 func TestPartialRowDerivesRefAndHidesActiveDest(t *testing.T) {
-	m := newTestModel(t, TabDownloads)
+	m := newDownloadsTestModel(t)
 	rev := strings.Repeat("e", 40)
 	dest := filepath.Join(m.svc.effPaths().ModelsDir(), "org", "repo", rev, "model.gguf")
 	m.downloads.loaded = true

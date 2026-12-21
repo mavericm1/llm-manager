@@ -235,9 +235,25 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[/ Filter]", Key: "/"},
 		}
 	case TabHub:
+		if m.hub.inDownloads {
+			return []uiButton{
+				{Label: "[Esc Hub]", Key: "esc"},
+				{Label: "[p Pull/Resume]", Key: "p"},
+				{Label: "[x Stop]", Key: "x"},
+				{Label: "[Space Pause]", Key: " "},
+				{Label: "[Enter Detail]", Key: "enter"},
+				{Label: "[D Discard]", Key: "D"},
+				{Label: "[U Check]", Key: "U"},
+				{Label: "[u Check All]", Key: "u"},
+				{Label: "[/ Filter]", Key: "/"},
+				{Label: "[r Refresh]", Key: "r"},
+				{Label: "[d Drop]", Key: "d"},
+			}
+		}
 		if m.hub.inQuants {
 			return []uiButton{
 				{Label: "[Esc Back]", Key: "esc"},
+				{Label: "[D Downloads]", Key: "D"},
 				{Label: "[p Pull]", Key: "p"},
 				{Label: "[a Alias]", Key: "a"},
 				{Label: "[c Catalog]", Key: "c"},
@@ -247,6 +263,7 @@ func tabButtons(m *Model) []uiButton {
 		}
 		return []uiButton{
 			{Label: "[s Search]", Key: "s"},
+			{Label: "[D Downloads]", Key: "D"},
 			{Label: "[f Format]", Key: "f"},
 			{Label: "[o Sort]", Key: "o"},
 			{Label: "[Enter Quants]", Key: "enter"},
@@ -255,18 +272,15 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[a Alias]", Key: "a"},
 			{Label: "[c Catalog]", Key: "c"},
 		}
-	case TabDownloads:
+	case TabInfer:
 		return []uiButton{
-			{Label: "[p Pull/Resume]", Key: "p"},
-			{Label: "[x Stop]", Key: "x"},
-			{Label: "[Space Pause]", Key: " "},
-			{Label: "[Enter Detail]", Key: "enter"},
-			{Label: "[D Discard]", Key: "D"},
-			{Label: "[U Check]", Key: "U"},
-			{Label: "[u Check All]", Key: "u"},
-			{Label: "[/ Filter]", Key: "/"},
+			{Label: "[i Prompt]", Key: "i"},
+			{Label: "[t Target]", Key: "t"},
+			{Label: "[m Model]", Key: "m"},
+			{Label: "[p Params]", Key: "p"},
+			{Label: "[x Abort]", Key: "x"},
+			{Label: "[c Clear]", Key: "c"},
 			{Label: "[r Refresh]", Key: "r"},
-			{Label: "[d Drop]", Key: "d"},
 		}
 	case TabEngines:
 		if m.engines.view == 0 {
@@ -566,6 +580,17 @@ func (m *Model) tableGeometry() *tableGeom {
 			minX:      0, maxX: m.width,
 		}
 	case TabHub:
+		if m.hub.inDownloads {
+			if !m.downloads.loaded {
+				return nil
+			}
+			return &tableGeom{
+				firstRowY: 6 + boolInt(m.downloads.filter != ""),
+				maxRows:   m.height - 12,
+				total:     len(m.downloadsRows()),
+				minX:      0, maxX: m.width,
+			}
+		}
 		if m.hub.inQuants {
 			if m.hub.quants == nil {
 				return nil
@@ -586,16 +611,6 @@ func (m *Model) tableGeometry() *tableGeom {
 			firstRowY: 7, // always-present header row + table header
 			maxRows:   m.height - 12,
 			total:     len(m.hub.results),
-			minX:      0, maxX: m.width,
-		}
-	case TabDownloads:
-		if !m.downloads.loaded {
-			return nil
-		}
-		return &tableGeom{
-			firstRowY: 6 + boolInt(m.downloads.filter != ""),
-			maxRows:   m.height - 12,
-			total:     len(m.downloadsRows()),
 			minX:      0, maxX: m.width,
 		}
 	case TabEngines:
@@ -667,7 +682,7 @@ func (m *Model) tableGeometry() *tableGeom {
 func (m *Model) dashboardTableGeom() *tableGeom {
 	topHeight, _ := m.dashboardLayoutBudget()
 	if m.width >= 96 {
-		// Wide: the instance pane sits right of the server pane.
+		// Wide: the instance pane sits on the right.
 		return &tableGeom{
 			firstRowY: 6, // border 3, title 4, table header 5
 			maxRows:   topHeight - 4,
@@ -675,14 +690,11 @@ func (m *Model) dashboardTableGeom() *tableGeom {
 			minX:      m.width / 2, maxX: m.width,
 		}
 	}
-	leftHeight := topHeight / 2
-	if leftHeight < 4 {
-		leftHeight = 4
-	}
-	rightHeight := topHeight - leftHeight
+	// Narrow: panes stacked, full-width table.
+	serverHeight, instHeight, _ := dashboardNarrowHeights(topHeight)
 	return &tableGeom{
-		firstRowY: 6 + leftHeight, // stacked under the server pane
-		maxRows:   rightHeight - 4,
+		firstRowY: 6 + serverHeight,
+		maxRows:   instHeight - 4,
 		total:     len(m.instances),
 		minX:      0, maxX: m.width,
 	}
@@ -704,12 +716,13 @@ func (m *Model) tableCursor() int {
 	case TabModels:
 		return m.models.cursor
 	case TabHub:
+		if m.hub.inDownloads {
+			return m.downloads.cursor
+		}
 		if m.hub.inQuants {
 			return m.hub.quantCursor
 		}
 		return m.hub.cursor
-	case TabDownloads:
-		return m.downloads.cursor
 	case TabEngines:
 		return m.engines.cursor
 	case TabCatalog:
@@ -735,13 +748,13 @@ func (m *Model) setTableCursor(row int) {
 	case TabModels:
 		m.models.cursor = row
 	case TabHub:
-		if m.hub.inQuants {
+		if m.hub.inDownloads {
+			m.downloads.cursor = row
+		} else if m.hub.inQuants {
 			m.hub.quantCursor = row
 		} else {
 			m.hub.cursor = row
 		}
-	case TabDownloads:
-		m.downloads.cursor = row
 	case TabEngines:
 		m.engines.cursor = row
 	case TabCatalog:

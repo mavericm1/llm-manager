@@ -21,7 +21,7 @@ import (
 func tuiCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	tabName := fs.String("tab", "dashboard", "initial tab: dashboard, models, hub, downloads, engines, catalog, aliases, profiles, logs, bench or config")
+	tabName := fs.String("tab", "dashboard", "initial tab: dashboard, models, hub, infer, downloads, engines, catalog, aliases, profiles, logs, bench or config")
 	// The common registry flags of every other networked command, so
 	// `llmmgr tui --registry-url ... --channel ... --pubkey ...` behaves
 	// exactly like the CLI commands.
@@ -50,10 +50,10 @@ options:
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 	startTab, ok := tui.TabFromName(*tabName)
 	if !ok {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, downloads, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr tui: unknown --tab %q (want dashboard, models, hub, infer, downloads, engines, catalog, aliases, profiles, logs, bench or config)\n", *tabName)
 		return 2
 	}
-	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName), *noMouse)
+	return runTUI(app, startTab, tui.TabWantsProfilesView(*tabName), tui.TabWantsDownloadsView(*tabName), *noMouse)
 }
 
 // runTUI builds the TUI service over the App wiring, reattaches any live
@@ -61,7 +61,7 @@ options:
 // down cleanly on stop/error — or leaves detached subprocesses running when
 // the user explicitly chooses Detach & quit (for automatic reattach next
 // time `llmmgr tui` runs).
-func runTUI(app *App, startTab tui.Tab, profilesView, noMouse bool) int {
+func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse bool) int {
 	// Resolve our own executable path so TUI-started `serve` and `run`
 	// sessions run as detached `Setsid: true` subprocesses that survive
 	// detach and reattach cleanly on the next launch.
@@ -123,6 +123,9 @@ func runTUI(app *App, startTab tui.Tab, profilesView, noMouse bool) int {
 	model.NotifyReattached(reattached)
 	if profilesView {
 		model.SetAliasesProfilesView(1) // --tab profiles opens the profiles sub-view
+	}
+	if downloadsView {
+		model.SetHubDownloadsView(true) // --tab downloads opens the Hub Downloads sub-view
 	}
 	programOptions := []tea.ProgramOption{
 		tea.WithAltScreen(),

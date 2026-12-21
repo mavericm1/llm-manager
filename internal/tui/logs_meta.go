@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // LogEntry describes one log file in <StateHome>/logs/ enriched with file
@@ -31,8 +33,14 @@ type LogEntry struct {
 	// "llama-server").
 	WriterProc string
 	// Source is the human-readable context for this log (e.g. "router
-	// server", "qwen4-35b-a3b · llamAmpere", or "model run").
+	// server", "qwen4-35b-a3b · llamAmpere/cuda12", or "model run").
 	Source string
+	// ModelName is the resolved model name (empty for non-model logs such as
+	// the router server).
+	ModelName string
+	// EngineName is the resolved engine name/variant (empty when unknown or
+	// not applicable).
+	EngineName string
 }
 
 // ListLogEntries returns every .log file in <StateHome>/logs/ enriched with
@@ -99,11 +107,14 @@ func (s *Service) ListLogEntries(ctx context.Context, instances []InstanceInfo) 
 			modTime = info.ModTime()
 		}
 
+		source, modelName, engineName := inferLogSource(id, modelByPrefix, engineByPrefix)
 		entry := LogEntry{
-			ID:      id,
-			Size:    size,
-			ModTime: modTime,
-			Source:  inferLogSource(id, modelByPrefix, engineByPrefix),
+			ID:         id,
+			Size:       size,
+			ModTime:    modTime,
+			Source:     source,
+			ModelName:  modelName,
+			EngineName: engineName,
 		}
 
 		if inst, ok := instByLogID[id]; ok {
@@ -113,15 +124,29 @@ func (s *Service) ListLogEntries(ctx context.Context, instances []InstanceInfo) 
 			case "tui-router":
 				entry.WriterProc = "llmmgr serve"
 				entry.Source = "router server"
+				entry.ModelName = ""
+				entry.EngineName = ""
 			case "tui-run":
 				entry.WriterProc = "llmmgr run"
 				if inst.ModelLabel != "" {
-					entry.Source = inst.ModelLabel
+					entry.ModelName = inst.ModelLabel
+				}
+				if inst.EngineLabel != "" {
+					entry.EngineName = inst.EngineLabel
+				}
+				if src := joinModelEngine(entry.ModelName, entry.EngineName); src != "" {
+					entry.Source = src
 				}
 			default:
 				entry.WriterProc = "engine"
-				if entry.Source == "" && inst.ModelLabel != "" {
-					entry.Source = inst.ModelLabel
+				if inst.ModelLabel != "" && entry.ModelName == "" {
+					entry.ModelName = inst.ModelLabel
+				}
+				if inst.EngineLabel != "" && entry.EngineName == "" {
+					entry.EngineName = inst.EngineLabel
+				}
+				if entry.Source == "" {
+					entry.Source = joinModelEngine(entry.ModelName, entry.EngineName)
 				}
 			}
 		}
@@ -162,47 +187,98 @@ func sortLogEntries(entries []LogEntry) {
 	})
 }
 
-// logDigestLabels loads best-effort 12-hex digest prefix -> human label
-// maps from modelInventory.json and engineInventory.json.
-func (s *Service) logDigestLabels(ctx context.Context) (models map[string]string, engines map[string]string) {
+// modelShortLabel returns the concise human-readable label for a model set,
+// preferring its first alias when present and falling back to ModelDisplayID.
+func modelShortLabel(ms store.ModelSet) string {
+	if len(ms.Aliases) > 0 && strings.TrimSpace(ms.Aliases[0]) != "" {
+		return strings.TrimSpace(ms.Aliases[0])
+	}
+	return ModelDisplayID(ms)
+}
+
+// formatEngineLabel renders an engine install's canonical human-readable
+// name/variant label (e.g. "llamAmpere/cuda12", or "llamAmpere" when variant
+// is empty).
+func formatEngineLabel(name, variant string) string {
+	name = strings.TrimSpace(name)
+	variant = strings.TrimSpace(variant)
+	switch {
+	case name != "" && variant != "":
+		return name + "/" + variant
+	case name != "":
+		return name
+	default:
+		return variant
+	}
+}
+
+// joinModelEngine combines non-empty model and engine labels with " · ".
+func joinModelEngine(model, engine string) string {
+	switch {
+	case model != "" && engine != "":
+		return model + " · " + engine
+	case model != "":
+		return model
+	default:
+		return engine
+	}
+}
+
+// digestLabels loads best-effort full-digest -> human label maps from
+// modelInventory.json and engineInventory.json.
+func (s *Service) digestLabels(ctx context.Context) (models map[string]string, engines map[string]string) {
 	models = map[string]string{}
 	engines = map[string]string{}
 
 	if inv, err := s.Stores().ModelInventory().Read(ctx); err == nil {
 		for _, ms := range inv.Sets {
-			prefix := ShortDigest(ms.SetDigest)
-			if prefix == "" {
+			if ms.SetDigest == "" {
 				continue
 			}
-			label := ModelDisplayID(ms)
-			if len(ms.Aliases) > 0 && ms.Aliases[0] != "" {
-				label = ms.Aliases[0]
-			}
-			models[prefix] = label
+			models[ms.SetDigest] = modelShortLabel(ms)
 		}
 	}
 	if einv, err := s.Stores().EngineInventory().Read(ctx); err == nil {
 		for _, eng := range einv.Installs {
-			prefix := ShortDigest(eng.Digest)
-			if prefix == "" {
+			if eng.Digest == "" {
 				continue
 			}
-			engines[prefix] = eng.Name
+			engines[eng.Digest] = formatEngineLabel(eng.Name, eng.Variant)
 		}
 	}
 	return models, engines
 }
 
-// inferLogSource derives a friendly source label from a log file stem:
+// logDigestLabels loads best-effort 12-hex digest prefix -> human label
+// maps from modelInventory.json and engineInventory.json.
+func (s *Service) logDigestLabels(ctx context.Context) (models map[string]string, engines map[string]string) {
+	fullModels, fullEngines := s.digestLabels(ctx)
+	models = make(map[string]string, len(fullModels))
+	engines = make(map[string]string, len(fullEngines))
+	for digest, label := range fullModels {
+		if prefix := ShortDigest(digest); prefix != "" {
+			models[prefix] = label
+		}
+	}
+	for digest, label := range fullEngines {
+		if prefix := ShortDigest(digest); prefix != "" {
+			engines[prefix] = label
+		}
+	}
+	return models, engines
+}
+
+// inferLogSource derives a friendly source label from a log file stem and
+// also returns explicit model and engine names when available.
 //   - "tui-serve-*" -> "router server"
 //   - "tui-run-*"   -> "model run"
 //   - "<model12>-<engine12>-<N>" -> "<model> · <engine>" (when resolved)
-func inferLogSource(id string, models, engines map[string]string) string {
+func inferLogSource(id string, models, engines map[string]string) (source, modelName, engineName string) {
 	switch {
 	case strings.HasPrefix(id, "tui-serve-"):
-		return "router server"
+		return "router server", "", ""
 	case strings.HasPrefix(id, "tui-run-"):
-		return "model run"
+		return "model run", "", ""
 	}
 	parts := strings.Split(id, "-")
 	if len(parts) >= 3 && len(parts[0]) == 12 && len(parts[1]) == 12 {
@@ -210,14 +286,14 @@ func inferLogSource(id string, models, engines map[string]string) string {
 		eLabel := engines[parts[1]]
 		switch {
 		case mLabel != "" && eLabel != "":
-			return mLabel + " · " + eLabel
+			return mLabel + " · " + eLabel, mLabel, eLabel
 		case mLabel != "":
-			return mLabel
+			return mLabel, mLabel, ""
 		case eLabel != "":
-			return eLabel
+			return eLabel, "", eLabel
 		}
 	}
-	return ""
+	return "", "", ""
 }
 
 // formatRelativeAge formats a timestamp compactly relative to now (e.g.
