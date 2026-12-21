@@ -1941,9 +1941,9 @@
     }
   ],
   "channel": "stable",
-  "expires": "2027-01-20T20:09:01Z",
-  "published_at": "2026-12-21T20:09:01Z",
+  "expires": "2027-01-20T20:24:08Z",
+  "published_at": "2026-12-21T20:24:08Z",
   "revoked_sha256": [],
   "schema": 1,
-  "snapshot": 43
+  "snapshot": 44
 }
