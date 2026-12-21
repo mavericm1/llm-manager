@@ -41,6 +41,14 @@ func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 // openConfigForm edits every config.toml field (validated + atomic save).
 func (m *Model) openConfigForm() tea.Cmd {
 	cfg := m.svc.GetConfig()
+	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}
+	policyIdx := 0
+	for i, opt := range policyOpts {
+		if opt == cfg.Router.PlacementPolicy {
+			policyIdx = i
+			break
+		}
+	}
 	f := &formModal{
 		title: "Edit config.toml (validated, atomic)",
 		fields: []formField{
@@ -48,6 +56,13 @@ func (m *Model) openConfigForm() tea.Cmd {
 			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
 			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
 			newTextField("router.api_key_env", cfg.Router.APIKeyEnv, "environment variable holding the router API key"),
+			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), "cold-load wait timeout in seconds (0 = default 180s)"),
+			newTextField("router.startup_timeout_seconds", fmt.Sprintf("%d", cfg.Router.StartupTimeoutSeconds), "engine startup readiness timeout in seconds (0 = default max(300s, load_timeout))"),
+			newTextField("router.orphan_load_grace_seconds", fmt.Sprintf("%d", cfg.Router.OrphanLoadGraceSeconds), "keep orphaned cold load alive in seconds (0 = default 30s; <0 disables)"),
+			newTextField("router.min_residency_seconds", fmt.Sprintf("%d", cfg.Router.MinResidencySeconds), "minimum resident time before switch in seconds (0 = default 10s)"),
+			newTextField("router.max_queue", fmt.Sprintf("%d", cfg.Router.MaxQueue), "maximum queued waiters (0 = default 32)"),
+			newTextField("router.max_body_mb", fmt.Sprintf("%d", cfg.Router.MaxBodyMB), "per-request body limit in MiB (0 = default 16)"),
+			newChoiceField("router.placement_policy", policyOpts, policyIdx),
 			newTextField("engine.channel", cfg.Engine.Channel, "registry channel: stable or experimental"),
 			newTextField("engine.registry_url", cfg.Engine.RegistryURL, "registry base URL"),
 			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "Hugging Face endpoint"),
@@ -70,6 +85,12 @@ func (m *Model) openConfigForm() tea.Cmd {
 			}
 			setInt("router.max_loaded", &next.Router.MaxLoaded)
 			setInt("router.idle_ttl_seconds", &next.Router.IdleTTLSeconds)
+			setInt("router.load_timeout_seconds", &next.Router.LoadTimeoutSeconds)
+			setInt("router.startup_timeout_seconds", &next.Router.StartupTimeoutSeconds)
+			setInt("router.orphan_load_grace_seconds", &next.Router.OrphanLoadGraceSeconds)
+			setInt("router.min_residency_seconds", &next.Router.MinResidencySeconds)
+			setInt("router.max_queue", &next.Router.MaxQueue)
+			setInt("router.max_body_mb", &next.Router.MaxBodyMB)
 			setInt("download.concurrent", &next.Download.Concurrent)
 			if perr != nil {
 				m.setStatusErr("%v", perr)
@@ -77,6 +98,7 @@ func (m *Model) openConfigForm() tea.Cmd {
 			}
 			next.Router.Bind = strings.TrimSpace(values["router.bind"])
 			next.Router.APIKeyEnv = strings.TrimSpace(values["router.api_key_env"])
+			next.Router.PlacementPolicy = placementPolicyFromForm(values["router.placement_policy"])
 			next.Engine.Channel = strings.TrimSpace(values["engine.channel"])
 			next.Engine.RegistryURL = strings.TrimSpace(values["engine.registry_url"])
 			next.Download.HFEndpoint = strings.TrimSpace(values["download.hf_endpoint"])
@@ -203,16 +225,45 @@ func (m *Model) viewConfig() string {
 	}
 	b.WriteString("\n")
 
+	optIntVal := func(v int, def string) string {
+		if v == 0 {
+			return mutedStyle.Render(fmt.Sprintf("default (%s)", def))
+		}
+		return fmt.Sprintf("%d", v)
+	}
+	optGraceVal := func(v int) string {
+		if v == 0 {
+			return mutedStyle.Render("default (30s)")
+		}
+		if v < 0 {
+			return fmt.Sprintf("%d (disabled)", v)
+		}
+		return fmt.Sprintf("%d", v)
+	}
+	optPolicyVal := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return mutedStyle.Render("default (single-first)")
+		}
+		return v
+	}
+
 	b.WriteString("config.toml (e to edit):\n")
-	fmt.Fprintf(&b, "  router.bind:             %s\n", cfg.Router.Bind)
-	fmt.Fprintf(&b, "  router.max_loaded:       %d\n", cfg.Router.MaxLoaded)
-	fmt.Fprintf(&b, "  router.idle_ttl_seconds: %d\n", cfg.Router.IdleTTLSeconds)
-	fmt.Fprintf(&b, "  router.api_key_env:      %s\n", cfg.Router.APIKeyEnv)
-	fmt.Fprintf(&b, "  engine.channel:          %s\n", cfg.Engine.Channel)
-	fmt.Fprintf(&b, "  engine.registry_url:     %s\n", cfg.Engine.RegistryURL)
-	fmt.Fprintf(&b, "  download.hf_endpoint:    %s\n", cfg.Download.HFEndpoint)
-	fmt.Fprintf(&b, "  download.token_env:      %s\n", cfg.Download.TokenEnv)
-	fmt.Fprintf(&b, "  download.concurrent:     %d\n\n", cfg.Download.Concurrent)
+	fmt.Fprintf(&b, "  router.bind:                      %s\n", cfg.Router.Bind)
+	fmt.Fprintf(&b, "  router.max_loaded:                %d\n", cfg.Router.MaxLoaded)
+	fmt.Fprintf(&b, "  router.idle_ttl_seconds:          %d\n", cfg.Router.IdleTTLSeconds)
+	fmt.Fprintf(&b, "  router.api_key_env:               %s\n", cfg.Router.APIKeyEnv)
+	fmt.Fprintf(&b, "  router.load_timeout_seconds:      %s\n", optIntVal(cfg.Router.LoadTimeoutSeconds, "180s"))
+	fmt.Fprintf(&b, "  router.startup_timeout_seconds:   %s\n", optIntVal(cfg.Router.StartupTimeoutSeconds, "max(300s, load_timeout)"))
+	fmt.Fprintf(&b, "  router.orphan_load_grace_seconds: %s\n", optGraceVal(cfg.Router.OrphanLoadGraceSeconds))
+	fmt.Fprintf(&b, "  router.min_residency_seconds:     %s\n", optIntVal(cfg.Router.MinResidencySeconds, "10s"))
+	fmt.Fprintf(&b, "  router.max_queue:                 %s\n", optIntVal(cfg.Router.MaxQueue, "32"))
+	fmt.Fprintf(&b, "  router.max_body_mb:               %s\n", optIntVal(cfg.Router.MaxBodyMB, "16 MiB"))
+	fmt.Fprintf(&b, "  router.placement_policy:          %s\n", optPolicyVal(cfg.Router.PlacementPolicy))
+	fmt.Fprintf(&b, "  engine.channel:                   %s\n", cfg.Engine.Channel)
+	fmt.Fprintf(&b, "  engine.registry_url:              %s\n", cfg.Engine.RegistryURL)
+	fmt.Fprintf(&b, "  download.hf_endpoint:             %s\n", cfg.Download.HFEndpoint)
+	fmt.Fprintf(&b, "  download.token_env:               %s\n", cfg.Download.TokenEnv)
+	fmt.Fprintf(&b, "  download.concurrent:              %d\n\n", cfg.Download.Concurrent)
 
 	b.WriteString("registry overrides (R to edit):\n")
 	fmt.Fprintf(&b, "  registry-url: %s\n", m.svc.ResolvedRegistryURL())

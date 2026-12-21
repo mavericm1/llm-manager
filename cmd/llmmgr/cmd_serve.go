@@ -44,14 +44,14 @@ func serveCommand(app *App, args []string) int {
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
-	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default 3m)")
-	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: max(5m, --load-timeout))")
-	orphanLoadGrace := fs.Duration("orphan-load-grace", 0, "keep an in-flight cold load alive for retries after its last waiter leaves (default 30s; <0 disables)")
-	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default 10s)")
-	maxQueue := fs.Int("max-queue", 0, "maximum queued waiters; 429 beyond (default 32)")
-	maxBodyMB := fs.Int("max-body-mb", 0, "per-request body limit in MiB; 413 beyond (default 16)")
+	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
+	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))")
+	orphanLoadGrace := fs.Duration("orphan-load-grace", 0, "keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)")
+	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)")
+	maxQueue := fs.Int("max-queue", 0, "maximum queued waiters; 429 beyond (default: config router.max_queue, else 32)")
+	maxBodyMB := fs.Int("max-body-mb", 0, "per-request body limit in MiB; 413 beyond (default: config router.max_body_mb, else 16)")
 	maxLoaded := fs.Int("max-loaded", 0, "number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)")
-	placementPolicy := fs.String("placement-policy", "", `multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only"`)
+	placementPolicy := fs.String("placement-policy", "", `multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)`)
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr serve [options]\n\noptions:\n")
@@ -72,11 +72,15 @@ func serveCommand(app *App, args []string) int {
 	if resolvedMaxLoaded < 1 {
 		return fail(app, fmt.Errorf("invalid --max-loaded %d: must be >= 1", resolvedMaxLoaded))
 	}
-	policy := router.PlacementPolicy(strings.TrimSpace(*placementPolicy))
+	policyRaw := strings.TrimSpace(*placementPolicy)
+	if policyRaw == "" {
+		policyRaw = strings.TrimSpace(app.Config.Router.PlacementPolicy)
+	}
+	policy := router.PlacementPolicy(policyRaw)
 	switch policy {
 	case "", router.PolicySingleFirst, router.PolicyTensorSplit, router.PolicyCPUOnly:
 	default:
-		return fail(app, fmt.Errorf("invalid --placement-policy %q: want \"single-first\", \"tensor-split\" or \"cpu-only\"", *placementPolicy))
+		return fail(app, fmt.Errorf("invalid --placement-policy %q: want \"single-first\", \"tensor-split\" or \"cpu-only\"", policyRaw))
 	}
 
 	// Bind address: explicit flags win, then the configured bind, then
@@ -121,13 +125,40 @@ func serveCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
+	// Resolve optional router timing/queue/body overrides with precedence:
+	// explicit CLI flag > config.toml [router] > built-in default.
+	resolvedLoadTimeout := time.Duration(app.Config.Router.LoadTimeoutSeconds) * time.Second
+	if *loadTimeout > 0 {
+		resolvedLoadTimeout = *loadTimeout
+	}
+	resolvedStartupTimeout := time.Duration(app.Config.Router.StartupTimeoutSeconds) * time.Second
+	if *startupTimeout > 0 {
+		resolvedStartupTimeout = *startupTimeout
+	}
+	resolvedOrphanLoadGrace := time.Duration(app.Config.Router.OrphanLoadGraceSeconds) * time.Second
+	if *orphanLoadGrace != 0 {
+		resolvedOrphanLoadGrace = *orphanLoadGrace
+	}
+	resolvedMinResidency := time.Duration(app.Config.Router.MinResidencySeconds) * time.Second
+	if *minResidency > 0 {
+		resolvedMinResidency = *minResidency
+	}
+	resolvedMaxQueue := app.Config.Router.MaxQueue
+	if *maxQueue > 0 {
+		resolvedMaxQueue = *maxQueue
+	}
+	resolvedMaxBodyMB := app.Config.Router.MaxBodyMB
+	if *maxBodyMB > 0 {
+		resolvedMaxBodyMB = *maxBodyMB
+	}
+
 	// Ensure the supervisor startup timeout is never shorter than
 	// --load-timeout: large models with auto-fit and cold disk reads must
 	// not be killed by a shorter hidden supervisor deadline.
-	effectiveStartupTimeout := *startupTimeout
-	if *loadTimeout > 0 && (effectiveStartupTimeout == 0 || *loadTimeout > effectiveStartupTimeout) {
-		if *loadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
-			effectiveStartupTimeout = *loadTimeout
+	effectiveStartupTimeout := resolvedStartupTimeout
+	if resolvedLoadTimeout > 0 && (effectiveStartupTimeout == 0 || resolvedLoadTimeout > effectiveStartupTimeout) {
+		if resolvedLoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
+			effectiveStartupTimeout = resolvedLoadTimeout
 		}
 	}
 	sup, err := app.SupervisorWithTimeout(effectiveStartupTimeout)
@@ -141,10 +172,10 @@ func serveCommand(app *App, args []string) int {
 	}
 	routerCfg := router.Config{
 		MaxLoaded:       resolvedMaxLoaded,
-		MaxQueueDepth:   *maxQueue,
-		LoadTimeout:     *loadTimeout,
-		OrphanLoadGrace: *orphanLoadGrace,
-		MinResidency:    *minResidency,
+		MaxQueueDepth:   resolvedMaxQueue,
+		LoadTimeout:     resolvedLoadTimeout,
+		OrphanLoadGrace: resolvedOrphanLoadGrace,
+		MinResidency:    resolvedMinResidency,
 		IdleTTL:         idleTTL,
 		APIKey:          key,
 		Host:            bindHost,
@@ -165,9 +196,9 @@ func serveCommand(app *App, args []string) int {
 	}
 	// --max-body-mb scales both body bounds at the documented 4:1
 	// concurrent:request ratio (router defaults 64 MiB / 16 MiB).
-	if *maxBodyMB > 0 {
-		routerCfg.MaxRequestBodyBytes = int64(*maxBodyMB) << 20
-		routerCfg.MaxConcurrentBodyBytes = (4 * int64(*maxBodyMB)) << 20
+	if resolvedMaxBodyMB > 0 {
+		routerCfg.MaxRequestBodyBytes = int64(resolvedMaxBodyMB) << 20
+		routerCfg.MaxConcurrentBodyBytes = (4 * int64(resolvedMaxBodyMB)) << 20
 	}
 	rt, err := router.NewRouter(routerCfg, catalog, sup)
 	if err != nil {
