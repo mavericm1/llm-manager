@@ -14,6 +14,13 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Router.Bind = "127.0.0.1:9090"
 	cfg.Router.MaxLoaded = 3
+	cfg.Router.LoadTimeoutSeconds = 480
+	cfg.Router.StartupTimeoutSeconds = 600
+	cfg.Router.OrphanLoadGraceSeconds = -1
+	cfg.Router.MinResidencySeconds = 20
+	cfg.Router.MaxQueue = 64
+	cfg.Router.MaxBodyMB = 32
+	cfg.Router.PlacementPolicy = "tensor-split"
 	cfg.Engine.Channel = "experimental"
 	cfg.Download.Concurrent = 7
 
@@ -26,6 +33,15 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	}
 	if loaded.Router.Bind != "127.0.0.1:9090" || loaded.Router.MaxLoaded != 3 {
 		t.Errorf("router round-trip mismatch: %+v", loaded.Router)
+	}
+	if loaded.Router.LoadTimeoutSeconds != 480 ||
+		loaded.Router.StartupTimeoutSeconds != 600 ||
+		loaded.Router.OrphanLoadGraceSeconds != -1 ||
+		loaded.Router.MinResidencySeconds != 20 ||
+		loaded.Router.MaxQueue != 64 ||
+		loaded.Router.MaxBodyMB != 32 ||
+		loaded.Router.PlacementPolicy != "tensor-split" {
+		t.Errorf("router optional overrides round-trip mismatch: %+v", loaded.Router)
 	}
 	if loaded.Engine.Channel != "experimental" {
 		t.Errorf("engine round-trip mismatch: %+v", loaded.Engine)

@@ -72,8 +72,14 @@ func TestLoadConfigRejectsBadValues(t *testing.T) {
 		"bad-bind":       "schema = 1\n[router]\nbind = \"not-a-port\"\n",
 		"bad-channel":    "schema = 1\n[engine]\nchannel = \"nightly\"\n",
 		"bad-url":        "schema = 1\n[engine]\nregistry_url = \"http://insecure/v1\"\n",
-		"unknown-key":    "schema = 1\nbogus = true\n",
-		"zero-maxloaded": "schema = 1\n[router]\nmax_loaded = 0\n",
+		"unknown-key":       "schema = 1\nbogus = true\n",
+		"zero-maxloaded":    "schema = 1\n[router]\nmax_loaded = 0\n",
+		"neg-load-timeout":  "schema = 1\n[router]\nload_timeout_seconds = -1\n",
+		"neg-startup":       "schema = 1\n[router]\nstartup_timeout_seconds = -1\n",
+		"neg-min-residency": "schema = 1\n[router]\nmin_residency_seconds = -1\n",
+		"neg-max-queue":     "schema = 1\n[router]\nmax_queue = -1\n",
+		"neg-max-body-mb":   "schema = 1\n[router]\nmax_body_mb = -1\n",
+		"bad-placement":     "schema = 1\n[router]\nplacement_policy = \"round-robin\"\n",
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
