@@ -60,11 +60,24 @@ type PathsConfig struct {
 }
 
 // RouterConfig controls `llmmgr serve` (ARCHITECTURE.md §9).
+//
+// The optional timeout, queue, body-size and placement fields use zero/empty
+// to mean "not overridden; use the built-in router/supervisor default". When
+// set in config.toml they override the built-in defaults for both `llmmgr
+// serve` and the TUI router server, while explicit CLI flags / serve-form
+// values still win over config.toml.
 type RouterConfig struct {
-	Bind           string `toml:"bind"`             // default "127.0.0.1:8080"
-	MaxLoaded      int    `toml:"max_loaded"`       // default 1 (v1)
-	IdleTTLSeconds int    `toml:"idle_ttl_seconds"` // default 300 (5 minutes)
-	APIKeyEnv      string  `toml:"api_key_env"`     // default LLMGR_ROUTER_API_KEY
+	Bind                   string `toml:"bind"`                                // default "127.0.0.1:8080"
+	MaxLoaded              int    `toml:"max_loaded"`                          // default 1 (v1)
+	IdleTTLSeconds         int    `toml:"idle_ttl_seconds"`                    // default 300 (5 minutes)
+	APIKeyEnv              string `toml:"api_key_env"`                         // default LLMGR_ROUTER_API_KEY
+	LoadTimeoutSeconds     int    `toml:"load_timeout_seconds,omitempty"`      // 0 = default (180s / 3m)
+	StartupTimeoutSeconds  int    `toml:"startup_timeout_seconds,omitempty"`   // 0 = default (max(5m, load_timeout))
+	OrphanLoadGraceSeconds int    `toml:"orphan_load_grace_seconds,omitempty"` // 0 = default (30s); <0 disables
+	MinResidencySeconds    int    `toml:"min_residency_seconds,omitempty"`     // 0 = default (10s)
+	MaxQueue               int    `toml:"max_queue,omitempty"`                 // 0 = default (32)
+	MaxBodyMB              int    `toml:"max_body_mb,omitempty"`               // 0 = default (16 MiB)
+	PlacementPolicy        string `toml:"placement_policy,omitempty"`          // "" = default ("single-first") | "single-first" | "tensor-split" | "cpu-only"
 }
 
 // EngineConfig controls registry channel selection (ARCHITECTURE.md §6).
@@ -135,6 +148,26 @@ func (c *Config) Validate() error {
 	}
 	if c.Router.APIKeyEnv == "" {
 		return errors.New("router.api_key_env must not be empty")
+	}
+	if c.Router.LoadTimeoutSeconds < 0 {
+		return errors.New("router.load_timeout_seconds must be >= 0")
+	}
+	if c.Router.StartupTimeoutSeconds < 0 {
+		return errors.New("router.startup_timeout_seconds must be >= 0")
+	}
+	if c.Router.MinResidencySeconds < 0 {
+		return errors.New("router.min_residency_seconds must be >= 0")
+	}
+	if c.Router.MaxQueue < 0 {
+		return errors.New("router.max_queue must be >= 0")
+	}
+	if c.Router.MaxBodyMB < 0 {
+		return errors.New("router.max_body_mb must be >= 0")
+	}
+	switch c.Router.PlacementPolicy {
+	case "", "single-first", "tensor-split", "cpu-only":
+	default:
+		return fmt.Errorf("router.placement_policy %q must be \"\", \"single-first\", \"tensor-split\" or \"cpu-only\"", c.Router.PlacementPolicy)
 	}
 	switch c.Engine.Channel {
 	case "stable", "experimental":

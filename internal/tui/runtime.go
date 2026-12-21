@@ -344,11 +344,15 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	if maxLoaded < 1 {
 		return fmt.Errorf("tui: invalid max-loaded %d: must be >= 1", maxLoaded)
 	}
-	policy := router.PlacementPolicy(strings.TrimSpace(opts.PlacementPolicy))
+	policyRaw := strings.TrimSpace(opts.PlacementPolicy)
+	if policyRaw == "" {
+		policyRaw = strings.TrimSpace(cfg.Router.PlacementPolicy)
+	}
+	policy := router.PlacementPolicy(policyRaw)
 	switch policy {
 	case "", router.PolicySingleFirst, router.PolicyTensorSplit, router.PolicyCPUOnly:
 	default:
-		return fmt.Errorf("tui: invalid placement policy %q", opts.PlacementPolicy)
+		return fmt.Errorf("tui: invalid placement policy %q", policyRaw)
 	}
 
 	idleTTL := time.Duration(cfg.Router.IdleTTLSeconds) * time.Second
@@ -356,10 +360,32 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		idleTTL = opts.IdleTTL
 	}
 
+	// Resolve optional router timing/queue/body overrides with precedence:
+	// explicit serve-form option > config.toml [router] > built-in default.
+	resolvedOpts := opts
+	if resolvedOpts.LoadTimeout <= 0 && cfg.Router.LoadTimeoutSeconds > 0 {
+		resolvedOpts.LoadTimeout = time.Duration(cfg.Router.LoadTimeoutSeconds) * time.Second
+	}
+	if resolvedOpts.StartupTimeout <= 0 && cfg.Router.StartupTimeoutSeconds > 0 {
+		resolvedOpts.StartupTimeout = time.Duration(cfg.Router.StartupTimeoutSeconds) * time.Second
+	}
+	if resolvedOpts.OrphanLoadGrace == 0 && cfg.Router.OrphanLoadGraceSeconds != 0 {
+		resolvedOpts.OrphanLoadGrace = time.Duration(cfg.Router.OrphanLoadGraceSeconds) * time.Second
+	}
+	if resolvedOpts.MinResidency <= 0 && cfg.Router.MinResidencySeconds > 0 {
+		resolvedOpts.MinResidency = time.Duration(cfg.Router.MinResidencySeconds) * time.Second
+	}
+	if resolvedOpts.MaxQueue <= 0 && cfg.Router.MaxQueue > 0 {
+		resolvedOpts.MaxQueue = cfg.Router.MaxQueue
+	}
+	if resolvedOpts.MaxBodyMB <= 0 && cfg.Router.MaxBodyMB > 0 {
+		resolvedOpts.MaxBodyMB = cfg.Router.MaxBodyMB
+	}
+
 	// Detached mode (production CLI & detach tests): spawn `llmmgr serve`
 	// in its own session so the user can detach and reattach later.
 	if selfBin := strings.TrimSpace(r.svc.cfg.SelfBinary); selfBin != "" {
-		return r.startDetachedServer(ctx, selfBin, bindHost, bindPort, key, maxLoaded, policy, idleTTL, opts)
+		return r.startDetachedServer(ctx, selfBin, bindHost, bindPort, key, maxLoaded, policy, idleTTL, resolvedOpts)
 	}
 
 	// Catalog: strict, no-download resolution of every configured entry.
@@ -374,10 +400,10 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return err
 	}
 
-	effectiveStartupTimeout := opts.StartupTimeout
-	if opts.LoadTimeout > 0 && (effectiveStartupTimeout == 0 || opts.LoadTimeout > effectiveStartupTimeout) {
-		if opts.LoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
-			effectiveStartupTimeout = opts.LoadTimeout
+	effectiveStartupTimeout := resolvedOpts.StartupTimeout
+	if resolvedOpts.LoadTimeout > 0 && (effectiveStartupTimeout == 0 || resolvedOpts.LoadTimeout > effectiveStartupTimeout) {
+		if resolvedOpts.LoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
+			effectiveStartupTimeout = resolvedOpts.LoadTimeout
 		}
 	}
 	var sup *supervisor.Supervisor
@@ -394,22 +420,22 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	routerCfg := router.Config{
 		MaxLoaded:       maxLoaded,
 		IdleTTL:         idleTTL,
-		OrphanLoadGrace: opts.OrphanLoadGrace,
+		OrphanLoadGrace: resolvedOpts.OrphanLoadGrace,
 		APIKey:          key,
 		Host:            bindHost,
 		PlacementPolicy: policy,
 	}
-	if opts.LoadTimeout > 0 {
-		routerCfg.LoadTimeout = opts.LoadTimeout
+	if resolvedOpts.LoadTimeout > 0 {
+		routerCfg.LoadTimeout = resolvedOpts.LoadTimeout
 	}
-	if opts.MinResidency > 0 {
-		routerCfg.MinResidency = opts.MinResidency
+	if resolvedOpts.MinResidency > 0 {
+		routerCfg.MinResidency = resolvedOpts.MinResidency
 	}
-	if opts.MaxQueue > 0 {
-		routerCfg.MaxQueueDepth = opts.MaxQueue
+	if resolvedOpts.MaxQueue > 0 {
+		routerCfg.MaxQueueDepth = resolvedOpts.MaxQueue
 	}
-	if opts.MaxBodyMB > 0 {
-		routerCfg.MaxRequestBodyBytes, routerCfg.MaxConcurrentBodyBytes = serveBodyLimits(opts.MaxBodyMB)
+	if resolvedOpts.MaxBodyMB > 0 {
+		routerCfg.MaxRequestBodyBytes, routerCfg.MaxConcurrentBodyBytes = serveBodyLimits(resolvedOpts.MaxBodyMB)
 	}
 	if maxLoaded > 1 {
 		snap, derr := r.svc.DetectHardware(ctx)

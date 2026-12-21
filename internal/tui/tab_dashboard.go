@@ -126,21 +126,50 @@ func (m *Model) startServer(opts ServerStartOpts) tea.Cmd {
 func (m *Model) openServeForm() tea.Cmd {
 	cfg := m.svc.GetConfig()
 	host, _ := splitBind(cfg.Router.Bind)
+	cfgHintDur := func(secs int, fallback string) string {
+		if secs > 0 {
+			return fmt.Sprintf("empty = config %ds", secs)
+		}
+		return "empty = " + fallback
+	}
+	cfgHintGrace := func(secs int) string {
+		if secs > 0 {
+			return fmt.Sprintf("empty = config %ds; -1s disables", secs)
+		}
+		if secs < 0 {
+			return "empty = config disabled; e.g. 30s"
+		}
+		return "empty = default 30s; -1s disables"
+	}
+	cfgHintInt := func(n int, fallback string) string {
+		if n > 0 {
+			return fmt.Sprintf("empty = config %d", n)
+		}
+		return "empty = " + fallback
+	}
+	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}
+	policyIdx := 0
+	for i, opt := range policyOpts {
+		if opt == cfg.Router.PlacementPolicy {
+			policyIdx = i
+			break
+		}
+	}
 	f := &formModal{
 		title: "Start router server — every llmmgr serve flag",
 		fields: []formField{
 			newTextField("host", host, "bind host (config router.bind)"),
 			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
 			newPasswordField("api-key", "", "bearer API key — masked, NEVER logged or rendered (empty = LLMMGR_API_KEY / configured env)"),
-			newTextField("idle-ttl", "", "unload idle engines after, e.g. 30s, 5m (empty = config)"),
-			newTextField("load-timeout", "", "cold-load wait bound per request, e.g. 3m (empty = default 3m)"),
-			newTextField("startup-timeout", "", "engine startup readiness bound, e.g. 5m (empty = max(5m, load-timeout))"),
-			newTextField("orphan-load-grace", "", "keep orphaned cold load alive for retries, e.g. 30s; -1s disables"),
-			newTextField("min-residency", "", "minimum resident time before a switch, e.g. 10s (empty = default)"),
-			newTextField("max-queue", "", "maximum queued waiters (empty = default 32)"),
-			newTextField("max-body-mb", "", "per-request body limit in MiB (empty = default 16)"),
-			newTextField("max-loaded", "", "concurrently resident models, >= 1 (empty = config)"),
-			newChoiceField("placement-policy", []string{"default", "single-first", "tensor-split", "cpu-only"}, 0),
+			newTextField("idle-ttl", "", fmt.Sprintf("unload idle engines after, e.g. 30s, 5m (empty = config %ds)", cfg.Router.IdleTTLSeconds)),
+			newTextField("load-timeout", "", fmt.Sprintf("cold-load wait bound per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
+			newTextField("startup-timeout", "", fmt.Sprintf("engine startup readiness bound, e.g. 5m (%s)", cfgHintDur(cfg.Router.StartupTimeoutSeconds, "max(5m, load-timeout)"))),
+			newTextField("orphan-load-grace", "", fmt.Sprintf("keep orphaned cold load alive for retries (%s)", cfgHintGrace(cfg.Router.OrphanLoadGraceSeconds))),
+			newTextField("min-residency", "", fmt.Sprintf("minimum resident time before a switch, e.g. 10s (%s)", cfgHintDur(cfg.Router.MinResidencySeconds, "default 10s"))),
+			newTextField("max-queue", "", fmt.Sprintf("maximum queued waiters (%s)", cfgHintInt(cfg.Router.MaxQueue, "default 32"))),
+			newTextField("max-body-mb", "", fmt.Sprintf("per-request body limit in MiB (%s)", cfgHintInt(cfg.Router.MaxBodyMB, "default 16"))),
+			newTextField("max-loaded", "", fmt.Sprintf("concurrently resident models, >= 1 (empty = config %d)", cfg.Router.MaxLoaded)),
+			newChoiceField("placement-policy", policyOpts, policyIdx),
 		},
 		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
 			opts := ServerStartOpts{
