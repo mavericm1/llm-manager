@@ -57,7 +57,7 @@ ASSET_BASE = f"llmmgr-{VERSION}-linux-x86_64"
 MACHO_ARM64_MAGIC = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"
 
 # The embedded catalog ships 35 recipes including llama.cpp/prebuilt-metal and stable-diffusion.cpp.
-EMBEDDED_RECIPE_COUNT = 35
+EMBEDDED_RECIPE_COUNT = 52
 
 
 def run(cmd: list[str], *, cwd: pathlib.Path | None = None,
