@@ -710,7 +710,7 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		m.recordDownloadHistory(entry)
 		if err != nil {
 			m.setStatusErr("pull: %v", err)
-			if m.tab == TabDownloads {
+			if m.tab == TabHub && m.hub.inDownloads {
 				return m.refreshDownloads()
 			}
 			return nil
@@ -720,7 +720,7 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		if m.tab == TabModels {
 			m.models.filter = ""
 		}
-		if m.tab == TabDownloads {
+		if m.tab == TabHub && m.hub.inDownloads {
 			return tea.Batch(m.refreshModels(), m.refreshDownloads())
 		}
 		return m.refreshModels()

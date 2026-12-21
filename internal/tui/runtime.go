@@ -637,6 +637,15 @@ func (r *RuntimeManager) ProbeEndpoint(ctx context.Context, endpoint string) (st
 }
 
 // ProbeServer performs an authenticated GET against a path of the RUNNING
+// ServerAPIKey returns the in-memory bearer key of the running router server
+// (empty when auth is disabled or the server is stopped). Never logged or
+// rendered by the TUI.
+func (r *RuntimeManager) ServerAPIKey() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.serverAPIKey
+}
+
 // router server ("/healthz" or "/v1/models") and summarizes the result.
 // The bearer key is set on the request header only — it is never rendered
 // or logged (the response body of /v1/models is summarized to the model ID

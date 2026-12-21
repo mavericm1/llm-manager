@@ -34,10 +34,18 @@ type hubState struct {
 	quantRef    string
 	quants      *QuantListing
 	quantCursor int
+
+	// inDownloads switches Hub to the Downloads sub-tab (toggled with 'D';
+	// Esc returns to Hub).
+	inDownloads bool
 }
 
-// refreshHub runs the configured search (no-op before the first query).
+// refreshHub runs the configured search (no-op before the first query), or
+// refreshes the Downloads sub-tab when active.
 func (m *Model) refreshHub() tea.Cmd {
+	if m.hub.inDownloads {
+		return m.refreshDownloads()
+	}
 	if strings.TrimSpace(m.hub.query) == "" {
 		return nil
 	}
@@ -160,11 +168,18 @@ func (m *Model) selectedHubQuant() (aliases.QuantSummary, bool) {
 
 // updateHub routes the hub tab keys.
 func (m *Model) updateHub(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.hub.inDownloads {
+		return m.updateDownloads(key)
+	}
 	if m.hub.inQuants {
 		return m.updateHubQuants(key)
 	}
 	count := len(m.hub.results)
 	switch key.String() {
+	case "D": // open Downloads sub-tab
+		m.hub.inDownloads = true
+		m.hub.inQuants = false
+		return m, m.refreshDownloads()
 	case "j", "down":
 		if m.hub.cursor < count-1 {
 			m.hub.cursor++
@@ -236,6 +251,10 @@ func (m *Model) updateHubQuants(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc": // back to the search results
 		m.hub.inQuants = false
 		return m, nil
+	case "D": // open Downloads sub-tab
+		m.hub.inDownloads = true
+		m.hub.inQuants = false
+		return m, m.refreshDownloads()
 	case "j", "down":
 		if m.hub.quantCursor < count-1 {
 			m.hub.quantCursor++
@@ -356,12 +375,16 @@ func humanBytesOrUnknown(n int64) string {
 	return HumanBytes(n)
 }
 
-// viewHub renders the search results table or the inline quant browser.
+// viewHub renders the search results table, the inline quant browser, or the
+// Downloads sub-tab.
 func (m *Model) viewHub() string {
+	if m.hub.inDownloads {
+		return m.viewDownloads()
+	}
 	if m.hub.inQuants {
 		return m.viewHubQuants()
 	}
-	headerText := fmt.Sprintf("format: %s · sort: %s · limit: %d  (s search · f format · o sort · Enter quants · q free ref)",
+	headerText := fmt.Sprintf("format: %s · sort: %s · limit: %d  (s search · f format · o sort · Enter quants · q free ref · D downloads)",
 		m.hub.format, m.hub.sort, m.hub.limit)
 	header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
 	if !m.hub.loaded {

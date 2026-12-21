@@ -284,6 +284,9 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rows := m.downloadsRows()
 	count := len(rows)
 	switch key.String() {
+	case "esc": // back to Hub
+		m.hub.inDownloads = false
+		return m, nil
 	case "j", "down":
 		if m.downloads.cursor < count-1 {
 			m.downloads.cursor++
@@ -514,9 +517,9 @@ func (m *Model) viewDownloads() string {
 		cells = append(cells, m.downloadRowCells(row))
 	}
 	if !m.downloads.loaded {
-		return pane("Downloads", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
+		return pane("Hub · Downloads", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
-	return pane("Downloads (transfers · partials · recent)", true, header+renderTable(
+	return pane("Hub · Downloads (transfers · partials · recent · Esc back)", true, header+renderTable(
 		[]string{"kind", "label", "phase / status", "progress", "size", "age"},
 		cells, m.downloads.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }
