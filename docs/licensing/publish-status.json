@@ -123,6 +123,18 @@
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
+    "stable-diffusion.cpp/prebuilt-cpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
     "llama.cpp/prebuilt-cpu-b13581": {
       "status": "PUBLISH",
       "mode": "prebuilt"
