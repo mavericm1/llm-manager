@@ -5,6 +5,13 @@ repository's build pipeline. Project overview: [`../README.md`](../README.md);
 design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (frozen); contributor
 onboarding: [`../AGENTGUIDE.md`](../AGENTGUIDE.md) (frozen).
 
+> **Using an AI agent?** This repository bundles an Agent Skills skill at
+> [`../skills/llm-manager/SKILL.md`](../skills/llm-manager/SKILL.md): point
+> your agent at it (or link it into `~/.config/opencode/skills/` /
+> `~/.claude/skills/`, see [`../skills/README.md`](../skills/README.md)) and
+> let it set up, configure and manage `llmmgr` for you — every command, flag
+> and endpoint in the skill is verified against the source.
+
 **Prerequisites**
 
 - Linux x86_64 with [Nix](https://nixos.org) (flakes enabled).
