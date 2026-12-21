@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -555,12 +556,36 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 }
 
 // startDirectInferModel launches a direct engine instance for the selected
-// local model and connects the Infer tab to its endpoint once ready.
+// local model (inheriting any matching catalog entry's engine policy and
+// runtime options such as --ple / extra_args) and connects the Infer tab to
+// its endpoint once ready.
 func (m *Model) startDirectInferModel(modelRef, label string) tea.Cmd {
 	rt := m.rt
+	opts := RunModelOpts{Ref: modelRef}
+	if m.svc != nil {
+		if entries, err := m.svc.ListCatalog(context.Background()); err == nil {
+			for _, row := range entries {
+				e := row.Model
+				if e.ID == label || e.ID == modelRef || CatalogModelRef(e) == modelRef {
+					if e.EnginePolicy != "" {
+						opts.EngineFamily, opts.Variant = parseEnginePolicy(e.EnginePolicy)
+					}
+					if e.Quant != "" {
+						opts.Quant = e.Quant
+					}
+					if e.RuntimeOptions != nil {
+						if ro, rerr := profiles.FromMap(e.RuntimeOptions); rerr == nil {
+							opts.Options = ro
+						}
+					}
+					break
+				}
+			}
+		}
+	}
 	return m.startJob("infer run "+label, func(ctx context.Context, emit jobEmitter) (any, error) {
 		emit("starting", "launching "+label+" for direct inference", -1, 0, 0)
-		return rt.StartModelRun(ctx, RunModelOpts{Ref: modelRef})
+		return rt.StartModelRun(ctx, opts)
 	}, func(value any, err error) tea.Cmd {
 		if err != nil {
 			m.setStatusErr("start %s: %v", label, err)
