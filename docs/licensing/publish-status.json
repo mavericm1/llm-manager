@@ -122,6 +122,74 @@
     "llama-cpp-turboquant/prebuilt-vulkan": {
       "status": "PUBLISH",
       "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13581": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1281": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1281": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1281": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llamAmpere/prebuilt-cuda12-sm86-v0.9.2": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-b12387": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-b12387": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-b12387": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-b12387": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-b12387": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
     }
   }
 }
