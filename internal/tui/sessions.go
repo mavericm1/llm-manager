@@ -38,10 +38,15 @@ const (
 	SessionKindServe = "serve"
 	// SessionKindRun marks a detached `llmmgr run` model runner.
 	SessionKindRun = "run"
+
+	// EnvTUIManaged is set in the environment of `llmmgr serve` / `llmmgr run`
+	// children spawned by the TUI itself so they do not double-register a
+	// separate CLI session record in tui-sessions.json.
+	EnvTUIManaged = "LLMMGR_TUI_MANAGED"
 )
 
-// DetachedSession is one live TUI-launched background process record. It
-// NEVER carries secrets.
+// DetachedSession is one live background process record (either TUI-launched
+// or externally launched via `llmmgr serve`). It NEVER carries secrets.
 type DetachedSession struct {
 	ID            string `json:"id"`
 	Kind          string `json:"kind"` // SessionKindServe | SessionKindRun
@@ -54,6 +59,9 @@ type DetachedSession struct {
 	// InstanceID is the supervisor instance/lease ID parsed from `run` output.
 	InstanceID  string `json:"instance_id,omitempty"`
 	AuthEnabled bool   `json:"auth_enabled,omitempty"`
+	// External marks a session started outside the TUI (e.g. `llmmgr serve`
+	// from a terminal or service manager) rather than spawned by the TUI.
+	External bool `json:"external,omitempty"`
 	// LogID is the log file stem under <StateHome>/logs/<LogID>.log.
 	LogID     string `json:"log_id"`
 	StartedAt string `json:"started_at"`
@@ -136,6 +144,9 @@ func UpsertSession(paths config.Paths, sess DetachedSession) error {
 	kept := make([]DetachedSession, 0, len(doc.Sessions)+1)
 	for _, existing := range doc.Sessions {
 		if existing.ID == sess.ID {
+			continue
+		}
+		if existing.Kind == sess.Kind && existing.PID == sess.PID && existing.ProcStartTime == sess.ProcStartTime {
 			continue
 		}
 		if sess.Kind == SessionKindServe && existing.Kind == SessionKindServe && !isSessionAlive(existing) {
