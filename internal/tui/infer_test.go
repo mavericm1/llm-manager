@@ -34,7 +34,14 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/models":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":[{"id":"qwen4-35b-a3b"},{"id":"llama-3.1-8b"}]}`))
+			// Include a missing model and an image-only model ahead of the
+			// ready chat model to verify Infer skips unusable models.
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"id":"not-downloaded","status":"missing","capabilities":["completion"]},` +
+				`{"id":"sd-image","status":"ready","capabilities":["image_generation"]},` +
+				`{"id":"llama-3.1-8b","status":"unloaded","capabilities":["completion"]},` +
+				`{"id":"qwen4-35b-a3b","status":"ready","capabilities":["completion","multimodal"]}` +
+				`]}`))
 		case "/v1/chat/completions":
 			var body struct {
 				Model    string `json:"model"`
@@ -94,11 +101,31 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 	msg := cmd()
 	updated, _ := m.Update(msg)
 	m = updated.(*Model)
-	if m.infer.model != "qwen4-35b-a3b" || len(m.infer.models) != 2 {
-		t.Fatalf("after /v1/models: model=%q models=%v", m.infer.model, m.infer.models)
+	if m.infer.model != "qwen4-35b-a3b" || len(m.infer.models) != 4 {
+		t.Fatalf("after /v1/models: model=%q models=%+v (want ready chat model qwen4-35b-a3b)", m.infer.model, m.infer.models)
 	}
 	if gotAuth != "Bearer "+secretKey {
 		t.Errorf("/v1/models Authorization = %q, want Bearer <key>", gotAuth)
+	}
+
+	// Empty-state view renders available /v1/models options with statuses.
+	emptyView := m.View()
+	if !strings.Contains(emptyView, "Available from /v1/models:") || !strings.Contains(emptyView, "llama-3.1-8b") {
+		t.Errorf("empty Infer view missing /v1/models options:\n%s", emptyView)
+	}
+
+	// Pressing 'm' opens the model picker modal with router models.
+	updated, _ = m.Update(key('m'))
+	m = updated.(*Model)
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatalf("'m' opened modal %T, want *paletteModal", m.modal)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(*Model)
+
+	// Wildcard bind addresses normalize to 127.0.0.1 for client dialing.
+	if got := normalizeInferEndpoint("0.0.0.0:8080"); got != "http://127.0.0.1:8080" {
+		t.Errorf("normalizeInferEndpoint(0.0.0.0:8080) = %q, want http://127.0.0.1:8080", got)
 	}
 
 	// Enter prompt mode, type a prompt containing 'q' (must NOT quit), and send.

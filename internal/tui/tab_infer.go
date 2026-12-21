@@ -1,11 +1,10 @@
 package tui
 
 // Infer tab: interactive chat/inference console against any live target —
-// the running router server (with automatic in-memory bearer auth), any
-// running TUI or external engine instance, or a custom OpenAI-compatible
-// endpoint URL. Supports /v1/models discovery, live SSE token streaming,
-// aborting in-flight generation, multi-turn conversation history, and
-// configurable system prompt / sampling parameters.
+// the running router server (reads GET /v1/models and presents selectable
+// router models with availability status), any running engine instance, a
+// custom OpenAI-compatible URL, OR any local installed model (automatically
+// launching a direct engine instance to test it when selected).
 
 import (
 	"bufio"
@@ -14,7 +13,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // inferMessage is one turn in the Infer tab conversation transcript.
@@ -32,6 +34,27 @@ type inferMessage struct {
 	Err     string
 }
 
+// inferModelInfo is one model entry discovered from GET <endpoint>/v1/models.
+type inferModelInfo struct {
+	ID           string
+	Status       string   // e.g. "ready", "unloaded", "loading", "missing" (empty for raw engines)
+	Capabilities []string // e.g. ["completion"], ["image_generation"]
+}
+
+// supportsChat reports whether the model can handle /v1/chat/completions.
+func (mi inferModelInfo) supportsChat() bool {
+	if len(mi.Capabilities) == 0 {
+		return true
+	}
+	for _, c := range mi.Capabilities {
+		switch strings.ToLower(strings.TrimSpace(c)) {
+		case "completion", "chat", "multimodal":
+			return true
+		}
+	}
+	return false
+}
+
 // inferState is the Infer tab state.
 type inferState struct {
 	endpoint     string
@@ -39,9 +62,11 @@ type inferState struct {
 	apiKey       string // custom bearer key (memory-only, never logged or rendered)
 	useServerKey bool   // true when targeting the TUI-managed router server
 
-	models   []string
-	modelIdx int
-	model    string
+	models      []inferModelInfo
+	modelsErr   string
+	localModels []store.ModelSet
+	modelIdx    int
+	model       string
 
 	systemPrompt string
 	temperature  float64
@@ -66,11 +91,13 @@ type inferTargetOption struct {
 	UseServerKey bool
 }
 
-// inferModelsMsg carries the result of GET <endpoint>/v1/models.
+// inferModelsMsg carries the result of GET <endpoint>/v1/models (and optional
+// local model inventory snapshot for direct launch).
 type inferModelsMsg struct {
-	endpoint string
-	models   []string
-	err      error
+	endpoint    string
+	models      []inferModelInfo
+	localModels []store.ModelSet
+	err         error
 }
 
 // inferStreamEvent is one event emitted by the background SSE streaming goroutine.
@@ -100,17 +127,30 @@ func initInferState() inferState {
 	}
 }
 
-// normalizeInferEndpoint ensures an endpoint string has an http(s):// scheme
-// and no trailing slash.
+// normalizeInferEndpoint ensures an endpoint string has an http(s):// scheme,
+// rewrites wildcard bind hosts (0.0.0.0 / ::) to 127.0.0.1 for client dialing,
+// and strips any trailing slash.
 func normalizeInferEndpoint(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
-		s = "http://" + s
+	scheme := "http://"
+	rest := s
+	if strings.HasPrefix(s, "http://") {
+		scheme = "http://"
+		rest = strings.TrimPrefix(s, "http://")
+	} else if strings.HasPrefix(s, "https://") {
+		scheme = "https://"
+		rest = strings.TrimPrefix(s, "https://")
 	}
-	return strings.TrimRight(s, "/")
+	rest = strings.TrimRight(rest, "/")
+	if host, port, err := net.SplitHostPort(rest); err == nil {
+		if host == "0.0.0.0" || host == "::" || host == "" {
+			rest = net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	return scheme + rest
 }
 
 // inferAuthKey returns the bearer key to send for the current target without
@@ -119,8 +159,17 @@ func (m *Model) inferAuthKey() string {
 	if strings.TrimSpace(m.infer.apiKey) != "" {
 		return strings.TrimSpace(m.infer.apiKey)
 	}
-	if m.infer.useServerKey && m.rt != nil {
-		return m.rt.ServerAPIKey()
+	if m.infer.useServerKey {
+		if m.rt != nil {
+			if k := m.rt.ServerAPIKey(); k != "" {
+				return k
+			}
+		}
+		if m.svc != nil {
+			if k := strings.TrimSpace(m.svc.Secrets().RouterAPIKey); k != "" {
+				return k
+			}
+		}
 	}
 	return ""
 }
@@ -162,16 +211,14 @@ func (m *Model) inferTargetOptions() []inferTargetOption {
 	return opts
 }
 
-// refreshInfer auto-selects a live target when none is configured yet and
-// queries GET <endpoint>/v1/models asynchronously.
+// refreshInfer auto-selects a live target when none is configured yet, queries
+// GET <endpoint>/v1/models, and refreshes the local model list so the user can
+// either pick a router model or launch a local model directly.
 func (m *Model) refreshInfer() tea.Cmd {
 	if m.infer.endpoint == "" {
 		if opts := m.inferTargetOptions(); len(opts) > 0 {
 			m.applyInferTarget(opts[0])
 		}
-	}
-	if m.infer.endpoint == "" {
-		return nil
 	}
 	return m.fetchInferModels()
 }
@@ -181,26 +228,41 @@ func (m *Model) applyInferTarget(opt inferTargetOption) {
 	m.infer.endpoint = opt.Endpoint
 	m.infer.targetLabel = opt.Label
 	m.infer.useServerKey = opt.UseServerKey
+	m.infer.modelsErr = ""
 	if opt.Model != "" && !opt.UseServerKey {
 		m.infer.model = opt.Model
 	}
 }
 
-// fetchInferModels queries GET <endpoint>/v1/models asynchronously.
+// fetchInferModels queries GET <endpoint>/v1/models (when an endpoint is set)
+// and reads the local model inventory asynchronously.
 func (m *Model) fetchInferModels() tea.Cmd {
 	endpoint := m.infer.endpoint
-	if endpoint == "" {
-		return nil
-	}
 	key := m.inferAuthKey()
+	svc := m.svc
 	return func() tea.Msg {
+		var localModels []store.ModelSet
+		if svc != nil {
+			if list, err := svc.ListModels(context.Background()); err == nil {
+				localModels = list
+			}
+		}
+		if endpoint == "" {
+			return inferModelsMsg{localModels: localModels}
+		}
 		models, err := queryOpenAIModels(endpoint, key)
-		return inferModelsMsg{endpoint: endpoint, models: models, err: err}
+		return inferModelsMsg{
+			endpoint:    endpoint,
+			models:      models,
+			localModels: localModels,
+			err:         err,
+		}
 	}
 }
 
-// queryOpenAIModels fetches /v1/models from an OpenAI-compatible server.
-func queryOpenAIModels(endpoint, apiKey string) ([]string, error) {
+// queryOpenAIModels fetches /v1/models from an OpenAI-compatible server,
+// preserving availability status and capabilities when advertised (router).
+func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -223,44 +285,91 @@ func queryOpenAIModels(endpoint, apiKey string) ([]string, error) {
 
 	var parsed struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID           string   `json:"id"`
+			Status       string   `json:"status"`
+			Capabilities []string `json:"capabilities"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("decode /v1/models: %w", err)
 	}
-	out := make([]string, 0, len(parsed.Data))
+	out := make([]inferModelInfo, 0, len(parsed.Data))
 	for _, item := range parsed.Data {
 		if id := strings.TrimSpace(item.ID); id != "" {
-			out = append(out, id)
+			out = append(out, inferModelInfo{
+				ID:           id,
+				Status:       strings.TrimSpace(item.Status),
+				Capabilities: item.Capabilities,
+			})
 		}
 	}
+	// Sort chat-capable models first, with ready > loading > unloaded > missing.
+	sort.SliceStable(out, func(i, j int) bool {
+		ri := inferModelRank(out[i])
+		rj := inferModelRank(out[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
+}
+
+func inferModelRank(mi inferModelInfo) int {
+	if !mi.supportsChat() {
+		return 50
+	}
+	switch strings.ToLower(mi.Status) {
+	case "ready":
+		return 0
+	case "loading":
+		return 1
+	case "unloaded", "":
+		return 2
+	case "downloading":
+		return 3
+	case "missing", "failed", "error":
+		return 40
+	default:
+		return 10
+	}
 }
 
 // handleInferModelsMsg applies a completed /v1/models discovery response.
 func (m *Model) handleInferModelsMsg(msg inferModelsMsg) {
-	if msg.endpoint != m.infer.endpoint {
+	if len(msg.localModels) > 0 || m.infer.localModels == nil {
+		m.infer.localModels = msg.localModels
+	}
+	if msg.endpoint == "" || msg.endpoint != m.infer.endpoint {
 		return
 	}
 	if msg.err != nil {
+		m.infer.modelsErr = msg.err.Error()
 		m.setStatusErr("infer /v1/models: %v", msg.err)
 		return
 	}
+	m.infer.modelsErr = ""
 	m.infer.models = msg.models
 	if len(msg.models) == 0 {
 		return
 	}
-	// Preserve current model if present in the discovered list; otherwise
-	// pick the first discovered model.
-	for i, id := range msg.models {
-		if id == m.infer.model {
+	// Preserve current model if present and usable in the discovered list.
+	for i, mi := range msg.models {
+		if mi.ID == m.infer.model && mi.Status != "missing" && mi.supportsChat() {
 			m.infer.modelIdx = i
 			return
 		}
 	}
+	// Auto-pick the highest-ranked chat-capable, non-missing model.
+	for i, mi := range msg.models {
+		if mi.Status != "missing" && mi.supportsChat() {
+			m.infer.modelIdx = i
+			m.infer.model = mi.ID
+			return
+		}
+	}
 	m.infer.modelIdx = 0
-	m.infer.model = msg.models[0]
+	m.infer.model = msg.models[0].ID
 }
 
 // updateInfer routes keys for the Infer tab (including inline prompt editing).
@@ -297,16 +406,10 @@ func (m *Model) updateInfer(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.infer.inPrompt = true
 		m.infer.promptInput.Focus()
 		return m, nil
+	case "m": // open interactive model picker (router /v1/models + local direct-run models)
+		return m, m.openInferModelPicker()
 	case "t": // pick target endpoint (router, running engine, or custom)
 		return m, m.openInferTargetModal()
-	case "m": // cycle discovered models or open params form if none
-		if len(m.infer.models) > 1 {
-			m.infer.modelIdx = (m.infer.modelIdx + 1) % len(m.infer.models)
-			m.infer.model = m.infer.models[m.infer.modelIdx]
-			m.setStatus("infer model: %s (%d/%d)", m.infer.model, m.infer.modelIdx+1, len(m.infer.models))
-			return m, nil
-		}
-		return m, m.openInferParamsForm()
 	case "p": // edit endpoint / model / system prompt / sampling params
 		return m, m.openInferParamsForm()
 	case "x": // abort in-flight generation
@@ -350,11 +453,136 @@ func (m *Model) updateInfer(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// openInferModelPicker opens a searchable model selector combining:
+//  1. Models advertised by GET <endpoint>/v1/models (e.g. the running router),
+//     selecting one routes prompts through that endpoint;
+//  2. Local installed models — selecting one targets its already-running
+//     instance or automatically starts a direct model instance to test it.
+func (m *Model) openInferModelPicker() tea.Cmd {
+	var actions []paletteAction
+
+	// 1. Models discovered from the active endpoint's /v1/models.
+	for idx, mi := range m.infer.models {
+		if !mi.supportsChat() {
+			continue
+		}
+		info := mi
+		i := idx
+		hint := "endpoint"
+		if m.infer.useServerKey {
+			hint = "router"
+		}
+		if info.Status != "" {
+			hint += " · " + info.Status
+		}
+		actions = append(actions, paletteAction{
+			Title: info.ID,
+			Hint:  hint,
+			Run: func(m *Model) tea.Cmd {
+				if info.Status == "missing" {
+					m.setStatusErr("model %s is not downloaded yet (pull it first or pick a local model)", info.ID)
+					return nil
+				}
+				m.infer.model = info.ID
+				m.infer.modelIdx = i
+				m.setStatus("infer model: %s (via %s)", info.ID, m.infer.targetLabel)
+				return nil
+			},
+		})
+	}
+
+	// 2. Local installed models (direct instance test — auto-starts if needed).
+	local := m.infer.localModels
+	if len(local) == 0 && m.svc != nil {
+		if list, err := m.svc.ListModels(context.Background()); err == nil {
+			local = list
+			m.infer.localModels = list
+		}
+	}
+	for _, set := range local {
+		ms := set
+		label := modelShortLabel(ms)
+		fullID := ModelDisplayID(ms)
+		ref := label
+		if ref == "" {
+			ref = fullID
+		}
+		// Check if an instance of this model is already running.
+		var runningInst *InstanceInfo
+		for idx := range m.instances {
+			inst := m.instances[idx]
+			if inst.Source == "tui-router" || inst.Endpoint == "" {
+				continue
+			}
+			if inst.ModelLabel == label || inst.ModelLabel == fullID {
+				copyInst := inst
+				runningInst = &copyInst
+				break
+			}
+		}
+		hint := "local · start & test"
+		if runningInst != nil {
+			hint = "running · direct"
+		}
+		title := label
+		if fullID != "" && fullID != label {
+			title = fmt.Sprintf("%s (%s)", label, fullID)
+		}
+		actions = append(actions, paletteAction{
+			Title: title,
+			Hint:  hint,
+			Run: func(m *Model) tea.Cmd {
+				if runningInst != nil {
+					ep := normalizeInferEndpoint(runningInst.Endpoint)
+					m.applyInferTarget(inferTargetOption{
+						Label:    fmt.Sprintf("%s (%s)", joinModelEngine(runningInst.ModelLabel, runningInst.EngineLabel), ep),
+						Endpoint: ep,
+						Model:    runningInst.ModelLabel,
+					})
+					m.setStatus("connected to running instance %s at %s", runningInst.ModelLabel, ep)
+					return m.fetchInferModels()
+				}
+				return m.startDirectInferModel(ref, label)
+			},
+		})
+	}
+
+	if len(actions) == 0 {
+		m.setStatusErr("no router or local models found — start the router server or pull a model first")
+		return m.openInferParamsForm()
+	}
+	return m.openModal(newPaletteModal(actions))
+}
+
+// startDirectInferModel launches a direct engine instance for the selected
+// local model and connects the Infer tab to its endpoint once ready.
+func (m *Model) startDirectInferModel(modelRef, label string) tea.Cmd {
+	rt := m.rt
+	return m.startJob("infer run "+label, func(ctx context.Context, emit jobEmitter) (any, error) {
+		emit("starting", "launching "+label+" for direct inference", -1, 0, 0)
+		return rt.StartModelRun(ctx, RunModelOpts{Ref: modelRef})
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("start %s: %v", label, err)
+			return nil
+		}
+		info, _ := value.(InstanceInfo)
+		ep := normalizeInferEndpoint(info.Endpoint)
+		m.applyInferTarget(inferTargetOption{
+			Label:    fmt.Sprintf("%s (%s)", joinModelEngine(info.ModelLabel, info.EngineLabel), ep),
+			Endpoint: ep,
+			Model:    info.ModelLabel,
+		})
+		m.setStatus("started %s at %s — press i or Enter to chat", label, ep)
+		return tea.Batch(m.refreshInstances(), m.fetchInferModels())
+	})
+}
+
 // openInferTargetModal opens a quick picker over live running targets (router
 // server, running engine instances) plus a custom endpoint option.
 func (m *Model) openInferTargetModal() tea.Cmd {
 	opts := m.inferTargetOptions()
-	actions := make([]paletteAction, 0, len(opts)+1)
+	actions := make([]paletteAction, 0, len(opts)+2)
 	for _, o := range opts {
 		opt := o
 		hint := "engine"
@@ -371,13 +599,22 @@ func (m *Model) openInferTargetModal() tea.Cmd {
 			},
 		})
 	}
-	actions = append(actions, paletteAction{
-		Title: "Custom OpenAI-compatible endpoint…",
-		Hint:  "URL",
-		Run: func(m *Model) tea.Cmd {
-			return m.openInferParamsForm()
+	actions = append(actions,
+		paletteAction{
+			Title: "Pick / launch a local model directly…",
+			Hint:  "run",
+			Run: func(m *Model) tea.Cmd {
+				return m.openInferModelPicker()
+			},
 		},
-	})
+		paletteAction{
+			Title: "Custom OpenAI-compatible endpoint…",
+			Hint:  "URL",
+			Run: func(m *Model) tea.Cmd {
+				return m.openInferParamsForm()
+			},
+		},
+	)
 	return m.openModal(newPaletteModal(actions))
 }
 
@@ -442,7 +679,11 @@ func (m *Model) sendInferPrompt(prompt string) tea.Cmd {
 		}
 	}
 	if m.infer.endpoint == "" {
-		m.setStatusErr("no inference target — start a server/model or press t to set an endpoint")
+		m.setStatusErr("no target — press m to pick/start a model or t to set an endpoint")
+		return nil
+	}
+	if m.infer.useServerKey && m.infer.model == "" {
+		m.setStatusErr("no router model selected — press m to pick one from /v1/models")
 		return nil
 	}
 
@@ -705,21 +946,34 @@ func (m *Model) viewInfer() string {
 		targetText = m.infer.endpoint
 	}
 	if targetText == "" {
-		targetText = "none — press t to pick a running server/engine or custom URL"
+		targetText = "none — press m to pick/start a model or t to pick a target"
 	}
 	modelText := orDash(m.infer.model)
-	if len(m.infer.models) > 1 {
-		modelText = fmt.Sprintf("%s (%d/%d, m cycles)", modelText, m.infer.modelIdx+1, len(m.infer.models))
+	if len(m.infer.models) > 0 {
+		chatCount := 0
+		for _, mi := range m.infer.models {
+			if mi.supportsChat() && mi.Status != "missing" {
+				chatCount++
+			}
+		}
+		if chatCount > 0 {
+			modelText = fmt.Sprintf("%s (%d endpoint model(s) · m picker)", modelText, chatCount)
+		}
 	}
 	statusBadge := badge("ok", "ready")
 	if m.infer.generating {
 		statusBadge = badge("warn", "streaming…")
+	} else if m.infer.modelsErr != "" {
+		statusBadge = badge("err", "error")
 	} else if m.infer.endpoint == "" {
 		statusBadge = badge("muted", "no target")
 	}
 	line1 := truncateLine(fmt.Sprintf("%s  target: %s", statusBadge, targetText), innerW)
-	line2 := truncateLine(mutedStyle.Render(fmt.Sprintf("model: %s · temp: %.2g · max_tokens: %d  (i prompt · t target · m model · p params · c clear)",
+	line2 := truncateLine(mutedStyle.Render(fmt.Sprintf("model: %s · temp: %.2g · max_tokens: %d  (i prompt · m pick/run model · t target · p params · c clear)",
 		modelText, m.infer.temperature, m.infer.maxTokens)), innerW)
+	if m.infer.modelsErr != "" {
+		line2 = truncateLine(errStyle.Render("/v1/models error: "+m.infer.modelsErr), innerW)
+	}
 	rule := mutedStyle.Render(strings.Repeat("─", min(innerW, 80)))
 
 	// Prompt input box at bottom (2 lines: rule + input).
@@ -740,8 +994,26 @@ func (m *Model) viewInfer() string {
 	var transcriptLines []string
 	if len(m.infer.messages) == 0 {
 		transcriptLines = []string{
-			mutedStyle.Render("  Send a chat completion to a running router server, engine instance, or custom OpenAI endpoint."),
-			mutedStyle.Render("  Press t to pick a target, m to cycle models, p to configure sampling, i or Enter to prompt."),
+			mutedStyle.Render("  Press m to pick a model from the router's /v1/models — or pick any local model to launch an instance directly."),
+			mutedStyle.Render("  Press t to switch endpoints, p to configure sampling, i or Enter to send a prompt."),
+		}
+		if len(m.infer.models) > 0 {
+			transcriptLines = append(transcriptLines, "")
+			transcriptLines = append(transcriptLines, mutedStyle.Render("  Available from /v1/models:"))
+			for _, mi := range m.infer.models {
+				if !mi.supportsChat() {
+					continue
+				}
+				marker := "  "
+				if mi.ID == m.infer.model {
+					marker = "▸ "
+				}
+				st := mi.Status
+				if st == "" {
+					st = "ready"
+				}
+				transcriptLines = append(transcriptLines, fmt.Sprintf("  %s%-36s %s", marker, mi.ID, badge(statusClass(st), st)))
+			}
 		}
 	} else {
 		for _, msg := range m.infer.messages {
