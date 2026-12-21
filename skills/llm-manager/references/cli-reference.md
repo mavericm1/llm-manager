@@ -1,0 +1,298 @@
+# `llmmgr` CLI reference (verified against source)
+
+Every command, subcommand and flag below was verified against
+`cmd/llmmgr/*.go`. Conventions:
+
+- Flags may appear **before or after** positional arguments; `--` ends flag
+  parsing. Boolean flags never consume the next token (`--flag=false` to
+  disable explicitly).
+- `--json` output is indented JSON on **stdout**; progress bars and logs go
+  to **stderr** (stdout stays parseable).
+- Exit codes: `0` success, `1` runtime failure, `2` usage/flag error.
+- Global: `llmmgr --version` / `llmmgr version`, `llmmgr help`.
+
+## Installation & environment
+
+| Method | Command |
+| --- | --- |
+| One-line installer (Linux x86_64/arm64, macOS arm64; installs `~/.local/bin`, SHA-256 verified) | `curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh \| sh` |
+| Nix (run / build) | `nix run github:mavericm1/llm-manager -- --help` · `nix build github:mavericm1/llm-manager#llmmgr` |
+| Docker (multi-arch amd64+arm64) | `docker pull ghcr.io/mavericm1/llm-manager:latest` · `LLMMGR_API_KEY=secret docker compose -f docker-compose.serve.yml up -d` |
+
+`install.sh` env overrides: `LLMMGR_VERSION` (release tag),
+`LLMMGR_INSTALL_DIR` (default `~/.local/bin`), `LLMMGR_REPO`,
+`LLMMGR_RELEASE_BASE_URL`, `LLMMGR_OS`, `LLMMGR_ARCH`,
+`LLMMGR_SKIP_SELF_TEST`.
+
+Environment variables consumed by `llmmgr`:
+
+| Variable | Purpose |
+| --- | --- |
+| `HF_TOKEN` | Hugging Face token for gated repos (name configurable via `download.token_env`) |
+| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`) |
+| `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME` | XDG base overrides (all honored) |
+| `LLMMGR_REPO_ROOT` | Default repo root for `engine build` (`scripts/build-engine.sh` lookup) |
+
+## Top-level commands
+
+`version` · `run` · `serve` · `search` · `quants` · `pull` · `import` ·
+`list` · `inspect` · `rm` · `ps` · `logs` · `bench` · `optimize` · `engine` ·
+`catalog` · `profile` · `tui` · `help`
+
+## Model discovery & acquisition
+
+### `llmmgr search <query>`
+
+| Flag | Meaning |
+| --- | --- |
+| `--format` | `gguf` (default) \| `safetensors` \| `all` |
+| `--limit` | 1–100 (default 15) |
+| `--sort` | `downloads` (default) \| `likes` \| `trending` \| `lastModified` |
+| `--json` | JSON array of results (canonical `hf:` refs) |
+
+### `llmmgr quants <hf-ref-or-alias>`
+
+Accepts `hf:<org>/<repo>[:<quant>][@<rev>]` or an `aliases.toml` name; an
+explicit `:<quant>` still lists EVERY quant (with a note). `--json` prints
+host evidence (`gpu_vram_bytes`, `host_ram_bytes`), per-quant advisory
+`host_fit` (`vram`/`ram`/`tight`/`no`/`unknown`) and the full repo report
+(quants, shards, sizes, pull refs, mmproj projectors, pinned commit).
+
+### `llmmgr pull <model-ref>`
+
+| Flag | Meaning |
+| --- | --- |
+| `--quant` | Quantization override (merged with the reference quant) |
+| `--include-vision` | Include the vision projector (mmproj) member |
+| `--mmproj` | Projector disambiguator when the repo has several |
+| `--refresh` | Force the full pipeline even when a pinned set is on disk |
+
+Gated repos need `HF_TOKEN`. Resumable, SHA-verified transfer; commit
+pinning; publishes into the model store.
+
+### `llmmgr import [options] <file.gguf|snapshot-dir>`
+
+| Flag | Meaning |
+| --- | --- |
+| `--name` | Display repo name (default: sanitized filename stem) |
+| `--quant` | Quantization label |
+| `--mmproj` | Companion vision projector file (GGUF file imports only) |
+| `--alias` | Record a lookup alias on the set (repeatable) |
+| `--copy` | Copy content into the model dir (default: managed symlink) |
+| `--symlink` | Managed symlink (default) — `--copy` + `--symlink` is rejected |
+| `--catalog` | Also register a router-exposed catalog entry (id = first `--alias` or repo name) |
+
+A directory source imports as a **safetensors snapshot set** (requires root
+`config.json`, a tokenizer file and safetensors weights). Importing ANY
+shard of a split GGUF set auto-discovers the complete shard set.
+
+### `llmmgr import --scan [options] <dir>`
+
+Bulk-imports every GGUF / safetensors set under `<dir>` (shards grouped,
+mmproj auto-paired, auxiliary files skipped with reasons).
+
+| Flag | Meaning |
+| --- | --- |
+| `--dry-run` | Print the discovery table, no hashing / no store changes |
+| `--catalog` | Register every imported set as a router-exposed catalog entry |
+| `--json` | Structured report (`imported`, `already_present`, `failed`, `results[]`); progress on stderr |
+| `--copy` | Copy instead of symlink |
+
+`--name/--quant/--alias/--mmproj` are rejected with `--scan` (derived per
+discovered model). Re-runs skip already-imported sets cleanly.
+
+### `llmmgr list` / `llmmgr inspect <query>` / `llmmgr rm <query>`
+
+- `list --json` — all local model sets (digest, source, quant, format,
+  members, origin `hub|import-copy|import-symlink`, last-used).
+- `inspect <query> --json` — full report: members (role, relative_path,
+  size, sha256, exists), parsed GGUF metadata (architecture, context
+  length, quant type, layers), aliases, lease status, base dir.
+- `rm <query> --yes` — remove a model set (interactive confirmation without
+  `--yes`); shared files (e.g. mmproj referenced by another set) are kept.
+
+## Engine management — `llmmgr engine <sub>`
+
+Subcommands: `list`, `recipes`, `install`, `install-prebuilt`, `update`,
+`activate` (alias `promote`), `deactivate`, `rm` (aliases `remove`,
+`delete`), `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import`.
+
+| Invocation | Key flags |
+| --- | --- |
+| `engine list` | `--json` (name, variant, version, digest, origin, active, pinned, last_known_good, revoked, backend, linkage, install_dir) |
+| `engine recipes` | `--mode all\|prebuilt\|build` (default `all`), `--recipes-dir <dir>`, `--no-sync` (skip `knownRecipes.json` upsert; sync is the default), `--json`. Prints per-recipe HOST COMPAT verdict (`yes` / `no: <reason>`) probed from THIS machine. Catalog is embedded in the binary (zero checkout). |
+| `engine install <name>/<variant>` | `--digest` (required when the channel lists several), `--variant` (alternative to the slash form), `--force` (activate despite a pin), plus registry flags `--registry-url`, `--channel stable\|experimental`, `--pubkey` (repeatable) |
+| `engine install-prebuilt <recipe.toml \| name/variant>` | `--activate`, `--force`, `--asset <file>` (offline local upstream asset, must hash to the recipe pin), `--companion <file>` (repeatable, recipe order), `--no-nixos-patch`, `--recipes-dir <dir>`, `--json`. Short names resolve against the embedded catalog; `mode = "build"` short names are refused with a pointer to `engine build`. |
+| `engine update` | `--engine <family>`, `--variant`, `--force` (update pinned families too), registry flags. Never silently replaces a working engine. |
+| `engine activate <digest>` | Promote an installed digest to active for its family |
+| `engine deactivate <name> <variant>` | Also accepts `<name>/<variant>` as one positional; clears the family's active pointer so new workloads do not select it |
+| `engine rm [--force] <digest>` | `--force` clears active/pin pointers (live process leases are refused even with `--force`) |
+| `engine pin <name> <variant> <digest>` | Pin a family to an exact artifact digest |
+| `engine unpin <name> <variant>` | Remove a family pin |
+| `engine rollback <name> <variant>` | Promote the family's last-known-good digest back to active |
+| `engine prune` | Remove installs no pointer, pin or live lease references; reconciles stale leases |
+| `engine build [<recipe.toml>]` | `--staged-dir <dir>` (ingest a pre-staged build), `--repo-root` (default `$LLMMGR_REPO_ROOT` or `.`), `--source-dir` (local git checkout as pinned source), `--prebuilt-file`, `--activate`, `--force`, `--json` |
+| `engine export --output <bundle.tar.zst>` | `--engine`, `--variant`, `--digest`, `--archive` (repeatable local verified archives), `--snapshot`, `--sig`, `--json` — signed offline bundle |
+| `engine import <bundle.tar.zst>` | `--activate`, `--force`, `--engine`, `--variant`, `--digest`, `--json` — zero network I/O |
+
+## Router catalog — `llmmgr catalog <sub>`
+
+### `llmmgr catalog add [options] <id> <ref>`
+
+`<ref>` is one of: `hf:<org>/<repo>[:<quant>][@<rev>]`,
+`local:<repo>[:<quant>][@<rev>]`, `sha256:<64-hex set digest>`, or an
+**alias / digest prefix of an imported local model** (resolved to its
+canonical source ref; `--quant` then defaults to the set's quant).
+
+| Flag | Meaning |
+| --- | --- |
+| `--quant` | Quantization (normalized to lowercase) |
+| `--revision` | Pinned revision or ref (default: main) |
+| `--description` | Human-readable description |
+| `--engine-policy` | `auto` (default) \| `<family>` \| `<family>/<variant>` (e.g. `llama.cpp/prebuilt-cuda12`) |
+| `--capabilities` | Comma-separated capability slugs (informational; the router's actual capabilities come from the resolved engine adapter) |
+| `--no-router` | Register without exposing on the router |
+| `--profile` | Named runtime profile from `profiles.toml` persisted with the entry (explicit flags override it) |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--extra-arg` (repeatable) |
+
+Passing `--profile` or ANY runtime flag persists a normalized
+`runtime_options` map (+ `profile_fingerprint` metadata key) with the entry;
+`serve` provisions the entry with those options. Re-adding the same `<id>`
+replaces the entry.
+
+### `llmmgr catalog list [--json]` / `llmmgr catalog rm <id>`
+
+`list --json` prints the entries as a JSON array (id, hf_ref, quant,
+revision, description, engine_policy, runtime_options, capabilities,
+router_exposed, updated_at). `rm` deletes one entry.
+
+## Runtime profiles — `llmmgr profile <sub>`
+
+- `profile list [--json]` — name, fingerprint, updated (+ description).
+- `profile show <name>` — full record with normalized fingerprint.
+- `profile set <name> [options]` — **REPLACE semantics**: the whole profile
+  is rebuilt from the flag set; flags not passed reset to engine defaults.
+  Flags: `--description` + the shared runtime flags (`--ctx`, `--threads`,
+  `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`,
+  `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`,
+  `--extra-arg`).
+- `profile rm <name>` — remove a profile.
+
+Names must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
+
+## Running & serving
+
+### `llmmgr run <model-ref>`
+
+Resolves the model (pulls when absent), ensures an engine (installs the
+resolver-selected artifact when missing; cold-start auto-install of the best
+embedded prebuilt recipe when nothing fits), starts and supervises it in the
+foreground. Ctrl-C / SIGINT / SIGTERM shut the engine down cleanly.
+
+| Flag | Meaning |
+| --- | --- |
+| `--engine` | Family: `auto` (default) or explicit name (e.g. `llama.cpp`) |
+| `--variant` | Explicit variant filter (e.g. `cpu-avx2`) |
+| `--backend` | `cpu` \| `cuda` \| `vulkan` \| `metal` |
+| `--engine-bin <path>` | External engine binary (absolute path); bypasses registry selection |
+| `--explain` | Deterministic engine-selection report (hardware evidence, every rejected recipe + reason, selected recipe) |
+| `--quant` | Quantization override for the pull fallback |
+| `--alias` | Router-facing public model ID (default derived from the ref; no commas/control chars) |
+| `--profile` | Named runtime profile (explicit flags override it) |
+| `--startup-timeout` | Engine readiness bound (default 5m) |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--extra-arg` |
+| registry flags | `--registry-url`, `--channel`, `--pubkey` |
+
+Cold-start auto-install gates: only `run`/`bench` acquire; a signed registry
+or installed engine keeps precedence; revocations/pins are never bypassed;
+`--engine`/`--variant`/`--backend` restrict strictly; the model format must
+be supported; `--gpu-layers 0` → CPU backends only, non-zero → GPU backend
+required.
+
+### `llmmgr serve`
+
+See `references/router-api.md` for the full HTTP surface. Flags:
+
+| Flag | Meaning (default) |
+| --- | --- |
+| `--host` | Bind host (config `router.bind` host, else `127.0.0.1`) |
+| `--port` | Bind port; `0` = ephemeral (config `router.bind` port, else `8080`) |
+| `--api-key` | Bearer key (else `LLMMGR_API_KEY`, else env named by `router.api_key_env`) |
+| `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
+| `--load-timeout` | Cold-load wait per request, 504 on expiry (default `3m`) |
+| `--startup-timeout` | Engine startup readiness bound (default `max(5m, --load-timeout)`) |
+| `--orphan-load-grace` | Keep an in-flight cold load alive for retries after its last waiter leaves (default `30s`; `<0` disables) |
+| `--min-residency` | Minimum time a resident engine stays before a switch (default `10s`) |
+| `--max-queue` | Max queued waiters; 429 beyond (default `32`) |
+| `--max-body-mb` | Per-request body limit in MiB; 413 beyond (default `16`; concurrent budget scales 4:1 → 64 MiB) |
+| `--max-loaded` | Concurrently resident models, >= 1 (config `router.max_loaded`, else `1`) |
+| `--placement-policy` | `single-first` (default) \| `tensor-split` \| `cpu-only` |
+| registry flags | `--registry-url`, `--channel`, `--pubkey` |
+
+SIGHUP hot-reloads the catalog from `downloadableModels.json` (atomic,
+no-download; an invalid reload keeps the previous catalog). SIGINT/SIGTERM
+shut down HTTP + router + every supervised engine cleanly.
+
+### `llmmgr ps [--json]`
+
+Managed instances from persisted process leases (PID + process start
+identity, stale entries reconciled): lease/instance ID (`<workload>-N`, the
+stem of the per-instance log file), state, PID, endpoint, engine digest,
+model set digest, created.
+
+### `llmmgr logs …`
+
+- `llmmgr logs` — list available instance log files.
+- `llmmgr logs [--tail <bytes>] <instance>` — print a log tail (default
+  65536 bytes), including the last failed start.
+- `llmmgr logs prune [--dry-run]` — delete inactive logs (keeps active).
+- `llmmgr logs rm [--force] <log-id>...` — delete chosen logs (aliases
+  `delete`, `remove`; refuses active logs without `--force`).
+
+## Benchmarking & optimization
+
+### `llmmgr bench [options] <model-query>`
+
+Server-API measurement by default (median of N streaming completions,
+persisted to the local benchmark cache):
+
+| Flag | Meaning |
+| --- | --- |
+| `--engine` / `--variant` / `--backend` / `--engine-bin` | Engine selection (same semantics as `run`) |
+| `--profile` | Named runtime profile |
+| `--prompt-tokens` / `--gen-tokens` | Synthetic prompt / completion size |
+| `--runs` / `--warmup` | Measured iterations (median) / unrecorded warmups |
+| `--llama-bench <path>` | Measure kernel throughput via llama-bench JSON instead |
+| `--no-save` | Do not persist the record |
+| `--json` | The benchmark record as JSON |
+| registry flags | `--registry-url`, `--pubkey` (repeatable) |
+
+### `llmmgr bench list [--model <substr>] [--json]`
+
+Saved records with hardware/profile fingerprints; `--model` filters by
+model ref substring or set digest.
+
+### `llmmgr bench import-community <bundle.json>`
+
+Verifies a signed community benchmark bundle (`--sig <file>`, default
+`<bundle>.minisig`; `--json`) and caches verified submissions as trusted
+secondary ranking evidence.
+
+### `llmmgr optimize <model>`
+
+| Flag | Meaning |
+| --- | --- |
+| `--goal` | `balanced` (default) \| `throughput` \| `latency` \| `memory` |
+| `--profiles` | Comma-separated named profiles to evaluate (default: conservative built-in candidates) |
+| `--engine` / `--engine-bin` | Engine selection |
+| `--prompt-tokens` / `--gen-tokens` / `--runs` / `--warmup` | Measurement shape (defaults 32/32/2/1) |
+| `--save-profile <name>` | Save the winning options as a named profile |
+| `--force` | Re-measure instead of reusing cached records |
+| `--json` | Machine-readable report |
+
+## `llmmgr tui`
+
+Interactive terminal UI with full CLI parity: `--tab` (dashboard, models,
+hub, infer, downloads, engines, catalog, aliases, profiles, logs, bench,
+config; unknown tab exits 2), `--no-mouse`, `--registry-url`, `--channel`,
+`--pubkey`. Full guide: `docs/tui.md`.

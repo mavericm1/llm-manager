@@ -10,6 +10,14 @@ Before you touch anything, read the two mandatory documents:
    (frozen).
 2. [`ARCHITECTURE.md`](../ARCHITECTURE.md) — the design (frozen spec).
 
+> **AI agents:** working with an agent on this repository? Point it at the
+> bundled Agent Skill [`../skills/llm-manager/SKILL.md`](../skills/llm-manager/SKILL.md)
+> (install/link instructions:
+> [`../skills/README.md`](../skills/README.md)) — it carries the verified CLI,
+> config/state and router-API knowledge agents need, including the repo's
+> safety rules (frozen docs, `git add` before Nix commands, JSON state-file
+> discipline).
+
 ---
 
 ## 1. Developing with Docker (no Nix installation required)

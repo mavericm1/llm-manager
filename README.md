@@ -158,6 +158,39 @@ redacted; quitting lets you **detach** and automatically **reattach** on the
 next `llmmgr tui`, or cleanly stop all active sessions with zero orphan
 engine processes. Guide: **[docs/tui.md](docs/tui.md)**.
 
+## Agent Skills (AI Agents)
+
+The **[skills/](skills/)** directory bundles an
+[Agent Skills](https://agentskills.io)-standard skill that equips your AI
+agent (OpenCode, Claude Code, or any agent that reads `SKILL.md`) to set
+up, configure, operate and troubleshoot `llmmgr` correctly the first time:
+cold-start engine installation, Hugging Face pulls and local imports,
+router catalog management (`llmmgr catalog …`), runtime profiles and
+aliases, `llmmgr serve` endpoints with verified curl examples, and safety
+rules for the JSON state stores. Every command, flag, config key and
+endpoint in the skill is verified against the source code.
+
+Let your agent use it — no installation strictly required, just point it at
+the skill file:
+
+```text
+Read skills/llm-manager/SKILL.md and follow it to set up llmmgr and serve a model.
+```
+
+Or link it into your agent's skill directory (stays in sync with the repo):
+
+```sh
+# OpenCode (global or per project):
+mkdir -p ~/.config/opencode/skills
+ln -sfn "$(pwd)/skills/llm-manager" ~/.config/opencode/skills/llm-manager
+
+# Claude Code:
+mkdir -p ~/.claude/skills
+ln -sfn "$(pwd)/skills/llm-manager" ~/.claude/skills/llm-manager
+```
+
+Details: **[skills/README.md](skills/README.md)**.
+
 ## Engines, formats & linkage classes
 
 | Engine / variant | Formats | Linkage class | Runtime requirement | Portability |
@@ -347,6 +380,7 @@ in `state/logs/`.
 ## Documentation map
 
 - **[docs/quickstart.md](docs/quickstart.md)** — verified turnkey local guide (build → engines → models → run → serve → profiles → state → other hosts)
+- **[skills/](skills/)** — Agent Skills bundle: `skills/llm-manager/SKILL.md` + verified references (CLI, config & state, router API) so AI agents can operate `llmmgr` correctly; see [skills/README.md](skills/README.md) for agent install/link instructions
 - **[docs/docker.md](docs/docker.md)** — production container guide: GHCR image, volumes & persistent storage, NVIDIA/Vulkan GPU passthrough, first-run provisioning inside Docker
 - **[docs/tui.md](docs/tui.md)** — interactive TUI guide: launching & flags, interface layout, tab-by-tab keybindings, CLI↔TUI parity matrix, security guarantees
 - **[docs/contributing.md](docs/contributing.md)** — contributor guide: Docker/Compose dev environment (no Nix needed), native Nix workflow, repo rules, recipe workflow, PR checklist
@@ -375,6 +409,7 @@ build/tests/       offline driver & harness regression tests (python unittest)
 build/toolchains/  pinned container definitions for GPU builds
 build/release/     packaging, snapshots & clean-host proof tooling
 recipes/           Recipe Schema v1 engine recipes (llama.cpp, ik_llama.cpp, mistral.rs, llamAmpere)
+skills/            Agent Skills bundle (SKILL.md + verified references for AI agents)
 nix/               Nix library: verify-elf, pkgsStatic toolchain, smoke checks
 scripts/           build-engine.sh, stage-nixos-cuda-local.sh, packaging, signing
 registry/          signed registry schema & tooling
