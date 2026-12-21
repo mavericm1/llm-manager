@@ -667,7 +667,7 @@ func (m *Model) tableGeometry() *tableGeom {
 func (m *Model) dashboardTableGeom() *tableGeom {
 	topHeight, _ := m.dashboardLayoutBudget()
 	if m.width >= 96 {
-		// Wide: the instance pane sits right of the server pane.
+		// Wide: the instance pane sits on the right.
 		return &tableGeom{
 			firstRowY: 6, // border 3, title 4, table header 5
 			maxRows:   topHeight - 4,
@@ -675,14 +675,11 @@ func (m *Model) dashboardTableGeom() *tableGeom {
 			minX:      m.width / 2, maxX: m.width,
 		}
 	}
-	leftHeight := topHeight / 2
-	if leftHeight < 4 {
-		leftHeight = 4
-	}
-	rightHeight := topHeight - leftHeight
+	// Narrow: panes stacked, full-width table.
+	serverHeight, instHeight, _ := dashboardNarrowHeights(topHeight)
 	return &tableGeom{
-		firstRowY: 6 + leftHeight, // stacked under the server pane
-		maxRows:   rightHeight - 4,
+		firstRowY: 6 + serverHeight,
+		maxRows:   instHeight - 4,
 		total:     len(m.instances),
 		minX:      0, maxX: m.width,
 	}

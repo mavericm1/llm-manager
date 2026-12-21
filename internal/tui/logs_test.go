@@ -207,8 +207,14 @@ func TestListLogEntriesResolvesDigestAndInstanceLabels(t *testing.T) {
 	if !e.Active || e.WriterPID != 54321 {
 		t.Errorf("active/pid = %v/%d, want true/54321", e.Active, e.WriterPID)
 	}
-	if e.Source != "qwen4-35b · llamAmpere" {
-		t.Errorf("Source = %q, want %q", e.Source, "qwen4-35b · llamAmpere")
+	if e.Source != "qwen4-35b · llamAmpere/prebuilt-cuda12-sm86" {
+		t.Errorf("Source = %q, want %q", e.Source, "qwen4-35b · llamAmpere/prebuilt-cuda12-sm86")
+	}
+	if e.ModelName != "qwen4-35b" {
+		t.Errorf("ModelName = %q, want %q", e.ModelName, "qwen4-35b")
+	}
+	if e.EngineName != "llamAmpere/prebuilt-cuda12-sm86" {
+		t.Errorf("EngineName = %q, want %q", e.EngineName, "llamAmpere/prebuilt-cuda12-sm86")
 	}
 }
 

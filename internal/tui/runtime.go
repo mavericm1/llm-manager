@@ -1015,18 +1015,32 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	sup, err := r.supervisor()
 	if err == nil {
 		if leases, lerr := sup.ListLeases(ctx); lerr == nil {
+			// Resolve human-readable model and engine names from local inventories.
+			modelByDigest, engineByDigest := r.svc.digestLabels(ctx)
+
 			for i := range leases {
 				l := leases[i]
 				if suppressedLeases[l.LeaseID] {
 					continue
 				}
 				leaseCopy := l
+
+				modelLabel := ShortDigest(l.ModelSetDigest)
+				if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
+					modelLabel = name
+				}
+
+				engineLabel := ShortDigest(l.EngineDigest)
+				if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
+					engineLabel = name
+				}
+
 				out = append(out, InstanceInfo{
 					InstanceID:  l.LeaseID,
 					LogID:       l.LeaseID,
 					Source:      "external",
-					ModelLabel:  ShortDigest(l.ModelSetDigest),
-					EngineLabel: ShortDigest(l.EngineDigest),
+					ModelLabel:  modelLabel,
+					EngineLabel: engineLabel,
 					State:       l.State,
 					PID:         l.PID,
 					Endpoint:    l.Endpoint,

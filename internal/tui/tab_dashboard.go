@@ -426,37 +426,79 @@ func (m *Model) viewDashboard() string {
 	// Instance table (the ps surface).
 	rows := make([][]string, 0, len(m.instances))
 	for _, inst := range m.instances {
+		instanceDisplay := inst.InstanceID
+		if len(instanceDisplay) > 12 {
+			instanceDisplay = instanceDisplay[:12]
+		}
 		rows = append(rows, []string{
-			inst.InstanceID,
+			instanceDisplay,
 			inst.Source,
 			badge(statusClass(inst.State), inst.State),
 			fmt.Sprintf("%d", inst.PID),
-			inst.ModelLabel,
-			inst.EngineLabel,
+			orDash(inst.ModelLabel),
+			orDash(inst.EngineLabel),
 			inst.Endpoint,
 		})
 	}
 	instanceHeaders := []string{"instance", "source", "state", "pid", "model", "engine", "endpoint"}
 
-	// Wide terminals show both panes side by side at the FULL top
-	// height; narrow ones stack them (split heights) so neither is
-	// squeezed into an unreadable column.
+	// Instance detail pane (left side under Router Server): full readable
+	// model, engine, and runtime metadata for the selected instance.
+	var detailLines []string
+	if inst, ok := m.selectedInstance(); ok {
+		detailLines = append(detailLines,
+			"model:    "+orDash(inst.ModelLabel),
+			"engine:   "+orDash(inst.EngineLabel),
+			"state:    "+badge(statusClass(inst.State), inst.State)+fmt.Sprintf("  pid: %d  source: %s", inst.PID, inst.Source),
+			"endpoint: "+orDash(inst.Endpoint),
+			"id:       "+inst.InstanceID,
+		)
+		if inst.CreatedAt != "" {
+			detailLines = append(detailLines, "created:  "+inst.CreatedAt)
+		}
+		if inst.Managed {
+			detailLines = append(detailLines, "managed:  yes (X stop · l logs)")
+		}
+	} else {
+		detailLines = append(detailLines, mutedStyle.Render("no instance selected (j/k to navigate)"))
+	}
+
+	// Wide terminals show two main columns: left (Server + Instance Details)
+	// and right (Instances table). Narrow terminals stack all three panes.
 	var top string
 	if m.width >= 96 {
-		serverPane := pane("Router Server", true, strings.Join(serverLines, "\n"), leftWidth, topHeight)
+		serverHeight := topHeight / 2
+		if serverHeight < 4 {
+			serverHeight = 4
+		}
+		detailHeight := topHeight - serverHeight
+		if detailHeight < 4 {
+			detailHeight = 4
+		}
+		leftInnerW := max(leftWidth-4, 10)
+		detailMaxLines := max(detailHeight-3, 1)
+		serverPane := pane("Router Server", true,
+			clipPaneLines(serverLines, leftInnerW, max(serverHeight-3, 1)), leftWidth, serverHeight)
+		detailPane := pane("Instance Details", false,
+			clipPaneLines(compactDetailLines(detailLines, detailMaxLines), leftInnerW, detailMaxLines), leftWidth, detailHeight)
+		leftPane := lipgloss.JoinVertical(lipgloss.Left, serverPane, detailPane)
+
 		instancePane := pane("Instances (ps)", false,
 			renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4, rightWidth-4), rightWidth, topHeight)
-		top = lipgloss.JoinHorizontal(lipgloss.Top, serverPane, instancePane)
+
+		top = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, instancePane)
 	} else {
-		leftHeight := topHeight / 2
-		if leftHeight < 4 {
-			leftHeight = 4
-		}
-		rightHeight := topHeight - leftHeight
-		serverPane := pane("Router Server", true, strings.Join(serverLines, "\n"), m.width, leftHeight)
+		serverHeight, instHeight, detailHeight := dashboardNarrowHeights(topHeight)
+		innerW := max(m.width-4, 10)
+		detailMaxLines := max(detailHeight-3, 1)
+		serverPane := pane("Router Server", true,
+			clipPaneLines(serverLines, innerW, max(serverHeight-3, 1)), m.width, serverHeight)
 		instancePane := pane("Instances (ps)", false,
-			renderTable(instanceHeaders, rows, m.dash.cursor, rightHeight-4, m.width-4), m.width, rightHeight)
-		top = lipgloss.JoinVertical(lipgloss.Left, serverPane, instancePane)
+			renderTable(instanceHeaders, rows, m.dash.cursor, instHeight-4, m.width-4), m.width, instHeight)
+		detailPane := pane("Instance Details", false,
+			clipPaneLines(compactDetailLines(detailLines, detailMaxLines), innerW, detailMaxLines), m.width, detailHeight)
+
+		top = lipgloss.JoinVertical(lipgloss.Left, serverPane, instancePane, detailPane)
 	}
 
 	// Activity feed under the instance pane(s).
@@ -467,4 +509,48 @@ func (m *Model) viewDashboard() string {
 	activityPane := pane("Activity", false, mutedStyle.Render(strings.Join(activity, "\n")), m.width, activityHeight)
 
 	return lipgloss.JoinVertical(lipgloss.Left, top, activityPane)
+}
+
+// dashboardNarrowHeights partitions the dashboard top height across the
+// stacked Server, Instances, and Instance Details panes on narrow terminals
+// (< 96 columns). Shared with mouse.go so hit-testing never drifts.
+func dashboardNarrowHeights(topHeight int) (serverH, instH, detailH int) {
+	serverH = max(topHeight/3, 4)
+	instH = max(topHeight/3, 4)
+	detailH = max(topHeight-serverH-instH, 4)
+	return serverH, instH, detailH
+}
+
+// compactDetailLines folds the model and engine lines onto a single line when
+// a very short terminal leaves only one inner line for the Instance Details
+// pane, so both names remain visible.
+func compactDetailLines(lines []string, maxLines int) []string {
+	if maxLines >= 2 || len(lines) < 2 {
+		return lines
+	}
+	if strings.HasPrefix(lines[0], "model:") && strings.HasPrefix(lines[1], "engine:") {
+		mVal := strings.TrimSpace(strings.TrimPrefix(lines[0], "model:"))
+		eVal := strings.TrimSpace(strings.TrimPrefix(lines[1], "engine:"))
+		return []string{fmt.Sprintf("model: %s · engine: %s", mVal, eVal)}
+	}
+	return lines
+}
+
+// clipPaneLines expands embedded newlines, truncates each line to maxW
+// columns, and caps the line count to maxLines so lipgloss.Style.Height
+// never expands a pane beyond its layout budget.
+func clipPaneLines(lines []string, maxW, maxLines int) string {
+	if maxLines < 1 {
+		maxLines = 1
+	}
+	out := make([]string, 0, min(len(lines), maxLines))
+	for _, raw := range lines {
+		for _, part := range strings.Split(raw, "\n") {
+			if len(out) >= maxLines {
+				return strings.Join(out, "\n")
+			}
+			out = append(out, truncateLine(part, maxW))
+		}
+	}
+	return strings.Join(out, "\n")
 }

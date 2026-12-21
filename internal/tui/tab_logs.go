@@ -196,7 +196,7 @@ func (m *Model) filteredLogEntries() []LogEntry {
 			if e.WriterPID > 0 {
 				pidStr = strconv.Itoa(e.WriterPID)
 			}
-			hay := strings.ToLower(e.ID + " " + e.Source + " " + e.WriterProc + " " + pidStr)
+			hay := strings.ToLower(e.ID + " " + e.Source + " " + e.ModelName + " " + e.EngineName + " " + e.WriterProc + " " + pidStr)
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -576,7 +576,18 @@ func (m *Model) viewLogPreviewPane(width, height int, now time.Time) string {
 		statusLine = badge("muted", "○ CLOSED") +
 			mutedStyle.Render(fmt.Sprintf(" · %s · updated %s", HumanBytes(entry.Size), formatRelativeAge(entry.ModTime, now)))
 	}
-	infoLine := mutedStyle.Render(fmt.Sprintf("source: %s  (Enter full viewer · f follow · v activity)", orDash(entry.Source)))
+	var infoText string
+	switch {
+	case entry.ModelName != "" && entry.EngineName != "":
+		infoText = fmt.Sprintf("model: %s · engine: %s  (Enter full · f follow · v activity)", entry.ModelName, entry.EngineName)
+	case entry.ModelName != "":
+		infoText = fmt.Sprintf("model: %s  (Enter full viewer · f follow · v activity)", entry.ModelName)
+	case entry.EngineName != "":
+		infoText = fmt.Sprintf("engine: %s  (Enter full viewer · f follow · v activity)", entry.EngineName)
+	default:
+		infoText = fmt.Sprintf("source: %s  (Enter full viewer · f follow · v activity)", orDash(entry.Source))
+	}
+	infoLine := mutedStyle.Render(infoText)
 
 	var b strings.Builder
 	b.WriteString(truncateLine(statusLine, innerW) + "\n")

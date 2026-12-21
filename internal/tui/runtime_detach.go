@@ -938,7 +938,7 @@ func (r *RuntimeManager) recentEngineFailureSummary(ctx context.Context) string 
 		return ""
 	}
 	modelByPrefix, engineByPrefix := r.svc.logDigestLabels(ctx)
-	src := inferLogSource(newestID, modelByPrefix, engineByPrefix)
+	src, _, _ := inferLogSource(newestID, modelByPrefix, engineByPrefix)
 	if src != "" {
 		return src + ": " + errLine
 	}
