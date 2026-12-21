@@ -1,0 +1,49 @@
+# recipes/stable-diffusion.cpp-master-1281/prebuilt-metal-master-1281.toml —
+# zero-compile Apple Silicon Metal variant from the official upstream
+# stable-diffusion.cpp master-1281-b76a6c3 GitHub Release.
+#
+# The official upstream macOS release binary is consumed directly under
+# linkage = "prebuilt-upstream" (same Option 1 pattern as
+# recipes/stable-diffusion.cpp/).
+
+revision = 1
+variant = "prebuilt-metal-master-1281"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): the official upstream
+# release asset IS the deliverable — no compilation happens anywhere.
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1281-b76a6c3/sd-master-b76a6c3-bin-Darwin-macOS-26.7.3-arm64.zip",
+]
+# Measured 2026-12-21: sha256sum of the downloaded asset.
+sha256 = "462e878ae7885e800dc169a1bbaae12254db750c08be5217a53b7aff85aa99af"
+archive_format = "zip"
+executable_path = "sd-server"
+# Pinned executable digest: the exact sd-server inside the verified
+# archive (re-checked at install time against the extracted file).
+executable_sha256 = "bf9c144ac8e8d7d80f714a3ab958482056e1ad74ebc39ab731bbcb620cc3ae02"
+
+[compatibility]
+os = "darwin"
+arch = "aarch64"
+backend = "metal"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# The engine serves GGUF and safetensors diffusion checkpoints.
+formats = ["gguf", "safetensors"]
+
+[package]
+executable = "sd-server"
+adapter = "sd-server"
+adapter_version = 1
+# The verified upstream archive ships its license texts inside the bundle.
+# The macOS bundle links BoringSSL (not OpenSSL).
+license_files = [
+  "stable-diffusion.cpp.txt",
+  "ggml.txt",
+  "libwebm.txt",
+  "libwebp.txt",
+  "boringssl.txt",
+]
