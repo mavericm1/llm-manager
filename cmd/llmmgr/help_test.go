@@ -19,7 +19,7 @@ type parentHelpCase struct {
 }
 
 var parentHelpCases = []parentHelpCase{
-	{"engine", []string{"list", "recipes", "install", "install-prebuilt", "update", "pin", "unpin", "rollback", "prune", "build", "export", "import"}},
+	{"engine", []string{"list", "recipes", "install", "install-prebuilt", "update", "activate", "deactivate", "rm", "pin", "unpin", "rollback", "prune", "build", "export", "import"}},
 	{"catalog", []string{"add", "list", "rm"}},
 	{"profile", []string{"list", "show", "set", "rm"}},
 	{"bench", []string{"list", "import-community"}},

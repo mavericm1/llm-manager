@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	llmmanager "github.com/mavericm1/llm-manager"
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -39,7 +40,7 @@ func TestSelectEmbeddedPrebuiltRecipe_DarwinAppleSiliconMetal(t *testing.T) {
 		},
 	}
 
-	winner, rejections, ok := selectEmbeddedPrebuiltRecipe(entries, host, workloadRequest{
+	winner, rejections, ok := workloads.SelectEmbeddedPrebuiltRecipe(entries, host, workloadRequest{
 		Set: store.ModelSet{Format: "gguf"},
 	})
 	if !ok {

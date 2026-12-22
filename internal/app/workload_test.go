@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"testing"
@@ -8,7 +8,7 @@ import (
 )
 
 // TestExternalAdapterName locks in the external binary → adapter mapping
-// of externalEngineRef: stable-diffusion.cpp's sd-server (case-insensitive,
+// of ExternalEngineRef: stable-diffusion.cpp's sd-server (case-insensitive,
 // path-bearing) resolves to the sdcpp adapter; every other binary keeps
 // the v1 default llama-server adapter (ARCHITECTURE.md §2).
 func TestExternalAdapterName(t *testing.T) {

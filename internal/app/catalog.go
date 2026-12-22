@@ -1,0 +1,193 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/router"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// CatalogEntryStatus is one catalog entry with its live provisioning
+// status (computed with AllowAcquire=false — the TUI never downloads for
+// the catalog view).
+type CatalogEntryStatus struct {
+	// Entry is the router catalog entry.
+	Entry router.CatalogEntry
+	// Model is the underlying downloadableModels.json record.
+	Model store.DownloadableModel
+}
+
+// BuildServeCatalog resolves every downloadableModels.json entry into a
+// router catalog entry with strict no-download resolution: a missing model
+// set or engine keeps the entry registered but unprovisioned.
+func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, int, error) {
+	doc, err := s.Stores().DownloadableModels().Read(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("llmmgr: read downloadableModels: %w", err)
+	}
+	ids := make([]string, 0, len(doc.Models))
+	for id := range doc.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	models, err := s.ModelManager()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	out := make([]CatalogEntryStatus, 0, len(ids))
+	provisioned := 0
+	for _, id := range ids {
+		m := doc.Models[id]
+		if !m.RouterExposed {
+			continue
+		}
+		entry := s.ResolveCatalogEntry(ctx, models, m)
+		if entry.Provisioned {
+			provisioned++
+		}
+		out = append(out, CatalogEntryStatus{Entry: entry, Model: m})
+	}
+	return out, provisioned, nil
+}
+
+// CatalogModelRef builds the canonical modelstore query for one catalog
+// entry. A "sha256:<64-hex>" set-digest ref passes through verbatim (a
+// digest never carries quant or revision suffixes). For "hf:" and "local:"
+// refs the quant and revision suffixes are appended ONLY when the recorded
+// ref does not already carry them, so a ref like "hf:org/repo:f32" with
+// Quant "f32" never degenerates into a double ":f32:f32" (which would miss
+// the local set), and a pinned "hf:org/repo@rev" is not overwritten with
+// another revision.
+func CatalogModelRef(m store.DownloadableModel) string {
+	ref := m.HFRef
+	if strings.HasPrefix(ref, store.RefPrefixSetDigest) {
+		return ref
+	}
+	// Split off any "@<rev>" suffix: the quant suffix (if present) lives
+	// between the "<prefix><org>/<repo>" body and the revision.
+	body, rev := ref, ""
+	if i := strings.Index(ref, "@"); i >= 0 {
+		body, rev = ref[:i], ref[i:]
+	}
+	// The quant suffix is present exactly when a ":" follows the
+	// "hf:"/"local:" prefix in the ref body.
+	if m.Quant != "" && !RefCarriesQuantSuffix(body) {
+		body += ":" + m.Quant
+	}
+	if m.Revision != "" && rev == "" {
+		rev = "@" + m.Revision
+	}
+	return body + rev
+}
+
+// RefCarriesQuantSuffix reports whether a catalog ref (with any "@<rev>"
+// already split off) carries a ":<quant>" suffix beyond its "hf:" or
+// "local:" prefix.
+func RefCarriesQuantSuffix(ref string) bool {
+	trimmed := strings.TrimPrefix(ref, store.RefPrefixHub)
+	trimmed = strings.TrimPrefix(trimmed, store.RefPrefixLocal)
+	return strings.Contains(trimmed, ":")
+}
+
+// ResolveCatalogEntry resolves one catalog entry without ever downloading:
+// the model set must already be local and the engine must already be
+// installed.
+func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Manager, m store.DownloadableModel) router.CatalogEntry {
+	unprovisioned := func(reason string) router.CatalogEntry {
+		return router.CatalogEntry{
+			PublicID: m.ID,
+			// The stub workload only needs an identity: the router never
+			// loads unprovisioned entries. No adapter is attached (the
+			// entry has no resolved engine to translate for).
+			Workload:       adapters.Workload{ID: "catalog-" + m.ID, PublicModelID: m.ID},
+			Provisioned:    false,
+			ProvisionError: reason,
+		}
+	}
+
+	ref := CatalogModelRef(m)
+	set, err := models.Lookup(ctx, ref)
+	if err != nil {
+		if errors.Is(err, modelstore.ErrModelNotFound) {
+			// Local imports are never "pulled": point at 'llmmgr import'
+			// for local:/sha256: entries instead of the Hub pull flow.
+			hint := fmt.Sprintf("run 'llmmgr pull %s'", ref)
+			if strings.HasPrefix(m.HFRef, store.RefPrefixLocal) || strings.HasPrefix(m.HFRef, store.RefPrefixSetDigest) {
+				hint = "run 'llmmgr import <path>' to provision this local model set"
+			}
+			return unprovisioned(fmt.Sprintf("model %s is not available locally; %s", m.ID, hint))
+		}
+		return unprovisioned(fmt.Sprintf("model %s: %v", m.ID, err))
+	}
+
+	family, variant := ParseEnginePolicy(m.EnginePolicy)
+	// Persisted runtime profile (2A): downloadableModels.json carries the
+	// normalized options (plus the fingerprint metadata key). A malformed
+	// record keeps the entry registered but unprovisioned with an
+	// actionable reason — serve never crashes on one bad entry.
+	var opts adapters.RuntimeOptions
+	if m.RuntimeOptions != nil {
+		parsed, perr := profiles.FromMap(m.RuntimeOptions)
+		if perr != nil {
+			return unprovisioned(fmt.Sprintf("runtime_options for %s: %v", m.ID, perr))
+		}
+		opts = parsed
+	}
+	w, err := a.ResolveWorkload(ctx, Request{
+		Set:           set,
+		EngineFamily:  family,
+		Variant:       variant,
+		Options:       opts,
+		AllowAcquire:  false, // the router never downloads
+		PublicModelID: m.ID,
+	})
+	if err != nil {
+		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, err))
+	}
+	// Dynamic multi-engine adapter lookup: the entry is driven by the
+	// adapter the RESOLVED engine declares (llama-server, ik-llama-server
+	// or mistralrs — ARCHITECTURE.md §7: adapters resolve by
+	// (name, version)), never a hardcoded one, so every engine family in
+	// the catalog gets its real adapter and Capabilities(engine).
+	adapter, aerr := a.AdapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	if aerr != nil {
+		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
+	}
+	return router.CatalogEntry{
+		PublicID:     m.ID,
+		Workload:     w,
+		Capabilities: adapter.Capabilities(w.Engine),
+		Provisioned:  true,
+		Adapter:      adapter,
+	}
+}
+
+// ParseEnginePolicy maps a catalog engine_policy onto the resolver's
+// (EngineFamily, Variant) filter:
+//   - "" or "auto" -> ("auto", "")
+//   - "<family>/<variant>" (e.g. "llama.cpp/prebuilt-cuda12") -> ("<family>", "<variant>")
+//   - "<family>" (legacy family-only policy) -> ("<family>", "")
+func ParseEnginePolicy(policy string) (string, string) {
+	p := strings.TrimSpace(policy)
+	if p == "" || p == "auto" {
+		return "auto", ""
+	}
+	if family, variant, ok := strings.Cut(p, "/"); ok {
+		family = strings.TrimSpace(family)
+		variant = strings.TrimSpace(variant)
+		if family == "" {
+			return "auto", variant
+		}
+		return family, variant
+	}
+	return p, ""
+}

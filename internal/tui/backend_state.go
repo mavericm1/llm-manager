@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -61,7 +62,7 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 	for _, id := range ids {
 		m := doc.Models[id]
 		row := CatalogRow{Model: m, Status: "provisioned"}
-		entry := s.resolveCatalogEntry(ctx, models, m)
+		entry := s.workloads().ResolveCatalogEntry(ctx, models, m)
 		row.Provisioned = entry.Provisioned
 		if !entry.Provisioned {
 			if entry.ProvisionError != "" {
@@ -599,7 +600,7 @@ type optimizeProfileSet struct {
 // installed engine (filtered by family) or one external binary.
 func (s *Service) optimizeEngines(ctx context.Context, engine, engineBin string) ([]adapters.EngineRef, error) {
 	if strings.TrimSpace(engineBin) != "" {
-		ref, err := externalEngineRef(strings.TrimSpace(engineBin))
+		ref, err := workloads.ExternalEngineRef(strings.TrimSpace(engineBin))
 		if err != nil {
 			return nil, err
 		}
