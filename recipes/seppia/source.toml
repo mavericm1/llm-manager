@@ -1,0 +1,25 @@
+# recipes/seppia/source.toml — shared source identity for the
+# prebuilt-upstream seppia variant recipes (owner-approved Option 1 +
+# 2026-12-22 RUNPATH containment amendment, ARCHITECTURE.md §1/§4/§5).
+#
+# seppia (github.com/sfumato-ai/seppia) is a single-binary C++20/CUDA
+# inference engine purpose-built for Qwen4-35B-A3B (plus Qwen3.5/3.6,
+# Mistral 5/NemoChonk, and Inkling-2-Mini) on consumer NVIDIA GPUs
+# (sm_86 / sm_89 / sm_120). Its official Linux release tarball ships
+# bin/seppia + sibling lib/libcudart.so.12 + lib/libcublasLt.so.12 with
+# RUNPATH $ORIGIN/../lib:$ORIGIN, consumed directly under
+# linkage = "prebuilt-upstream" (mode = "prebuilt", zero self-compilation,
+# zero re-hosting).
+
+schema = 1
+name = "seppia"
+
+[source]
+repo = "https://github.com/sfumato-ai/seppia.git"
+# Pinned release tag v0.8.2 — verified 2026-12-22 via GitHub API
+# (refs/tags/v0.8.2 -> annotated tag bb2e22ec1774d383e1054feff4c96272045c3c0e
+# -> commit ea36f3c35904ffc8603fcc630f0da66388678e55).
+commit = "ea36f3c35904ffc8603fcc630f0da66388678e55"
+upstream_version = "v0.8.2"
+submodules = []
+dep = []
