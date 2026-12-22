@@ -460,7 +460,14 @@ fi
 # Step 3 — mandatory ELF linkage gate (IDENTICAL for both modes; §10)
 # ---------------------------------------------------------------------------
 
-STAGED_EXE="$STAGE/$EXECUTABLE"
+STAGED_EXE_REL="$(jq -r '.staged_executable // empty' "$TMP_DIR/meta-fragment.json" 2>/dev/null || true)"
+if [ -n "$STAGED_EXE_REL" ]; then
+  STAGED_EXE="$STAGE/$STAGED_EXE_REL"
+  OUTPUT_EXE_REL="$STAGED_EXE_REL"
+else
+  STAGED_EXE="$STAGE/$EXECUTABLE"
+  OUTPUT_EXE_REL="$EXECUTABLE"
+fi
 [ -f "$STAGED_EXE" ] || die "driver did not produce the staged executable '$STAGED_EXE'"
 chmod 0755 "$STAGED_EXE"
 
@@ -498,7 +505,7 @@ EXE_SHA256=$(sha256_of "$STAGED_EXE")
 EXE_SIZE=$(stat -c %s "$STAGED_EXE")
 
 python3 - "$MERGED_JSON" "$TMP_DIR/meta-fragment.json" "$STAGE" "$RECIPE_SHA256" \
-  "$FLAKE_LOCK_DIGEST" "$SOURCE_DATE_EPOCH" "$EXE_SHA256" "$EXE_SIZE" "$EXECUTABLE" <<'PY'
+  "$FLAKE_LOCK_DIGEST" "$SOURCE_DATE_EPOCH" "$EXE_SHA256" "$EXE_SIZE" "$OUTPUT_EXE_REL" <<'PY'
 import json
 import os
 import sys

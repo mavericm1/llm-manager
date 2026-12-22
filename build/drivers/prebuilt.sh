@@ -25,12 +25,13 @@
 #
 # For linkage "prebuilt-upstream" the ENTIRE extracted package tree is
 # copied into the staged root (a single top-level wrapper directory such
-# as llama-b13465/ is flattened; the executable must sit at the top level
-# of that tree so $ORIGIN-relative loading of the bundled .so files keeps
-# working), so the caller's verify-elf gate can validate every local .so
-# with --package-root <staged-root>. [package].license_files may be empty
-# when [package].upstream_license is set (the license record then lives in
-# meta.json's prebuilt fragment instead of licenses/).
+# as llama-b13465/ is flattened; subdirectory layouts such as bin/<exe> +
+# sibling lib/*.so keep their relative structure so $ORIGIN/../lib stays
+# valid inside --package-root <staged-root>), so the caller's verify-elf
+# gate can validate every local .so with --package-root <staged-root>.
+# [package].license_files may be empty when [package].upstream_license is
+# set (the license record then lives in meta.json's prebuilt fragment
+# instead of licenses/).
 #
 # Usage:
 #   prebuilt.sh --recipe <merged-recipe.json> --out FILE --licenses-dir DIR
@@ -393,11 +394,14 @@ fi
 # and the license texts
 # ---------------------------------------------------------------------------
 
+STAGED_EXE_REL=""
 if [ "$LINKAGE" = "prebuilt-upstream" ] && [ "$ARCHIVE_FORMAT" != "raw" ]; then
   # Owner-approved Option 1 amendment (ARCHITECTURE.md §5/§6): official
-  # upstream release bundles carry ~30 shared objects beside the
-  # executable ($ORIGIN-relative loading). The staged root therefore
-  # receives the WHOLE package tree, so the caller's
+  # upstream release bundles carry shared objects alongside or in sibling
+  # directories of the executable ($ORIGIN-relative loading, including
+  # bin/<exe> + sibling lib/*.so with RUNPATH $ORIGIN/../lib per the
+  # 2026-12-22 containment amendment). The staged root therefore receives
+  # the WHOLE package tree, so the caller's
   #   verify-elf --class prebuilt-upstream ... --package-root <staged-root>
   # gate can resolve and validate every local .so (including in-root
   # relative symlink chains).
@@ -405,33 +409,36 @@ if [ "$LINKAGE" = "prebuilt-upstream" ] && [ "$ARCHIVE_FORMAT" != "raw" ]; then
   # Package root inside the extraction tree: the single top-level wrapper
   # directory (llama-b13465/) when the archive has exactly one, else the
   # extraction dir itself (mistral.rs ships ./mistralrs + ./lib/ at the
-  # top level). The wrapper is flattened into the staged root.
+  # top level; seppia ships bin/seppia + lib/*.so at the top level). The
+  # wrapper is flattened into the staged root.
   mapfile -d '' TOP_ENTRIES < <(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1 -print0)
   if [ "${#TOP_ENTRIES[@]}" -eq 1 ] && [ -d "${TOP_ENTRIES[0]}" ] && [ ! -L "${TOP_ENTRIES[0]}" ]; then
     PKG_ROOT="${TOP_ENTRIES[0]}"
   else
     PKG_ROOT="$EXTRACT_DIR"
   fi
-  # The executable must sit at the TOP LEVEL of the package tree: after
-  # flattening, $ORIGIN (the staged root) is exactly the directory the
-  # upstream bundle expects for its .so files.
   exe_in_pkg="${EXE_SRC#"$PKG_ROOT"/}"
-  [ "$(dirname -- "$exe_in_pkg")" = "." ] ||
-    die "prebuilt-upstream: executable '$EXECUTABLE_PATH' must sit at the top level of the package tree (found '$exe_in_pkg' below it)"
   STAGED_ROOT=$(dirname -- "$OUT_FILE")
   mkdir -p "$STAGED_ROOT"
   # cp -a preserves symlinks (never follows them), modes and timestamps.
   cp -a "$PKG_ROOT/." "$STAGED_ROOT/"
-  # The executable is now staged at $STAGED_ROOT/<basename(EXECUTABLE_PATH)>.
-  # When that is not the --out location (defensive; the top-level rule
-  # above makes this the normal case), place a copy there as well.
-  staged_exe="$STAGED_ROOT/$(basename -- "$exe_in_pkg")"
-  if [ "$staged_exe" != "$OUT_FILE" ]; then
-    [ -e "$staged_exe" ] ||
-      die "prebuilt-upstream: staged executable '$staged_exe' missing after tree copy"
-    cp -a "$staged_exe" "$OUT_FILE"
+  staged_exe="$STAGED_ROOT/$exe_in_pkg"
+  [ -e "$staged_exe" ] ||
+    die "prebuilt-upstream: staged executable '$staged_exe' missing after tree copy"
+  if [ "$(dirname -- "$exe_in_pkg")" = "." ]; then
+    # Top-level executable: keep --out parity when the recipe basename differs.
+    if [ "$staged_exe" != "$OUT_FILE" ]; then
+      cp -a "$staged_exe" "$OUT_FILE"
+    fi
+    chmod 0755 "$OUT_FILE"
+  else
+    # Subdirectory layout (e.g. bin/seppia + sibling lib/*.so): preserve
+    # the executable in place so $ORIGIN/../lib resolves inside
+    # --package-root "$STAGED_ROOT", and tell build-engine.sh its
+    # package-root-relative path via meta-fragment.json.
+    chmod 0755 "$staged_exe"
+    STAGED_EXE_REL="$exe_in_pkg"
   fi
-  chmod 0755 "$OUT_FILE"
 else
   mkdir -p "$(dirname -- "$OUT_FILE")"
   cp "$EXE_SRC" "$OUT_FILE"
@@ -458,11 +465,11 @@ fi
 # artifact 'size' without a fallback (0H handoff / 0H-cleanup 2026-12).
 ASSET_SIZE=$(stat -c %s "$ASSET")
 
-python3 - "$META_OUT" "$RECIPE_JSON" "$exe_sha" "$SOURCE_KIND" "$ASSET_SIZE" <<'PY'
+python3 - "$META_OUT" "$RECIPE_JSON" "$exe_sha" "$SOURCE_KIND" "$ASSET_SIZE" "$STAGED_EXE_REL" <<'PY'
 import json
 import sys
 
-out_path, recipe_path, exe_sha, source_kind, asset_size = sys.argv[1:6]
+out_path, recipe_path, exe_sha, source_kind, asset_size, staged_exe_rel = sys.argv[1:7]
 with open(recipe_path, encoding="utf-8") as fh:
     recipe = json.load(fh)
 prebuilt = recipe["prebuilt"]
@@ -487,6 +494,8 @@ companions = prebuilt.get("companions")
 if companions:
     fragment_prebuilt["companions"] = companions
 fragment = {"prebuilt": fragment_prebuilt}
+if staged_exe_rel:
+    fragment["staged_executable"] = staged_exe_rel
 with open(out_path, "w", encoding="utf-8") as fh:
     fh.write(json.dumps(fragment, indent=2, sort_keys=True) + "\n")
 PY

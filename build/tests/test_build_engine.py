@@ -992,6 +992,64 @@ class TestPrebuiltUpstreamMode(EngineBuildTestCase):
         self.assertRegex(result.stderr, r"(?i)verify-elf|nix/store|interpreter")
         self.assert_no_staged_output(self.out_dir)
 
+    def test_prebuilt_upstream_sibling_bin_and_lib_layout(self) -> None:
+        # Seppia-style layout: bin/<exe> + sibling lib/*.so with RUNPATH
+        # $ORIGIN/../lib:$ORIGIN (2026-12-22 gate amendment).
+        pack = self.tmp / "pack-sibling"
+        (pack / "bin").mkdir(parents=True)
+        (pack / "lib").mkdir(parents=True)
+        (pack / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
+        lib_src = pack / "lib" / "libgglsep.so.1.0.0"
+
+        src = self.tmp / "sibling-src"
+        src.mkdir()
+        (src / "lib.c").write_text("int sep_add(int a, int b) { return a + b; }\n")
+        (src / "main.c").write_text(
+            "#include <stdio.h>\n"
+            "extern int sep_add(int, int);\n"
+            "int main(void) { printf(\"%s\\n\", sep_add(20, 22) ? \"ok\" : \"bad\"); return 0; }\n"
+        )
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", "-Wl,-soname,libgglsep.so.1",
+             "-o", str(lib_src), str(src / "lib.c")],
+            check=True, capture_output=True,
+        )
+        subprocess.run(["patchelf", "--remove-rpath", str(lib_src)], check=True, capture_output=True)
+        os.symlink("libgglsep.so.1.0.0", pack / "lib" / "libgglsep.so.1")
+
+        exe_src = pack / "bin" / "llama-server"
+        subprocess.run(
+            ["cc", "-O2", "-o", str(exe_src), str(src / "main.c"), str(pack / "lib" / "libgglsep.so.1")],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["patchelf", "--set-interpreter", "/lib64/ld-linux-x86-64.so.2",
+             "--set-rpath", "$ORIGIN/../lib:$ORIGIN", str(exe_src)],
+            check=True, capture_output=True,
+        )
+        tar_path = self.tmp / "sibling-bundle.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            for item in sorted(pack.iterdir()):
+                tf.add(item, arcname=item.name)
+
+        exe_sha = sha256_file(exe_src)
+        variant_toml = self.make_upstream_recipe(
+            sha256_file(tar_path),
+            exe_sha,
+            prebuilt_extra={"executable_path": "bin/llama-server"},
+            license_files=["LICENSE"],
+        )
+        result = run_build(
+            variant_toml, self.out_dir, work_dir=self.work_dir, prebuilt_file=tar_path
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        staged = self.staged_dir(self.out_dir, variant="prebuilt-upstream")
+        self.assertTrue((staged / "bin" / "llama-server").is_file())
+        self.assertTrue((staged / "lib" / "libgglsep.so.1.0.0").is_file())
+        meta = json.loads((staged / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["outputs"][0]["path"], "bin/llama-server")
+        self.assertEqual(meta["outputs"][0]["sha256"], exe_sha)
+
 
 class TestValidationBeforeFetch(EngineBuildTestCase):
     """Test 5: invalid recipe fails immediately, before any fetch/staging."""

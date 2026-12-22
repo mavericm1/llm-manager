@@ -22,6 +22,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -753,8 +754,12 @@ func externalEngineRef(bin string) (adapters.EngineRef, error) {
 // stable-diffusion.cpp's sd-server gets its own adapter; every other
 // binary keeps the v1 default llama-server adapter.
 func externalAdapterName(bin string) string {
-	if strings.EqualFold(filepath.Base(bin), sdcpp.AdapterName) {
+	base := filepath.Base(bin)
+	if strings.EqualFold(base, sdcpp.AdapterName) {
 		return sdcpp.AdapterName
+	}
+	if strings.EqualFold(base, seppia.AdapterName) {
+		return seppia.AdapterName
 	}
 	return "llama-server"
 }

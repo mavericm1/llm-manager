@@ -56,8 +56,8 @@ ASSET_BASE = f"llmmgr-{VERSION}-linux-x86_64"
 # cf fa ed fe) + MH_CPU_TYPE_ARM64 (0x0100000C, little-endian 0c 00 00 01).
 MACHO_ARM64_MAGIC = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"
 
-# The embedded catalog ships 35 recipes including llama.cpp/prebuilt-metal and stable-diffusion.cpp.
-EMBEDDED_RECIPE_COUNT = 52
+# The embedded catalog ships 53 recipes (47 prebuilt + 6 build, including seppia).
+EMBEDDED_RECIPE_COUNT = 53
 
 
 def run(cmd: list[str], *, cwd: pathlib.Path | None = None,
