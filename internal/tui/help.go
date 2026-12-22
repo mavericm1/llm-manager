@@ -13,6 +13,8 @@ func helpText() string {
 	b.WriteString("  1-9 / 0     jump to tab (0 = the tenth tab, Config)\n")
 	b.WriteString("  Tab         next tab\n")
 	b.WriteString("  Shift+Tab   previous tab\n")
+	b.WriteString("  PgUp / PgDn page up / down through any list, form, picker or viewer\n")
+	b.WriteString("  Ctrl+L / F2 open the local model [Pick] menu in model-ref forms\n")
 	b.WriteString("  : / Ctrl+P  open the command palette\n")
 	b.WriteString("  ?           toggle this help\n")
 	b.WriteString("  F5 / r      refresh current view (r runs on Models/Aliases)\n")

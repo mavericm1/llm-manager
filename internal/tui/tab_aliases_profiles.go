@@ -548,9 +548,9 @@ func (m *Model) openAliasForm() tea.Cmd {
 		case row.HasModel:
 			if strings.HasPrefix(row.Model.HFRef, store.RefPrefixHub) {
 				pre.HFRef = row.Model.HFRef
+				pre.Quant = strings.ToLower(strings.TrimSpace(row.Model.Quant))
+				pre.Description = strings.TrimSpace(row.Model.Description)
 			}
-			pre.Quant = strings.ToLower(strings.TrimSpace(row.Model.Quant))
-			pre.Description = strings.TrimSpace(row.Model.Description)
 		case row.HasSet:
 			if strings.HasPrefix(row.Set.Source, store.RefPrefixHub) {
 				pre.HFRef = row.Set.Source
@@ -567,11 +567,29 @@ func (m *Model) openAliasEditForm(name, originalName string, entry config.AliasE
 	if originalName != "" {
 		title = "Edit alias — " + originalName
 	}
+	hfRefField := attachModelPicker(
+		newRequiredTextField("hf_ref", entry.HFRef, "hf:<org>/<repo> · Ctrl+L or [Pick] to choose a local hf: model"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openLocalModelPicker(fm, localModelPickOpts{
+				title:  "Select Local HF Model (hf_ref)",
+				hfOnly: true,
+				onPickSet: func(m *Model, fm *formModal, set store.ModelSet, _ bool) {
+					if rf := fm.findField("hf_ref"); rf != nil {
+						rf.input.SetValue(set.Source)
+					}
+					if qf := fm.findField("quant"); qf != nil {
+						qf.input.SetValue(strings.ToLower(strings.TrimSpace(set.Quant)))
+					}
+					m.setStatus("selected model %s", CatalogIDForSet(set))
+				},
+			})
+		},
+	)
 	f := &formModal{
 		title: title,
 		fields: []formField{
 			newRequiredTextField("name", name, "alias name"),
-			newRequiredTextField("hf_ref", entry.HFRef, "hf:<org>/<repo> or a repository reference"),
+			hfRefField,
 			newTextField("quant", entry.Quant, "default quantization (optional)"),
 			newTextField("description", entry.Description, "human-readable description (optional)"),
 		},

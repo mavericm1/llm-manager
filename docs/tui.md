@@ -72,6 +72,7 @@ llmmgr 0.5.1  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 | --- | --- |
 | `1`–`9` / `0` | jump to tab (`0` = the tenth tab, Config) |
 | `Tab` / `Shift+Tab` | next / previous tab |
+| `PgUp` / `PgDn` | page up / page down through any list, table, form, picker or viewer |
 | `:` or `Ctrl+P` | command palette |
 | `?` | keyboard-shortcuts overlay |
 | `F5` / `r` | refresh current view (`F5` everywhere; `r` on tabs where `r` is not bound to Run) |
@@ -105,8 +106,9 @@ the TUI ignores Shift-modified events).
 
 ### Modals, forms & viewers
 
-- `Tab` / `Shift+Tab` / `↑` / `↓` navigate fields; `Enter` advances (and
+- `Tab` / `Shift+Tab` / `↑` / `↓` navigate fields (`PgUp`/`PgDn` jump a full page); `Enter` advances (and
   submits on the last field or the Submit row).
+- Model-reference fields (Catalog `ref`, Run `model ref`, Bench/Optimize `model`, Alias `hf_ref`) display an inline `[Pick]` button (`Ctrl+L` / `F2` or mouse click) that opens a filterable, scrollable picker of local and currently running models while still allowing free-form typing.
 - `Space` toggles booleans, cycles choices — and **types a space into text
   fields**. `←`/`→` cycle choice fields or move the text cursor.
 - `Ctrl+S` submits from anywhere; `Esc` cancels. Required fields block the
@@ -114,8 +116,8 @@ the TUI ignores Shift-modified events).
   messages the same way.
 - API-key fields are **masked password inputs** (`•`) — the value is never
   echoed, logged or rendered in plaintext.
-- Forms scroll on small terminals (80×24 and up): hidden fields are flagged
-  with `▲ n more above` / `▼ n more below` and the Submit/Cancel row stays
+- Forms and pickers scroll on small terminals (80×24 and up): hidden items are flagged
+  with `▲ n more above` / `▼ n more below`, `PgUp`/`PgDn` scroll a full page, and the Submit/Cancel row stays
   visible.
 - Viewers scroll with `↑`/`↓`/`j`/`k`, `g`/`G` and `Home`/`End`; `Esc`/`q`
   close them.
@@ -307,13 +309,15 @@ good; revoked wins; staged fallback).
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
 
-In the catalog add/edit form, toggling `vision` automatically adds or removes
-the `vision` slug in `capabilities` (informational catalog metadata; `/v1/models`
-derives runtime capabilities such as `multimodal` from the resolved engine and
-workload), exposes an `mmproj` projector selector whenever at least one local
-projector is discovered (`(auto)` uses the model set's recorded `mmproj` member;
-explicit choices pin `--mmproj`), and displays an inline note naming the default
-or selected projector that will load.
+In the catalog add/edit form, toggling `vision` or `embeddings` automatically
+adds or removes the corresponding slug in `capabilities` (informational catalog
+metadata; `/v1/models` derives runtime capabilities such as `multimodal` from
+the resolved engine and workload). Enabling `vision` also discovers local
+projectors for the current `ref` (typed or picked), exposes an `mmproj`
+projector selector whenever at least one local projector is found (`(auto)`
+uses the model set's recorded `mmproj` member; explicit choices pin `--mmproj`),
+and displays an inline note naming the default or selected projector that will
+load.
 
 ### 7. Aliases & Profiles — unified aliases + `profiles.toml`
 

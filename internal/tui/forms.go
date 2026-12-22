@@ -101,6 +101,15 @@ func newChoiceField(label string, options []string, idx int) formField {
 // text returns the text value.
 func (f *formField) text() string { return strings.TrimSpace(f.input.Value()) }
 
+// attachModelPicker turns a text formField into a picker-enabled field
+// (keyboard Ctrl+L / F2 or clicking [Pick]) while keeping free-form typing.
+func attachModelPicker(field formField, onPick func(m *Model, fm *formModal) tea.Cmd) formField {
+	field.input.Width = 41 // leaves room for " [Pick]" within the 48-col column
+	field.pickLabel = "[Pick]"
+	field.onPick = onPick
+	return field
+}
+
 // pickButton renders the optional inline picker button for a text field.
 func (f *formField) pickButton() string {
 	if f.onPick == nil {
@@ -209,6 +218,16 @@ func (f *formModal) findField(label string) *formField {
 		}
 	}
 	return nil
+}
+
+// hasPicker reports whether any field in the form exposes a picker button.
+func (f *formModal) hasPicker() bool {
+	for i := range f.fields {
+		if f.fields[i].onPick != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // pickerFieldIndex returns the focused field's index when it has an onPick
@@ -325,6 +344,20 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		} else {
 			f.cursor = len(f.fields)
 		}
+		return f.focusInput(), false
+	case tea.KeyPgDown:
+		f.blurAll()
+		_, maxLines := f.formLineBudget(m.height)
+		_, start, end := f.formWindow(maxLines)
+		step := max(1, end-start)
+		f.cursor = min(len(f.fields), f.cursor+step)
+		return f.focusInput(), false
+	case tea.KeyPgUp:
+		f.blurAll()
+		_, maxLines := f.formLineBudget(m.height)
+		_, start, end := f.formWindow(maxLines)
+		step := max(1, end-start)
+		f.cursor = max(0, f.cursor-step)
 		return f.focusInput(), false
 	case tea.KeyEnter:
 		if f.cursor >= len(f.fields) {
@@ -503,12 +536,14 @@ func (f *formModal) formContent(cost []int, start, end int) string {
 		}
 	}
 	b.WriteString("\n")
+	footerHints := "   (Tab navigate · Enter select · Ctrl+S submit · Esc cancel)\n"
+	if f.hasPicker() {
+		footerHints = "   (Tab navigate · Ctrl+L pick · Ctrl+S submit · Esc cancel)\n"
+	}
 	if f.cursor >= len(f.fields) {
-		b.WriteString("  " + selectedRowStyle.Render(" Submit ") + "  " + mutedStyle.Render(" Cancel ") +
-			"   (Tab navigate · Enter select · Ctrl+S submit · Esc cancel)\n")
+		b.WriteString("  " + selectedRowStyle.Render(" Submit ") + "  " + mutedStyle.Render(" Cancel ") + footerHints)
 	} else {
-		b.WriteString("  " + mutedStyle.Render(" Submit ") + "  " + mutedStyle.Render(" Cancel ") +
-			"   (Tab navigate · Enter select · Ctrl+S submit · Esc cancel)\n")
+		b.WriteString("  " + mutedStyle.Render(" Submit ") + "  " + mutedStyle.Render(" Cancel ") + footerHints)
 	}
 	return b.String()
 }
@@ -1101,6 +1136,7 @@ type paletteModal struct {
 	actions []paletteAction
 	filter  textinput.Model
 	cursor  int
+	scroll  int
 	matches []int
 	// onCancel, when non-nil, runs on Esc or an outside-box click (e.g. to
 	// restore a parent form modal).
@@ -1133,6 +1169,37 @@ func (p *paletteModal) recompute() {
 	if p.cursor >= len(p.matches) {
 		p.cursor = max(0, len(p.matches)-1)
 	}
+	p.clampScroll()
+}
+
+// clampScroll keeps p.cursor inside the visible [scroll, scroll+paletteLimit)
+// window whenever the match list overflows paletteLimit.
+func (p *paletteModal) clampScroll() {
+	n := len(p.matches)
+	if n <= paletteLimit {
+		p.scroll = 0
+		return
+	}
+	if p.cursor < p.scroll {
+		p.scroll = p.cursor
+	}
+	if p.cursor >= p.scroll+paletteLimit {
+		p.scroll = p.cursor - paletteLimit + 1
+	}
+	if maxScroll := n - paletteLimit; p.scroll > maxScroll {
+		p.scroll = maxScroll
+	}
+	if p.scroll < 0 {
+		p.scroll = 0
+	}
+}
+
+// paletteWindow returns the visible [start, end) slice of p.matches.
+func (p *paletteModal) paletteWindow() (start, end int) {
+	p.clampScroll()
+	start = p.scroll
+	end = min(len(p.matches), start+paletteLimit)
+	return start, end
 }
 
 func (p *paletteModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
@@ -1152,11 +1219,25 @@ func (p *paletteModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	case tea.KeyUp:
 		if p.cursor > 0 {
 			p.cursor--
+			p.clampScroll()
 		}
 		return nil, false
 	case tea.KeyDown:
 		if p.cursor < len(p.matches)-1 {
 			p.cursor++
+			p.clampScroll()
+		}
+		return nil, false
+	case tea.KeyPgUp:
+		if p.cursor > 0 {
+			p.cursor = max(0, p.cursor-paletteLimit)
+			p.clampScroll()
+		}
+		return nil, false
+	case tea.KeyPgDown:
+		if len(p.matches) > 0 && p.cursor < len(p.matches)-1 {
+			p.cursor = min(len(p.matches)-1, p.cursor+paletteLimit)
+			p.clampScroll()
 		}
 		return nil, false
 	case tea.KeyEnter:
@@ -1172,7 +1253,7 @@ func (p *paletteModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	return cmd, false
 }
 
-// paletteLimit is the number of match rows the palette renders.
+// paletteLimit is the number of match rows the palette renders at once.
 const paletteLimit = 12
 
 // paletteContent renders the palette content (shared by view and the mouse
@@ -1185,17 +1266,20 @@ func (p *paletteModal) paletteContent() string {
 	}
 	b.WriteString(modalTitleStyle.Render(title) + "\n")
 	b.WriteString(p.filter.View() + "\n\n")
-	for i, idx := range p.matches {
-		if i >= paletteLimit {
-			b.WriteString(mutedStyle.Render(fmt.Sprintf("  … %d more", len(p.matches)-paletteLimit)) + "\n")
-			break
-		}
-		a := p.actions[idx]
+	start, end := p.paletteWindow()
+	if start > 0 {
+		b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▲ %d more above", start)) + "\n")
+	}
+	for i := start; i < end; i++ {
+		a := p.actions[p.matches[i]]
 		line := fmt.Sprintf("  %-38s %s", a.Title, mutedStyle.Render(a.Hint))
 		if i == p.cursor {
 			line = selectedRowStyle.Render(fmt.Sprintf("> %-37s %s", a.Title, a.Hint))
 		}
 		b.WriteString(line + "\n")
+	}
+	if end < len(p.matches) {
+		b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▼ %d more below", len(p.matches)-end)) + "\n")
 	}
 	if len(p.matches) == 0 {
 		b.WriteString(mutedStyle.Render("  no matching actions") + "\n")
@@ -1214,11 +1298,13 @@ func (p *paletteModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	case tea.MouseButtonWheelUp:
 		if p.cursor > 0 {
 			p.cursor--
+			p.clampScroll()
 		}
 		return nil, false
 	case tea.MouseButtonWheelDown:
 		if p.cursor < len(p.matches)-1 {
 			p.cursor++
+			p.clampScroll()
 		}
 		return nil, false
 	case tea.MouseButtonLeft:
@@ -1238,13 +1324,17 @@ func (p *paletteModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	if !ok {
 		return nil, false // border / padding
 	}
-	// Content rows: title(0), filter(1), blank(2), match rows from 3.
-	const firstMatchRow = 3
+	// Content rows: title(0), filter(1), blank(2), [▲], match rows.
+	start, end := p.paletteWindow()
+	firstMatchRow := 3
+	if start > 0 {
+		firstMatchRow++
+	}
 	if row < firstMatchRow {
 		return nil, false
 	}
-	i := row - firstMatchRow
-	if i >= len(p.matches) || i >= paletteLimit {
+	i := start + (row - firstMatchRow)
+	if i >= end || i >= len(p.matches) {
 		return nil, false
 	}
 	action := p.actions[p.matches[i]]

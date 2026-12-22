@@ -577,6 +577,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.setTab(Tab(prev))
 		case keyMsg.Type == tea.KeyF5:
 			return m, m.refreshTab()
+		case (keyMsg.Type == tea.KeyPgUp || keyMsg.Type == tea.KeyPgDown) && m.tab != TabInfer:
+			dir := 1
+			if keyMsg.Type == tea.KeyPgUp {
+				dir = -1
+			}
+			return m, m.pageTable(dir)
 		case keyMsg.Type == tea.KeyEsc:
 			if cmd, cleared := m.clearActiveFilter(); cleared {
 				return m, cmd

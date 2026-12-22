@@ -768,6 +768,71 @@ func (m *Model) setTableCursor(row int) {
 	}
 }
 
+// tableRowCount returns the total row count of the active tab's list/table
+// (0 when the active tab has no list).
+func (m *Model) tableRowCount() int {
+	switch m.tab {
+	case TabDashboard:
+		return len(m.instances)
+	case TabModels:
+		return len(m.models.sets)
+	case TabHub:
+		if m.hub.inDownloads {
+			return len(m.downloadsRows())
+		}
+		if m.hub.inQuants {
+			if m.hub.quants == nil {
+				return 0
+			}
+			return len(m.hub.quants.Report.Quants)
+		}
+		return len(m.hub.results)
+	case TabEngines:
+		if m.engines.view == 1 {
+			return len(m.engines.recipes)
+		}
+		return len(m.engines.installed)
+	case TabCatalog:
+		return len(m.catalog.filteredRows())
+	case TabAliasesProfiles:
+		if m.aliasesProfiles.view == 1 {
+			return len(m.aliasesProfiles.profiles)
+		}
+		return len(m.aliasesProfiles.filteredUnified())
+	case TabLogs:
+		return len(m.filteredLogEntries())
+	case TabBench:
+		return len(m.bench.records)
+	}
+	return 0
+}
+
+// pageTable advances (dir > 0) or rewinds (dir < 0) the active tab's table
+// cursor by one visible page, clamped to [0, total-1].
+func (m *Model) pageTable(dir int) tea.Cmd {
+	total := m.tableRowCount()
+	if total == 0 {
+		return nil
+	}
+	step := max(1, m.height-12)
+	if geom := m.tableGeometry(); geom != nil && geom.maxRows > 0 {
+		step = geom.maxRows
+	}
+	cur := m.tableCursor()
+	next := cur + dir*step
+	if next < 0 {
+		next = 0
+	}
+	if next >= total {
+		next = total - 1
+	}
+	m.setTableCursor(next)
+	if m.tab == TabLogs && next != cur {
+		return m.loadSelectedLogPreview()
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // Mouse routing.
 // ---------------------------------------------------------------------------

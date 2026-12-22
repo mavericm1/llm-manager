@@ -14,6 +14,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -594,5 +595,302 @@ func TestAliasesTabAddFormsPrefillFromSelectedRow(t *testing.T) {
 		formTextField(t, fm, "quant") != "q8_0" {
 		t.Errorf("catalog form from model row: id=%q ref=%q quant=%q",
 			formTextField(t, fm, "id"), formTextField(t, fm, "ref"), formTextField(t, fm, "quant"))
+	}
+	m.modal = nil
+
+	// 4. Local-only (non-hf:) catalog row: 'n' leaves alias form completely blank.
+	if err := m.svc.UpsertCatalogEntry(ctx, store.DownloadableModel{
+		ID:            "local-only",
+		HFRef:         "local:my-local-model",
+		Quant:         "q4_k_m",
+		Description:   "local desc",
+		EnginePolicy:  "auto",
+		RouterExposed: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.refreshAliasesProfiles()
+	selectByName("local-only")
+	m.Update(key('n'))
+	fm = m.modal.(*formModal)
+	if formTextField(t, fm, "hf_ref") != "" || formTextField(t, fm, "quant") != "" || formTextField(t, fm, "description") != "" {
+		t.Errorf("alias form from non-hf catalog row should stay blank: hf_ref=%q quant=%q desc=%q",
+			formTextField(t, fm, "hf_ref"), formTextField(t, fm, "quant"), formTextField(t, fm, "description"))
+	}
+}
+
+func TestCatalogFormTypedRefRediscoversMMProjAndEmbeddingsSync(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	mmPath := seedSingleMMProj(t, m)
+
+	// Open a blank catalog form (no ref yet -> no mmproj field).
+	m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
+	fm := m.modal.(*formModal)
+	if fm.findField("mmproj") != nil {
+		t.Fatal("blank form should not have mmproj field initially")
+	}
+
+	// Manually type ref and quant (without using [Pick]), then toggle vision ON.
+	fm.findField("ref").input.SetValue("hf:vlmorg/vlmrepo")
+	fm.findField("quant").input.SetValue("q4_k_m")
+	setFormCursor(t, fm, "vision")
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+
+	mm := fm.findField("mmproj")
+	if mm == nil || len(mm.options) != 2 || !strings.Contains(mm.options[1], filepath.Base(mmPath)) {
+		t.Fatalf("toggling vision after typing ref did not discover mmproj: %+v", mm)
+	}
+	if s := fm.note(fm); !strings.Contains(s, "default mmproj") || !strings.Contains(s, filepath.Base(mmPath)) {
+		t.Errorf("vision note after typed ref = %q, want default mmproj %s", s, filepath.Base(mmPath))
+	}
+
+	// Toggling embeddings ON/OFF keeps the embeddings capability slug in sync.
+	setFormCursor(t, fm, "embeddings")
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if got := formTextField(t, fm, "capabilities"); got != "vision,embeddings" {
+		t.Errorf("capabilities after embeddings on = %q, want vision,embeddings", got)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if got := formTextField(t, fm, "capabilities"); got != "vision" {
+		t.Errorf("capabilities after embeddings off = %q, want vision", got)
+	}
+
+	// Footer shows Ctrl+L pick hint on picker-enabled forms.
+	if view := fm.view(m.width, m.height); !strings.Contains(view, "Ctrl+L pick") {
+		t.Errorf("picker-enabled form footer missing 'Ctrl+L pick' hint")
+	}
+}
+
+func TestCatalogModelPickerLeaseDigestAndMultiRevision(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	revA := strings.Repeat("a", 40)
+	revB := strings.Repeat("b", 40)
+	seedLocalModelSet(t, m, "duporg", "duprepo", revA, "q4_k_m", "", false, nil)
+	seedLocalModelSet(t, m, "duporg", "duprepo", revB, "q4_k_m", "mmproj-B.gguf", true, nil)
+
+	// Find revB's digest and attach an external/router-resident lease with an
+	// unrelated ModelLabel: digest matching must still mark revB as running.
+	sets, err := m.svc.ListModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revBDigest string
+	for _, s := range sets {
+		if s.Revision == revB {
+			revBDigest = s.SetDigest
+		}
+	}
+	m.instances = []InstanceInfo{
+		{
+			InstanceID: "lease-1",
+			Source:     "external",
+			ModelLabel: "custom-router-alias",
+			State:      "ready",
+			Lease:      &store.ProcessLease{ModelSetDigest: revBDigest},
+		},
+	}
+
+	m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
+	fm := m.modal.(*formModal)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	pm := m.modal.(*paletteModal)
+	if len(pm.actions) != 2 {
+		t.Fatalf("picker actions = %d, want 2 (no duplicate extra instance): %+v", len(pm.actions), pm.actions)
+	}
+	// revB matched via lease digest -> sorts first with running hint and disambiguated title.
+	if !strings.Contains(pm.actions[0].Title, revB[:12]) || !strings.Contains(pm.actions[0].Hint, "running") {
+		t.Errorf("first picker item = %q (%q), want running revB", pm.actions[0].Title, pm.actions[0].Hint)
+	}
+
+	// Selecting revB pins the revision field and discovers revB's mmproj.
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != fm {
+		t.Fatalf("picker did not restore form: %T", m.modal)
+	}
+	if got := formTextField(t, fm, "revision"); got != revB {
+		t.Errorf("multi-rev picked revision = %q, want %q", got, revB)
+	}
+	if mm := fm.findField("mmproj"); mm == nil || !strings.Contains(mm.options[1], "mmproj-B.gguf") {
+		t.Errorf("revB mmproj not discovered: %+v", mm)
+	}
+}
+
+func TestSharedLocalModelPickerOnRunBenchOptimizeAndAliasForms(t *testing.T) {
+	m := newTestModel(t, TabModels)
+	seedLocalModelSet(t, m, "pickorg", "pickrepo", strings.Repeat("c", 40), "q4_k_m", "", false, nil)
+
+	// Run form.
+	m.openRunForm("")
+	fm := m.modal.(*formModal)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatalf("Run form Ctrl+L opened %T, want *paletteModal", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := formTextField(t, fm, "model ref"); !strings.Contains(got, "pickorg/pickrepo") {
+		t.Errorf("Run form picked model ref = %q, want pickorg/pickrepo…", got)
+	}
+
+	// Bench form.
+	m.openBenchForm("")
+	fm = m.modal.(*formModal)
+	m.Update(tea.KeyMsg{Type: tea.KeyF2})
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatalf("Bench form F2 opened %T, want *paletteModal", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := formTextField(t, fm, "model"); !strings.Contains(got, "pickorg/pickrepo") {
+		t.Errorf("Bench form picked model = %q, want pickorg/pickrepo…", got)
+	}
+
+	// Optimize form.
+	m.openOptimizeForm("")
+	fm = m.modal.(*formModal)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatalf("Optimize form Ctrl+L opened %T, want *paletteModal", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := formTextField(t, fm, "model"); !strings.Contains(got, "pickorg/pickrepo") {
+		t.Errorf("Optimize form picked model = %q, want pickorg/pickrepo…", got)
+	}
+
+	// Alias form (hf_ref + quant populated).
+	m.openAliasEditForm("", "", config.AliasEntry{})
+	fm = m.modal.(*formModal)
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatalf("Alias form Ctrl+L opened %T, want *paletteModal", m.modal)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := formTextField(t, fm, "hf_ref"); got != "hf:pickorg/pickrepo" {
+		t.Errorf("Alias form picked hf_ref = %q, want hf:pickorg/pickrepo", got)
+	}
+	if got := formTextField(t, fm, "quant"); got != "q4_k_m" {
+		t.Errorf("Alias form picked quant = %q, want q4_k_m", got)
+	}
+}
+
+func TestPaletteModalScrollingPgUpPgDownAndMouse(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	var picked string
+	actions := make([]paletteAction, 25)
+	for i := range actions {
+		name := fmt.Sprintf("item-%02d", i)
+		actions[i] = paletteAction{
+			Title: name,
+			Hint:  "hint",
+			Run: func(*Model) tea.Cmd {
+				picked = name
+				return nil
+			},
+		}
+	}
+	pm := newPickerModal("Scrollable Picker", actions)
+	m.openModal(pm)
+
+	// Initial window starts at 0 with a ▼ below indicator.
+	if view := pm.paletteContent(); !strings.Contains(view, "▼ 13 more below") {
+		t.Errorf("initial view missing below indicator: %s", view)
+	}
+
+	// PgDown advances by paletteLimit (0 -> 12) and shifts the scroll window.
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if pm.cursor != paletteLimit {
+		t.Fatalf("after PgDown cursor = %d, want %d", pm.cursor, paletteLimit)
+	}
+	start, end := pm.paletteWindow()
+	if pm.cursor < start || pm.cursor >= end {
+		t.Fatalf("cursor %d outside visible window [%d, %d)", pm.cursor, start, end)
+	}
+	view := pm.paletteContent()
+	if !strings.Contains(view, "▲") || !strings.Contains(view, "item-12") {
+		t.Errorf("scrolled view missing above indicator or item-12: %s", view)
+	}
+
+	// Clicking the last visible row in the scrolled window runs actions[end-1].
+	box := modalStyle.Render(pm.paletteContent())
+	boxX, boxY, _, _ := modalBoxOrigin(box, m.width, m.height)
+	firstMatchRow := 3
+	if start > 0 {
+		firstMatchRow++
+	}
+	lastVisibleRow := firstMatchRow + (end - start - 1)
+	m = updateMouse(t, m, mousePress(boxX+3+5, boxY+2+lastVisibleRow))
+	want := fmt.Sprintf("item-%02d", end-1)
+	if picked != want {
+		t.Errorf("mouse click on scrolled row picked %q, want %q", picked, want)
+	}
+
+	// Re-open and test PgUp back to 0.
+	m.openModal(pm)
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if pm.cursor != 0 || pm.scroll != 0 {
+		t.Errorf("after PgUp cursor=%d scroll=%d, want 0, 0", pm.cursor, pm.scroll)
+	}
+}
+
+func TestPageUpAndPageDownAcrossListsAndForms(t *testing.T) {
+	// 1. TabCatalog list paging.
+	m := newTestModel(t, TabCatalog)
+	for i := 0; i < 40; i++ {
+		m.catalog.rows = append(m.catalog.rows, CatalogRow{
+			Model: store.DownloadableModel{ID: fmt.Sprintf("model-%02d", i)},
+		})
+	}
+	m.catalog.loaded = true
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.catalog.cursor == 0 {
+		t.Fatal("PgDown on Catalog tab did not advance cursor")
+	}
+	mid := m.catalog.cursor
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.catalog.cursor <= mid {
+		t.Errorf("second PgDown cursor = %d, want > %d", m.catalog.cursor, mid)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.catalog.cursor != 39 {
+		t.Errorf("PgDown at end cursor = %d, want clamped 39", m.catalog.cursor)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if m.catalog.cursor >= 39 {
+		t.Errorf("PgUp from bottom cursor = %d, want < 39", m.catalog.cursor)
+	}
+	for i := 0; i < 4; i++ {
+		m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	}
+	if m.catalog.cursor != 0 {
+		t.Errorf("PgUp at top cursor = %d, want clamped 0", m.catalog.cursor)
+	}
+
+	// 2. TabAliasesProfiles unified list paging.
+	m.tab = TabAliasesProfiles
+	for i := 0; i < 30; i++ {
+		m.aliasesProfiles.unified = append(m.aliasesProfiles.unified, unifiedAliasRow{
+			Name:   fmt.Sprintf("alias-%02d", i),
+			Source: aliasSourceGlobal,
+		})
+	}
+	m.aliasesProfiles.loaded = true
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if m.aliasesProfiles.cursor == 0 {
+		t.Error("PgDown on Aliases tab did not advance cursor")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if m.aliasesProfiles.cursor != 0 {
+		t.Errorf("PgUp on Aliases tab cursor = %d, want 0", m.aliasesProfiles.cursor)
+	}
+
+	// 3. formModal PgDown / PgUp paging through long forms.
+	m.tab = TabCatalog
+	m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
+	fm := m.modal.(*formModal)
+	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+	if fm.cursor == 0 {
+		t.Error("PgDown on formModal did not advance field cursor")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+	if fm.cursor != 0 {
+		t.Errorf("PgUp on formModal cursor = %d, want 0", fm.cursor)
 	}
 }

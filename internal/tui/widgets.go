@@ -427,8 +427,14 @@ func runtimeIntentPresent(values map[string]string, checks map[string]bool) bool
 // openRunForm opens the full run form (every `llmmgr run` flag) pre-filled
 // with prefillRef.
 func (m *Model) openRunForm(prefillRef string) tea.Cmd {
+	refField := attachModelPicker(
+		newRequiredTextField("model ref", prefillRef, "alias · hf:/local:/sha256: · Ctrl+L or [Pick] for local models"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openRefModelPicker(fm, "Select Local Model (run)", "model ref")
+		},
+	)
 	fields := []formField{
-		newRequiredTextField("model ref", prefillRef, "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
+		refField,
 		newTextField("engine family", "auto", "auto or an explicit name (e.g. llama.cpp)"),
 		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
 		newChoiceField("backend", backendOptions, 0),
@@ -528,8 +534,14 @@ func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) 
 // (Catalog) "r" and on "catalog" rows in Tab 6.
 func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
 	engineFamily, engineVariant := parseEnginePolicy(entry.EnginePolicy)
+	refField := attachModelPicker(
+		newRequiredTextField("model ref", CatalogModelRef(entry), "alias · hf:/local:/sha256: · Ctrl+L or [Pick] for local models"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openRefModelPicker(fm, "Select Local Model (run)", "model ref")
+		},
+	)
 	fields := []formField{
-		newRequiredTextField("model ref", CatalogModelRef(entry), "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
+		refField,
 		newTextField("engine family", engineFamily, "auto or an explicit name (e.g. llama.cpp)"),
 		newTextField("variant", engineVariant, "explicit variant filter (e.g. cpu-avx2)"),
 		newChoiceField("backend", backendOptions, 0),

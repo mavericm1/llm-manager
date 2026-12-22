@@ -380,9 +380,10 @@ func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
 }
 
 // catalogFormState holds mutable discovery state shared by the catalog form's
-// model picker, vision note and submit handler.
+// model picker, vision toggle, vision note and submit handler.
 type catalogFormState struct {
-	mmprojs []LocalMMProj
+	mmprojs   []LocalMMProj
+	lastQuery string
 }
 
 // openCatalogForm opens the full catalog add/edit form.
@@ -390,12 +391,12 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 	policyOpts, policyIdx := m.catalogEnginePolicyOptions(pre.EnginePolicy)
 	state := &catalogFormState{}
 
-	refField := newRequiredTextField("ref", pre.Ref, "hf:/local:/sha256:/alias · Ctrl+L or [Pick] to choose a local model")
-	refField.input.Width = 41 // leaves room for " [Pick]" within the 48-col column
-	refField.pickLabel = "[Pick]"
-	refField.onPick = func(m *Model, fm *formModal) tea.Cmd {
-		return m.openCatalogModelPicker(fm, state)
-	}
+	refField := attachModelPicker(
+		newRequiredTextField("ref", pre.Ref, "hf:/local:/sha256:/alias · Ctrl+L or [Pick] to choose a local model"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openCatalogModelPicker(fm, state)
+		},
+	)
 
 	fields := []formField{
 		newRequiredTextField("id", pre.ID, "catalog ID (client-facing model ID)"),
@@ -420,6 +421,7 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 			Quant:    pre.Quant,
 			Revision: pre.Revision,
 		})
+		state.lastQuery = query
 		mmprojs = m.svc.ListModelMMProjs(context.Background(), query)
 	}
 	mmprojIdx := 0
@@ -484,8 +486,17 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 		fields: fields,
 		onBoolToggle: func(fm *formModal, idx int) {
 			fld := &fm.fields[idx]
-			if fld.Kind == fieldBool && fld.Label == "vision" {
-				syncVisionCapability(fm, fld.value)
+			if fld.Kind != fieldBool {
+				return
+			}
+			switch fld.Label {
+			case "vision":
+				syncCapabilitySlug(fm, "vision", fld.value)
+				if fld.value {
+					m.refreshCatalogFormMMProjs(fm, state)
+				}
+			case "embeddings":
+				syncCapabilitySlug(fm, "embeddings", fld.value)
 			}
 		},
 		note: catalogVisionNote(state),
@@ -494,6 +505,42 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 		},
 	}
 	return m.openModal(f)
+}
+
+// refreshCatalogFormMMProjs re-discovers local mmproj files for the form's
+// current ref/quant/revision whenever the typed query changed since the last
+// lookup (so manually typing a ref and checking vision behaves identically
+// to choosing one via [Pick]).
+func (m *Model) refreshCatalogFormMMProjs(fm *formModal, state *catalogFormState) {
+	if m.svc == nil {
+		return
+	}
+	ref := ""
+	if rf := fm.findField("ref"); rf != nil {
+		ref = rf.text()
+	}
+	if ref == "" {
+		return
+	}
+	quant := ""
+	if qf := fm.findField("quant"); qf != nil {
+		quant = qf.text()
+	}
+	rev := ""
+	if rvf := fm.findField("revision"); rvf != nil {
+		rev = rvf.text()
+	}
+	query := CatalogModelRef(store.DownloadableModel{
+		HFRef:    ref,
+		Quant:    quant,
+		Revision: rev,
+	})
+	if query == state.lastQuery {
+		return
+	}
+	state.lastQuery = query
+	discovered := m.svc.ListModelMMProjs(context.Background(), query)
+	setCatalogFormMMProjs(fm, state, discovered, 0)
 }
 
 func formatMMProjChoice(p LocalMMProj) string {
@@ -562,17 +609,37 @@ func setCatalogFormMMProjs(fm *formModal, state *catalogFormState, mmprojs []Loc
 	}
 }
 
-// modelSetIsRunning reports whether any non-router instance is currently
-// serving this local model set.
+// instanceIsActiveModel reports whether an instance represents an active
+// non-router model process.
+func instanceIsActiveModel(inst InstanceInfo) bool {
+	if inst.Source == "tui-router" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(inst.State)) {
+	case "stopped", "crashed", "exited":
+		return false
+	}
+	return true
+}
+
+// modelSetIsRunning reports whether any active non-router instance (including
+// external / router-resident leased processes) is currently serving this
+// local model set.
 func modelSetIsRunning(set store.ModelSet, instances []InstanceInfo) bool {
 	display := ModelDisplayID(set)
 	query := ModelQueryLabel(set)
 	catID := CatalogIDForSet(set)
 	for _, inst := range instances {
-		if inst.Source == "tui-router" || strings.TrimSpace(inst.ModelLabel) == "" {
+		if !instanceIsActiveModel(inst) {
 			continue
 		}
+		if inst.Lease != nil && inst.Lease.ModelSetDigest != "" && inst.Lease.ModelSetDigest == set.SetDigest {
+			return true
+		}
 		lbl := strings.TrimSpace(inst.ModelLabel)
+		if lbl == "" {
+			continue
+		}
 		if lbl == display || lbl == query || lbl == catID || lbl == set.Source {
 			return true
 		}
@@ -585,10 +652,17 @@ func modelSetIsRunning(set store.ModelSet, instances []InstanceInfo) bool {
 	return false
 }
 
-// openCatalogModelPicker opens a filterable picker of local (and currently
-// running) models so the user can populate the catalog form's ref/quant/id
-// without typing them by hand. Esc or clicking outside returns to fm intact.
-func (m *Model) openCatalogModelPicker(fm *formModal, state *catalogFormState) tea.Cmd {
+// localModelPickOpts configures openLocalModelPicker for one form field.
+type localModelPickOpts struct {
+	title      string
+	hfOnly     bool // include only hf: sets (e.g. aliases.toml hf_ref)
+	onPickSet  func(m *Model, fm *formModal, set store.ModelSet, multiRev bool)
+	onPickInst func(m *Model, fm *formModal, label string)
+}
+
+// openLocalModelPicker opens a filterable picker of local (and currently
+// running) models and restores fm on selection or cancel (Esc / outside click).
+func (m *Model) openLocalModelPicker(fm *formModal, opts localModelPickOpts) tea.Cmd {
 	var sets []store.ModelSet
 	if m.svc != nil {
 		if list, err := m.svc.ListModels(context.Background()); err == nil {
@@ -597,32 +671,43 @@ func (m *Model) openCatalogModelPicker(fm *formModal, state *catalogFormState) t
 	}
 
 	type candidate struct {
-		set     store.ModelSet
-		running bool
-		title   string
+		set      store.ModelSet
+		running  bool
+		title    string
+		multiRev bool
 	}
 	idCount := map[string]int{}
 	for _, s := range sets {
+		if opts.hfOnly && !strings.HasPrefix(s.Source, store.RefPrefixHub) {
+			continue
+		}
 		idCount[CatalogIDForSet(s)]++
 	}
 	cands := make([]candidate, 0, len(sets))
-	matchedRunning := map[string]bool{}
+	matchedRunningLabels := map[string]bool{}
+	matchedRunningDigests := map[string]bool{}
 	for _, s := range sets {
+		if opts.hfOnly && !strings.HasPrefix(s.Source, store.RefPrefixHub) {
+			continue
+		}
 		running := modelSetIsRunning(s, m.instances)
 		if running {
-			matchedRunning[ModelDisplayID(s)] = true
-			matchedRunning[ModelQueryLabel(s)] = true
-			matchedRunning[CatalogIDForSet(s)] = true
-			matchedRunning[s.Source] = true
+			matchedRunningDigests[s.SetDigest] = true
+			matchedRunningLabels[ModelDisplayID(s)] = true
+			matchedRunningLabels[ModelQueryLabel(s)] = true
+			matchedRunningLabels[CatalogIDForSet(s)] = true
+			matchedRunningLabels[s.Source] = true
 			for _, al := range s.Aliases {
-				matchedRunning[al] = true
+				matchedRunningLabels[al] = true
 			}
 		}
-		title := CatalogIDForSet(s)
-		if idCount[title] > 1 {
+		catID := CatalogIDForSet(s)
+		multiRev := idCount[catID] > 1
+		title := catID
+		if multiRev {
 			title = ModelDisplayID(s)
 		}
-		cands = append(cands, candidate{set: s, running: running, title: title})
+		cands = append(cands, candidate{set: s, running: running, title: title, multiRev: multiRev})
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
 		if cands[i].running != cands[j].running {
@@ -632,38 +717,42 @@ func (m *Model) openCatalogModelPicker(fm *formModal, state *catalogFormState) t
 	})
 
 	actions := make([]paletteAction, 0, len(cands)+len(m.instances))
-	// Surface any currently running non-router instance whose label wasn't
-	// already matched to a local model set.
-	seenExtra := map[string]bool{}
-	for _, inst := range m.instances {
-		lbl := strings.TrimSpace(inst.ModelLabel)
-		if inst.Source == "tui-router" || lbl == "" || matchedRunning[lbl] || seenExtra[lbl] {
-			continue
+	// Surface any currently running non-router instance whose label/digest
+	// wasn't already matched to a local model set.
+	if opts.onPickInst != nil && !opts.hfOnly {
+		seenExtra := map[string]bool{}
+		for _, inst := range m.instances {
+			if !instanceIsActiveModel(inst) {
+				continue
+			}
+			if inst.Lease != nil && matchedRunningDigests[inst.Lease.ModelSetDigest] {
+				continue
+			}
+			lbl := strings.TrimSpace(inst.ModelLabel)
+			if lbl == "" || matchedRunningLabels[lbl] || seenExtra[lbl] {
+				continue
+			}
+			seenExtra[lbl] = true
+			modelLbl := lbl
+			hint := "running"
+			if inst.EngineLabel != "" {
+				hint += " · " + inst.EngineLabel
+			}
+			actions = append(actions, paletteAction{
+				Title: modelLbl,
+				Hint:  hint,
+				Run: func(m *Model) tea.Cmd {
+					opts.onPickInst(m, fm, modelLbl)
+					m.setStatus("selected running model %s", modelLbl)
+					return m.openModal(fm)
+				},
+			})
 		}
-		seenExtra[lbl] = true
-		modelLbl := lbl
-		hint := "running"
-		if inst.EngineLabel != "" {
-			hint += " · " + inst.EngineLabel
-		}
-		actions = append(actions, paletteAction{
-			Title: modelLbl,
-			Hint:  hint,
-			Run: func(m *Model) tea.Cmd {
-				if rf := fm.findField("ref"); rf != nil {
-					rf.input.SetValue(modelLbl)
-				}
-				if idf := fm.findField("id"); idf != nil && idf.text() == "" {
-					idf.input.SetValue(modelLbl)
-				}
-				m.setStatus("selected running model %s", modelLbl)
-				return m.openModal(fm)
-			},
-		})
 	}
 
 	for _, c := range cands {
 		set := c.set
+		multiRev := c.multiRev
 		var hints []string
 		if c.running {
 			hints = append(hints, "running")
@@ -692,40 +781,97 @@ func (m *Model) openCatalogModelPicker(fm *formModal, state *catalogFormState) t
 			Title: c.title,
 			Hint:  strings.Join(hints, " · "),
 			Run: func(m *Model) tea.Cmd {
-				pre := catalogPrefillFromSet(set)
-				if rf := fm.findField("ref"); rf != nil {
-					rf.input.SetValue(pre.Ref)
-				}
-				if qf := fm.findField("quant"); qf != nil {
-					qf.input.SetValue(pre.Quant)
-				}
-				if idf := fm.findField("id"); idf != nil && idf.text() == "" {
-					idf.input.SetValue(pre.ID)
-				}
-				var discovered []LocalMMProj
-				if m.svc != nil {
-					query := CatalogModelRef(store.DownloadableModel{
-						HFRef: pre.Ref,
-						Quant: pre.Quant,
-					})
-					discovered = m.svc.ListModelMMProjs(context.Background(), query)
-				}
-				setCatalogFormMMProjs(fm, state, discovered, 0)
-				m.setStatus("selected model %s", pre.ID)
+				opts.onPickSet(m, fm, set, multiRev)
 				return m.openModal(fm)
 			},
 		})
 	}
 
 	if len(actions) == 0 {
-		m.setStatusErr("no local models available to pick (pull/import one or type a ref)")
+		if opts.hfOnly {
+			m.setStatusErr("no local hf: models available to pick (pull one or type an hf: ref)")
+		} else {
+			m.setStatusErr("no local models available to pick (pull/import one or type a ref)")
+		}
 		return fm.focusInput()
 	}
-	pm := newPickerModal("Select Local Model (ref)", actions)
+	title := opts.title
+	if title == "" {
+		title = "Select Local Model"
+	}
+	pm := newPickerModal(title, actions)
 	pm.onCancel = func(m *Model) tea.Cmd {
 		return m.openModal(fm)
 	}
 	return m.openModal(pm)
+}
+
+// openCatalogModelPicker opens a filterable picker of local (and currently
+// running) models so the user can populate the catalog form's ref/quant/id
+// without typing them by hand.
+func (m *Model) openCatalogModelPicker(fm *formModal, state *catalogFormState) tea.Cmd {
+	return m.openLocalModelPicker(fm, localModelPickOpts{
+		title: "Select Local Model (ref)",
+		onPickInst: func(_ *Model, fm *formModal, label string) {
+			if rf := fm.findField("ref"); rf != nil {
+				rf.input.SetValue(label)
+			}
+			if idf := fm.findField("id"); idf != nil && idf.text() == "" {
+				idf.input.SetValue(label)
+			}
+		},
+		onPickSet: func(m *Model, fm *formModal, set store.ModelSet, multiRev bool) {
+			pre := catalogPrefillFromSet(set)
+			if rf := fm.findField("ref"); rf != nil {
+				rf.input.SetValue(pre.Ref)
+			}
+			if qf := fm.findField("quant"); qf != nil {
+				qf.input.SetValue(pre.Quant)
+			}
+			rev := ""
+			if multiRev {
+				rev = set.Revision
+			}
+			if rvf := fm.findField("revision"); rvf != nil {
+				rvf.input.SetValue(rev)
+			}
+			if idf := fm.findField("id"); idf != nil && idf.text() == "" {
+				idf.input.SetValue(pre.ID)
+			}
+			var discovered []LocalMMProj
+			query := CatalogModelRef(store.DownloadableModel{
+				HFRef:    pre.Ref,
+				Quant:    pre.Quant,
+				Revision: rev,
+			})
+			state.lastQuery = query
+			if m.svc != nil {
+				discovered = m.svc.ListModelMMProjs(context.Background(), query)
+			}
+			setCatalogFormMMProjs(fm, state, discovered, 0)
+			m.setStatus("selected model %s", pre.ID)
+		},
+	})
+}
+
+// openRefModelPicker opens the shared local-model picker targeting a single
+// ref text field (used by Run, Bench and Optimize forms).
+func (m *Model) openRefModelPicker(fm *formModal, title, fieldLabel string) tea.Cmd {
+	return m.openLocalModelPicker(fm, localModelPickOpts{
+		title: title,
+		onPickInst: func(_ *Model, fm *formModal, label string) {
+			if fld := fm.findField(fieldLabel); fld != nil {
+				fld.input.SetValue(label)
+			}
+		},
+		onPickSet: func(m *Model, fm *formModal, set store.ModelSet, _ bool) {
+			ref := ModelDisplayID(set)
+			if fld := fm.findField(fieldLabel); fld != nil {
+				fld.input.SetValue(ref)
+			}
+			m.setStatus("selected model %s", ref)
+		},
+	})
 }
 
 // extractMMProjFlag removes any "--mmproj <val>" / "--mmproj=<val>" pair from
@@ -751,10 +897,11 @@ func extractMMProjFlag(args []string) (string, []string) {
 	return last, out
 }
 
-// syncVisionCapability keeps the capabilities CSV in step with the vision
-// toggle: checking vision ensures the "vision" slug is present (alongside
-// chat etc.), unchecking removes it. Other slugs are preserved as-is.
-func syncVisionCapability(fm *formModal, on bool) {
+// syncCapabilitySlug keeps the capabilities CSV in step with a capability
+// toggle (vision or embeddings): checking ensures the slug is present
+// (case-insensitively deduplicated); unchecking removes it while preserving
+// every other slug.
+func syncCapabilitySlug(fm *formModal, slug string, on bool) {
 	fld := fm.findField("capabilities")
 	if fld == nil || fld.Kind != fieldText {
 		return
@@ -762,13 +909,13 @@ func syncVisionCapability(fm *formModal, on bool) {
 	parts := parseCSV(fld.text())
 	out := make([]string, 0, len(parts)+1)
 	for _, p := range parts {
-		if strings.EqualFold(p, "vision") {
+		if strings.EqualFold(p, slug) {
 			continue
 		}
 		out = append(out, p)
 	}
 	if on {
-		out = append(out, "vision")
+		out = append(out, slug)
 	}
 	fld.input.SetValue(strings.Join(out, ","))
 }
