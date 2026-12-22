@@ -602,3 +602,137 @@ func TestCatalogEditMultiMMProjSelector(t *testing.T) {
 		t.Errorf("extra-arg should have --mmproj stripped when managed by choice field, got %q", extraField.input.Value())
 	}
 }
+
+// TestExternalDownloadsRowsAndRecent covers CLI-started pulls reaching the
+// Downloads tab through the activity journal: a live external download
+// becomes an "external" row (with progress), its .partial is not
+// double-listed, its terminal record surfaces as recent history, 'x'
+// refuses to stop it from the TUI, and 'd' dismisses the journal-backed
+// recent row for good.
+func TestExternalDownloadsRowsAndRecent(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	modelsDir := m.svc.effPaths().ModelsDir()
+	rev := strings.Repeat("f", 40)
+	coveredDest := filepath.Join(modelsDir, "extorg", "extrepo", rev, "model.gguf")
+	otherDest := filepath.Join(modelsDir, "otherorg", "otherrepo", rev, "model.gguf")
+	now := time.Now()
+
+	m.downloads.loaded = true
+	m.downloads.partials = []PartialTransfer{
+		{PartialPath: coveredDest + ".partial", DestPath: coveredDest, Size: 50, ModifiedAt: now},
+		{PartialPath: otherDest + ".partial", DestPath: otherDest, Size: 10, ModifiedAt: now},
+	}
+	m.downloads.external = []download.ActivityRecord{
+		{
+			PID: os.Getpid(), Ref: "hf:extorg/extrepo", CanonicalRef: "hf:extorg/extrepo@" + rev,
+			Phase: "downloading", Detail: "model.gguf", DestPath: coveredDest,
+			BytesDone: 50, TotalBytes: 100, Status: download.ActivityActive,
+			StartedAt: now.Add(-time.Minute), UpdatedAt: now, Path: "/tmp/journal-active.json",
+		},
+		{
+			PID: 424242, Ref: "hf:doneorg/donerepo", Phase: "complete",
+			Status: download.ActivityComplete, Display: "doneorg/donerepo@abc",
+			StartedAt: now.Add(-10 * time.Minute), UpdatedAt: now.Add(-time.Minute),
+			Path: "/tmp/journal-done.json",
+		},
+	}
+
+	rows := m.downloadsRows()
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3 (external + uncovered partial + journal recent): %+v", len(rows), rows)
+	}
+	if rows[0].Kind != downloadKindExternal || rows[0].Percent != 50 || rows[0].PID != os.Getpid() {
+		t.Errorf("external row = %+v", rows[0])
+	}
+	if rows[1].Kind != downloadKindPartial || rows[1].DestPath != otherDest {
+		t.Errorf("partial row = %+v, want the uncovered partial only", rows[1])
+	}
+	if rows[2].Kind != downloadKindRecent || rows[2].Ref != "hf:doneorg/donerepo" || rows[2].ActivityPath != "/tmp/journal-done.json" {
+		t.Errorf("journal recent row = %+v", rows[2])
+	}
+
+	// x on the external row refuses (it belongs to another process).
+	m.Update(key('x'))
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "outside the TUI") {
+		t.Errorf("x on external: status = %q, want outside-the-TUI refusal", m.statusMsg)
+	}
+
+	// Detail viewer names the owning process.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(*Model)
+	if vm, ok := m.modal.(*viewerModal); !ok {
+		t.Fatalf("Enter opened %T, want *viewerModal", m.modal)
+	} else if !strings.Contains(vm.text, "external process") {
+		t.Errorf("detail viewer = %q, want external-process source", vm.text)
+	}
+	m.modal = nil
+
+	// d on the journal-backed recent row dismisses it permanently.
+	m.Update(key('G'))
+	if row, ok := m.selectedDownloadRow(); !ok || row.Kind != downloadKindRecent {
+		t.Fatalf("G did not land on the journal recent row: %+v", row)
+	}
+	updated, _ = m.Update(key('d'))
+	m = updated.(*Model)
+	if !m.downloads.dismissed["/tmp/journal-done.json"] {
+		t.Fatal("d did not dismiss the journal record")
+	}
+	if got := len(m.downloadsRows()); got != 2 {
+		t.Errorf("rows after dismiss = %d, want 2", got)
+	}
+
+	// A journal record duplicating an in-memory recent entry (same ref,
+	// same finish time) is not double-listed.
+	m.downloads.recent = []downloadHistory{{Ref: "hf:extorg/extrepo", Display: "extorg/extrepo", At: now}}
+	dup := download.ActivityRecord{
+		PID: os.Getpid(), Ref: "hf:extorg/extrepo", Status: download.ActivityComplete,
+		Display: "extorg/extrepo@abc", UpdatedAt: now, Path: "/tmp/journal-dup.json",
+	}
+	if !journalDuplicatesRecent(dup, m.downloads.recent) {
+		t.Error("journalDuplicatesRecent = false, want true for same ref/time")
+	}
+}
+
+// TestListExternalDownloadsLiveness: alive actives and terminal records
+// are listed; a dead active (PID recycled / start-time mismatch) is not.
+func TestListExternalDownloadsLiveness(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	selfStart, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Skipf("process start time unavailable: %v", err)
+	}
+	dir := download.ActivityDir(m.svc.effPaths().CacheHome())
+
+	write := func(ref, status string, pid int, start uint64) {
+		t.Helper()
+		w, werr := download.NewActivityWriter(dir, ref, "", pid, start)
+		if werr != nil {
+			t.Fatalf("writer %s: %v", ref, werr)
+		}
+		if status == download.ActivityComplete {
+			w.Finalize(download.ActivityComplete, "org/repo@abc", nil)
+		}
+	}
+	write("hf:alive/repo", download.ActivityActive, os.Getpid(), selfStart)
+	write("hf:dead/repo", download.ActivityActive, os.Getpid(), selfStart+1)
+	write("hf:done/repo", download.ActivityComplete, os.Getpid(), selfStart+1)
+
+	got := m.svc.ListExternalDownloads()
+	refs := map[string]bool{}
+	for _, r := range got {
+		refs[r.Ref] = true
+	}
+	if !refs["hf:alive/repo"] || refs["hf:dead/repo"] || !refs["hf:done/repo"] {
+		t.Fatalf("ListExternalDownloads refs = %v, want alive+done only (records %+v)", refs, got)
+	}
+}
+
+// TestRefreshDownloadsCoalesces: while a rescan is in flight, further
+// refresh requests (e.g. from the periodic tick) are no-ops.
+func TestRefreshDownloadsCoalesces(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.refreshing = true
+	if cmd := m.refreshDownloads(); cmd != nil {
+		t.Fatal("refreshDownloads during an in-flight rescan returned a command, want nil")
+	}
+}
