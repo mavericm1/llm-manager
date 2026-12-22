@@ -202,6 +202,10 @@
     "prism-llama.cpp/prebuilt-metal-b12387": {
       "status": "PUBLISH",
       "mode": "prebuilt"
+    },
+    "seppia/prebuilt-cuda12": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
     }
   }
 }

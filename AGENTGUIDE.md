@@ -48,7 +48,9 @@ tooling environment on NixOS and Linux.
     zero self-compilation, zero re-hosting) must use exactly the standard
     `/lib64/ld-linux-x86-64.so.2` interpreter with zero `/nix/store` in
     `PT_INTERP`/`RPATH`/`RUNPATH`; any `RPATH`/`RUNPATH` entry must be `$ORIGIN`
-    or `$ORIGIN/<safe-relative-subpath>` only; `DT_NEEDED` is restricted to the
+    or `$ORIGIN/<relative-subpath>` (`.`/`..` components accepted only when the
+    directory they resolve to is provably inside the immutable install
+    directory); `DT_NEEDED` is restricted to the
     host glibc/C/C++ runtime (`libc`, `libm`, `libdl`, `libpthread`, `librt`,
     the loader, `libstdc++`, `libgcc_s`, `libgomp`), the per-backend OS GPU
     driver (`libcuda.so.1` / `libvulkan.so.1`), and self-contained upstream

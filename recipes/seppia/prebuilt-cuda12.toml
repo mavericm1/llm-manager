@@ -1,0 +1,64 @@
+# recipes/seppia/prebuilt-cuda12.toml — zero-compile CUDA 12.8 variant
+# from the official upstream sfumato-ai/seppia v0.8.2 GitHub Release
+# (SM 86 / SM 89 / SM 120 fatbin: RTX 3090 / 4090 / 5090).
+#
+# Verified empirically 2026-12-22:
+#   - asset seppia-linux-x86_64-cu128.tar.gz: 1,157,285,071 bytes,
+#     SHA-256 e5bb9c3ad2385de796e90ed9fc5807f1f016b96e7c6b4c43e1aa5161f39c2938
+#     (matches release SHA256SUMS.txt; 5 entries: bin/seppia,
+#     lib/libcudart.so.12, lib/libcublasLt.so.12, LICENSE,
+#     THIRD_PARTY_NOTICES.txt);
+#   - bin/seppia: ELF64 x86-64, standard /lib64/ld-linux-x86-64.so.2
+#     PT_INTERP, RUNPATH [$ORIGIN/../lib:$ORIGIN], DT_NEEDED =
+#     libcudart.so.12 / libcublasLt.so.12 (bundled in sibling lib/) +
+#     libc.so.6 / libm.so.6 / ld-linux-x86-64.so.2 (host base; libstdc++
+#     statically linked, libcuda.so.1 dlopen'd at runtime);
+#   - max required GLIBC symbol version: 2.35 on bin/seppia, 2.27 on
+#     libcublasLt.so.12, 2.17 on libcudart.so.12 (Ubuntu 22.04 baseline);
+#   - embedded device targets verified via .target scan on bin/seppia:
+#     sm_86, sm_89, sm_120 (no PTX targets);
+#   - verify-elf --class prebuilt-upstream --backend cuda --glibc-max
+#     2.35 --arch x86_64 --package-root <tree> <tree>/bin/seppia: PASS.
+#
+# License: Business Source License 1.1 (BUSL-1.1, ScrapeGraphAI Inc.
+# d/b/a Sfumato AI; converts to Apache-2.0 on 2030-12-07) plus bundled
+# NVIDIA CUDA runtime notices in THIRD_PARTY_NOTICES.txt. Under
+# mode = "prebuilt" (ARCHITECTURE.md §4/§6) llmmgr downloads directly
+# from upstream rather than redistributing.
+
+revision = 1
+variant = "prebuilt-cuda12"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/sfumato-ai/seppia/releases/download/v0.8.2/seppia-linux-x86_64-cu128.tar.gz",
+]
+sha256 = "e5bb9c3ad2385de796e90ed9fc5807f1f016b96e7c6b4c43e1aa5161f39c2938"
+archive_format = "tar.gz"
+executable_path = "bin/seppia"
+executable_sha256 = "da9877b0e5ac80fbece3ee94db02f646182a40899b1b294020eb77763b95b4b3"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.35"
+formats = ["gguf", "safetensors"]
+
+[compatibility.cuda]
+toolkit_version = "12.8"
+# CUDA 12.x minor-version-compatibility Linux driver floor.
+min_driver_version = "525.60.13"
+sm_targets = ["86", "89", "120"]
+ptx_targets = []
+
+[package]
+executable = "seppia"
+adapter = "seppia"
+adapter_version = 1
+upstream_license = "BUSL-1.1"
+license_files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]

@@ -41,15 +41,15 @@ func countMode(entries []RecipeEntry, mode string) int {
 }
 
 // TestDiscoverRecipesEmbeddedCatalog verifies the embedded FS carries all
-// 52 real shipped recipes (46 prebuilt + 6 build) with zero duplicate
+// 53 real shipped recipes (47 prebuilt + 6 build) with zero duplicate
 // (name, variant) keys, clean parsing and deterministic ordering.
 func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	entries := embeddedCatalog(t)
-	if len(entries) != 52 {
-		t.Fatalf("discovered %d recipes, want 52", len(entries))
+	if len(entries) != 53 {
+		t.Fatalf("discovered %d recipes, want 53", len(entries))
 	}
-	if got := countMode(entries, store.ModePrebuilt); got != 46 {
-		t.Errorf("prebuilt recipes = %d, want 46", got)
+	if got := countMode(entries, store.ModePrebuilt); got != 47 {
+		t.Errorf("prebuilt recipes = %d, want 47", got)
 	}
 	if got := countMode(entries, store.ModeBuild); got != 6 {
 		t.Errorf("build recipes = %d, want 6", got)
@@ -356,8 +356,8 @@ func TestSyncKnownRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncKnownRecipes: %v", err)
 	}
-	if n != 52 {
-		t.Fatalf("synced %d recipes, want 52", n)
+	if n != 53 {
+		t.Fatalf("synced %d recipes, want 53", n)
 	}
 	doc, err := stores.KnownRecipes().Read(ctx)
 	if err != nil {
@@ -366,8 +366,8 @@ func TestSyncKnownRecipes(t *testing.T) {
 	if doc.Schema != 1 {
 		t.Errorf("schema = %d, want 1", doc.Schema)
 	}
-	if len(doc.Recipes) != 52 {
-		t.Fatalf("knownRecipes holds %d recipes, want 52", len(doc.Recipes))
+	if len(doc.Recipes) != 53 {
+		t.Fatalf("knownRecipes holds %d recipes, want 53", len(doc.Recipes))
 	}
 	for key, kr := range doc.Recipes {
 		if key != kr.Name+"/"+kr.Variant {

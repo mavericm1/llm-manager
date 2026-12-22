@@ -455,7 +455,7 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 	// prebuilt-upstream linkage on a stub-ld host; documented NO-OP
 	// everywhere else or with opts.SkipNixOSPatch).
 	execSHA := artifact.ExecutableSHA256
-	compatRec, applied, err := applyNixOSCompat(ctx, execPath, artifact.Linkage, artifact.Backend, opts.SkipNixOSPatch, in.nowUTC())
+	compatRec, applied, err := applyNixOSCompat(ctx, staged, execPath, artifact.Linkage, artifact.Backend, opts.SkipNixOSPatch, in.nowUTC())
 	if err != nil {
 		_ = os.RemoveAll(staged)
 		return "", "", err

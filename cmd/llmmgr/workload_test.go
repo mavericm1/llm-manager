@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 )
 
 // TestExternalAdapterName locks in the external binary → adapter mapping
@@ -20,6 +21,10 @@ func TestExternalAdapterName(t *testing.T) {
 		{"/nix/store/abc123stable-diffusion/bin/sd-server", sdcpp.AdapterName},
 		{"SD-Server", sdcpp.AdapterName},
 		{"./sd-server", sdcpp.AdapterName},
+		// seppia resolves to the seppia adapter.
+		{"seppia", seppia.AdapterName},
+		{"/opt/seppia/bin/seppia", seppia.AdapterName},
+		{"Seppia", seppia.AdapterName},
 		// Every other binary keeps the v1 default llama-server adapter.
 		{"llama-server", "llama-server"},
 		{"/usr/bin/llama-server", "llama-server"},

@@ -89,13 +89,13 @@ func TestApplyNixOSCompatNoops(t *testing.T) {
 	}
 
 	// --no-nixos-patch is always a no-op (even on a NixOS host).
-	rec, applied, err := applyNixOSCompat(ctx, execPath, store.LinkagePrebuiltUpstream, "cpu", true, now)
+	rec, applied, err := applyNixOSCompat(ctx, filepath.Dir(execPath), execPath, store.LinkagePrebuiltUpstream, "cpu", true, now)
 	if err != nil || applied || rec.Schema != 0 {
 		t.Errorf("skip: rec = %+v, applied = %v, err = %v", rec, applied, err)
 	}
 	// Only prebuilt-upstream linkage is patched.
 	for _, linkage := range []string{store.LinkageFullyStatic, store.LinkageDriverDependent, store.LinkageExternal, ""} {
-		_, applied, err := applyNixOSCompat(ctx, execPath, linkage, "cpu", false, now)
+		_, applied, err := applyNixOSCompat(ctx, filepath.Dir(execPath), execPath, linkage, "cpu", false, now)
 		if err != nil || applied {
 			t.Errorf("linkage %q: applied = %v, err = %v, want no-op", linkage, applied, err)
 		}
@@ -263,7 +263,7 @@ func TestApplyNixOSCompatFullPatchOnNixOS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rec, applied, err := applyNixOSCompat(context.Background(), execPath, store.LinkagePrebuiltUpstream, "cpu", false, time.Now().UTC())
+	rec, applied, err := applyNixOSCompat(context.Background(), filepath.Dir(execPath), execPath, store.LinkagePrebuiltUpstream, "cpu", false, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("applyNixOSCompat: %v", err)
 	}
@@ -337,6 +337,74 @@ func TestApplyNixOSCompatFullPatchOnNixOS(t *testing.T) {
 	}
 }
 
+// TestApplyNixOSCompatSiblingLib verifies the seppia-style bin/<exe> +
+// sibling lib/*.so layout: scanning from packageRoot discovers and patches
+// shared objects in the sibling lib/ directory that filepath.Dir(execPath)
+// (<root>/bin) would otherwise miss.
+func TestApplyNixOSCompatSiblingLib(t *testing.T) {
+	stub, err := isNixOSStubLD()
+	if err != nil {
+		t.Fatalf("isNixOSStubLD: %v", err)
+	}
+	if !stub {
+		t.Skip("host does not run the NixOS stub-ld")
+	}
+	const systemBinary = "/run/current-system/sw/bin/env"
+	if _, err := os.Stat(systemBinary); err != nil {
+		t.Skipf("%s unavailable: %v", systemBinary, err)
+	}
+	if _, err := exec.LookPath("patchelf"); err != nil {
+		t.Skipf("patchelf unavailable: %v", err)
+	}
+
+	data, err := os.ReadFile(systemBinary)
+	if err != nil {
+		t.Fatalf("read %s: %v", systemBinary, err)
+	}
+	pkgRoot := t.TempDir()
+	binDir := filepath.Join(pkgRoot, "bin")
+	libDir := filepath.Join(pkgRoot, "lib")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	execPath := filepath.Join(binDir, "env")
+	if err := os.WriteFile(execPath, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	soPath := filepath.Join(libDir, "libhostdep.so")
+	if err := os.WriteFile(soPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, applied, err := applyNixOSCompat(context.Background(), pkgRoot, execPath, store.LinkagePrebuiltUpstream, "cpu", false, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("applyNixOSCompat: %v", err)
+	}
+	if !applied {
+		t.Fatal("applied = false on a NixOS stub-ld host, want true")
+	}
+	foundSO := false
+	for _, p := range rec.PatchedSharedObjects {
+		if p == "lib/libhostdep.so" {
+			foundSO = true
+		}
+	}
+	if !foundSO {
+		t.Errorf("PatchedSharedObjects = %v, want it to include lib/libhostdep.so", rec.PatchedSharedObjects)
+	}
+	glibcLib := filepath.Dir(rec.Interpreter)
+	soDyn, serr := exec.CommandContext(context.Background(), "readelf", "-d", soPath).Output()
+	if serr != nil {
+		t.Fatalf("readelf -d %s: %v", soPath, serr)
+	}
+	if !strings.Contains(string(soDyn), "(RPATH)") || !strings.Contains(string(soDyn), glibcLib) {
+		t.Errorf("patched sibling .so rpath missing DT_RPATH or glibc lib dir %q", glibcLib)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Generic transitive host-dependency resolution (owner-approved Option 1
 // amendment, 2026-12-18): the package DT_NEEDED closure is scanned and
@@ -391,7 +459,7 @@ func TestScanPackageELFs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	elfs, local, err := scanPackageELFs(context.Background(), execPath)
+	elfs, local, err := scanPackageELFs(context.Background(), root, execPath)
 	if err != nil {
 		t.Fatalf("scanPackageELFs: %v", err)
 	}

@@ -43,6 +43,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
@@ -541,10 +542,33 @@ func ApplyPlacementToOptions(adapterName string, base adapters.RuntimeOptions, p
 		return applyLlamaPlacement(out, plan)
 	case mistralrs.AdapterName:
 		return applyMistralrsPlacement(out, base, plan)
+	case seppia.AdapterName:
+		return applySeppiaPlacement(out, base, plan)
 	default:
-		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q)",
-			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName)
+		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q, %q)",
+			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName, seppia.AdapterName)
 	}
+}
+
+// applySeppiaPlacement translates a placement plan into seppia serve flags
+// (verified against sfumato-ai/seppia v0.8.2 docs/CLI.md: --device N for
+// the primary CUDA GPU and --peer-gpus LIST for additional peer GPUs).
+func applySeppiaPlacement(out, base adapters.RuntimeOptions, plan PlacementPlan) (adapters.RuntimeOptions, error) {
+	if len(plan.GPUs) == 0 {
+		return adapters.RuntimeOptions{}, errors.New("router: placement translation: seppia requires a CUDA GPU and does not support CPU-only placement")
+	}
+	if base.GPULayers != nil && *base.GPULayers == 0 {
+		return adapters.RuntimeOptions{}, errors.New("router: placement translation: base options request CPU-only (GPULayers 0) but the plan places the workload on GPUs")
+	}
+	out.ExtraArgs = append(out.ExtraArgs, "--device", strconv.Itoa(plan.GPUs[0].GPUIndex))
+	if len(plan.GPUs) > 1 {
+		peers := make([]string, 0, len(plan.GPUs)-1)
+		for _, g := range plan.GPUs[1:] {
+			peers = append(peers, strconv.Itoa(g.GPUIndex))
+		}
+		out.ExtraArgs = append(out.ExtraArgs, "--peer-gpus", strings.Join(peers, ","))
+	}
+	return out, nil
 }
 
 // applyLlamaPlacement translates a plan into llama-server / ik-llama-server
