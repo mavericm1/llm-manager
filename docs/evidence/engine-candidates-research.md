@@ -22,9 +22,11 @@ master, Infernix main, capy-flash v0.19.1, Ignis v0.12.1, ninfer-ext master.
 | [capy-flash](https://github.com/ValerioDolci/capy-flash) | v0.19.1 (2026-12-22) | **pass** — native `ninfer-serve` (NInfer TP2 fork) | **FAIL** — `.ninfer` | **pass** — native C++ | asset exists (`sm120a-ubuntu26.04`, 777 MB) but Ubuntu 26.04 baseline ⇒ glibc > 2.35; not audited | Apache-2.0 lineage ([NOTICE](https://github.com/ValerioDolci/capy-flash/blob/main/NOTICE)) — ok | **FAIL** — one/two 16 GB RTX 50-series (sm_120) only | **REJECT** for this host |
 | [Ignis](https://github.com/gpillon/ignis) | v0.12.1 | **pass** — single Rust binary, OpenAI-compatible API | **FAIL** — `.ignis` artifact (README also mentions `.ninfer`); not GGUF | **pass** — no Python runtime | release asset exists; `verify-elf` not yet run (bundles CUDA 13 runtime) | Apache-2.0; CUDA-runtime redistribution under [HOLD](../licensing/redistribution-review.md) | **pass** — RTX 30+ 12 GB+ (Ampere included) | **WATCH — closest candidate; blocked by G2** |
 | [ninfer-ext](https://github.com/giveen/ninfer-ext) | master (retired 2026-10-22) | **pass** — native `ninfer-serve` | **FAIL** — explicitly "not GGUF, not safetensors" | **pass** — Python is conversion tooling only, never on the serving path | n/a — zero GitHub releases, source-only | Apache-2.0 — ok | **FAIL** — RTX 5090-focused; its own README reports it slower than basalt/capy-flash | **REJECT** (retired upstream) |
+| [seppia](https://github.com/sfumato-ai/seppia) | v0.8.2 (2026-12-20) | **pass** — single C++20 binary serves OpenAI/Anthropic HTTP | **pass** — standard unsloth Qwen4 GGUF consumed directly | **pass** — zero Python anywhere (libstdc++ static; driver dlopen'd) | **pass** — measured `verify-elf` PASS after the 2026-12-22 containment amendment (GLIBC exe 2.35 ≤ 2.35) | **pass** — BSL 1.1 is the licensor's license; `mode = "prebuilt"` downloads directly from upstream rather than redistributing (§2 scope note) | **pass** — RTX 3090 sm_86 explicit (`--profile 3090`; third-party benchmarks) | **PASS all gates — first integrate-eligible candidate** |
 
-**Bottom line: no candidate passes all six gates.** The 2026-generation
-engines split into two camps, and both camps fail at least one hard gate:
+**Bottom line: exactly one candidate passes all six gates — seppia.** The
+other 2026-generation engines split into two camps, and both camps fail at
+least one hard gate:
 
 1. **Python serving plane** (Strata, Basalt): the native binary is a
    token-generation worker; the OpenAI/Anthropic HTTP API is Python. Fails
@@ -70,7 +72,15 @@ Derived from the frozen contracts and the 2026-12-18 Strata audit
   [redistribution-review.md](../licensing/redistribution-review.md): SPDX-clean
   code license, redistributable bundled runtime libs. CUDA 12 runtime
   redistribution is currently under **HOLD** there; anything bundling CUDA 13
-  inherits that open question.
+  inherits that open question. **Scope note (owner-corrected 2026-12-22):**
+  G5 binds redistribution acts. For `mode = "prebuilt"`, ARCHITECTURE.md §5
+  states the signed index points at upstream release URLs with pinned
+  digests — "no self-compilation or re-hosting"; `llmmgr` "downloads directly
+  from upstream **rather than redistributing**". G5 therefore applies in full
+  to `mode = "build"` artifacts (the 0F/0H chain), while upstream prebuilts
+  are judged on the user's own acquisition + use of the upstream release;
+  the 0F CUDA HOLD governs llm-manager-built CUDA bundles, not upstream
+  releases that carry their own CUDA `.so`s.
 - **G6 — Hardware relevance.** The v1 backend enum is strictly
   `cpu | cuda | vulkan`, and the audit host is an RTX 3090 (Ampere sm_86).
   An engine that only runs on sm_120/sm_121 (Blackwell) fails this host's
@@ -265,7 +275,7 @@ no integration) or REJECT (a gate is structurally failed for this project).
 - **Verdict:** REJECT. Retired upstream, source-only, Blackwell-only, and
   its own maintainer reports it outperformed by the engines above.
 
-### 3.8 seppia (sfumato-ai/seppia) — HOLD: first candidate to pass G1/G2/G3/G6; blocked by G5 (BSL 1.1) alone after the 2026-12-22 gate amendment
+### 3.8 seppia (sfumato-ai/seppia) — PASS all gates (G1–G6): the first integrate-eligible candidate; no code/recipe/registry change today
 
 Added 2026-12-22 (owner follow-up: "look at seppia and also look at its
 license"). All facts below measured from primary sources on 2026-12-22.
@@ -360,28 +370,68 @@ license"). All facts below measured from primary sources on 2026-12-22.
   ban; both are SHA-pinned frozen docs — owner decision required for the
   wording amendment (proposed text recorded in the branch handoff).
 
-- **G5 FAIL — BSL 1.1, not a permissive license; plus bundled CUDA EULA
-  binaries.** The [LICENSE](https://github.com/sfumato-ai/seppia/blob/main/LICENSE)
-  is **Business Source License 1.1**, licensor **ScrapeGraphAI Inc.
-  (d/b/a Sfumato AI)** — source-available, not OSI open source. Production
-  use is free only for: (a) individuals, personal/non-commercial;
-  (b) academic/non-profit research; (c) entities with Total Finances
-  (highest of TTM revenue / cumulative funding / operating budget,
-  consolidated across affiliates) **< USD $1,000,000**. Excluded:
-  white-label/managed hosting for ≥$1M entities; standalone hosted
-  inference APIs competing with the licensor. Crossing $1M grants 60 days
-  to buy a commercial license ([ENTERPRISE.md](https://github.com/sfumato-ai/seppia/blob/main/ENTERPRISE.md)
+- **G5 PASS (owner-corrected 2026-12-22; originally misapplied as FAIL) —
+  BSL 1.1 does not block the upstream-prebuilt delivery model, and the
+  0F CUDA HOLD does not apply to it.** The
+  [LICENSE](https://github.com/sfumato-ai/seppia/blob/main/LICENSE) is
+  **Business Source License 1.1**, licensor **ScrapeGraphAI Inc. (d/b/a
+  Sfumato AI)** — source-available, not OSI open source. Production use is
+  free for: (a) individuals, personal/non-commercial; (b) academic/non-profit
+  research; (c) entities with Total Finances (highest of TTM revenue /
+  cumulative funding / operating budget, consolidated across affiliates)
+  **< USD $1,000,000**. Excluded: white-label/managed hosting for ≥$1M
+  entities; standalone hosted inference APIs competing with the licensor.
+  Crossing $1M grants 60 days to buy a commercial license
+  ([ENTERPRISE.md](https://github.com/sfumato-ai/seppia/blob/main/ENTERPRISE.md)
   sells Growth / Hosted-API / Custom-kernel licenses). **Change Date
-  2030-12-07 → Apache-2.0.** Separately, `THIRD_PARTY_NOTICES.txt`
-  confirms the release bundles `libcudart.so.12` + `libcublasLt.so.12`
-  (Windows: `cudart64_12.dll`, `cublasLt64_12.dll`) under the **NVIDIA
-  CUDA Toolkit EULA (Attachment A)** — the same category as the repo's
-  existing CUDA-12 redistribution HOLD
-  ([redistribution-review.md](../licensing/redistribution-review.md));
-  the cu134 build would land in the never-reviewed CUDA-13 bucket.
-  *For personal use on this host the BSL grant covers the owner
-  (individual, personal) — the G5 failure blocks llm-manager **shipping**
-  seppia, not the owner running it manually.*
+  2030-12-07 → Apache-2.0.** `THIRD_PARTY_NOTICES.txt` confirms the release
+  bundles `libcudart.so.12` + `libcublasLt.so.12` (Windows:
+  `cudart64_12.dll`, `cublasLt64_12.dll`) under the **NVIDIA CUDA Toolkit
+  EULA (Attachment A)**.
+
+  **Why this is G5 PASS for llm-manager's model (the original FAIL was a
+  policy-scope error, owner-corrected 2026-12-22):**
+
+  1. **llm-manager redistributes nothing.** `mode = "prebuilt"` (the
+     2026-12-18 Option 1 amendment): "verified official upstream Linux
+     release binaries consumed directly — zero self-compilation, zero
+     re-hosting". llm-manager carries metadata + verification (SHA-256,
+     minisign); the bytes flow **user → GitHub**, never through
+     llm-manager infrastructure. The fetch is the user's act performed by
+     the manager on their behalf — the same posture as a package manager
+     pointing at an upstream index. No distribution act by llm-manager =
+     no licensing gate on the fetched artifact.
+  2. **The CUDA EULA `.so`s are upstream's redistribution, not ours.**
+     `libcudart.so.12` + `libcublasLt.so.12` ship **inside seppia's official
+     release**; whether NVIDIA's EULA permits that is the licensor's
+     question, not llm-manager's. The 0F HOLD
+     ([redistribution-review.md](../licensing/redistribution-review.md))
+     governs artifacts **llm-manager builds and stages itself** (its §1
+     targets are `llama.cpp/cpu-generic` and `llama.cpp/cuda12` under
+     `build/out/...`), and its §8.3 hard gate binds "**0H's packaging
+     step**" — the packaging of llm-manager-built artifacts. Neither
+     reaches an upstream prebuilt consumed directly.
+  3. **BSL 1.1's grant expressly includes redistribution** ("the right to
+     copy, modify, create derivative works, redistribute, and make
+     non-production use"); its production-use exclusions bind the *user's
+     use pattern* (hosting businesses, competing APIs), not the manager.
+     For the owner's personal host the grant applies directly (individual,
+     personal use). The conspicuous-display requirement is satisfied by
+     the LICENSE file shipped in the archive, which lands with the install.
+  4. **The repo's own machine-readable status already embodies this:**
+     [publish-status.json](../licensing/publish-status.json) marks *every*
+     `mode = "prebuilt"` target `PUBLISH` — including
+     `llama.cpp/prebuilt-cuda12` and `llama.cpp/prebuilt-cuda13` — while
+     only the llm-manager-built `llama.cpp/cuda12` is `HOLD`; its `note`
+     states prebuilt targets "point directly at verified official upstream
+     release URLs with zero re-hosting or redistribution". Spelled out in
+     the 0F review's Scope clarification + §8.3 (2026-12-22) and the
+     README's prebuilt paragraph.
+
+  Residual note (not a gate): if the owner ever *mirrors or re-hosts* the
+  archive from llm-manager infrastructure, the posture changes to
+  redistribution and both BSL 1.1 and the CUDA EULA questions revive.
+  Keep the fetcher pointed at the upstream release.
 
 - **G6 PASS — RTX 3090 explicitly supported.** Fatbins ship sm_86/sm_89/
   sm_120; `--profile 3090` / `auto` detects the card (CLI.md: "detects
@@ -397,17 +447,20 @@ license"). All facts below measured from primary sources on 2026-12-22.
   banned us") unverified and irrelevant to the gates. Licensor is a
   web-scraping company (ScrapeGraphAI) — due-diligence note only.
 
-- **Verdict: HOLD — the most promising candidate found so far.** First
-  engine to pass G1 + G2 + G3 + G6 simultaneously (single-binary HTTP
-  server, GGUF/safetensors in, zero Python, runs on this host's RTX 3090),
-  and now G4 as well after the owner-approved gate amendment (above).
-  Blocked by exactly one item: **G5** (BSL 1.1 fails the permissive-
-  licensing policy as written; time-bound path: Apache-2.0 conversion
-  2030-12-07, or an owner policy exception for personally-installed
-  engines — plus the bundled-CUDA redistribution review that applies to
-  any engine shipping CUDA `.so`s). If the owner ever wants seppia
-  shipped: a G5 policy decision is the only remaining gate. No code,
-  recipe or registry change today.
+- **Verdict: PASS all gates (G1–G6) — the most promising candidate found
+  so far and the first integrate-eligible engine.** Single-binary HTTP
+  server, GGUF/safetensors in, zero Python, runs on this host's RTX 3090;
+  G4 resolved by the owner-approved gate amendment (above); G5 resolved by
+  the owner's scope correction (above — `mode = "prebuilt"` downloads
+  directly from upstream rather than redistributing, so the BSL 1.1 code
+  license and the upstream-bundled CUDA EULA `.so`s are the licensor's
+  redistribution acts, and the owner's personal use is expressly covered
+  by the BSL grant). **No code, recipe or registry change today** — this
+  is the research record. If the owner wants seppia installed through
+  llm-manager, the next step is a `mode = "prebuilt"` recipe (upstream
+  release URL + SHA-256 pin, `prebuilt-upstream` class, companion
+  `lib/*.so` handling per the amended RUNPATH rule) — an owner go-ahead
+  item, not an engineering blocker.
 
 ## 4. Python serving-plane packaging: compiled, bundled or system?
 
@@ -669,7 +722,7 @@ outside dependencies, and which llm-manager install mechanism could carry it?
 | **Infernix** | main | **none found** | — | source build; CUDA 13.4 | ❌ RTX 5090 / PRO 6000 only | G2, G4, G6 | None today |
 | **capy-flash** | v0.19.1 | tarball 778 MB (`sm120a-ubuntu26.04`) + sha256 | ❓ unverified (not extracted; size suggests bundled CUDA runtime) | host glibc ≈ 2.43 (asset-name baseline); 1–2× 16 GB RTX 50; driver | ❌ sm_120 only | G2, G4 (glibc ≫ 2.35), G6 | None today |
 | **Ignis** | v0.12.1 | 4 archives + sha256 (linux x86_64 `86;120a`, linux `80;120a`, aarch64 DGX Spark, Windows zip) + container | ✅ **CUDA 13 runtime in every archive** (`libcudart.so.13` / `cudart64_*.dll`); single Rust server binary | driver new enough for CUDA 13; models from catalog (`.ignis`/`.ninfer`, not in package) | ✅ benchmarked (301→604 tok/s) | **G2 only** (+ G4/G5 audit not yet run) | **WATCH — closest candidate.** If the owner ever amends G2 (model format): `install-prebuilt` after a `verify-elf` pass + CUDA-13 redistribution review |
-| **seppia** | v0.8.2 (2026-12-20) | tarball 1.15 GB: `bin/seppia` (1.21 GB fatbin sm_86/89/120) + `lib/libcudart.so.12` + `lib/libcublasLt.so.12` (751 MB) + licenses; SHA-256-published | ✅ CUDA 12.9 runtime + cuBLASLt in-archive; single C++20 binary, zero Python | NVIDIA driver only (dlopen'd — no `libcuda.so.1` link); models: standard unsloth Qwen4 GGUF (~30 GB) + optional drafter/n-gram downloads | ✅ **RTX 3090 sm_86 explicit** (`--profile 3090`; third-party 3090 benchmarks exist) | **G5 only** (BSL 1.1, not permissive; converts to Apache-2.0 2030-12-07; bundled CUDA EULA `.so`s). G4 was a measured `verify-elf` FAIL (RUNPATH `$ORIGIN/../lib`) — **resolved 2026-12-22** by the owner-approved gate amendment (containment-checked `..`); seppia v0.8.2 now **PASSes** | **HOLD — most promising candidate: first to pass G1+G2+G3+G4+G6.** Only remaining blocker is the G5 licensing decision. Personal use on this host already covered by the BSL grant |
+| **seppia** | v0.8.2 (2026-12-20) | tarball 1.15 GB: `bin/seppia` (1.21 GB fatbin sm_86/89/120) + `lib/libcudart.so.12` + `lib/libcublasLt.so.12` (751 MB) + licenses; SHA-256-published | ✅ CUDA 12.9 runtime + cuBLASLt in-archive; single C++20 binary, zero Python | NVIDIA driver only (dlopen'd — no `libcuda.so.1` link); models: standard unsloth Qwen4 GGUF (~30 GB) + optional drafter/n-gram downloads | ✅ **RTX 3090 sm_86 explicit** (`--profile 3090`; third-party 3090 benchmarks exist) | **None.** G4 was a measured `verify-elf` FAIL (RUNPATH `$ORIGIN/../lib`) — **resolved 2026-12-22** by the owner-approved gate amendment (containment-checked `..`); seppia v0.8.2 now **PASSes**. G5 was misapplied as FAIL — **owner-corrected 2026-12-22**: `mode = "prebuilt"` downloads directly from upstream rather than redistributing (ARCHITECTURE.md §5), so BSL 1.1 / bundled CUDA EULA are the licensor's redistribution questions, not llm-manager's (§3.8) | **PASS all gates — first integrate-eligible candidate.** Next step if the owner wants it: a `mode = "prebuilt"` recipe (upstream URL + SHA-256 pin, `prebuilt-upstream` class) — an owner go-ahead item |
 | **ninfer-ext** | master | **none — zero releases**; retired 2026-10-22 | — | — | ❌ RTX 5090-focused | G2, G4, G6 + retired | None |
 
 Baseline: the current engines (llama.cpp, ik_llama.cpp, mistral.rs, …) remain
@@ -904,18 +957,22 @@ revisiting **only** if the owner categorically rejects any Python at runtime
   `strata-pack` format sketch) if the owner wants to pursue it. No code,
   recipe or registry change happens before owner approval of the frozen-doc
   amendments.
-- **seppia (§3.8):** HOLD — the strongest candidate found: first to pass
-  G1 + G2 + G3 + G6 (single-binary OpenAI/Anthropic HTTP server consuming
-  standard Qwen4 GGUF, zero Python, RTX 3090 sm_86 supported and
-  benchmarked), and G4 as of the owner-approved 2026-12-22 gate amendment
+- **seppia (§3.8):** PASS all gates (G1–G6) — the strongest candidate
+  found and the first integrate-eligible engine: single-binary
+  OpenAI/Anthropic HTTP server consuming standard Qwen4 GGUF, zero Python,
+  RTX 3090 sm_86 supported and benchmarked; G4 as of the owner-approved
+  2026-12-22 gate amendment
   (containment-checked `.`/`..` RUNPATH; seppia v0.8.2 re-verified **PASS**
-  on the real binary; branch `feat/seppia-and-runpath-gate`). The only
-  remaining blocker is **G5** (BSL 1.1 is not a permissive license;
-  Apache-2.0 conversion 2030-12-07) plus the bundled-CUDA redistribution
-  review. For personal use the BSL grant already covers the owner;
-  shipping it through llm-manager needs an owner G5 policy decision.
-  Frozen-doc wording drift (ARCHITECTURE.md §5, AGENTGUIDE.md §2) flagged
-  for owner approval. No recipe/registry change today.
+  on the real binary; branch `feat/seppia-and-runpath-gate`), and G5 as
+  well after the owner's scope correction (2026-12-22: `mode = "prebuilt"`
+  downloads directly from upstream rather than redistributing —
+  ARCHITECTURE.md §5 — so BSL 1.1 and the upstream-bundled CUDA EULA
+  `.so`s are the licensor's redistribution questions, not llm-manager's).
+  **Seppia now passes all six gates** and is the first integrate-eligible
+  candidate. Frozen-doc wording drift (ARCHITECTURE.md §5, AGENTGUIDE.md
+  §2) resolved by the owner-approved amendment (commit 2f41cb9). No
+  recipe/registry change today; a `mode = "prebuilt"` recipe awaits an
+  owner go-ahead.
 
 ## 10. Sources
 
@@ -942,4 +999,7 @@ Upstream (fetched 2026-12-22):
 GPU; seppia's archive was downloaded, extracted and statically inspected
 (`readelf`, `verify-elf`) but never executed. All other claims come from
 release metadata, READMEs, source files and the repo's own frozen evidence
-documents. The only change to this repository is this file.
+documents. Repository changes on branch
+`feat/seppia-and-runpath-gate`: this file, the owner-approved `verify-elf`
+gate amendment (6257dc3) and the owner-approved frozen-doc wording
+amendment (2f41cb9) — no recipe, registry or engine code.

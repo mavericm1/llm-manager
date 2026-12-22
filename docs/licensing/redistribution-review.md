@@ -15,6 +15,29 @@ statically-linked component inventory with SPDX identifiers, a concrete 0H
 packaging checklist, and reusable toolchain/runtime notice files under
 `docs/licensing/notices/`.
 
+**Scope clarification (owner-approved 2026-12-22): this review binds
+redistribution acts — artifacts llm-manager builds and stages itself.** The
+publish/hold statuses and the 0H hard gate (§8.3) govern `mode = "build"`
+targets and the fixtures llm-manager packages. Upstream prebuilt binaries
+consumed directly via `mode = "prebuilt"` are **outside this review's
+redistribution scope**: per `ARCHITECTURE.md` §5 (Option 1 amendment), the
+signed index points at verified official upstream release URLs with pinned
+digests — "no self-compilation or re-hosting" — and `llmmgr` "downloads
+directly from upstream **rather than redistributing**" (the
+`recipe-schema.md` contract carries the same rule for `license_files` /
+`upstream_license`). For such targets the engine license and any runtime
+libraries bundled inside the upstream release (including NVIDIA CUDA
+`.so`s under the CUDA Toolkit EULA) are the **licensor's/upstream's**
+redistribution acts, and the user's acquisition of the upstream release is
+the user's own act; this review has no gate on them. Corroboration: every
+`mode = "prebuilt"` target in `docs/licensing/publish-status.json` —
+including `llama.cpp/prebuilt-cuda12` and `llama.cpp/prebuilt-cuda13` — is
+`PUBLISH`, while only the llm-manager-built `llama.cpp/cuda12` is `HOLD`.
+**Caveat:** if the owner ever mirrors or re-hosts an upstream archive from
+llm-manager infrastructure, that target's posture changes to
+redistribution and this review applies in full — keep prebuilt fetchers
+pointed at the upstream release.
+
 **Frozen-doc compliance.** `ARCHITECTURE.md` and `AGENTGUIDE.md` were not
 modified (SHA-256 digests in `flake.nix` untouched; verified in §9).
 
@@ -479,6 +502,12 @@ reference it from the signed index entry.
 
 ### 8.3 Hard gate: 0H must refuse HOLD targets
 
+- This gate binds the 0H packaging chain — artifacts **llm-manager builds
+  and stages itself** (the targets of the §1 table). It does not gate
+  `mode = "prebuilt"` targets consumed directly from upstream release URLs
+  (see the Scope clarification above: no re-hosting, no redistribution by
+  llm-manager; such targets carry their own `PUBLISH` records in
+  `docs/licensing/publish-status.json`).
 - 0H's packaging step **must fail closed** for any target whose 0F status is
   `HOLD` (currently only `llama.cpp/cuda12`). Concretely: before creating the
   `.tar.zst`, 0H checks the 0F status (§1 table / §8.3 JSON block); a `HOLD`
