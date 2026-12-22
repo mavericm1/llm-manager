@@ -33,6 +33,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
@@ -506,6 +507,9 @@ func (s *Service) AdapterRegistry() *adapters.Registry {
 	}
 	if err := sdcpp.NewAdapter(nil).Register(reg); err != nil {
 		panic(fmt.Sprintf("tui: register sd-server adapter: %v", err))
+	}
+	if err := seppia.NewAdapter(nil).Register(reg); err != nil {
+		panic(fmt.Sprintf("tui: register seppia adapter: %v", err))
 	}
 	return reg
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
@@ -566,6 +567,38 @@ func TestApplyPlacementToOptionsMistralrs(t *testing.T) {
 	// Multi-GPU without a layer count → clear error.
 	if _, err := ApplyPlacementToOptions(mistralrs.AdapterName, adapters.RuntimeOptions{}, multiNoLayers); err == nil {
 		t.Error("mistralrs multi-GPU without layer count accepted, want clear rejection")
+	}
+}
+
+func TestApplyPlacementToOptionsSeppia(t *testing.T) {
+	cpu := PlacementPlan{Backend: "cpu"}
+	if _, err := ApplyPlacementToOptions(seppia.AdapterName, adapters.RuntimeOptions{}, cpu); err == nil {
+		t.Error("seppia accepted CPU-only plan, want rejection")
+	}
+
+	single := PlacementPlan{Backend: "cuda", GPUs: []DeviceSplit{{Device: "cuda:1", GPUIndex: 1}}}
+	out, err := ApplyPlacementToOptions(seppia.AdapterName, adapters.RuntimeOptions{}, single)
+	if err != nil {
+		t.Fatalf("seppia single GPU translation: %v", err)
+	}
+	if !hasArgPair(out.ExtraArgs, "--device", "1") {
+		t.Errorf("seppia single argv = %v, want --device 1", out.ExtraArgs)
+	}
+
+	multi := PlacementPlan{
+		Backend: "cuda",
+		GPUs: []DeviceSplit{
+			{Device: "cuda:0", GPUIndex: 0},
+			{Device: "cuda:1", GPUIndex: 1},
+			{Device: "cuda:2", GPUIndex: 2},
+		},
+	}
+	out, err = ApplyPlacementToOptions(seppia.AdapterName, adapters.RuntimeOptions{}, multi)
+	if err != nil {
+		t.Fatalf("seppia multi GPU translation: %v", err)
+	}
+	if !hasArgPair(out.ExtraArgs, "--device", "0") || !hasArgPair(out.ExtraArgs, "--peer-gpus", "1,2") {
+		t.Errorf("seppia multi argv = %v, want --device 0 --peer-gpus 1,2", out.ExtraArgs)
 	}
 }
 
