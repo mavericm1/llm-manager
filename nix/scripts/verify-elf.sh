@@ -23,9 +23,15 @@
 #                     exactly the standard distro loader interpreter
 #                     (/lib64/ld-linux-x86-64.so.2 on x86_64,
 #                     /lib/ld-linux-aarch64.so.1 on aarch64/arm64); every
-#                     RPATH/RUNPATH entry must be $ORIGIN
-#                     or $ORIGIN/<safe-relative-subpath> (no "..", no
-#                     absolute host paths, no /nix/store); every DT_NEEDED
+#                     RPATH/RUNPATH entry must be $ORIGIN or
+#                     $ORIGIN/<relative-subpath> — "."/".." components are
+#                     accepted only when the directory the entry resolves to
+#                     is provably inside the package root (owner-approved
+#                     2026-12-22: upstream seppia v0.8.2 ships bin/<exe> +
+#                     sibling lib/*.so with RUNPATH $ORIGIN/../lib —
+#                     containment is provable, so prove it instead of
+#                     banning the pattern); no absolute host paths, no
+#                     /nix/store; every DT_NEEDED
 #                     entry must be either in the host base + per-backend
 #                     driver allowlist (libc/libm/libdl/libpthread/librt/
 #                     loader/libstdc++/libgcc_s/libgomp, + libcuda.so.1 for
@@ -74,8 +80,11 @@ Options:
                          prebuilt-upstream standard distro loader
                                            interpreter (same per-arch
                                            rule as driver-dependent),
-                                           $ORIGIN-only
-                                           RPATH/RUNPATH, DT_NEEDED limited to
+                                           $ORIGIN-relative
+                                           RPATH/RUNPATH ('.'/'..' only when
+                                           the resolved directory stays
+                                           inside --package-root), DT_NEEDED
+                                           limited to
                                            the host base + backend driver
                                            allowlist or local .so files inside
                                            --package-root (never libpython*),
@@ -441,9 +450,13 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
   esac
 
   # RPATH/RUNPATH: every entry must be "$ORIGIN" or
-  # "$ORIGIN/<safe-relative-subpath>" — no "..", no absolute host paths, no
-  # empty entries. Collected $ORIGIN-expanded search dirs feed the local
-  # .so resolution below.
+  # "$ORIGIN/<relative-subpath>" — no absolute host paths, no empty
+  # entries. "."/".." components are accepted only when the directory the
+  # entry resolves to is provably inside the package root (owner-approved
+  # 2026-12-22: upstream seppia v0.8.2 ships bin/<exe> + sibling
+  # lib/*.so with RUNPATH $ORIGIN/../lib — containment is provable, so
+  # prove it instead of banning the pattern). Collected search dirs feed
+  # the local .so resolution below.
   SEARCH_DIRS=()
   # SC2016: the literal string $ORIGIN is intentional — it is the dynamic
   # loader's own token, never a shell variable.
@@ -471,20 +484,40 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
             err "RPATH/RUNPATH entry '$entry' is not a safe relative subpath of \$ORIGIN"
             continue
           fi
-          # Reject "." and ".." path components.
-          unsafe=0
+          # "." and ".." components: accepted only when the directory the
+          # entry resolves to is provably inside the immutable package root
+          # (owner-approved 2026-12-22). Entries without "."/".." keep the
+          # lexical $ORIGIN-relative form.
+          dotdot=0
           parts=()
           IFS='/' read -r -a parts <<< "$sub"
           for part in "${parts[@]}"; do
             if [ "$part" = ".." ] || [ "$part" = "." ]; then
-              unsafe=1
+              dotdot=1
+              break
             fi
           done
-          if [ "$unsafe" -eq 1 ]; then
-            err "RPATH/RUNPATH entry '$entry' contains an unsafe path component"
+          if [ "$dotdot" -eq 0 ]; then
+            SEARCH_DIRS+=("$EXE_DIR/$sub")
             continue
           fi
-          SEARCH_DIRS+=("$EXE_DIR/$sub")
+          # realpath -m normalizes without requiring the tail to exist and
+          # resolves symlinks in the existing prefix, so a directory that
+          # escapes the package root — by traversal or by symlink — is
+          # rejected here (mirrors the DT_NEEDED realpath guard below).
+          resolved_dir="$(realpath -m "$EXE_DIR/$sub" 2>/dev/null || true)"
+          if [ -z "$resolved_dir" ]; then
+            err "RPATH/RUNPATH entry '$entry' could not be resolved"
+            continue
+          fi
+          case "$resolved_dir" in
+            "$PACKAGE_ROOT_REAL" | "$PACKAGE_ROOT_REAL"/*)
+              SEARCH_DIRS+=("$resolved_dir")
+              ;;
+            *)
+              err "RPATH/RUNPATH entry '$entry' resolves outside the package root ($PACKAGE_ROOT_REAL): $resolved_dir"
+              ;;
+          esac
           ;;
         *)
           err "RPATH/RUNPATH entry '$entry' is not \$ORIGIN-relative (absolute host paths and \$ORIGIN-less entries are rejected)"

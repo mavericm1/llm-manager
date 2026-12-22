@@ -26,6 +26,14 @@
 #                         requires less — asserting FAIL (naming the bundled
 #                         .so) when --glibc-max covers only the executable
 #                         and PASS when it covers both.
+#                     (e) a seppia-style bin/ + sibling lib/ fixture
+#                         (owner-approved 2026-12-22 gate amendment): exe at
+#                         <root>/bin/mock-engine with RUNPATH
+#                         $ORIGIN/../lib:$ORIGIN and a local libgglsep.so.1
+#                         in the sibling <root>/lib — asserting PASS when the
+#                         ".." resolves inside the package root, FAIL when it
+#                         resolves outside, and FAIL when the declared
+#                         package root does not contain the sibling lib.
 { pkgs }:
 
 let
@@ -152,10 +160,50 @@ let
     patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 "$out/mock-engine"
   '';
 
+  # Fixture (e): seppia-style bin/ + sibling lib/ layout (owner-approved
+  # 2026-12-22 gate amendment). Upstream seppia v0.8.2 ships
+  # bin/seppia + lib/libcudart.so.12 + lib/libcublasLt.so.12 with RUNPATH
+  # $ORIGIN/../lib:$ORIGIN — the exe in bin/ reaches the sibling lib/ only
+  # via a ".." component. The gate must ACCEPT that entry when the
+  # resolved directory is provably inside the package root, and REJECT it
+  # when it resolves outside.
+  prebuiltUpstreamSiblingLibFixture = pkgs.runCommand "prebuilt-upstream-sibling-lib-fixture" {
+    nativeBuildInputs = [ pkgs.stdenv.cc pkgs.patchelf ];
+  } ''
+    mkdir -p "$out/bin" "$out/lib"
+    cat > gglsep.c <<'EOF'
+    int gglsep_add(int a, int b) { return a + b; }
+    EOF
+    cc -shared -fPIC -Wl,-soname,libgglsep.so.1 \
+      -o "$out/lib/libgglsep.so.1.0.0" gglsep.c
+    ln -s libgglsep.so.1.0.0 "$out/lib/libgglsep.so.1"
+    # The Nix cc wrapper bakes /nix/store RUNPATHs into shared libraries;
+    # a genuine upstream bundle would never carry them.
+    patchelf --remove-rpath "$out/lib/libgglsep.so.1.0.0"
+
+    cat > mock-engine.c <<'EOF'
+    #include <stdio.h>
+    extern int gglsep_add(int, int);
+    int main(void) {
+      printf("mock-engine sibling ok %d\n", gglsep_add(20, 22));
+      return 0;
+    }
+    EOF
+    cc -O2 -o "$out/bin/mock-engine" mock-engine.c \
+      "$out/lib/libgglsep.so.1"
+    # The seppia v0.8.2 shape: exe in bin/, libs in a sibling lib/,
+    # RUNPATH $ORIGIN/../lib:$ORIGIN. Replace the /nix/store rpaths the
+    # Nix cc wrapper baked in, and re-stage the interpreter to the
+    # standard distro loader path.
+    patchelf --set-rpath '$ORIGIN/../lib:$ORIGIN' "$out/bin/mock-engine"
+    patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 "$out/bin/mock-engine"
+  '';
+
   verifyElfUnit = pkgs.runCommand "verify-elf-unit" {
     nativeBuildInputs = [
       verifyElf
       prebuiltUpstreamGlibcCeilingFixture
+      prebuiltUpstreamSiblingLibFixture
       pkgs.binutils # readelf (compute the fixture glibc ceilings)
       pkgs.patchelf # craft the absolute-RPATH and libpython failure cases
       pkgs.coreutils
@@ -316,6 +364,52 @@ let
     # Ceiling covering BOTH the executable and the bundled .so: PASS.
     expect_pass "prebuilt-upstream: bundled .so covered by --glibc-max PASS" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$HIGH_SO_MAX" "$HIGH_BIN"
+
+    # (e) seppia-style bin/ + sibling lib/ layout (owner-approved
+    #     2026-12-22 gate amendment): RUNPATH $ORIGIN/../lib with the ".."
+    #     resolving INSIDE the package root must PASS, with the sibling
+    #     lib/ found as the local .so for the non-allowlisted DT_NEEDED.
+    SIB_ROOT="${prebuiltUpstreamSiblingLibFixture}"
+    SIB_BIN="$SIB_ROOT/bin/mock-engine"
+    SIB_GLIBC_MAX="$(readelf -V "$SIB_BIN" \
+      | grep -oE 'GLIBC_[0-9][0-9.]*' \
+      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
+    if [ -z "$SIB_GLIBC_MAX" ]; then
+      echo "FAIL - could not derive a glibc ceiling from the sibling-lib fixture" >&2
+      exit 1
+    fi
+
+    expect_pass "prebuilt-upstream: sibling lib/ via \$ORIGIN/../lib PASS" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
+      --package-root "$SIB_ROOT" "$SIB_BIN"
+
+    # The default package root (dirname of the binary = <root>/bin) does
+    # NOT contain the sibling lib/: the ".." entry resolves outside the
+    # declared root and must be rejected.
+    expect_fail "prebuilt-upstream: sibling lib/ outside the declared package root FAIL" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
+      "$SIB_BIN"
+
+    # A ".." entry resolving OUTSIDE the package root must still FAIL,
+    # with the containment error named.
+    mkdir -p "$out/escape-root/bin"
+    cp "$SIB_BIN" "$out/escape-root/bin/mock-engine"
+    chmod +w "$out/escape-root/bin/mock-engine"
+    patchelf --set-rpath '$ORIGIN/../../outside' "$out/escape-root/bin/mock-engine"
+    if verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
+      --package-root "$out/escape-root" "$out/escape-root/bin/mock-engine" \
+      > "$out/escape.log" 2>&1; then
+      echo "FAIL - '..' resolving outside the package root must be rejected" >&2
+      cat "$out/escape.log" >&2
+      exit 1
+    fi
+    if ! grep -q "resolves outside the package root" "$out/escape.log"; then
+      echo "FAIL - the escape rejection must name the containment error" >&2
+      cat "$out/escape.log" >&2
+      exit 1
+    fi
+    pass_count=$((pass_count + 1))
+    echo "ok   - prebuilt-upstream: '..' outside the package root FAIL (names containment)"
 
     # Usage errors must fail with an ERROR: line as well.
     expect_fail "missing --class fails" verify-elf "$STATIC"
