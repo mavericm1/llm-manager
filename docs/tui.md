@@ -37,7 +37,7 @@ command and can also be changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.1  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+llmmgr 0.5.2  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
 [1] Dashboard [2] Models [3] Hub [4] Downloads [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
@@ -72,6 +72,7 @@ llmmgr 0.5.1  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 | --- | --- |
 | `1`–`9` / `0` | jump to tab (`0` = the tenth tab, Config) |
 | `Tab` / `Shift+Tab` | next / previous tab |
+| `PgUp` / `PgDn` | page up / page down through any list, table, form, picker or viewer |
 | `:` or `Ctrl+P` | command palette |
 | `?` | keyboard-shortcuts overlay |
 | `F5` / `r` | refresh current view (`F5` everywhere; `r` on tabs where `r` is not bound to Run) |
@@ -105,8 +106,9 @@ the TUI ignores Shift-modified events).
 
 ### Modals, forms & viewers
 
-- `Tab` / `Shift+Tab` / `↑` / `↓` navigate fields; `Enter` advances (and
+- `Tab` / `Shift+Tab` / `↑` / `↓` navigate fields (`PgUp`/`PgDn` jump a full page); `Enter` advances (and
   submits on the last field or the Submit row).
+- Model-reference fields (Catalog `ref`, Run `model ref`, Bench/Optimize `model`, Alias `hf_ref`) display an inline `[Pick]` button (`Ctrl+L` / `F2` or mouse click) that opens a filterable, scrollable picker of local and currently running models while still allowing free-form typing.
 - `Space` toggles booleans, cycles choices — and **types a space into text
   fields**. `←`/`→` cycle choice fields or move the text cursor.
 - `Ctrl+S` submits from anywhere; `Esc` cancels. Required fields block the
@@ -114,8 +116,8 @@ the TUI ignores Shift-modified events).
   messages the same way.
 - API-key fields are **masked password inputs** (`•`) — the value is never
   echoed, logged or rendered in plaintext.
-- Forms scroll on small terminals (80×24 and up): hidden fields are flagged
-  with `▲ n more above` / `▼ n more below` and the Submit/Cancel row stays
+- Forms and pickers scroll on small terminals (80×24 and up): hidden items are flagged
+  with `▲ n more above` / `▼ n more below`, `PgUp`/`PgDn` scroll a full page, and the Submit/Cancel row stays
   visible.
 - Viewers scroll with `↑`/`↓`/`j`/`k`, `g`/`G` and `Home`/`End`; `Esc`/`q`
   close them.
@@ -295,8 +297,9 @@ good; revoked wins; staged fallback).
 | `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by id / ref / quant / description / status |
 | `Enter` | full catalog-entry detail viewer (id, hf_ref, quant, revision, engine policy, router flag, status, capabilities, description and **every parsed runtime option** — `context_size`, `extra_args`, …) |
-| `n` / `a` | add an entry (full runtime options + optional profile persistence) |
+| `n` / `a` | add an entry (full runtime options + optional profile persistence; `Ctrl+L` / `F2` or click `[Pick]` on `ref` opens a filterable local/running model picker while still allowing free typing) |
 | `e` | edit the selected entry |
+| `c` | clone the selected entry (prefilled, non-colliding ID) |
 | `t` | toggle router-exposed |
 | `d` | remove the selected entry |
 | `R` | hot-reload the **running** server catalog |
@@ -305,6 +308,16 @@ good; revoked wins; staged fallback).
 
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
+
+In the catalog add/edit form, toggling `vision` or `embeddings` automatically
+adds or removes the corresponding slug in `capabilities` (informational catalog
+metadata; `/v1/models` derives runtime capabilities such as `multimodal` from
+the resolved engine and workload). Enabling `vision` also discovers local
+projectors for the current `ref` (typed or picked), exposes an `mmproj`
+projector selector whenever at least one local projector is found (`(auto)`
+uses the model set's recorded `mmproj` member; explicit choices pin `--mmproj`),
+and displays an inline note naming the default or selected projector that will
+load.
 
 ### 7. Aliases & Profiles — unified aliases + `profiles.toml`
 
@@ -328,8 +341,8 @@ every edit or delete — even when `aliases.toml` does not exist.
 | `v` / `[` / `]` | switch aliases ↔ profiles |
 | `f` | cycle the source filter: `all` → `catalog` → `model` → `global` |
 | `/` | case-insensitive filter over name / source / target / details (typing `ct256` immediately finds `qwen4-atx-4.6bpw-ct256k`) |
-| `n` / `a` | add a **global** alias (`aliases.toml`) |
-| `C` | add a **catalog** entry (`downloadableModels.json`) |
+| `n` / `a` | add a **global** alias (`aliases.toml`, prefilled from the selected row with `name` blank) |
+| `C` | add a **catalog** entry (`downloadableModels.json`, prefilled from the selected row with `id` blank) |
 | `e` / `d` | edit / delete the selected row (source-aware — see below) |
 
 Context-aware row actions:

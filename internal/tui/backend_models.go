@@ -456,6 +456,10 @@ type LocalMMProj struct {
 	Filename string
 	// Size is the file size in bytes (0 when stat fails).
 	Size int64
+	// IsDefault reports whether this file is recorded as a RoleMMProj member
+	// of the model set (the projector loaded automatically when --mmproj is
+	// not overridden).
+	IsDefault bool
 }
 
 // ListModelMMProjs discovers all local vision projector (*mmproj*.gguf) files
@@ -477,6 +481,12 @@ func (s *Service) ListModelMMProjs(ctx context.Context, modelRef string) []Local
 		return nil
 	}
 	seen := map[string]bool{}
+	recorded := map[string]bool{}
+	for _, mem := range report.Members {
+		if mem.Role == "mmproj" && mem.AbsPath != "" {
+			recorded[filepath.Clean(mem.AbsPath)] = true
+		}
+	}
 	var out []LocalMMProj
 	addFile := func(p string) {
 		p = filepath.Clean(p)
@@ -489,9 +499,10 @@ func (s *Service) ListModelMMProjs(ctx context.Context, modelRef string) []Local
 		}
 		seen[p] = true
 		out = append(out, LocalMMProj{
-			AbsPath:  p,
-			Filename: filepath.Base(p),
-			Size:     info.Size(),
+			AbsPath:   p,
+			Filename:  filepath.Base(p),
+			Size:      info.Size(),
+			IsDefault: recorded[p],
 		})
 	}
 	scanDir := func(dir string) {

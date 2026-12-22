@@ -136,8 +136,14 @@ func formatBenchMetrics(mt bench.Metrics) string {
 
 // openBenchForm opens the full bench form (every `llmmgr bench` flag).
 func (m *Model) openBenchForm(prefill string) tea.Cmd {
+	modelField := attachModelPicker(
+		newRequiredTextField("model", prefill, "local model ref (never pulls) · Ctrl+L or [Pick] to choose"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openRefModelPicker(fm, "Select Local Model (bench)", "model")
+		},
+	)
 	fields := []formField{
-		newRequiredTextField("model", prefill, "model reference (must be locally available; bench never pulls)"),
+		modelField,
 		newTextField("engine", "auto", "engine family: auto or an explicit name"),
 		newTextField("variant", "", "explicit engine variant filter"),
 		newChoiceField("backend", backendOptions, 0),
@@ -236,8 +242,14 @@ func (m *Model) openBenchForm(prefill string) tea.Cmd {
 // flag).
 func (m *Model) openOptimizeForm(prefill string) tea.Cmd {
 	goals := []string{string(bench.GoalBalanced), string(bench.GoalThroughput), string(bench.GoalLatency), string(bench.GoalMemory)}
+	modelField := attachModelPicker(
+		newRequiredTextField("model", prefill, "local model ref · Ctrl+L or [Pick] to choose"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openRefModelPicker(fm, "Select Local Model (optimize)", "model")
+		},
+	)
 	fields := []formField{
-		newRequiredTextField("model", prefill, "model reference (must be locally available)"),
+		modelField,
 		newChoiceField("goal", goals, 0),
 		newTextField("profiles", "", "comma-separated named profiles (empty = conservative built-in candidates)"),
 		newTextField("engine", "auto", "all installed engines (auto) or an explicit family"),

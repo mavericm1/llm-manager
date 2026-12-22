@@ -258,12 +258,12 @@ func (m *Model) updateAliasesProfiles(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.refreshAliasesProfiles()
 	case "n", "a":
 		if m.aliasesProfiles.view == 0 {
-			return m, m.openAliasForm("", "")
+			return m, m.openAliasForm()
 		}
 		return m, m.openProfileForm("", false)
 	case "C": // add a new catalog entry (downloadableModels.json)
 		if m.aliasesProfiles.view == 0 {
-			return m, m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
+			return m, m.openCatalogForm(m.catalogPrefillForNewEntry())
 		}
 		return m, nil
 	case "e":
@@ -533,9 +533,32 @@ func formatRuntimeOptions(opts adapters.RuntimeOptions) string {
 	return b.String()
 }
 
-// openAliasForm adds one global alias (aliases.toml).
-func (m *Model) openAliasForm(name, quant string) tea.Cmd {
-	return m.openAliasEditForm(name, "", config.AliasEntry{HFRef: "", Quant: quant})
+// openAliasForm adds one global alias (aliases.toml). When an alias-list row
+// is selected, its payload prefills the form: the HF ref and quant carry over
+// and the description seeds the free-text field; the alias name stays empty
+// so the user types a fresh one.
+func (m *Model) openAliasForm() tea.Cmd {
+	pre := config.AliasEntry{}
+	if row, ok := m.selectedUnifiedRow(); ok {
+		switch {
+		case row.HasEntry:
+			pre.HFRef = row.Entry.HFRef
+			pre.Quant = strings.ToLower(strings.TrimSpace(row.Entry.Quant))
+			pre.Description = strings.TrimSpace(row.Entry.Description)
+		case row.HasModel:
+			if strings.HasPrefix(row.Model.HFRef, store.RefPrefixHub) {
+				pre.HFRef = row.Model.HFRef
+				pre.Quant = strings.ToLower(strings.TrimSpace(row.Model.Quant))
+				pre.Description = strings.TrimSpace(row.Model.Description)
+			}
+		case row.HasSet:
+			if strings.HasPrefix(row.Set.Source, store.RefPrefixHub) {
+				pre.HFRef = row.Set.Source
+				pre.Quant = strings.ToLower(strings.TrimSpace(row.Set.Quant))
+			}
+		}
+	}
+	return m.openAliasEditForm("", "", pre)
 }
 
 // openAliasEditForm is the shared alias add/edit form.
@@ -544,11 +567,29 @@ func (m *Model) openAliasEditForm(name, originalName string, entry config.AliasE
 	if originalName != "" {
 		title = "Edit alias — " + originalName
 	}
+	hfRefField := attachModelPicker(
+		newRequiredTextField("hf_ref", entry.HFRef, "hf:<org>/<repo> · Ctrl+L or [Pick] to choose a local hf: model"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openLocalModelPicker(fm, localModelPickOpts{
+				title:  "Select Local HF Model (hf_ref)",
+				hfOnly: true,
+				onPickSet: func(m *Model, fm *formModal, set store.ModelSet, _ bool) {
+					if rf := fm.findField("hf_ref"); rf != nil {
+						rf.input.SetValue(set.Source)
+					}
+					if qf := fm.findField("quant"); qf != nil {
+						qf.input.SetValue(strings.ToLower(strings.TrimSpace(set.Quant)))
+					}
+					m.setStatus("selected model %s", CatalogIDForSet(set))
+				},
+			})
+		},
+	)
 	f := &formModal{
 		title: title,
 		fields: []formField{
 			newRequiredTextField("name", name, "alias name"),
-			newRequiredTextField("hf_ref", entry.HFRef, "hf:<org>/<repo> or a repository reference"),
+			hfRefField,
 			newTextField("quant", entry.Quant, "default quantization (optional)"),
 			newTextField("description", entry.Description, "human-readable description (optional)"),
 		},
