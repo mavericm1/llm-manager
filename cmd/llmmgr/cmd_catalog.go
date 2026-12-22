@@ -65,7 +65,7 @@ func catalogAddCommand(app *App, args []string) int {
 	revision := fs.String("revision", "", "pinned revision or ref (default: main)")
 	description := fs.String("description", "", "human-readable description")
 	enginePolicy := fs.String("engine-policy", "auto", "engine selection policy: auto or an explicit family")
-	capabilities := fs.String("capabilities", "", "comma-separated capability slugs (e.g. chat,completions)")
+	capabilities := fs.String("capabilities", "", "comma-separated capability slugs (e.g. chat,completions,embeddings,vision,multimodal,image_generation)")
 	noRouter := fs.Bool("no-router", false, "register the model without exposing it on the router")
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml persisted with the entry (explicit flags override it)")
 	rt := registerRuntimeFlags(fs)

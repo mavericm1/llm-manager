@@ -150,7 +150,7 @@ canonical source ref; `--quant` then defaults to the set's quant).
 | `--revision` | Pinned revision or ref (default: main) |
 | `--description` | Human-readable description |
 | `--engine-policy` | `auto` (default) \| `<family>` \| `<family>/<variant>` (e.g. `llama.cpp/prebuilt-cuda12`) |
-| `--capabilities` | Comma-separated capability slugs (informational; the router's actual capabilities come from the resolved engine adapter) |
+| `--capabilities` | Comma-separated capability slugs, e.g. `chat,completions,embeddings,vision,multimodal,image_generation` (informational; the router's actual capabilities come from the resolved engine adapter) |
 | `--no-router` | Register without exposing on the router |
 | `--profile` | Named runtime profile from `profiles.toml` persisted with the entry (explicit flags override it) |
 | runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--extra-arg` (repeatable) |
