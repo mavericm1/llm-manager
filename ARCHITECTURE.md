@@ -377,7 +377,7 @@ the linkage class in engine listings and selection explanations.
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
 | `driver-dependent` | Host glibc runtime and GPU driver interface only: `libcuda` or Vulkan loader and its system driver stack | Official GPU builds |
-| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/lib` `RUNPATH` only — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
+| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
 The GPU exception covers the OS driver boundary, not arbitrary SDK libraries.
