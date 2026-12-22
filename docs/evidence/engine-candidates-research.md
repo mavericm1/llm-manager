@@ -1,8 +1,13 @@
 # Inference-engine candidate research — can llm-manager integrate beyond its current set?
 
-Date: 2026-12-22 · Scope: research only. **No code, recipes, registry or frozen
-docs were modified; no git commit was made. This document is the entire
-deliverable** (AGENTGUIDE.md §4 honesty gate).
+Date: 2026-12-22 · Scope: research report. This document is the research
+deliverable (AGENTGUIDE.md §4 honesty gate): the initial research pass
+produced this report and modified nothing else. The subsequent
+owner-approved work on branch `feat/seppia-and-runpath-gate` updated
+`nix/scripts/verify-elf.sh`, `nix/verify-elf.nix`, `ARCHITECTURE.md`,
+`AGENTGUIDE.md`, `flake.nix`, `README.md` and
+`docs/licensing/redistribution-review.md` — no recipes, registry entries
+or Go engine code were added (Hygiene note, §10).
 
 Method: every factual claim below cites a primary source (upstream release
 pages, raw READMEs at pinned refs, GitHub API metadata, or repo-internal
@@ -20,7 +25,7 @@ master, Infernix main, capy-flash v0.19.1, Ignis v0.12.1, ninfer-ext master.
 | [NInfer](https://github.com/Neroued/ninfer) | master (no releases) | **pass** — native `ninfer-serve`, OpenAI + Anthropic HTTP | **FAIL** — `.ninfer` artifact | **pass** — native C++ serving plane | n/a — zero GitHub releases, source-only | Apache-2.0 — ok | **FAIL** — RTX 5090 / DGX Spark only | **HOLD** (G2 + G6 block) |
 | [Infernix](https://github.com/Wallawalla47/Infernix) | main (active, 2026-12-22) | **pass** — native `infernix-serve` | **FAIL** — `.infernix` / `.ninfer` | **pass** — native C++ | unverified — no release assets found | Apache-2.0 (GitHub API) — ok | **FAIL** — RTX 5090 / RTX PRO 6000 (Blackwell), CUDA 13.4, Windows-first | **REJECT** for this host |
 | [capy-flash](https://github.com/ValerioDolci/capy-flash) | v0.19.1 (2026-12-22) | **pass** — native `ninfer-serve` (NInfer TP2 fork) | **FAIL** — `.ninfer` | **pass** — native C++ | asset exists (`sm120a-ubuntu26.04`, 777 MB) but Ubuntu 26.04 baseline ⇒ glibc > 2.35; not audited | Apache-2.0 lineage ([NOTICE](https://github.com/ValerioDolci/capy-flash/blob/main/NOTICE)) — ok | **FAIL** — one/two 16 GB RTX 50-series (sm_120) only | **REJECT** for this host |
-| [Ignis](https://github.com/gpillon/ignis) | v0.12.1 | **pass** — single Rust binary, OpenAI-compatible API | **FAIL** — `.ignis` artifact (README also mentions `.ninfer`); not GGUF | **pass** — no Python runtime | release asset exists; `verify-elf` not yet run (bundles CUDA 13 runtime) | Apache-2.0; CUDA-runtime redistribution under [HOLD](../licensing/redistribution-review.md) | **pass** — RTX 30+ 12 GB+ (Ampere included) | **WATCH — closest candidate; blocked by G2** |
+| [Ignis](https://github.com/gpillon/ignis) | v0.12.1 | **pass** — single Rust binary, OpenAI-compatible API | **FAIL** — `.ignis` artifact (README also mentions `.ninfer`); not GGUF | **pass** — no Python runtime | release asset exists; `verify-elf` not yet run (bundles CUDA 13 runtime) | Apache-2.0 — ok; the bundled CUDA 13 runtime is upstream's redistribution act under direct `mode = "prebuilt"` consumption (§2 G5 scope note) — a 0F review applies only if re-hosted | **pass** — RTX 30+ 12 GB+ (Ampere included) | **WATCH — closest candidate; blocked by G2** |
 | [ninfer-ext](https://github.com/giveen/ninfer-ext) | master (retired 2026-10-22) | **pass** — native `ninfer-serve` | **FAIL** — explicitly "not GGUF, not safetensors" | **pass** — Python is conversion tooling only, never on the serving path | n/a — zero GitHub releases, source-only | Apache-2.0 — ok | **FAIL** — RTX 5090-focused; its own README reports it slower than basalt/capy-flash | **REJECT** (retired upstream) |
 | [seppia](https://github.com/sfumato-ai/seppia) | v0.8.2 (2026-12-20) | **pass** — single C++20 binary serves OpenAI/Anthropic HTTP | **pass** — standard unsloth Qwen4 GGUF consumed directly | **pass** — zero Python anywhere (libstdc++ static; driver dlopen'd) | **pass** — measured `verify-elf` PASS after the 2026-12-22 containment amendment (GLIBC exe 2.35 ≤ 2.35) | **pass** — BSL 1.1 is the licensor's license; `mode = "prebuilt"` downloads directly from upstream rather than redistributing (§2 scope note) | **pass** — RTX 3090 sm_86 explicit (`--profile 3090`; third-party benchmarks) | **PASS all gates — first integrate-eligible candidate** |
 
@@ -40,9 +45,14 @@ least one hard gate:
 
 The GGUF-native OpenAI-server family (llama.cpp, mistral.rs, koboldcpp,
 llamafile, ollama) was already audited in
-[upstream-prebuilt-audit.md](upstream-prebuilt-audit.md): all BLOCKED for the
-`prebuilt-upstream` class; llama.cpp and mistral.rs remain `mode = "build"`.
-That path is unchanged by anything found here.
+[upstream-prebuilt-audit.md](upstream-prebuilt-audit.md) against the
+pre-Option-1 `fully-static` / `driver-dependent` classes (all BLOCKED
+there); [option1-prebuilt-upstream-proof.md](option1-prebuilt-upstream-proof.md)
+superseded that conclusion with the `prebuilt-upstream` class: llama.cpp
+and mistral.rs now ship active `PUBLISH` `mode = "prebuilt"`
+(`prebuilt-upstream`) recipes in
+[publish-status.json](../licensing/publish-status.json) alongside their
+`mode = "build"` fallbacks. That path is unchanged by anything found here.
 
 ## 2. Integration gates
 
@@ -73,7 +83,7 @@ Derived from the frozen contracts and the 2026-12-18 Strata audit
   code license, redistributable bundled runtime libs. CUDA 12 runtime
   redistribution is currently under **HOLD** there; anything bundling CUDA 13
   inherits that open question. **Scope note (owner-corrected 2026-12-22):**
-  G5 binds redistribution acts. For `mode = "prebuilt"`, ARCHITECTURE.md §5
+  G5 binds redistribution acts. For `mode = "prebuilt"`, ARCHITECTURE.md §4
   states the signed index points at upstream release URLs with pinned
   digests — "no self-compilation or re-hosting"; `llmmgr` "downloads directly
   from upstream **rather than redistributing**". G5 therefore applies in full
@@ -236,16 +246,20 @@ no integration) or REJECT (a gate is structurally failed for this project).
   verification and `verify-elf --class prebuilt-upstream --backend cuda`
   before any claim (**unverified**). Bundled CUDA 13 runtime libraries raise
   the same allowlist questions the CUDA 12 review raised.
-- **G5:** Apache-2.0 code is fine, but the bundled CUDA 13 runtime inherits
-  the open redistribution question in
-  [redistribution-review.md](../licensing/redistribution-review.md) (CUDA 12
-  is under HOLD; CUDA 13 has not been reviewed there).
+- **G5 (scope-corrected per §2):** Apache-2.0 code is fine, and the bundled
+  CUDA 13 runtime is **upstream's** redistribution act under direct
+  `mode = "prebuilt"` consumption — not a 0F HOLD (that governs
+  llm-manager-built or mirrored artifacts; only the
+  [publish-status.json](../licensing/publish-status.json) explicit `PUBLISH`
+  opt-in applies unless Ignis assets are re-hosted, which would require a
+  full 0F CUDA review).
 - **G6 pass (on paper):** RTX 30+ includes this host's RTX 3090 (sm_86,
   Ampere); CUDA 13 supports sm_80+. Whether Ignis actually ships sm_86
   kernels is **unverified**.
-- **Verdict:** WATCH. Ignis is the only 2026-era candidate that passes
-  G1/G3/G6. It is blocked solely by G2 (artifact format) and by an unfinished
-  G4/G5 audit. If the owner ever considers amending the recipe schema beyond
+- **Verdict:** WATCH. Ignis is the only 2026-era candidate besides seppia
+  (§3.8) that passes G1/G3/G6. It is blocked solely by G2 (artifact format)
+  and by an unfinished G4 ELF audit (G5 is resolved by the §2 scope rule).
+  If the owner ever considers amending the recipe schema beyond
   `formats = ["gguf"]` (a frozen-contract change, 1B), Ignis is the first
   candidate to re-audit — starting with a full ELF/linkage pass on the
   v0.12.1 asset.
@@ -275,7 +289,7 @@ no integration) or REJECT (a gate is structurally failed for this project).
 - **Verdict:** REJECT. Retired upstream, source-only, Blackwell-only, and
   its own maintainer reports it outperformed by the engines above.
 
-### 3.8 seppia (sfumato-ai/seppia) — PASS all gates (G1–G6): the first integrate-eligible candidate; no code/recipe/registry change today
+### 3.8 seppia (sfumato-ai/seppia) — PASS all gates (G1–G6): the first integrate-eligible candidate; recipe/registry work awaits the owner go-ahead
 
 Added 2026-12-22 (owner follow-up: "look at seppia and also look at its
 license"). All facts below measured from primary sources on 2026-12-22.
@@ -315,7 +329,9 @@ license"). All facts below measured from primary sources on 2026-12-22.
   measured DT_NEEDED contains no `libpython*` (see G4 below). Structured
   outputs use vendored XGrammar in-process.
 
-- **G4 FAIL (measured) — `verify-elf` rejects the v0.8.2 cu128 layout.**
+- **G4 PASS after the 2026-12-22 gate amendment (initially FAIL as
+  measured) — `verify-elf` rejected the v0.8.2 cu128 layout until the
+  owner-approved containment amendment landed; resolution below.**
   Archive `seppia-linux-x86_64-cu128.tar.gz`, SHA-256
   `e5bb9c3ad2385de796e90ed9fc5807f1f016b96e7c6b4c43e1aa5161f39c2938`
   (matches the release `SHA256SUMS.txt`; the plain
@@ -352,23 +368,29 @@ license"). All facts below measured from primary sources on 2026-12-22.
   provable rather than assumed: `verify-elf` now accepts `.`/`..` RUNPATH
   components **only when the directory the entry resolves to is
   provably inside the package root** (`realpath -m` normalization +
-  prefix check, mirroring the DT_NEEDED containment guard; symlink
-  escapes and traversals above the root are still rejected). Entries
-  without `.`/`..` keep the previous lexical handling. Unit-test fixture
-  (e) added — the exact seppia shape (exe in `bin/`, libs in sibling
-  `lib/`, RUNPATH `$ORIGIN/../lib:$ORIGIN`): PASS with the real package
-  root, FAIL when the ".." resolves outside the root, FAIL when the
-  declared root does not contain the sibling `lib/`. All 25
-  `verify-elf-unit` cases pass (22 pre-existing, 0 regressions). Re-run
+  containment check, mirroring the DT_NEEDED containment guard;
+  traversals above the root are rejected). **Follow-up tightening on the
+  same branch:** the containment proof now runs `realpath -m` on
+  **every** `$ORIGIN`-relative entry — with or without `.`/`..` — so a
+  plain `$ORIGIN/escape` symlink pointing outside the root is rejected
+  too (the initial amendment kept dot-free entries in lexical form and
+  could be escaped that way). Unit-test fixture (e) covers the exact
+  seppia shape (exe in `bin/`, libs in sibling `lib/`, RUNPATH
+  `$ORIGIN/../lib:$ORIGIN`): PASS with the real package root, FAIL when
+  the ".." resolves outside the root, FAIL when the declared root does
+  not contain the sibling `lib/`, plus a `.`-component PASS case
+  (`$ORIGIN/./../lib:$ORIGIN/.`) and an escaping-symlink RUNPATH FAIL
+  case (`$ORIGIN/escape` → a directory outside the root). All 27
+  `verify-elf-unit` cases pass (25 pre-existing, 0 regressions). Re-run
   against the real v0.8.2 binary:
   `verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35
   --arch x86_64 --package-root <tree> bin/seppia` → **PASS** (max
-  required GLIBC 2.35 ≤ 2.35, exit 0). **Frozen-doc drift flagged:**
+  required GLIBC 2.35 ≤ 2.35, exit 0). **Frozen-doc drift resolved
+  (owner-approved, commit 2f41cb9):** the old blanket-RUNPATH wording in
   ARCHITECTURE.md §5 (line 380: "`$ORIGIN` / `$ORIGIN/lib` `RUNPATH`
   only") and AGENTGUIDE.md §2 ("`$ORIGIN` or
-  `$ORIGIN/<safe-relative-subpath>` only") still codify the old blanket
-  ban; both are SHA-pinned frozen docs — owner decision required for the
-  wording amendment (proposed text recorded in the branch handoff).
+  `$ORIGIN/<safe-relative-subpath>` only") was amended to the
+  containment rule, with the matching `flake.nix` SHA-256 pins updated.
 
 - **G5 PASS (owner-corrected 2026-12-22; originally misapplied as FAIL) —
   BSL 1.1 does not block the upstream-prebuilt delivery model, and the
@@ -455,12 +477,19 @@ license"). All facts below measured from primary sources on 2026-12-22.
   directly from upstream rather than redistributing, so the BSL 1.1 code
   license and the upstream-bundled CUDA EULA `.so`s are the licensor's
   redistribution acts, and the owner's personal use is expressly covered
-  by the BSL grant). **No code, recipe or registry change today** — this
+  by the BSL grant). **No recipe or registry change in this report** — it
   is the research record. If the owner wants seppia installed through
   llm-manager, the next step is a `mode = "prebuilt"` recipe (upstream
   release URL + SHA-256 pin, `prebuilt-upstream` class, companion
-  `lib/*.so` handling per the amended RUNPATH rule) — an owner go-ahead
-  item, not an engineering blocker.
+  `lib/*.so` handling per the amended RUNPATH rule). Honest note: this
+  is not a zero-effort drop-in — seppia's `bin/<exe>` + sibling `lib/`
+  bundle shape needs two small downstream updates first:
+  `build/drivers/prebuilt.sh:419–420` (today requires the executable at
+  the top level of the package root) and
+  `internal/engines/installer/nixos_compat.go:392` (`scanPackageELFs`
+  walks `filepath.Dir(execPath)`, so it would miss sibling
+  `../lib/*.so` when staging on NixOS). Both are engineering tasks
+  awaiting the owner go-ahead.
 
 ## 4. Python serving-plane packaging: compiled, bundled or system?
 
@@ -664,13 +693,16 @@ this project's contracts require (standalone HTTP server, GGUF/safetensors).
 ## 6. Broader sweep — anything else that could pass the gates?
 
 - **Already-audited GGUF-native servers** (llama.cpp, mistral.rs, koboldcpp,
-  llamafile, ollama): all BLOCKED for `prebuilt-upstream` in
-  [upstream-prebuilt-audit.md](upstream-prebuilt-audit.md) (app-`.so` bundles,
-  SDK-lib shipping, PyInstaller runtime unpacking, missing LICENSE in
-  tarball). llama.cpp and mistral.rs stay `mode = "build"` per the 0E/2E/3B
-  workstreams. Nothing in this research changes those verdicts; they remain
-  the only GGUF-native OpenAI-server family, and their blocker is linkage,
-  not shape.
+  llamafile, ollama): [upstream-prebuilt-audit.md](upstream-prebuilt-audit.md)
+  found them all BLOCKED under the pre-Option-1 `fully-static` /
+  `driver-dependent` classes (app-`.so` bundles, SDK-lib shipping,
+  PyInstaller runtime unpacking, missing LICENSE in tarball).
+  [option1-prebuilt-upstream-proof.md](option1-prebuilt-upstream-proof.md)
+  superseded that conclusion with the `prebuilt-upstream` class: llama.cpp
+  and mistral.rs now ship active `PUBLISH` `mode = "prebuilt"` recipes in
+  [publish-status.json](../licensing/publish-status.json) alongside their
+  `mode = "build"` fallbacks. Nothing in this research changes those
+  verdicts; they remain the only GGUF-native OpenAI-server family.
 - **The NInfer fork ecosystem** (searched 2026-12-22): Infernix, capy-flash
   (and the TP2/Windows/DFlash2 forks listed in capy-flash's NOTICE) are the
   active line. All share NInfer's `.ninfer` format and Blackwell focus; no
@@ -678,15 +710,20 @@ this project's contracts require (standalone HTTP server, GGUF/safetensors).
 - **vLLM / TGI / SGLang-class servers:** Python serving planes by
   construction; fail G3 a fortiori (not re-audited here — the frozen policy
   already excludes them; see ARCHITECTURE.md §5).
-- No new 2026-era engine was found that is simultaneously (a) a standalone
-  native OpenAI HTTP server, (b) GGUF/safetensors-native, and (c) shipping
-  digest-verified Linux prebuilts. The combination this project requires
-  remains uniquely served by the `mode = "build"` llama.cpp path.
+- No *new* 2026-era engine was found that is simultaneously (a) a
+  standalone native OpenAI HTTP server, (b) GGUF/safetensors-native, and
+  (c) shipping digest-verified Linux prebuilts — with one exception this
+  research itself uncovered: seppia (§3.8) satisfies all three, on a
+  narrow set of model families. For general-purpose GGUF serving the
+  llama.cpp path remains the established answer (`mode = "build"` plus
+  its active `mode = "prebuilt"` recipes).
 
 ## 7. Recommendations
 
-1. **No integrations.** No candidate passes G1–G6. Per the honesty gate,
-   nothing was created: no `recipes/`, no adapters, no registry rows.
+1. **No integrations yet — but one candidate passes.** Seppia (§3.8) is
+   the sole candidate passing G1–G6; no other candidate does. Per the
+   honesty gate, nothing was created: no `recipes/`, no adapters, no
+   registry rows.
 2. **Strata: keep HOLD.** Re-audit only if upstream ships a standalone
    HTTP-server executable or GGUF-direct serving; the v0.2.34→v0.2.37 delta
    shows no movement on either.
@@ -698,13 +735,19 @@ this project's contracts require (standalone HTTP server, GGUF/safetensors).
    server). If it ever ships pre-Blackwell Linux prebuilts and a
    GGUF/safetensors loader, re-audit from a pinned tag.
 5. **Ignis: WATCH — first candidate if the G2 question is ever revisited.**
-   It passes G1/G3/G6 today and fails only G2 (plus an unfinished G4/G5
-   audit). A future owner decision on amending the recipe schema beyond
-   `formats = ["gguf"]` (a frozen 1B change) should start with a full
-   `verify-elf` pass on the Ignis v0.12.1 asset and a CUDA-13 redistribution
-   review. Until then, no action.
-6. **Status quo remains optimal:** llama.cpp `mode = "build"` is still the
-   only path that satisfies GGUF + OpenAI API + this host's RTX 3090.
+   It passes G1/G3/G6 today and fails only G2 (plus an unfinished G4 ELF
+   audit; G5 is resolved by the §2 scope rule — the upstream-bundled CUDA
+   13 runtime is upstream's redistribution act under direct
+   `mode = "prebuilt"` consumption). A future owner decision on amending
+   the recipe schema beyond `formats = ["gguf"]` (a frozen 1B change)
+   should start with a full `verify-elf` pass on the Ignis v0.12.1 asset;
+   a CUDA-13 redistribution review is needed only if the assets are ever
+   mirrored or re-hosted. Until then, no action.
+6. **llama.cpp remains the established GGUF path:** it satisfies GGUF +
+   OpenAI API + this host's RTX 3090 via both its `mode = "build"` recipes
+   and its active `PUBLISH` `mode = "prebuilt"` (`prebuilt-upstream`)
+   recipes; seppia (§3.8) is the only other candidate that passes every
+   gate on this host.
 
 ## 8. Packaging & bundling matrix — is the download fully bundled, and how could it ride an llm-manager install path?
 
@@ -716,18 +759,20 @@ outside dependencies, and which llm-manager install mechanism could carry it?
 
 | Engine | Latest | Download package | Fully bundled? | Outside deps that remain | Runs on RTX 3090? | Blocking gates | Integration option |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Strata** | v0.2.37 (engine 0.1.89) | engine tarball 865 MB + control tarball 97 MB | ✅ engine: CUDA 12.9 runtime + cuBLAS + cuBLASLt in-archive; ✅ control: bundled CPython 3.12.15 + ~20 pip packages | NVIDIA driver only | ✅ sm_60–sm_120 incl. sm_86 | G1 (worker, not server), G2 (pack format), G3 (Python serving plane) | **Contract amendment required** — process-tree engine shape + vendored-runtime exception + `strata-pack` format + 0F CUDA-12 sign-off. The only candidate that could run on this host; server already has supervisor hooks (`--owner-fd`, `--ready-file`, `--host/--port`) |
+| **Strata** | v0.2.37 (engine 0.1.89) | engine tarball 865 MB + control tarball 97 MB | ✅ engine: CUDA 12.9 runtime + cuBLAS + cuBLASLt in-archive; ✅ control: bundled CPython 3.12.15 + ~20 pip packages | NVIDIA driver only | ✅ sm_60–sm_120 incl. sm_86 | G1 (worker, not server), G2 (pack format), G3 (Python serving plane) | **Contract amendment required** — process-tree engine shape + vendored-runtime exception + `strata-pack` format + 0F CUDA-12 sign-off only if llm-manager builds or mirrors the bundle (under direct `mode = "prebuilt"` consumption the bundled CUDA runtime is upstream's redistribution act, §2 G5 scope note). A host-capable candidate alongside seppia; server already has supervisor hooks (`--owner-fd`, `--ready-file`, `--host/--port`) |
 | **Basalt** | v0.10.0 | tarball 103 MB (`bin/`, `serve/`, `uv.lock`) | ⚠️ CUDA runtime static in-binary; **no cuBLAS, no uv, no Python, no `.venv`** | host **CUDA 13 toolkit** (cuBLAS dlopen'd, no RUNPATH); **uv + CPython fetched at install**; driver (CUDA 13 era) | ❌ Blackwell-only (sm_120/121) | G1, G2, G3, G4 (**glibc 2.38 measured**), G6 | **None.** A uv check fixes 1 sub-item of a 5-gate failure incl. unfixable hardware; even on Blackwell it needs Strata's amendments with worse packaging |
 | **NInfer** | master | **none — zero releases** | — | source build needs CUDA toolkit; `.ninfer` artifacts from HF | ❌ RTX 5090 / DGX Spark only | G2, G4 (no prebuilt), G6 | Source-build recipe (`mode = "build"`) only + G2 amendment; **watch as the shape reference** (native single-binary OpenAI server) |
 | **Infernix** | main | **none found** | — | source build; CUDA 13.4 | ❌ RTX 5090 / PRO 6000 only | G2, G4, G6 | None today |
 | **capy-flash** | v0.19.1 | tarball 778 MB (`sm120a-ubuntu26.04`) + sha256 | ❓ unverified (not extracted; size suggests bundled CUDA runtime) | host glibc ≈ 2.43 (asset-name baseline); 1–2× 16 GB RTX 50; driver | ❌ sm_120 only | G2, G4 (glibc ≫ 2.35), G6 | None today |
-| **Ignis** | v0.12.1 | 4 archives + sha256 (linux x86_64 `86;120a`, linux `80;120a`, aarch64 DGX Spark, Windows zip) + container | ✅ **CUDA 13 runtime in every archive** (`libcudart.so.13` / `cudart64_*.dll`); single Rust server binary | driver new enough for CUDA 13; models from catalog (`.ignis`/`.ninfer`, not in package) | ✅ benchmarked (301→604 tok/s) | **G2 only** (+ G4/G5 audit not yet run) | **WATCH — closest candidate.** If the owner ever amends G2 (model format): `install-prebuilt` after a `verify-elf` pass + CUDA-13 redistribution review |
-| **seppia** | v0.8.2 (2026-12-20) | tarball 1.15 GB: `bin/seppia` (1.21 GB fatbin sm_86/89/120) + `lib/libcudart.so.12` + `lib/libcublasLt.so.12` (751 MB) + licenses; SHA-256-published | ✅ CUDA 12.9 runtime + cuBLASLt in-archive; single C++20 binary, zero Python | NVIDIA driver only (dlopen'd — no `libcuda.so.1` link); models: standard unsloth Qwen4 GGUF (~30 GB) + optional drafter/n-gram downloads | ✅ **RTX 3090 sm_86 explicit** (`--profile 3090`; third-party 3090 benchmarks exist) | **None.** G4 was a measured `verify-elf` FAIL (RUNPATH `$ORIGIN/../lib`) — **resolved 2026-12-22** by the owner-approved gate amendment (containment-checked `..`); seppia v0.8.2 now **PASSes**. G5 was misapplied as FAIL — **owner-corrected 2026-12-22**: `mode = "prebuilt"` downloads directly from upstream rather than redistributing (ARCHITECTURE.md §5), so BSL 1.1 / bundled CUDA EULA are the licensor's redistribution questions, not llm-manager's (§3.8) | **PASS all gates — first integrate-eligible candidate.** Next step if the owner wants it: a `mode = "prebuilt"` recipe (upstream URL + SHA-256 pin, `prebuilt-upstream` class) — an owner go-ahead item |
+| **Ignis** | v0.12.1 | 4 archives + sha256 (linux x86_64 `86;120a`, linux `80;120a`, aarch64 DGX Spark, Windows zip) + container | ✅ **CUDA 13 runtime in every archive** (`libcudart.so.13` / `cudart64_*.dll`); single Rust server binary | driver new enough for CUDA 13; models from catalog (`.ignis`/`.ninfer`, not in package) | ✅ benchmarked (301→604 tok/s) | **G2 only** (+ G4 audit not yet run; G5 resolved by the §2 scope note) | **WATCH — closest candidate besides seppia.** If the owner ever amends G2 (model format): `install-prebuilt` after a `verify-elf` pass (a CUDA-13 redistribution review only if the assets are mirrored or re-hosted) |
+| **seppia** | v0.8.2 (2026-12-20) | tarball 1.15 GB: `bin/seppia` (1.21 GB fatbin sm_86/89/120) + `lib/libcudart.so.12` + `lib/libcublasLt.so.12` (751 MB) + licenses; SHA-256-published | ✅ CUDA 12.9 runtime + cuBLASLt in-archive; single C++20 binary, zero Python | NVIDIA driver only (dlopen'd — no `libcuda.so.1` link); models: standard unsloth Qwen4 GGUF (~30 GB) + optional drafter/n-gram downloads | ✅ **RTX 3090 sm_86 explicit** (`--profile 3090`; third-party 3090 benchmarks exist) | **None.** G4 was a measured `verify-elf` FAIL (RUNPATH `$ORIGIN/../lib`) — **resolved 2026-12-22** by the owner-approved gate amendment (containment-checked `..`); seppia v0.8.2 now **PASSes**. G5 was misapplied as FAIL — **owner-corrected 2026-12-22**: `mode = "prebuilt"` downloads directly from upstream rather than redistributing (ARCHITECTURE.md §4), so BSL 1.1 / bundled CUDA EULA are the licensor's redistribution questions, not llm-manager's (§3.8) | **PASS all gates — first integrate-eligible candidate.** Next step if the owner wants it: a `mode = "prebuilt"` recipe (upstream URL + SHA-256 pin, `prebuilt-upstream` class) plus the two small downstream updates for the `bin/<exe>` + sibling `lib/` shape noted in §3.8 — an owner go-ahead item |
 | **ninfer-ext** | master | **none — zero releases**; retired 2026-10-22 | — | — | ❌ RTX 5090-focused | G2, G4, G6 + retired | None |
 
 Baseline: the current engines (llama.cpp, ik_llama.cpp, mistral.rs, …) remain
-the only GGUF/safetensors-native path and the only one satisfying every gate
-on this host today (`mode = "build"`).
+the established GGUF/safetensors-native path on this host — shipped as
+`mode = "build"` recipes and, for llama.cpp and mistral.rs, as active
+`PUBLISH` `mode = "prebuilt"` (`prebuilt-upstream`) recipes; seppia (§3.8)
+now also satisfies every gate on this host.
 
 
 
@@ -773,21 +818,25 @@ allowlist); (c) **external binaries** (`Origin = external`, unaudited).
 | **Basalt** | (b) fails: glibc 2.38 > 2.35, host cuBLAS 13 dependency, no RUNPATH; (a) impractical: CUDA 13 + Blackwell-only + Python serving plane | Upstream would need to bundle cuBLAS in-archive, lower the glibc floor, and ship a native server | REJECT — not self-contained |
 | **NInfer / Infernix / ninfer-ext** | (a) only — a Nix `mode = "build"` recipe from a pinned commit (llm-manager already builds CUDA engines in the pinned old-glibc container) | A recipe + the `.ninfer`/`.infernix` artifact loader as a **new model format** (G2 amendment) + pre-Blackwell support that does not exist | HOLD/REJECT — no package, no GGUF path |
 | **capy-flash** | (b) fails on the asset itself: `sm120a-ubuntu26.04` pins glibc ≈ 2.43 and one GPU family | Upstream would need a portable-baseline build (like their Windows assets) — none exists | REJECT for this host |
-| **Ignis** | **(b) — the only candidate whose package shape already matches `prebuilt-upstream`**: single native server binary, CUDA runtime in-archive, driver-only host dep, `.sha256` per asset, x86_64 + aarch64 targets | Three things, in order: ① `verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35` on the v0.12.1 x86_64 asset (glibc floor unknown); ② CUDA-13 runtime redistribution review (0F holds CUDA 12 today); ③ the **G2 decision** — `.ignis`/`.ninfer` catalog artifacts are not GGUF/safetensors, so a recipe-schema amendment (1B, owner-only) plus new pull support would be needed | WATCH — first candidate if G2 is ever revisited |
+| **Ignis** | **(b) — a package shape that already matches `prebuilt-upstream`** (seppia's does too, and passes the gate): single native server binary, CUDA runtime in-archive, driver-only host dep, `.sha256` per asset, x86_64 + aarch64 targets | Three things, in order: ① `verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35` on the v0.12.1 x86_64 asset (glibc floor unknown); ② no 0F review needed for direct `mode = "prebuilt"` consumption — the bundled CUDA 13 runtime is upstream's redistribution act (§2 G5 scope note); a review is required only if the assets are mirrored or re-hosted; ③ the **G2 decision** — `.ignis`/`.ninfer` catalog artifacts are not GGUF/safetensors, so a recipe-schema amendment (1B, owner-only) plus new pull support would be needed | WATCH — first candidate if G2 is ever revisited |
+| **seppia** | (b) — the package shape matches `prebuilt-upstream` and already passes the gate (§3.8) | A `mode = "prebuilt"` recipe (upstream URL + SHA-256 pin) plus two small downstream updates for the `bin/<exe>` + sibling `lib/` shape: `build/drivers/prebuilt.sh:419–420` (today requires the executable at the package root's top level) and `internal/engines/installer/nixos_compat.go:392` (`scanPackageELFs` walks `filepath.Dir(execPath)` and would miss sibling `../lib/*.so` on NixOS) | PASS all gates — awaiting owner go-ahead |
 
 ### 8.4 The honest bottom line on "fully bundled = valid engine"
 
 Packaging self-containment is **necessary but not sufficient**. Ranked by
-packaging quality alone: **Strata engine ≈ Ignis > capy-flash > Basalt >
-(source-only engines)**. But the two best-packaged candidates fail for
-different reasons: Strata's package is fully bundled yet its *engine* is not
-a server (the server is a separate Python package); Ignis's package *is* a
-server, fully bundled, driver-only, and runs on this host's RTX 3090 — it is
-blocked solely by the model-format gate (proprietary artifacts) and by the
-not-yet-run ELF/licensing audit. Basalt is the only CUDA candidate whose
-package is genuinely **not** runnable from the download alone (host cuBLAS +
-install-time Python). No packaging improvement upstream would change any
-G1–G6 verdict except for Ignis, where packaging is already the passing part.
+packaging quality alone: **seppia ≈ Strata engine ≈ Ignis > capy-flash >
+Basalt > (source-only engines)**. But the best-packaged candidates mostly
+fail for different reasons: Strata's package is fully bundled yet its
+*engine* is not a server (the server is a separate Python package);
+Ignis's package *is* a server, fully bundled, driver-only, and runs on
+this host's RTX 3090 — it is blocked solely by the model-format gate
+(proprietary artifacts) and the not-yet-run ELF audit. Seppia is the
+exception that passes everything: single binary + sibling `lib/` bundle,
+fully bundled, driver-only, G1–G6 all pass (§3.8). Basalt is the only
+CUDA candidate whose package is genuinely **not** runnable from the
+download alone (host cuBLAS + install-time Python). No packaging
+improvement upstream would change any G1–G6 verdict except for Ignis,
+where packaging is already the passing part.
 
 ## 9. Options analysis (owner follow-up, 2026-12-22): "check for uv before installing Basalt" and "make Strata work"
 
@@ -885,8 +934,11 @@ frozen-contract change (per AGENTGUIDE.md, discuss in an issue/PR first):**
    (`cpu|cuda|vulkan`) admits the CUDA variants only. The audit already
    recommended against a `sycl` backend (§6: `libOpenCL.so.1` fails the
    allowlist, GPLv3 libhwloc, Intel proprietary binaries).
-5. **Licensing (0F)** — the engine tarball bundles the CUDA 12.9 runtime:
-   the same redistribution HOLD that blocks `llama.cpp/cuda12` today. Code
+5. **Licensing (0F)** — the engine tarball bundles the CUDA 12.9 runtime,
+   but under direct `mode = "prebuilt"` consumption that is upstream's own
+   redistribution act (§2 G5 scope rule); the 0F HOLD governing
+   `llama.cpp/cuda12` binds llm-manager-built artifacts and would only
+   re-engage if llm-manager mirrored or re-hosted the bundle. Code
    license MIT — fine.
 6. **Audit cadence** — three Strata releases in three days (engine
    0.1.84→0.1.89); every pin needs digest re-verification and a re-audit.
@@ -897,9 +949,11 @@ frozen-contract change (per AGENTGUIDE.md, discuss in an issue/PR first):**
 integration — a contract amendment, a new adapter, a new model format with
 pull/store changes, and a licensing review. It hinges on exactly one owner
 decision: **does the "never Python" serving-plane policy yield to a vendored,
-digest-pinned runtime?** If yes, Strata is the only 2026-era candidate that
-could run on this host (RTX 3090, sm_86). If no, nothing in this generation
-is integrable and the `mode = "build"` llama.cpp path remains the only option.
+digest-pinned runtime?** If yes, Strata becomes a second host-capable option
+on this host's RTX 3090 (sm_86) alongside seppia (§3.8), which already passes
+G1–G6 without any contract amendment. If no, seppia and the llama.cpp path
+(`mode = "build"` plus its active `mode = "prebuilt"` recipes) remain the
+integrable options.
 
 ### 9.3 Option C — pull the C++ workers (`strata --serve` / `basalt --serve`) out and drive them directly: **possible, but the most expensive path**
 
@@ -966,13 +1020,14 @@ revisiting **only** if the owner categorically rejects any Python at runtime
   on the real binary; branch `feat/seppia-and-runpath-gate`), and G5 as
   well after the owner's scope correction (2026-12-22: `mode = "prebuilt"`
   downloads directly from upstream rather than redistributing —
-  ARCHITECTURE.md §5 — so BSL 1.1 and the upstream-bundled CUDA EULA
+  ARCHITECTURE.md §4 — so BSL 1.1 and the upstream-bundled CUDA EULA
   `.so`s are the licensor's redistribution questions, not llm-manager's).
   **Seppia now passes all six gates** and is the first integrate-eligible
   candidate. Frozen-doc wording drift (ARCHITECTURE.md §5, AGENTGUIDE.md
   §2) resolved by the owner-approved amendment (commit 2f41cb9). No
   recipe/registry change today; a `mode = "prebuilt"` recipe awaits an
-  owner go-ahead.
+  owner go-ahead (plus the two small downstream updates for the
+  `bin/<exe>` + sibling `lib/` shape noted in §3.8).
 
 ## 10. Sources
 
@@ -982,7 +1037,8 @@ Repo-internal (frozen):
 - [runtime-adapter.md](../contracts/runtime-adapter.md) §7 — HealthCheck surface
 - [recipe-schema.md](../contracts/recipe-schema.md) — `formats = ["gguf"]`
 - [strata-prebuilt-proof.md](strata-prebuilt-proof.md) — v0.2.34 audit, gates, HOLD verdict
-- [upstream-prebuilt-audit.md](upstream-prebuilt-audit.md) — ELF/linkage matrix for the GGUF-native family
+- [upstream-prebuilt-audit.md](upstream-prebuilt-audit.md) — ELF/linkage matrix for the GGUF-native family (pre-Option-1 `fully-static` / `driver-dependent` classes)
+- [option1-prebuilt-upstream-proof.md](option1-prebuilt-upstream-proof.md) — `prebuilt-upstream` class proof; supersedes the audit's BLOCKED verdicts for the llama.cpp / mistral.rs prebuilt assets
 - [redistribution-review.md](../licensing/redistribution-review.md) — CUDA 12 redistribution HOLD
 
 Upstream (fetched 2026-12-22):
@@ -993,13 +1049,17 @@ Upstream (fetched 2026-12-22):
 - capy-flash: [README @ main](https://raw.githubusercontent.com/ValerioDolci/capy-flash/main/README.md), [NOTICE](https://github.com/ValerioDolci/capy-flash/blob/main/NOTICE), [releases API](https://api.github.com/repos/ValerioDolci/capy-flash/releases) (v0.18.1–v0.19.1, asset names/digests)
 - Ignis: [README](https://github.com/gpillon/ignis), [releases API](https://api.github.com/repos/gpillon/ignis/releases) (v0.12.1 assets)
 - ninfer-ext: [README @ master](https://github.com/giveen/ninfer-ext) (retirement notice), [tools/README](https://github.com/giveen/ninfer-ext/blob/master/tools/README.md), [apps/CMakeLists.txt](https://github.com/giveen/ninfer-ext/blob/master/apps/CMakeLists.txt), [releases API → `[]`](https://api.github.com/repos/giveen/ninfer-ext/releases)
-- seppia: [README @ main](https://github.com/sfumato-ai/seppia) (beta notice, model families, GPU support), [LICENSE @ main](https://github.com/sfumato-ai/seppia/blob/main/LICENSE) (BSL 1.1 full text; Change Date 2030-12-07 → Apache-2.0), [ENTERPRISE.md](https://github.com/sfumato-ai/seppia/blob/main/ENTERPRISE.md) (commercial-license tiers), [THIRD_PARTY_NOTICES.txt @ main](https://github.com/sfumato-ai/seppia/blob/main/THIRD_PARTY_NOTICES.txt) (bundled `libcudart.so.12`/`libcublasLt.so.12` under NVIDIA CUDA Toolkit EULA), [src/serve/http.cpp @ main](https://github.com/sfumato-ai/seppia/blob/main/src/serve/http.cpp) (route table: `/health`, `/readyz`, `/livez`, `/v1/*`, `/admin/*`), [docs/CLI.md](https://github.com/sfumato-ai/seppia/blob/main/docs/CLI.md) (`--profile 3090` detection), issues [#101](https://github.com/sfumato-ai/seppia/issues/101) (thinking-loop bug), [#198](https://github.com/sfumato-ai/seppia/issues/198) (Inkling-2 GGUF name table), [#303](https://github.com/sfumato-ai/seppia/issues/303) (RTX 3090 benchmark); **measured 2026-12-22**: v0.8.2 `seppia-linux-x86_64-cu128.tar.gz` downloaded (SHA-256 `e5bb9c3a…` matches release `SHA256SUMS.txt`), extracted (5 files), `readelf -d`/`-V`/`-l` (RUNPATH `$ORIGIN/../lib:$ORIGIN`; DT_NEEDED minimal; GLIBC exe 2.35 / cublasLt 2.27 / cudart 2.17), repo `verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35` → FAIL (RUNPATH `..` + unresolvable bundled libs); host driver 620.85.02 (`nvidia-smi`, read-only)
+- seppia: [README @ main](https://github.com/sfumato-ai/seppia) (beta notice, model families, GPU support), [LICENSE @ main](https://github.com/sfumato-ai/seppia/blob/main/LICENSE) (BSL 1.1 full text; Change Date 2030-12-07 → Apache-2.0), [ENTERPRISE.md](https://github.com/sfumato-ai/seppia/blob/main/ENTERPRISE.md) (commercial-license tiers), [THIRD_PARTY_NOTICES.txt @ main](https://github.com/sfumato-ai/seppia/blob/main/THIRD_PARTY_NOTICES.txt) (bundled `libcudart.so.12`/`libcublasLt.so.12` under NVIDIA CUDA Toolkit EULA), [src/serve/http.cpp @ main](https://github.com/sfumato-ai/seppia/blob/main/src/serve/http.cpp) (route table: `/health`, `/readyz`, `/livez`, `/v1/*`, `/admin/*`), [docs/CLI.md](https://github.com/sfumato-ai/seppia/blob/main/docs/CLI.md) (`--profile 3090` detection), issues [#101](https://github.com/sfumato-ai/seppia/issues/101) (thinking-loop bug), [#198](https://github.com/sfumato-ai/seppia/issues/198) (Inkling-2 GGUF name table), [#303](https://github.com/sfumato-ai/seppia/issues/303) (RTX 3090 benchmark); **measured 2026-12-22**: v0.8.2 `seppia-linux-x86_64-cu128.tar.gz` downloaded (SHA-256 `e5bb9c3a…` matches release `SHA256SUMS.txt`), extracted (5 files), `readelf -d`/`-V`/`-l` (RUNPATH `$ORIGIN/../lib:$ORIGIN`; DT_NEEDED minimal; GLIBC exe 2.35 / cublasLt 2.27 / cudart 2.17), repo `verify-elf --class prebuilt-upstream --backend cuda --glibc-max 2.35` → initial FAIL under the pre-amendment gate (RUNPATH `..` + unresolvable bundled libs), then **PASS** after the owner-approved 2026-12-22 containment amendment (max required GLIBC 2.35 ≤ 2.35, exit 0); host driver 620.85.02 (`nvidia-smi`, read-only)
 
 **Hygiene:** this research ran no upstream binaries and never touched the
 GPU; seppia's archive was downloaded, extracted and statically inspected
 (`readelf`, `verify-elf`) but never executed. All other claims come from
 release metadata, READMEs, source files and the repo's own frozen evidence
-documents. Repository changes on branch
-`feat/seppia-and-runpath-gate`: this file, the owner-approved `verify-elf`
-gate amendment (6257dc3) and the owner-approved frozen-doc wording
-amendment (2f41cb9) — no recipe, registry or engine code.
+documents. The initial research pass produced this report and modified
+nothing else; the subsequent owner-approved work on branch
+`feat/seppia-and-runpath-gate` updated `nix/scripts/verify-elf.sh` and
+`nix/verify-elf.nix` (gate amendment 6257dc3 + the follow-up
+symlink-escape tightening), `ARCHITECTURE.md`, `AGENTGUIDE.md` and
+`flake.nix` (frozen-doc wording amendment 2f41cb9 + digest pins),
+`README.md` and `docs/licensing/redistribution-review.md` (0F scope
+clarification ea4b87c) — no recipes, registry entries or Go engine code.
