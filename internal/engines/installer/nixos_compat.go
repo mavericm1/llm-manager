@@ -377,19 +377,22 @@ type packageELF struct {
 	rpath  string   // existing RUNPATH/RPATH value ("" when neither tag exists)
 }
 
-// scanPackageELFs scans the staged package tree of one executable: the
+// scanPackageELFs scans the staged package tree of one install: the
 // executable itself plus every file whose name contains ".so". For every
 // parseable ELF it records the DT_NEEDED entries and the current
 // rpath; symlinks, non-ELF files and readelf failures are skipped (best
 // effort — the version-chain symlinks of upstream bundles point at real
 // files that are scanned themselves), and at most maxDependencyProbes
 // files are probed. The second return value is the set of base names the
-// tree provides locally. The executable's own directory tree is the scan
-// root, so both flat bundles and lib/-subdir layouts (mistral.rs CUDA)
-// are covered — companion libraries extracted beside the executable are
-// part of the tree when the patch runs.
-func scanPackageELFs(ctx context.Context, execPath string) ([]packageELF, map[string]bool, error) {
-	root := filepath.Dir(execPath)
+// tree provides locally. root is the immutable package root (falling back
+// to filepath.Dir(execPath) when empty), so flat bundles, lib/-subdir
+// layouts (mistral.rs CUDA), and bin/ + sibling lib/ layouts (seppia) are
+// all covered — companion libraries extracted into the tree are present
+// when the patch runs.
+func scanPackageELFs(ctx context.Context, root, execPath string) ([]packageELF, map[string]bool, error) {
+	if root == "" {
+		root = filepath.Dir(execPath)
+	}
 	local := map[string]bool{}
 	var elfs []packageELF
 	probes := 0
@@ -587,7 +590,7 @@ func bracketedValue(line string) (string, bool) {
 // .so file with a non-local DT_NEEDED gets its own rpath extended with
 // the same host dirs — that is what makes the transitive host
 // dependencies of upstream bundles resolve with zero LD_LIBRARY_PATH.
-func applyNixOSCompat(ctx context.Context, execPath, linkage, backend string, skip bool, now time.Time) (NixOSCompatRecord, bool, error) {
+func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backend string, skip bool, now time.Time) (NixOSCompatRecord, bool, error) {
 	if skip {
 		return NixOSCompatRecord{}, false, nil
 	}
@@ -654,7 +657,7 @@ func applyNixOSCompat(ctx context.Context, execPath, linkage, backend string, sk
 	//      libstdc++.so.6 / libgcc_s.so.1 / libgomp.so.1, and
 	//      libllama-common.so's libssl.so.3) resolve with zero
 	//      LD_LIBRARY_PATH.
-	elfs, localNames, derr := scanPackageELFs(ctx, execPath)
+	elfs, localNames, derr := scanPackageELFs(ctx, packageRoot, execPath)
 	if derr != nil {
 		return NixOSCompatRecord{}, false, derr
 	}

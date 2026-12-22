@@ -949,7 +949,7 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 	}
 	// NixOS interpreter/RPATH compatibility patch (NO-OP on non-NixOS
 	// hosts, non-prebuilt-upstream linkage or with SkipNixOSPatch).
-	compatRec, applied, err := applyNixOSCompat(ctx, execPath, artifact.Linkage, artifact.Backend, skipNixOSPatch, now)
+	compatRec, applied, err := applyNixOSCompat(ctx, staged, execPath, artifact.Linkage, artifact.Backend, skipNixOSPatch, now)
 	if err != nil {
 		return fail(err)
 	}
