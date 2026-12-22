@@ -1712,6 +1712,53 @@
       }
     },
     {
+      "adapter": "seppia",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "ea36f3c35904ffc8603fcc630f0da66388678e55",
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [],
+        "sm_targets": [
+          "86",
+          "89",
+          "120"
+        ],
+        "toolkit_version": "12.8"
+      },
+      "executable": "seppia",
+      "executable_path": "bin/seppia",
+      "executable_sha256": "da9877b0e5ac80fbece3ee94db02f646182a40899b1b294020eb77763b95b4b3",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf",
+        "safetensors"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "seppia",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "573a079b74c19df346beb3724a71b0e17a256f9f8852fd823327fb3713ae6a3b"
+      },
+      "recipe_revision": 1,
+      "sha256": "e5bb9c3ad2385de796e90ed9fc5807f1f016b96e7c6b4c43e1aa5161f39c2938",
+      "size": 1157285071,
+      "supported_architectures": null,
+      "upstream_version": "v0.8.2",
+      "urls": [
+        "https://github.com/sfumato-ai/seppia/releases/download/v0.8.2/seppia-linux-x86_64-cu128.tar.gz"
+      ],
+      "variant": "prebuilt-cuda12"
+    },
+    {
       "adapter": "sd-server",
       "adapter_version": 1,
       "arch": "x86_64",
@@ -1941,9 +1988,9 @@
     }
   ],
   "channel": "stable",
-  "expires": "2027-01-20T20:24:08Z",
-  "published_at": "2026-12-21T20:24:08Z",
+  "expires": "2027-01-21T21:20:52Z",
+  "published_at": "2026-12-22T21:20:52Z",
   "revoked_sha256": [],
   "schema": 1,
-  "snapshot": 44
+  "snapshot": 45
 }
