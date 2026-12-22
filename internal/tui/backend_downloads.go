@@ -329,7 +329,10 @@ const activityRecordRetention = 7 * 24 * time.Hour
 // activityRecordRetention (older files are pruned best-effort). Newest
 // activity first.
 func (s *Service) ListExternalDownloads() []download.ActivityRecord {
-	dir := download.ActivityDir(s.effPaths().DownloadsCacheDir())
+	dir := download.ActivityDir(s.effPaths().CacheHome())
+	if dir == "" {
+		return nil
+	}
 	recs, err := download.ListActivityRecords(dir)
 	if err != nil {
 		return nil

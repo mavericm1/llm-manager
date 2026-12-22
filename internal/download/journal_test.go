@@ -75,6 +75,9 @@ func TestListActivityRecordsSkipsMalformedAndMissing(t *testing.T) {
 }
 
 func TestActivityWriterRejectsBadArgs(t *testing.T) {
+	if got := ActivityDir(""); got != "" {
+		t.Fatalf("ActivityDir(\"\") = %q, want empty", got)
+	}
 	if w, err := NewActivityWriter("", "hf:o/r", "", 1, 1); err == nil || w != nil {
 		t.Fatalf("empty dir = %v,%v, want nil,error", w, err)
 	}

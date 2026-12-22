@@ -15,6 +15,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -108,11 +109,13 @@ type downloadRow struct {
 	Repo string
 }
 
-// downloadsSnapshot is one rescan result: partial transfers plus the
-// cross-process pull activity journal.
-type downloadsSnapshot struct {
+// downloadsMsg carries one asynchronous Downloads tab rescan (partial
+// transfers plus cross-process pull activity) without spamming the job
+// registry or activity log on periodic ticks.
+type downloadsMsg struct {
 	partials []PartialTransfer
 	external []download.ActivityRecord
+	err      error
 }
 
 // refreshDownloads rescans the interrupted/resumable partial transfers
@@ -128,28 +131,28 @@ func (m *Model) refreshDownloads() tea.Cmd {
 	}
 	m.downloads.refreshing = true
 	svc := m.svc
-	return m.startJob("downloads", func(ctx context.Context, _ jobEmitter) (any, error) {
+	return func() tea.Msg {
 		partials, err := svc.ListPartialTransfers()
 		if err != nil {
-			return nil, err
+			return downloadsMsg{err: err}
 		}
-		return downloadsSnapshot{partials: partials, external: svc.ListExternalDownloads()}, nil
-	}, func(value any, err error) tea.Cmd {
-		m.downloads.refreshing = false
-		if err != nil {
-			m.setStatusErr("downloads: %v", err)
-			return nil
-		}
-		if snap, ok := value.(downloadsSnapshot); ok {
-			m.downloads.partials = snap.partials
-			m.downloads.external = snap.external
-		}
-		m.downloads.loaded = true
-		if count := len(m.downloadsRows()); m.downloads.cursor >= count {
-			m.downloads.cursor = max(0, count-1)
-		}
-		return nil
-	})
+		return downloadsMsg{partials: partials, external: svc.ListExternalDownloads()}
+	}
+}
+
+// applyDownloadsMsg applies one completed rescan result to the tab state.
+func (m *Model) applyDownloadsMsg(msg downloadsMsg) {
+	m.downloads.refreshing = false
+	if msg.err != nil {
+		m.setStatusErr("downloads: %v", msg.err)
+		return
+	}
+	m.downloads.partials = msg.partials
+	m.downloads.external = msg.external
+	m.downloads.loaded = true
+	if count := len(m.downloadsRows()); m.downloads.cursor >= count {
+		m.downloads.cursor = max(0, count-1)
+	}
 }
 
 // recordDownloadHistory appends one finished pull to the bounded recent
@@ -254,6 +257,8 @@ func (m *Model) downloadsRows() []downloadRow {
 			if row.Percent > 100 {
 				row.Percent = 100
 			}
+		} else if rec.MembersTotal > 0 {
+			row.Percent = float64(rec.MembersDone) * 100 / float64(rec.MembersTotal)
 		} else {
 			row.Percent = -1
 		}
@@ -586,12 +591,14 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.downloads.recent = kept
 		// Journal-backed rows have no in-memory entry to remove: dismiss
-		// the record path so the next rescan does not resurrect the row.
+		// the record path (and remove the disposable terminal journal
+		// file best-effort so dismissal also persists across reattach).
 		if row.ActivityPath != "" {
 			if m.downloads.dismissed == nil {
 				m.downloads.dismissed = map[string]bool{}
 			}
 			m.downloads.dismissed[row.ActivityPath] = true
+			_ = os.Remove(row.ActivityPath)
 		}
 		if count := len(m.downloadsRows()); m.downloads.cursor >= count {
 			m.downloads.cursor = max(0, count-1)

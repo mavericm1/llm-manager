@@ -140,7 +140,7 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 			procStart = st
 		}
 		if w, werr := download.NewActivityWriter(
-			download.ActivityDir(m.paths.DownloadsCacheDir()),
+			download.ActivityDir(m.paths.CacheHome()),
 			input, opts.Label, os.Getpid(), procStart); werr == nil {
 			rec = w
 		}

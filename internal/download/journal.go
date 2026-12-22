@@ -3,12 +3,16 @@ package download
 // Cross-process download activity journal: every model pull (CLI
 // `llmmgr pull`/`run` in its own process, or a TUI pull job) writes one
 // small JSON record per pull invocation under
-// <DownloadsCacheDir>/activity/<pid>-<seq>-<startns>.json, updated
+// <CacheHome>/download-activity/<pid>-<seq>-<startns>.json, updated
 // (atomically, via tmp+rename) as progress arrives and finalized with the
-// terminal status. The TUI — a different process from a CLI pull — reads
-// these records to list externally-started downloads as live rows in its
-// Downloads tab (and to keep showing recent completions after a restart /
-// reattach), instead of only noticing a staged .partial on a rescan.
+// terminal status. Keeping the journal in its own sibling directory under
+// <CacheHome> (alongside tui-sessions.json) leaves <CacheHome>/downloads
+// strictly for in-flight transfer resume bookkeeping so it is empty after
+// every committed pull. The TUI — a different process from a CLI pull —
+// reads these records to list externally-started downloads as live rows in
+// its Downloads tab (and to keep showing recent completions after a
+// restart / reattach), instead of only noticing a staged .partial on a
+// rescan.
 //
 // Security rules mirror the Tracker: records never contain URLs, signed
 // query parameters or tokens — only the pull reference, local paths and
@@ -73,9 +77,14 @@ type ActivityRecord struct {
 	Path string `json:"-"`
 }
 
-// ActivityDir returns the journal directory under a downloads cache dir.
-func ActivityDir(downloadsCacheDir string) string {
-	return filepath.Join(downloadsCacheDir, "activity")
+// ActivityDir returns the journal directory under the cache home
+// (<CacheHome>/download-activity). Returns "" when cacheHome is empty so
+// callers never accidentally write into the current working directory.
+func ActivityDir(cacheHome string) string {
+	if strings.TrimSpace(cacheHome) == "" {
+		return ""
+	}
+	return filepath.Join(cacheHome, "download-activity")
 }
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
@@ -129,7 +138,7 @@ func NewActivityWriter(dir, ref, label string, pid int, procStart uint64) (*Acti
 		},
 	}
 	w.rec.Path = w.path
-	if err := w.writeLocked(now, true); err != nil {
+	if err := w.writeLocked(now); err != nil {
 		return nil, err
 	}
 	return w, nil
@@ -150,7 +159,8 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	if w.done {
 		return
 	}
-	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath
+	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
+		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
 	if u.CanonicalRef != "" {
 		w.rec.CanonicalRef = u.CanonicalRef
 	}
@@ -167,7 +177,7 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	w.rec.MembersDone = u.MembersDone
 	w.rec.MembersTotal = u.MembersTotal
 	if changed || now.Sub(w.last) >= activityWriteInterval {
-		_ = w.writeLocked(now, false)
+		_ = w.writeLocked(now)
 	}
 }
 
@@ -184,24 +194,28 @@ func (w *ActivityWriter) Finalize(status, display string, err error) {
 	}
 	w.done = true
 	w.rec.Status = status
+	if status == ActivityComplete {
+		w.rec.Phase = string(PhaseComplete)
+	}
 	w.rec.Display = display
 	if err != nil {
-		w.rec.Err = capActivityErr(err.Error())
+		w.rec.Err = capActivityErr(redactURLError(err).Error())
 	}
-	_ = w.writeLocked(time.Now(), true)
+	_ = w.writeLocked(time.Now())
 }
 
 func capActivityErr(s string) string {
-	const maxLen = 500
-	if len(s) > maxLen {
-		return s[:maxLen-1] + "…"
+	const maxRunes = 500
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes-1]) + "…"
 	}
 	return s
 }
 
 // writeLocked persists the current record atomically (tmp + rename).
 // w.mu must be held.
-func (w *ActivityWriter) writeLocked(now time.Time, force bool) error {
+func (w *ActivityWriter) writeLocked(now time.Time) error {
 	if err := os.MkdirAll(w.dir, 0o755); err != nil {
 		return err
 	}

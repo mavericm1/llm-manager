@@ -701,7 +701,7 @@ func TestListExternalDownloadsLiveness(t *testing.T) {
 	if err != nil {
 		t.Skipf("process start time unavailable: %v", err)
 	}
-	dir := download.ActivityDir(m.svc.effPaths().DownloadsCacheDir())
+	dir := download.ActivityDir(m.svc.effPaths().CacheHome())
 
 	write := func(ref, status string, pid int, start uint64) {
 		t.Helper()

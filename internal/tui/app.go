@@ -436,6 +436,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.instances = []InstanceInfo(msg)
 		return m, nil
 
+	case downloadsMsg:
+		m.applyDownloadsMsg(msg)
+		return m, nil
+
 	case logEntriesMsg:
 		if msg.err != nil {
 			m.setStatusErr("logs: %v", msg.err)
@@ -487,8 +491,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// While the Downloads sub-tab is open, periodically rescan so
 		// CLI-started pulls (other processes) appear and their progress
 		// keeps updating without a manual refresh. refreshDownloads
-		// coalesces concurrent rescans.
-		if m.hub.inDownloads && m.tickCount%5 == 0 {
+		// coalesces concurrent rescans and runs silently via downloadsMsg.
+		if m.tab == TabHub && m.hub.inDownloads && m.tickCount%5 == 0 {
 			cmds = append(cmds, m.refreshDownloads())
 		}
 		return m, tea.Batch(cmds...)
