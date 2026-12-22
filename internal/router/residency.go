@@ -150,6 +150,7 @@ func (c Config) withDefaults() (Config, error) {
 // errors or the client disconnects. The scheduler never evicts or stops a
 // resident while its in-flight count is above zero.
 type Lease struct {
+	workload    adapters.Workload // actual launch options and engine-side model ID
 	s           *scheduler
 	key         string
 	handle      adapters.ProcessHandle
@@ -334,7 +335,7 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 		slot.inFlight++
 		slot.lastUsedAt = time.Now()
 		slot.idleSince = time.Time{}
-		lease := &Lease{s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
+		lease := &Lease{workload: slot.workload, s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
 		s.mu.Unlock()
 		return lease, nil
 	}
@@ -855,7 +856,7 @@ func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
 		slot.inFlight++
 		slot.lastUsedAt = now
 		slot.idleSince = time.Time{}
-		lease := &Lease{s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
+		lease := &Lease{workload: slot.workload, s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
 		w.resultCh <- waiterResult{lease: lease} // buffered(1): never blocks
 	}
 	s.removeGroupLocked(g)

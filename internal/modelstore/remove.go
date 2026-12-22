@@ -103,6 +103,11 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	result := RemoveResult{Set: removedSet}
 	pruneRoots := []string{absBase}
 	for _, mem := range removedSet.Members {
+		if refCounts[filepath.Join(removedSet.BaseDir, mem.RelativePath)] > 0 {
+			// Still referenced by another published set: keep the file.
+			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
+			continue
+		}
 		if removedSet.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
 			// Never delete the external target — only the managed link.
 			linkPath := filepath.Join(absBase, mem.RelativePath)
@@ -112,11 +117,6 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 				}
 				result.RemovedFiles = append(result.RemovedFiles, linkPath)
 			}
-			continue
-		}
-		if refCounts[mem.RelativePath] > 0 {
-			// Still referenced by another published set: keep the file.
-			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
 			continue
 		}
 		path := filepath.Join(absBase, mem.RelativePath)

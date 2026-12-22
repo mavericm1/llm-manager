@@ -278,16 +278,6 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		quant = aliases.FormatSafetensors
 	}
 
-	// Fast path: the identical set is already published — nothing to do.
-	doc, rerr := m.stores.ModelInventory().Read(ctx)
-	if rerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: read inventory: %w", dirPath, rerr)
-	}
-	if existing, ok := doc.Sets[setDigest]; ok {
-		m.seedSymlinkCache(existing)
-		return existing, nil
-	}
-
 	// Per-model flock for the local identity; released on every exit path.
 	lock, lerr := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(LocalOrg, repo, rev))
 	if lerr != nil {
@@ -301,15 +291,9 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, berr)
 	}
 
-	// Re-check under the lock: a concurrent import may have published the
-	// identical set while we were hashing.
-	doc, rerr = m.stores.ModelInventory().Read(ctx)
-	if rerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: read inventory: %w", dirPath, rerr)
-	}
-	if existing, ok := doc.Sets[setDigest]; ok {
-		m.seedSymlinkCache(existing)
-		return existing, nil
+	// Reuse existing inventories (including legacy single-file revisions).
+	if existing, ok, err := m.reuseImport(ctx, setDigest, opts.Aliases); err != nil || ok {
+		return existing, err
 	}
 
 	// Materialize the managed files: copies or managed symlinks, preserving
@@ -326,29 +310,21 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 
 	now := nowRFC3339()
 	set := store.ModelSet{
-		SetDigest:      setDigest,
-		Source:         "local:" + repo + "@" + rev,
-		Org:            LocalOrg,
-		Repo:           repo,
-		Revision:       rev,
-		Quant:          quant,
-		Format:         aliases.FormatSafetensors,
-		Origin:         origin,
-		BaseDir:        baseDir,
-		Members:        members,
-		Metadata:       configInfo.ToStoreMetadata(),
-		Aliases:        append([]string(nil), opts.Aliases...),
+		SetDigest: setDigest,
+		Source:    "local:" + repo + "@" + rev,
+		Org:       LocalOrg,
+		Repo:      repo,
+		Revision:  rev,
+		Quant:     quant,
+		Format:    aliases.FormatSafetensors,
+		Origin:    origin,
+		BaseDir:   baseDir,
+		Members:   members,
+		Metadata:  configInfo.ToStoreMetadata(),
+
 		VerifiedOrigin: VerifiedOriginLocalImport,
 		CreatedAt:      now,
 		LastUsedAt:     now,
 	}
-	if uerr := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
-		d.Sets[setDigest] = set
-		return nil
-	}); uerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: commit inventory: %w", dirPath, uerr)
-	}
-	// Seed the disposable symlink verification cache (symlink mode only).
-	m.seedSymlinkCache(set)
-	return set, nil
+	return m.publishImport(ctx, set, opts.Aliases)
 }

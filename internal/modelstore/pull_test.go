@@ -533,3 +533,29 @@ func TestPullNestedQuantLayoutCatalogResolution(t *testing.T) {
 		t.Errorf("resolved roles = %d weights-shard + %d mmproj, want 2 + 1", shards, projs)
 	}
 }
+
+func TestPinnedReuseHonorsSelection(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("model-Q4_K_M.gguf", buildSyntheticGGUF(t, "llama", 3, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 2) }))
+	hub.addFile("model-Q8_0.gguf", buildSyntheticGGUF(t, "llama", 4, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 3) }))
+	hub.addFile("mmproj-model-f16.gguf", buildMMProjGGUF(t))
+	hub.addFile("mmproj-model-f32.gguf", buildMMProjGGUF(t))
+	ms, _ := newTestManager(t, srv.URL, nil)
+	ref := "hf:TestOrg/SharedRepo"
+	pin := "@" + hub.commit
+	first := mustPull(t, ms, ref+":Q4_K_M"+pin, PullOptions{})
+	second := mustPull(t, ms, ref+":Q8_0"+pin, PullOptions{})
+	if first.SetDigest == second.SetDigest || second.Quant != "Q8_0" {
+		t.Fatalf("wrong pinned quant: %s", second.Quant)
+	}
+	for _, sel := range []string{"f16", "f32"} {
+		set := mustPull(t, ms, ref+pin, PullOptions{Quant: "q4_k_m", IncludeVision: true, MMProjSelector: sel})
+		if len(set.Members) != 2 || !strings.Contains(set.Members[1].RelativePath, sel) {
+			t.Fatalf("wrong projector: %+v", set.Members)
+		}
+	}
+	srv.Close()
+	if set := mustPull(t, ms, ref+pin, PullOptions{Quant: "q4_k_m"}); set.SetDigest != first.SetDigest {
+		t.Error("offline lookup changed selection")
+	}
+}

@@ -9,6 +9,7 @@ package modelstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -59,4 +60,70 @@ func (m *Manager) SetAliases(ctx context.Context, setDigest string, newAliases [
 		return store.ModelSet{}, err
 	}
 	return updated, nil
+}
+
+// reuseImport handles repeated imports without rewriting the model files.
+// Check for conflicts before copying large files, then check again at commit.
+func (m *Manager) reuseImport(ctx context.Context, digest string, names []string) (store.ModelSet, bool, error) {
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return store.ModelSet{}, false, err
+	}
+	set, ok := doc.Sets[digest]
+	if !ok {
+		return store.ModelSet{}, false, mergeImportAliases(doc, &store.ModelSet{SetDigest: digest}, names)
+	}
+	if len(names) > 0 {
+		err = m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
+			var found bool
+			set, found = d.Sets[digest]
+			if !found {
+				return fmt.Errorf("%w: %s", ErrModelNotFound, digest)
+			}
+			if err := mergeImportAliases(d, &set, names); err != nil {
+				return err
+			}
+			d.Sets[digest] = set
+			return nil
+		})
+	}
+	if err != nil {
+		return store.ModelSet{}, false, err
+	}
+	m.seedSymlinkCache(set)
+	return set, true, nil
+}
+
+func (m *Manager) publishImport(ctx context.Context, set store.ModelSet, names []string) (store.ModelSet, error) {
+	err := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
+		if existing, ok := d.Sets[set.SetDigest]; ok {
+			set = existing
+		}
+		if err := mergeImportAliases(d, &set, names); err != nil {
+			return err
+		}
+		d.Sets[set.SetDigest] = set
+		return nil
+	})
+	if err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: commit import: %w", err)
+	}
+	m.seedSymlinkCache(set)
+	return set, nil
+}
+
+func mergeImportAliases(d *store.ModelInventoryDoc, set *store.ModelSet, names []string) error {
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" || slices.Contains(set.Aliases, name) {
+			continue
+		}
+		for digest, other := range d.Sets {
+			if digest != set.SetDigest && slices.Contains(other.Aliases, name) {
+				return fmt.Errorf("%w: alias %q already belongs to %s", ErrAmbiguousModel, name, digest)
+			}
+		}
+		set.Aliases = append(set.Aliases, name)
+	}
+	return nil
 }
