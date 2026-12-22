@@ -54,6 +54,12 @@ type PullProgress struct {
 	Phase PullPhase
 	// RelativePath is the member relative path, or "" for set-level events.
 	RelativePath string
+	// DestPath is the on-disk destination of RelativePath ("" until the
+	// plan is resolved; set-level events carry "").
+	DestPath string
+	// CanonicalRef is the resolved canonical reference ("" until the plan
+	// is resolved).
+	CanonicalRef string
 	// BytesTransferred is the bytes now held by the member's .partial file.
 	BytesTransferred int64
 	// ResumedFrom is the byte offset the current attempt resumed from.
@@ -119,11 +125,87 @@ type PullOptions struct {
 // The per-model flock is held for filesystem mutations and released on
 // every exit path; the modelInventory store lock is only held for the short
 // read/commit transactions — never across Hub queries, downloads or hashing.
+//
+// Pull is the journaling wrapper around pullInternal: it records one
+// cross-process activity-journal entry (internal/download) for the whole
+// invocation — updated from every progress event, finalized with the
+// terminal outcome — so a TUI in another process can list CLI-started
+// pulls as live downloads and keep their completions as recent history.
+// Journaling is best-effort and never influences the pull itself.
 func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (store.ModelSet, error) {
+	var rec *download.ActivityWriter
+	if strings.TrimSpace(input) != "" {
+		var procStart uint64
+		if st, serr := store.ReadProcStartTime(os.Getpid()); serr == nil {
+			procStart = st
+		}
+		if w, werr := download.NewActivityWriter(
+			download.ActivityDir(m.paths.CacheHome()),
+			input, opts.Label, os.Getpid(), procStart); werr == nil {
+			rec = w
+		}
+	}
+	if rec != nil {
+		orig := opts.OnProgress
+		opts.OnProgress = func(p PullProgress) {
+			rec.Update(download.ActivityUpdate{
+				CanonicalRef: p.CanonicalRef,
+				Phase:        string(p.Phase),
+				Detail:       p.RelativePath,
+				DestPath:     p.DestPath,
+				BytesDone:    p.BytesTransferred,
+				TotalBytes:   p.TotalBytes,
+				ResumedFrom:  p.ResumedFrom,
+				MembersDone:  p.MembersDone,
+				MembersTotal: p.MembersTotal,
+			})
+			if orig != nil {
+				orig(p)
+			}
+		}
+	}
+	set, err := m.pullInternal(ctx, input, opts)
+	if rec != nil {
+		if err != nil {
+			rec.Finalize(download.ActivityFailed, "", err)
+		} else {
+			rec.Finalize(download.ActivityComplete, pullActivityDisplay(set), nil)
+		}
+	}
+	return set, err
+}
+
+// pullActivityDisplay renders the published-set identity recorded in the
+// activity journal on completion ("<org>/<repo>@<short-rev>").
+func pullActivityDisplay(set store.ModelSet) string {
+	if set.Org != "" && set.Repo != "" {
+		d := set.Org + "/" + set.Repo
+		if rev := set.Revision; rev != "" {
+			if len(rev) > 12 {
+				rev = rev[:12]
+			}
+			d += "@" + rev
+		}
+		return d
+	}
+	return set.Source
+}
+
+func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptions) (store.ModelSet, error) {
 	if strings.TrimSpace(input) == "" {
 		return store.ModelSet{}, errors.New("modelstore: pull: input reference must not be empty")
 	}
+	// Enrichment captured for progress events once the plan is resolved
+	// (canonical ref + per-member destination paths).
+	var destByRel map[string]string
+	canonicalRef := ""
 	emit := func(p PullProgress) {
+		if p.RelativePath != "" && destByRel != nil {
+			p.DestPath = destByRel[p.RelativePath]
+		}
+		if canonicalRef != "" {
+			p.CanonicalRef = canonicalRef
+		}
 		if opts.OnProgress != nil {
 			opts.OnProgress(p)
 		}
@@ -158,6 +240,7 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 	if err != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: %w", input, err)
 	}
+	canonicalRef = plan.CanonicalRef
 
 	// Validate every member destination inside the model directory
 	// (traversal, absolute paths, escaping symlinks, duplicates rejected).
@@ -182,6 +265,11 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		}
 		seenDest[dest] = true
 		dests[i] = dest
+	}
+
+	destByRel = make(map[string]string, len(plan.Members))
+	for i, mem := range plan.Members {
+		destByRel[mem.RelativePath] = dests[i]
 	}
 
 	// Step 2: resolve missing trusted metadata via 1D probe (Hub queries;
