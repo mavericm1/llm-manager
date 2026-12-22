@@ -546,9 +546,16 @@ func (m *Model) openAliasForm() tea.Cmd {
 			pre.Quant = strings.ToLower(strings.TrimSpace(row.Entry.Quant))
 			pre.Description = strings.TrimSpace(row.Entry.Description)
 		case row.HasModel:
-			pre.HFRef = row.Model.HFRef
+			if strings.HasPrefix(row.Model.HFRef, store.RefPrefixHub) {
+				pre.HFRef = row.Model.HFRef
+			}
 			pre.Quant = strings.ToLower(strings.TrimSpace(row.Model.Quant))
 			pre.Description = strings.TrimSpace(row.Model.Description)
+		case row.HasSet:
+			if strings.HasPrefix(row.Set.Source, store.RefPrefixHub) {
+				pre.HFRef = row.Set.Source
+				pre.Quant = strings.ToLower(strings.TrimSpace(row.Set.Quant))
+			}
 		}
 	}
 	return m.openAliasEditForm("", "", pre)

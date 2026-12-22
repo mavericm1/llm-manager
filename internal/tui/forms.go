@@ -49,6 +49,11 @@ type formField struct {
 	// Required marks a field that must not be empty (submitForm blocks
 	// with an inline error).
 	Required bool
+	// pickLabel and onPick optionally attach a clickable / Ctrl+L / F2
+	// picker button to a text field (e.g. choosing a local model for ref)
+	// while still allowing free-form typing.
+	pickLabel string
+	onPick    func(m *Model, f *formModal) tea.Cmd
 }
 
 func newTextField(label, value, hint string) formField {
@@ -96,6 +101,18 @@ func newChoiceField(label string, options []string, idx int) formField {
 // text returns the text value.
 func (f *formField) text() string { return strings.TrimSpace(f.input.Value()) }
 
+// pickButton renders the optional inline picker button for a text field.
+func (f *formField) pickButton() string {
+	if f.onPick == nil {
+		return ""
+	}
+	lbl := f.pickLabel
+	if lbl == "" {
+		lbl = "[Pick]"
+	}
+	return buttonStyle.Render(lbl)
+}
+
 // textView renders the field's current value for display.
 func (f *formField) textView(focused bool) string {
 	switch f.Kind {
@@ -103,6 +120,9 @@ func (f *formField) textView(focused bool) string {
 		v := f.input.View()
 		if focused {
 			v = lipgloss.NewStyle().Foreground(colorCyan).Render(v)
+		}
+		if btn := f.pickButton(); btn != "" {
+			v += " " + btn
 		}
 		return v
 	case fieldBool:
@@ -191,6 +211,39 @@ func (f *formModal) findField(label string) *formField {
 	return nil
 }
 
+// pickerFieldIndex returns the focused field's index when it has an onPick
+// callback, or the unique picker-enabled field index across the form (-1 if
+// none or ambiguous).
+func (f *formModal) pickerFieldIndex() int {
+	if f.cursor >= 0 && f.cursor < len(f.fields) && f.fields[f.cursor].onPick != nil {
+		return f.cursor
+	}
+	found := -1
+	for i := range f.fields {
+		if f.fields[i].onPick != nil {
+			if found >= 0 {
+				return -1
+			}
+			found = i
+		}
+	}
+	return found
+}
+
+// fieldLine renders one field row (shared by formContent and mouse hit-testing).
+func (f *formModal) fieldLine(i int, focused bool) string {
+	field := &f.fields[i]
+	marker := "  "
+	if focused {
+		marker = "> "
+	}
+	label := mutedStyle.Render(field.Label)
+	if focused {
+		label = titleStyle.Render(field.Label)
+	}
+	return fmt.Sprintf("%s%-18s %s", marker, label, field.textView(focused))
+}
+
 // focusInput focuses the active text field.
 func (f *formModal) focusInput() tea.Cmd {
 	if f.cursor < len(f.fields) && f.fields[f.cursor].Kind == fieldText {
@@ -218,6 +271,16 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	// Ctrl+S submits from anywhere.
 	if keyMsg.Type == tea.KeyCtrlS {
 		return f.submitForm(m)
+	}
+	// Ctrl+L / F2 opens the picker attached to the focused field (or the
+	// sole picker-enabled field in the form when another field is focused).
+	if keyMsg.Type == tea.KeyCtrlL || keyMsg.Type == tea.KeyF2 {
+		if idx := f.pickerFieldIndex(); idx >= 0 {
+			f.blurAll()
+			f.cursor = idx
+			return f.fields[idx].onPick(m, f), false
+		}
+		return nil, false
 	}
 	// Left/Right cycle choice fields; on text fields they move the text
 	// cursor (the input router below handles them).
@@ -424,16 +487,7 @@ func (f *formModal) formContent(cost []int, start, end int) string {
 	for i := start; i < end; i++ {
 		field := &f.fields[i]
 		focused := i == f.cursor
-		marker := "  "
-		if focused {
-			marker = "> "
-		}
-		label := mutedStyle.Render(field.Label)
-		if focused {
-			label = titleStyle.Render(field.Label)
-		}
-		line := fmt.Sprintf("%s%-18s %s", marker, label, field.textView(focused))
-		b.WriteString(line + "\n")
+		b.WriteString(f.fieldLine(i, focused) + "\n")
 		if field.Error != "" {
 			b.WriteString(errStyle.Render("    ⚠ "+field.Error) + "\n")
 		} else if field.Hint != "" && focused {
@@ -518,9 +572,18 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	}
 	for i := start; i < end; i++ {
 		if r < cost[i] {
+			field := &f.fields[i]
+			if r == 0 && field.onPick != nil {
+				lineW := lipglossWidth(f.fieldLine(i, i == f.cursor))
+				btnW := lipglossWidth(field.pickButton())
+				if col >= lineW-btnW && col < lineW {
+					f.blurAll()
+					f.cursor = i
+					return field.onPick(m, f), false
+				}
+			}
 			f.blurAll()
 			f.cursor = i
-			field := &f.fields[i]
 			switch field.Kind {
 			case fieldBool:
 				f.toggleBool(i)
@@ -1032,13 +1095,16 @@ type paletteAction struct {
 }
 
 // paletteModal is the filterable command palette (":" or Ctrl+P) and
-// reusable list-picker modal (e.g. vision projector selection).
+// reusable list-picker modal (e.g. vision projector or model selection).
 type paletteModal struct {
 	title   string
 	actions []paletteAction
 	filter  textinput.Model
 	cursor  int
 	matches []int
+	// onCancel, when non-nil, runs on Esc or an outside-box click (e.g. to
+	// restore a parent form modal).
+	onCancel func(m *Model) tea.Cmd
 }
 
 func newPaletteModal(actions []paletteAction) *paletteModal {
@@ -1079,6 +1145,9 @@ func (p *paletteModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	}
 	switch keyMsg.Type {
 	case tea.KeyEsc:
+		if p.onCancel != nil {
+			return p.onCancel(m), true
+		}
 		return nil, true
 	case tea.KeyUp:
 		if p.cursor > 0 {
@@ -1160,6 +1229,9 @@ func (p *paletteModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	boxX, boxY, boxW, boxH := modalBoxOrigin(box, m.width, m.height)
 	inside := msg.X >= boxX && msg.X < boxX+boxW && msg.Y >= boxY && msg.Y < boxY+boxH
 	if !inside {
+		if p.onCancel != nil {
+			return p.onCancel(m), true
+		}
 		return nil, true // click outside closes the palette
 	}
 	row, _, ok := modalContentPos(box, m.width, m.height, msg)

@@ -295,8 +295,9 @@ good; revoked wins; staged fallback).
 | `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by id / ref / quant / description / status |
 | `Enter` | full catalog-entry detail viewer (id, hf_ref, quant, revision, engine policy, router flag, status, capabilities, description and **every parsed runtime option** — `context_size`, `extra_args`, …) |
-| `n` / `a` | add an entry (full runtime options + optional profile persistence) |
+| `n` / `a` | add an entry (full runtime options + optional profile persistence; `Ctrl+L` / `F2` or click `[Pick]` on `ref` opens a filterable local/running model picker while still allowing free typing) |
 | `e` | edit the selected entry |
+| `c` | clone the selected entry (prefilled, non-colliding ID) |
 | `t` | toggle router-exposed |
 | `d` | remove the selected entry |
 | `R` | hot-reload the **running** server catalog |
@@ -305,6 +306,14 @@ good; revoked wins; staged fallback).
 
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
+
+In the catalog add/edit form, toggling `vision` automatically adds or removes
+the `vision` slug in `capabilities` (informational catalog metadata; `/v1/models`
+derives runtime capabilities such as `multimodal` from the resolved engine and
+workload), exposes an `mmproj` projector selector whenever at least one local
+projector is discovered (`(auto)` uses the model set's recorded `mmproj` member;
+explicit choices pin `--mmproj`), and displays an inline note naming the default
+or selected projector that will load.
 
 ### 7. Aliases & Profiles — unified aliases + `profiles.toml`
 
@@ -328,8 +337,8 @@ every edit or delete — even when `aliases.toml` does not exist.
 | `v` / `[` / `]` | switch aliases ↔ profiles |
 | `f` | cycle the source filter: `all` → `catalog` → `model` → `global` |
 | `/` | case-insensitive filter over name / source / target / details (typing `ct256` immediately finds `qwen4-atx-4.6bpw-ct256k`) |
-| `n` / `a` | add a **global** alias (`aliases.toml`) |
-| `C` | add a **catalog** entry (`downloadableModels.json`) |
+| `n` / `a` | add a **global** alias (`aliases.toml`, prefilled from the selected row with `name` blank) |
+| `C` | add a **catalog** entry (`downloadableModels.json`, prefilled from the selected row with `id` blank) |
 | `e` / `d` | edit / delete the selected row (source-aware — see below) |
 
 Context-aware row actions:
