@@ -127,6 +127,33 @@ func catalogPrefillFromSet(set store.ModelSet) catalogPrefill {
 	}
 }
 
+// catalogPrefillForNewEntry derives the prefill of the aliases-tab "C"
+// (add catalog entry) action: when a row is selected, its payload seeds the
+// form. The client-facing ID stays blank so the user types a fresh one —
+// submitting must never silently overwrite the source entry.
+func (m *Model) catalogPrefillForNewEntry() catalogPrefill {
+	pre := catalogPrefill{EnginePolicy: "auto", RouterExposed: true}
+	row, ok := m.selectedUnifiedRow()
+	if !ok {
+		return pre
+	}
+	switch {
+	case row.HasModel:
+		p := catalogPrefillFromEntry(row.Model)
+		p.ID = ""
+		p.Existing = false
+		return p
+	case row.HasSet:
+		p := catalogPrefillFromSet(row.Set)
+		p.ID = ""
+		return p
+	case row.HasEntry:
+		pre.Ref = row.Entry.HFRef
+		return pre
+	}
+	return pre
+}
+
 // updateCatalog routes the catalog tab keys.
 func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	count := len(m.catalog.filteredRows())
@@ -360,13 +387,13 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 		newTextField("revision", pre.Revision, "pinned revision or ref (default: main)"),
 		newTextField("description", pre.Description, "human-readable description"),
 		newChoiceField("engine-policy", policyOpts, policyIdx),
-		newTextField("capabilities", strings.Join(pre.Capabilities, ","), "comma-separated capability slugs (e.g. chat,completions)"),
+		newTextField("capabilities", strings.Join(pre.Capabilities, ","), "comma-separated capability slugs (e.g. chat,completions,embeddings,vision,multimodal,image_generation; pattern: ^[a-z0-9][a-z0-9_-]*$)"),
 		newBoolField("router-exposed", pre.RouterExposed),
 		newTextField("profile", pre.ProfileName, "named runtime profile persisted with the entry (optional)"),
 	}
 	rtFields := runtimeFormFields()
 
-	// Discover local vision projectors for this model: when more than one
+	// Discover local vision projectors for this model: when at least one
 	// mmproj file exists, expose a selectable "mmproj" choice right after
 	// "vision" ("(auto)" lets the engine auto-pick one).
 	var mmprojs []LocalMMProj
@@ -380,7 +407,7 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 	}
 	mmprojIdx := 0
 	presetCopy := pre.Options
-	if len(mmprojs) > 1 && presetCopy != nil {
+	if len(mmprojs) >= 1 && presetCopy != nil {
 		cp := *presetCopy
 		var selected string
 		selected, cp.ExtraArgs = extractMMProjFlag(cp.ExtraArgs)
@@ -397,7 +424,7 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 	if presetCopy != nil {
 		applyPresetToForm(rtFields, *presetCopy)
 	}
-	if len(mmprojs) > 1 {
+	if len(mmprojs) >= 1 {
 		mmOpts := make([]string, 0, len(mmprojs)+1)
 		mmOpts = append(mmOpts, "(auto)")
 		for _, p := range mmprojs {
@@ -430,6 +457,13 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 	f := &formModal{
 		title:  title,
 		fields: fields,
+		onBoolToggle: func(fm *formModal, idx int) {
+			fld := &fm.fields[idx]
+			if fld.Kind == fieldBool && fld.Label == "vision" {
+				syncVisionCapability(fm, fld.value)
+			}
+		},
+		note: catalogVisionNote(mmprojs),
 		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd {
 			return m.submitCatalogForm(pre.Existing, values, checks, choices, mmprojs)
 		},
@@ -458,6 +492,51 @@ func extractMMProjFlag(args []string) (string, []string) {
 		out = append(out, args[i])
 	}
 	return last, out
+}
+
+// syncVisionCapability keeps the capabilities CSV in step with the vision
+// toggle: checking vision appends the "vision" slug (alongside chat etc.),
+// unchecking removes it. Other slugs are preserved as-is.
+func syncVisionCapability(fm *formModal, on bool) {
+	fld := fm.findField("capabilities")
+	if fld == nil || fld.Kind != fieldText {
+		return
+	}
+	parts := parseCSV(fld.text())
+	out := make([]string, 0, len(parts)+1)
+	has := false
+	for _, p := range parts {
+		if p == "vision" {
+			has = true // collapse accidental duplicates
+			continue
+		}
+		out = append(out, p)
+	}
+	if on && !has {
+		out = append(out, "vision")
+	}
+	fld.input.SetValue(strings.Join(out, ","))
+}
+
+// catalogVisionNote renders the catalog form's vision→mmproj summary line:
+// while vision is checked it names the projector that will load (the chosen
+// one, or the engine's auto-pick); while vision is unchecked it stays empty.
+func catalogVisionNote(mmprojs []LocalMMProj) func(f *formModal) string {
+	return func(f *formModal) string {
+		v := f.findField("vision")
+		if v == nil || !v.value {
+			return ""
+		}
+		if len(mmprojs) == 0 {
+			return "vision on → no local mmproj found; the engine auto-picks the model's projector"
+		}
+		mm := f.findField("mmproj")
+		if mm == nil || mm.Kind != fieldChoice || mm.idx <= 0 || mm.idx > len(mmprojs) {
+			return fmt.Sprintf("vision on → mmproj: (auto), the engine picks among %d local projector(s)", len(mmprojs))
+		}
+		p := mmprojs[mm.idx-1]
+		return fmt.Sprintf("vision on → mmproj: %s (%s)", p.Filename, HumanBytes(p.Size))
+	}
 }
 
 // applyPresetToForm pre-fills the runtime-option fields from a persisted
@@ -533,10 +612,10 @@ func (m *Model) submitCatalogForm(existing bool, values map[string]string, check
 		m.setStatusErr("%v", err)
 		return nil
 	}
-	// When multiple local mmproj files were presented via the choice field,
-	// apply the chosen projector when vision is enabled (index 0 = "(auto)"
-	// leaves --mmproj unset so the engine auto-picks the model's projector).
-	if len(mmprojs) > 1 {
+	// When local mmproj files were presented via the choice field, apply the
+	// chosen projector when vision is enabled (index 0 = "(auto)" leaves
+	// --mmproj unset so the engine auto-picks the model's projector).
+	if len(mmprojs) >= 1 {
 		_, opts.ExtraArgs = extractMMProjFlag(opts.ExtraArgs)
 		if checks["vision"] {
 			if idx := choices["mmproj"]; idx > 0 && idx <= len(mmprojs) {

@@ -258,12 +258,12 @@ func (m *Model) updateAliasesProfiles(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.refreshAliasesProfiles()
 	case "n", "a":
 		if m.aliasesProfiles.view == 0 {
-			return m, m.openAliasForm("", "")
+			return m, m.openAliasForm()
 		}
 		return m, m.openProfileForm("", false)
 	case "C": // add a new catalog entry (downloadableModels.json)
 		if m.aliasesProfiles.view == 0 {
-			return m, m.openCatalogForm(catalogPrefill{EnginePolicy: "auto", RouterExposed: true})
+			return m, m.openCatalogForm(m.catalogPrefillForNewEntry())
 		}
 		return m, nil
 	case "e":
@@ -533,9 +533,25 @@ func formatRuntimeOptions(opts adapters.RuntimeOptions) string {
 	return b.String()
 }
 
-// openAliasForm adds one global alias (aliases.toml).
-func (m *Model) openAliasForm(name, quant string) tea.Cmd {
-	return m.openAliasEditForm(name, "", config.AliasEntry{HFRef: "", Quant: quant})
+// openAliasForm adds one global alias (aliases.toml). When an alias-list row
+// is selected, its payload prefills the form: the HF ref and quant carry over
+// and the description seeds the free-text field; the alias name stays empty
+// so the user types a fresh one.
+func (m *Model) openAliasForm() tea.Cmd {
+	pre := config.AliasEntry{}
+	if row, ok := m.selectedUnifiedRow(); ok {
+		switch {
+		case row.HasEntry:
+			pre.HFRef = row.Entry.HFRef
+			pre.Quant = strings.ToLower(strings.TrimSpace(row.Entry.Quant))
+			pre.Description = strings.TrimSpace(row.Entry.Description)
+		case row.HasModel:
+			pre.HFRef = row.Model.HFRef
+			pre.Quant = strings.ToLower(strings.TrimSpace(row.Model.Quant))
+			pre.Description = strings.TrimSpace(row.Model.Description)
+		}
+	}
+	return m.openAliasEditForm("", "", pre)
 }
 
 // openAliasEditForm is the shared alias add/edit form.

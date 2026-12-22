@@ -160,6 +160,35 @@ type formModal struct {
 
 	// onSubmit receives the form values when the user submits.
 	onSubmit func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd
+
+	// onBoolToggle, when non-nil, is called with the toggled field's index
+	// after a bool field flips (Space, Enter or mouse click all route
+	// through toggleBool).
+	onBoolToggle func(f *formModal, idx int)
+	// note, when non-nil, renders one extra muted line just above the
+	// Submit/Cancel row (the form's line budget reserves for it).
+	note func(f *formModal) string
+}
+
+// toggleBool flips the bool field at idx and fires the onBoolToggle hook;
+// every bool-toggle path (Space, Enter, mouse click) routes through here so
+// the hook never misses a flip.
+func (f *formModal) toggleBool(idx int) {
+	f.fields[idx].toggle()
+	if f.onBoolToggle != nil {
+		f.onBoolToggle(f, idx)
+	}
+}
+
+// findField returns the field with the given label, or nil when the form has
+// no such field.
+func (f *formModal) findField(label string) *formField {
+	for i := range f.fields {
+		if f.fields[i].Label == label {
+			return &f.fields[i]
+		}
+	}
+	return nil
 }
 
 // focusInput focuses the active text field.
@@ -206,7 +235,7 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	if keyMsg.Type == tea.KeySpace && f.cursor < len(f.fields) {
 		switch f.fields[f.cursor].Kind {
 		case fieldBool:
-			f.fields[f.cursor].toggle()
+			f.toggleBool(f.cursor)
 			return nil, false
 		case fieldChoice:
 			f.fields[f.cursor].cycleRight()
@@ -249,7 +278,7 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			}
 			return f.submitForm(m)
 		case fieldBool:
-			field.toggle()
+			f.toggleBool(f.cursor)
 			return nil, false
 		case fieldChoice:
 			field.cycleRight()
@@ -317,10 +346,14 @@ func (f *formModal) submitForm(m *Model) (tea.Cmd, bool) {
 // formLineBudget is the line budget inside the form box: border(2) +
 // padding(2) + title(1) + blank(1) + blank(1) + submit row(1) + the
 // trailing newline the border renderer adds (1) = 9 lines of chrome; one
-// more line is reserved for the scroll indicator. Shared by view and the
-// mouse hit-testing so the geometry never drifts.
-func formLineBudget(height int) (budget, maxLines int) {
+// more line is reserved for the scroll indicator, and one more for the
+// optional note line (formModal.note). Shared by view and the mouse
+// hit-testing so the geometry never drifts.
+func (f *formModal) formLineBudget(height int) (budget, maxLines int) {
 	budget = height - 9
+	if f.note != nil {
+		budget--
+	}
 	if budget < 3 {
 		budget = 3
 	}
@@ -374,7 +407,7 @@ func (f *formModal) formWindow(maxLines int) (cost []int, start, end int) {
 // always inside the visible window, ▲/▼ indicators mark hidden fields and
 // the Submit/Cancel row is always visible.
 func (f *formModal) view(width, height int) string {
-	_, maxLines := formLineBudget(height)
+	_, maxLines := f.formLineBudget(height)
 	cost, start, end := f.formWindow(maxLines)
 	box := modalStyle.Render(f.formContent(cost, start, end))
 	return centerModal(box, width, height)
@@ -410,6 +443,11 @@ func (f *formModal) formContent(cost []int, start, end int) string {
 	if end < n {
 		b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▼ %d more below", n-end)) + "\n")
 	}
+	if f.note != nil {
+		if s := f.note(f); s != "" {
+			b.WriteString(mutedStyle.Render("  "+s) + "\n")
+		}
+	}
 	b.WriteString("\n")
 	if f.cursor >= len(f.fields) {
 		b.WriteString("  " + selectedRowStyle.Render(" Submit ") + "  " + mutedStyle.Render(" Cancel ") +
@@ -424,7 +462,7 @@ func (f *formModal) formContent(cost []int, start, end int) string {
 // formBox renders the modal box exactly as view does (shared with the
 // mouse hit-testing).
 func (f *formModal) formBox(m *Model) string {
-	_, maxLines := formLineBudget(m.height)
+	_, maxLines := f.formLineBudget(m.height)
 	cost, start, end := f.formWindow(maxLines)
 	return modalStyle.Render(f.formContent(cost, start, end))
 }
@@ -458,7 +496,7 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	default:
 		return nil, false
 	}
-	_, maxLines := formLineBudget(m.height)
+	_, maxLines := f.formLineBudget(m.height)
 	cost, start, end := f.formWindow(maxLines)
 	row, col, ok := modalContentPos(f.formBox(m), m.width, m.height, msg)
 	if !ok {
@@ -485,7 +523,7 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 			field := &f.fields[i]
 			switch field.Kind {
 			case fieldBool:
-				field.toggle()
+				f.toggleBool(i)
 			case fieldChoice:
 				field.cycleRight()
 			}
@@ -500,6 +538,9 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	want := 1
 	if end < n {
 		want = 2 // ▼ + blank
+	}
+	if f.note != nil && f.note(f) != "" {
+		want++ // the note line sits above the blank line
 	}
 	if r != want {
 		return nil, false
