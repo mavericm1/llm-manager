@@ -33,7 +33,14 @@
 #                         in the sibling <root>/lib — asserting PASS when the
 #                         ".." resolves inside the package root, FAIL when it
 #                         resolves outside, and FAIL when the declared
-#                         package root does not contain the sibling lib.
+#                         package root does not contain the sibling lib;
+#                         plus a "."-component case ($ORIGIN/./../lib plus
+#                         $ORIGIN/. must PASS when both resolve inside the
+#                         package root) and a non-".." escaping-symlink
+#                         RUNPATH case ($ORIGIN/escape -> a directory outside
+#                         the package root must FAIL, proving the realpath -m
+#                         containment check closes symlink escapes for every
+#                         $ORIGIN-relative entry).
 { pkgs }:
 
 let
@@ -222,18 +229,26 @@ let
     HIGH_BIN="$HIGH_ROOT/mock-engine"
     HIGH_SO_REL="lib/libgglhigh.so.1.0.0"
 
+    pass_count=0
+
+    # Highest required GLIBC_<ver> of an ELF (empty when it requires none):
+    # the verneed strings stripped of the GLIBC_ prefix, version-sorted.
+    # Used to derive --glibc-max ceilings dynamically from the fixtures so
+    # the PASS cases stay correct across glibc bumps.
+    glibc_max_of() {
+      readelf -V "$1" \
+        | grep -oE 'GLIBC_[0-9][0-9.]*' \
+        | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1 || true
+    }
+
     # The fixture is compiled against this Nix glibc; derive the --glibc-max
     # ceiling dynamically from its own required symbol versions so the PASS
     # case stays correct across glibc bumps.
-    PU_GLIBC_MAX="$(readelf -V "$PU_BIN" \
-      | grep -oE 'GLIBC_[0-9][0-9.]*' \
-      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
+    PU_GLIBC_MAX="$(glibc_max_of "$PU_BIN")"
     if [ -z "$PU_GLIBC_MAX" ]; then
       echo "FAIL - could not derive a glibc ceiling from the fixture" >&2
       exit 1
     fi
-
-    pass_count=0
 
     # Assert the verifier exits 0 for the given invocation.
     expect_pass() {
@@ -261,6 +276,30 @@ let
       if ! grep -q '^ERROR: ' "$out/fail.log"; then
         echo "FAIL - $desc (expected an 'ERROR: ' line on stderr)" >&2
         cat "$out/fail.log" >&2
+        exit 1
+      fi
+      pass_count=$((pass_count + 1))
+      echo "ok   - $desc"
+    }
+
+    # Assert the verifier exits non-zero, explains itself with an
+    # "ERROR: ..." line, AND the combined output matches the given grep
+    # pattern (used where the failure REASON is the point of the test).
+    expect_fail_matching() {
+      local desc="$1" pattern="$2"
+      shift 2
+      if "$@" > "$out/fail-match.log" 2>&1; then
+        echo "FAIL - $desc (expected non-zero exit, got 0)" >&2
+        exit 1
+      fi
+      if ! grep -q '^ERROR: ' "$out/fail-match.log"; then
+        echo "FAIL - $desc (expected an 'ERROR: ' line on stderr)" >&2
+        cat "$out/fail-match.log" >&2
+        exit 1
+      fi
+      if ! grep -q "$pattern" "$out/fail-match.log"; then
+        echo "FAIL - $desc (expected the failure to match '$pattern')" >&2
+        cat "$out/fail-match.log" >&2
         exit 1
       fi
       pass_count=$((pass_count + 1))
@@ -330,12 +369,8 @@ let
     #     ceiling while a bundled .so overran it). Derive both ceilings
     #     from the fixture itself and assert the fixture invariant that
     #     the bundled .so ceiling exceeds the executable ceiling.
-    HIGH_SO_MAX="$(readelf -V "$HIGH_ROOT/$HIGH_SO_REL" \
-      | grep -oE 'GLIBC_[0-9][0-9.]*' \
-      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
-    HIGH_EXE_MAX="$(readelf -V "$HIGH_BIN" \
-      | grep -oE 'GLIBC_[0-9][0-9.]*' \
-      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
+    HIGH_SO_MAX="$(glibc_max_of "$HIGH_ROOT/$HIGH_SO_REL")"
+    HIGH_EXE_MAX="$(glibc_max_of "$HIGH_BIN")"
     if [ -z "$HIGH_SO_MAX" ] || [ -z "$HIGH_EXE_MAX" ]; then
       echo "FAIL - could not derive glibc ceilings from the high-glibc fixture" >&2
       exit 1
@@ -347,19 +382,10 @@ let
 
     # Ceiling covering only the executable: the bundled .so overrun must
     # be rejected and the error must name the offending .so.
-    if verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$HIGH_EXE_MAX" \
-      "$HIGH_BIN" > "$out/so-ceiling.log" 2>&1; then
-      echo "FAIL - bundled .so GLIBC overrun must be rejected at --glibc-max $HIGH_EXE_MAX" >&2
-      cat "$out/so-ceiling.log" >&2
-      exit 1
-    fi
-    if ! grep -q "$HIGH_SO_REL" "$out/so-ceiling.log"; then
-      echo "FAIL - the rejection must name the bundled .so '$HIGH_SO_REL'" >&2
-      cat "$out/so-ceiling.log" >&2
-      exit 1
-    fi
-    pass_count=$((pass_count + 1))
-    echo "ok   - prebuilt-upstream: bundled .so GLIBC overrun FAIL (names the .so)"
+    expect_fail_matching "prebuilt-upstream: bundled .so GLIBC overrun FAIL (names the .so)" \
+      "$HIGH_SO_REL" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$HIGH_EXE_MAX" \
+      "$HIGH_BIN"
 
     # Ceiling covering BOTH the executable and the bundled .so: PASS.
     expect_pass "prebuilt-upstream: bundled .so covered by --glibc-max PASS" \
@@ -371,9 +397,7 @@ let
     #     lib/ found as the local .so for the non-allowlisted DT_NEEDED.
     SIB_ROOT="${prebuiltUpstreamSiblingLibFixture}"
     SIB_BIN="$SIB_ROOT/bin/mock-engine"
-    SIB_GLIBC_MAX="$(readelf -V "$SIB_BIN" \
-      | grep -oE 'GLIBC_[0-9][0-9.]*' \
-      | sed -e 's/^GLIBC_//' | sort -uV | tail -n 1)"
+    SIB_GLIBC_MAX="$(glibc_max_of "$SIB_BIN")"
     if [ -z "$SIB_GLIBC_MAX" ]; then
       echo "FAIL - could not derive a glibc ceiling from the sibling-lib fixture" >&2
       exit 1
@@ -396,20 +420,36 @@ let
     cp "$SIB_BIN" "$out/escape-root/bin/mock-engine"
     chmod +w "$out/escape-root/bin/mock-engine"
     patchelf --set-rpath '$ORIGIN/../../outside' "$out/escape-root/bin/mock-engine"
-    if verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
-      --package-root "$out/escape-root" "$out/escape-root/bin/mock-engine" \
-      > "$out/escape.log" 2>&1; then
-      echo "FAIL - '..' resolving outside the package root must be rejected" >&2
-      cat "$out/escape.log" >&2
-      exit 1
-    fi
-    if ! grep -q "resolves outside the package root" "$out/escape.log"; then
-      echo "FAIL - the escape rejection must name the containment error" >&2
-      cat "$out/escape.log" >&2
-      exit 1
-    fi
-    pass_count=$((pass_count + 1))
-    echo "ok   - prebuilt-upstream: '..' outside the package root FAIL (names containment)"
+    expect_fail_matching "prebuilt-upstream: '..' outside the package root FAIL (names containment)" \
+      "resolves outside the package root" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
+      --package-root "$out/escape-root" "$out/escape-root/bin/mock-engine"
+
+    # A "." component goes through the same containment proof: with
+    # $ORIGIN/./../lib and $ORIGIN/. both resolving inside the declared
+    # package root, the sibling-lib layout must still PASS.
+    mkdir -p "$out/dot-root/bin"
+    cp "$SIB_BIN" "$out/dot-root/bin/mock-engine"
+    cp -a "$SIB_ROOT/lib" "$out/dot-root/"
+    chmod +w "$out/dot-root/bin/mock-engine"
+    patchelf --set-rpath '$ORIGIN/./../lib:$ORIGIN/.' "$out/dot-root/bin/mock-engine"
+    expect_pass "prebuilt-upstream: '.' component (\$ORIGIN/./../lib) PASS" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
+      --package-root "$out/dot-root" "$out/dot-root/bin/mock-engine"
+
+    # A RUNPATH entry that escapes the package root through a SYMLINK
+    # (no ".." involved) must FAIL too: $ORIGIN/escape points outside the
+    # declared root, proving the realpath -m containment check closes
+    # symlink escapes for every $ORIGIN-relative entry.
+    mkdir -p "$out/symlink-escape-root/bin" "$out/outside-lib"
+    ln -s "$out/outside-lib" "$out/symlink-escape-root/bin/escape"
+    cp "$SIB_BIN" "$out/symlink-escape-root/bin/mock-engine"
+    chmod +w "$out/symlink-escape-root/bin/mock-engine"
+    patchelf --set-rpath '$ORIGIN/escape' "$out/symlink-escape-root/bin/mock-engine"
+    expect_fail_matching "prebuilt-upstream: escaping-symlink RUNPATH FAIL (names containment)" \
+      "resolves outside the package root" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
+      --package-root "$out/symlink-escape-root" "$out/symlink-escape-root/bin/mock-engine"
 
     # Usage errors must fail with an ERROR: line as well.
     expect_fail "missing --class fails" verify-elf "$STATIC"

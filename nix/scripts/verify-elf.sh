@@ -431,6 +431,16 @@ if [ "$CLASS" = "driver-dependent" ]; then
 fi
 
 if [ "$CLASS" = "prebuilt-upstream" ]; then
+  # True when the given resolved directory is the package root itself or
+  # lies strictly inside it. Shared by the RPATH/RUNPATH entry containment
+  # check and the DT_NEEDED local-.so containment check below.
+  is_in_package_root() {
+    case "$1" in
+      "$PACKAGE_ROOT_REAL" | "$PACKAGE_ROOT_REAL"/*) return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+
   # Interpreter: exactly the standard distro loader for the expected arch —
   # no /nix/store, no custom interpreter paths (the global /nix/store leak
   # check above also covers PT_INTERP/DT_RPATH/DT_RUNPATH for every class).
@@ -473,7 +483,11 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
       fi
       # shellcheck disable=SC2016
       if [ "$entry" = '$ORIGIN' ]; then
-        SEARCH_DIRS+=("$EXE_DIR")
+        if is_in_package_root "$EXE_DIR"; then
+          SEARCH_DIRS+=("$EXE_DIR")
+        else
+          err "RPATH/RUNPATH entry '$entry' resolves outside the package root ($PACKAGE_ROOT_REAL): $EXE_DIR"
+        fi
         continue
       fi
       case "$entry" in
@@ -484,40 +498,30 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
             err "RPATH/RUNPATH entry '$entry' is not a safe relative subpath of \$ORIGIN"
             continue
           fi
-          # "." and ".." components: accepted only when the directory the
-          # entry resolves to is provably inside the immutable package root
-          # (owner-approved 2026-12-22). Entries without "."/".." keep the
-          # lexical $ORIGIN-relative form.
-          dotdot=0
-          parts=()
-          IFS='/' read -r -a parts <<< "$sub"
-          for part in "${parts[@]}"; do
-            if [ "$part" = ".." ] || [ "$part" = "." ]; then
-              dotdot=1
-              break
-            fi
-          done
-          if [ "$dotdot" -eq 0 ]; then
-            SEARCH_DIRS+=("$EXE_DIR/$sub")
-            continue
-          fi
-          # realpath -m normalizes without requiring the tail to exist and
-          # resolves symlinks in the existing prefix, so a directory that
-          # escapes the package root — by traversal or by symlink — is
-          # rejected here (mirrors the DT_NEEDED realpath guard below).
+          # EVERY $ORIGIN-relative entry — with or without "."/".."
+          # components — is resolved via "realpath -m" (normalizes "."/".."
+          # lexically, resolves symlinks in the existing prefix, and does
+          # not require the tail to exist) and checked against
+          # $PACKAGE_ROOT_REAL. That rejects both traversal escapes
+          # ($ORIGIN/../../outside) and escaping symlinks (e.g.
+          # $ORIGIN/escape -> /usr/lib, where the link target leaves the
+          # package root even though the entry text itself looks safe),
+          # mirroring the DT_NEEDED containment guard below. Entries
+          # containing "."/".." are accepted only through this proof
+          # (owner-approved 2026-12-22: upstream seppia v0.8.2 ships
+          # bin/<exe> + sibling lib/*.so with RUNPATH $ORIGIN/../lib —
+          # containment is provable, so prove it instead of banning the
+          # pattern).
           resolved_dir="$(realpath -m "$EXE_DIR/$sub" 2>/dev/null || true)"
           if [ -z "$resolved_dir" ]; then
             err "RPATH/RUNPATH entry '$entry' could not be resolved"
             continue
           fi
-          case "$resolved_dir" in
-            "$PACKAGE_ROOT_REAL" | "$PACKAGE_ROOT_REAL"/*)
-              SEARCH_DIRS+=("$resolved_dir")
-              ;;
-            *)
-              err "RPATH/RUNPATH entry '$entry' resolves outside the package root ($PACKAGE_ROOT_REAL): $resolved_dir"
-              ;;
-          esac
+          if is_in_package_root "$resolved_dir"; then
+            SEARCH_DIRS+=("$resolved_dir")
+          else
+            err "RPATH/RUNPATH entry '$entry' resolves outside the package root ($PACKAGE_ROOT_REAL): $resolved_dir"
+          fi
           ;;
         *)
           err "RPATH/RUNPATH entry '$entry' is not \$ORIGIN-relative (absolute host paths and \$ORIGIN-less entries are rejected)"
@@ -561,19 +565,16 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
         found_local=2
         continue
       fi
-      case "$real" in
-        "$PACKAGE_ROOT_REAL" | "$PACKAGE_ROOT_REAL"/*)
-          # Inside the package root (in-root relative symlinks for
-          # versioned .so chains such as libggml.so -> libggml.so.1.3.0
-          # resolve here and are allowed — ARCHITECTURE.md §6).
-          found_local=1
-          break
-          ;;
-        *)
-          err "local library '$needed' resolves outside the package root ($PACKAGE_ROOT_REAL): $real"
-          found_local=2
-          ;;
-      esac
+      if is_in_package_root "$real"; then
+        # Inside the package root (in-root relative symlinks for
+        # versioned .so chains such as libggml.so -> libggml.so.1.3.0
+        # resolve here and are allowed — ARCHITECTURE.md §6).
+        found_local=1
+        break
+      else
+        err "local library '$needed' resolves outside the package root ($PACKAGE_ROOT_REAL): $real"
+        found_local=2
+      fi
     done
     if [ "$found_local" -eq 0 ]; then
       err "DT_NEEDED '$needed' is neither in the $BACKEND allowlist nor a local .so inside the package root ($PACKAGE_ROOT_REAL)"
