@@ -377,7 +377,7 @@ the linkage class in engine listings and selection explanations.
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
 | `driver-dependent` | Host glibc runtime and GPU driver interface only: `libcuda` or Vulkan loader and its system driver stack | Official GPU builds |
-| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/lib` `RUNPATH` only — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
+| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
 The GPU exception covers the OS driver boundary, not arbitrary SDK libraries.
@@ -495,7 +495,12 @@ Signed index `urls` may point directly at verified upstream release assets
 (`mode = "prebuilt"`, §4) or at project-hosted release archives
 (`mode = "build"`), subject to identical verification gates: Minisign
 signature over the exact index bytes, archive and executable SHA-256, ELF
-linkage checks, and licensing review.
+linkage checks, and an explicit `PUBLISH` opt-in in
+`docs/licensing/publish-status.json`. The redistribution review — bundled
+upstream notices, SBOM and the NVIDIA EULA audit — binds `mode = "build"`
+artifacts and any project-hosted mirrors; `mode = "prebuilt"` targets
+download directly from upstream rather than redistributing (§4) and are
+therefore not redistribution acts of this project.
 
 ### Trust and installation sequence
 
@@ -543,11 +548,15 @@ Offline bundles carry the signed snapshot, signatures, exact archives and
 provenance. Import uses the same expiry, rollback, revocation and integrity checks
 as online installation. Plan offline transfers within the metadata validity window.
 
-Bundle upstream copyright and license texts with every artifact. Generate an
-SPDX or CycloneDX SBOM and audit all statically linked dependencies. An MIT
-engine license does not cover the whole executable. Verify NVIDIA redistribution
-terms for the **exact** toolkit and library versions before publishing CUDA.
-Check test and benchmark model licenses before redistribution or public use.
+For `mode = "build"` artifacts and any project-hosted mirrors: bundle
+upstream copyright and license texts with every artifact, generate an
+SPDX or CycloneDX SBOM, audit all statically linked dependencies, and
+verify NVIDIA redistribution terms for the **exact** toolkit and library
+versions before publishing CUDA — an MIT engine license does not cover
+the whole executable. Direct `mode = "prebuilt"` references instead record
+upstream license metadata (§4); the redistribution review re-engages only
+if the project mirrors or re-hosts such an artifact. Check test and
+benchmark model licenses before redistribution or public use.
 
 ## 7. Runtime adapters and supervision
 
@@ -914,8 +923,11 @@ measurements outrank comparable trusted community results.
   Define tested SM and Vulkan device coverage; compilation alone cannot qualify a
   backend. Keep unvalidated coverage visible in release evidence.
 - **CUDA redistribution:** assign a release owner to check exact NVIDIA toolkit,
-  static library and notice terms at each version change. This blocks publication
-  independently of successful builds and performance.
+  static library and notice terms at each version change. This governs
+  project-built (`mode = "build"`) and project-hosted/mirrored CUDA
+  artifacts — not direct `mode = "prebuilt"` references to official
+  upstream releases (§4). It blocks publication independently of
+  successful builds and performance.
 - **Benchmark coverage:** choose representative CPUs, memory bandwidth classes,
   GPUs, model architectures, quantizations and prompt profiles. Until comparable
   evidence exists, report static preference as a heuristic, never as a speed claim.

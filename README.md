@@ -265,9 +265,13 @@ The from-source recipes remain the fallback and stay pinned (llama.cpp
 `b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
 `llama.cpp/cuda12` **from-source** publication remains **HOLD** pending NVIDIA
 EULA Attachment A review
-([`docs/licensing/publish-status.json`](docs/licensing/publish-status.json));
-the `prebuilt-cuda12` recipe consumes the official upstream asset under the
-same licensing review.
+([`docs/licensing/publish-status.json`](docs/licensing/publish-status.json)) —
+that HOLD binds artifacts llm-manager builds and stages itself. The
+`prebuilt-cuda12` recipe instead consumes the official upstream asset
+directly (no re-hosting, no redistribution by llm-manager); its upstream
+license and bundled CUDA libraries are the licensor's/upstream's
+redistribution questions ([0F scope
+clarification](docs/licensing/redistribution-review.md)).
 
 - **Drift watch:** [`scripts/check-upstream-releases.sh`](scripts/check-upstream-releases.sh)
   compares every recipe family's pinned tag/commit (and prebuilt asset pins)
