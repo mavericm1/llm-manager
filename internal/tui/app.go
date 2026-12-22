@@ -484,6 +484,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.tickCount%3 == 0 && m.rt.HasActiveRuntime() {
 			cmds = append(cmds, m.refreshDetachedCmd())
 		}
+		// While the Downloads sub-tab is open, periodically rescan so
+		// CLI-started pulls (other processes) appear and their progress
+		// keeps updating without a manual refresh. refreshDownloads
+		// coalesces concurrent rescans.
+		if m.hub.inDownloads && m.tickCount%5 == 0 {
+			cmds = append(cmds, m.refreshDownloads())
+		}
 		return m, tea.Batch(cmds...)
 	}
 

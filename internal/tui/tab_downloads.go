@@ -1,30 +1,37 @@
 package tui
 
-// Downloads tab: one table with three kinds of rows — ACTIVE downloads
+// Downloads tab: one table with four kinds of rows — ACTIVE downloads
 // (running pull jobs with live progress from the job registry and the
-// shared download tracker), INTERRUPTED/RESUMABLE downloads (staged
-// .partial files scanned from the model store, with their resume
-// bookkeeping) and RECENT completions/failures (a bounded in-model list
-// fed by the pull job completion handlers). Pulls resume natively:
+// shared download tracker), EXTERNAL downloads (pulls started by a CLI
+// `llmmgr pull`/`run` in another process, read from the cross-process
+// activity journal and merged in on every rescan — including after a
+// detach/reattach, when the journal is the only record of them),
+// INTERRUPTED/RESUMABLE downloads (staged .partial files scanned from the
+// model store, with their resume bookkeeping) and RECENT
+// completions/failures (a bounded list fed by the pull job completion
+// handlers and by terminal journal records). Pulls resume natively:
 // re-pulling a reference resumes its .partial mid-file.
 
 import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // Download row kinds (the "kind" column badges).
 const (
-	downloadKindActive  = "active"
-	downloadKindPartial = "partial"
-	downloadKindRecent  = "recent"
+	downloadKindActive   = "active"
+	downloadKindExternal = "external"
+	downloadKindPartial  = "partial"
+	downloadKindRecent   = "recent"
 )
 
 // downloadHistoryBound bounds the in-model recent completions/failures list.
@@ -34,11 +41,19 @@ const downloadHistoryBound = 50
 type downloadsState struct {
 	// partials is the last scanned interrupted/resumable transfers.
 	partials []PartialTransfer
+	// external is the last scanned cross-process pull activity (CLI
+	// pulls still running, plus terminal journal records).
+	external []download.ActivityRecord
+	// dismissed holds journal record paths removed from the recent list
+	// with 'd' (the in-memory recent list alone cannot hide them, or
+	// they would reappear on the next rescan).
+	dismissed map[string]bool
 	// recent is the bounded recent completions/failures list (newest first).
-	recent []downloadHistory
-	cursor int
-	filter string
-	loaded bool
+	recent     []downloadHistory
+	cursor     int
+	filter     string
+	loaded     bool
+	refreshing bool
 }
 
 // downloadHistory is one finished or failed pull recorded in the model.
@@ -83,24 +98,52 @@ type downloadRow struct {
 	Err string
 	At  time.Time
 
+	// External rows: the writing process PID and its journal record path
+	// (dismissal key for journal-backed recent rows; "" otherwise).
+	PID          int
+	ActivityPath string
+
 	// Org/Repo are derived when known (per-model revision checks).
 	Org  string
 	Repo string
 }
 
+// downloadsSnapshot is one rescan result: partial transfers plus the
+// cross-process pull activity journal.
+type downloadsSnapshot struct {
+	partials []PartialTransfer
+	external []download.ActivityRecord
+}
+
 // refreshDownloads rescans the interrupted/resumable partial transfers
-// (active rows and recent completions are live from the job registry and
-// the pull job handlers).
+// and the cross-process activity journal (so CLI-started pulls appear —
+// and keep updating — while this tab is open and after a reattach).
+// Active in-process rows and recent completions are live from the job
+// registry and the pull job handlers. Concurrent rescans are coalesced:
+// a call while a rescan is in flight is a no-op (the periodic tick calls
+// this every few ticks while the tab is open).
 func (m *Model) refreshDownloads() tea.Cmd {
+	if m.downloads.refreshing {
+		return nil
+	}
+	m.downloads.refreshing = true
 	svc := m.svc
 	return m.startJob("downloads", func(ctx context.Context, _ jobEmitter) (any, error) {
-		return svc.ListPartialTransfers()
+		partials, err := svc.ListPartialTransfers()
+		if err != nil {
+			return nil, err
+		}
+		return downloadsSnapshot{partials: partials, external: svc.ListExternalDownloads()}, nil
 	}, func(value any, err error) tea.Cmd {
+		m.downloads.refreshing = false
 		if err != nil {
 			m.setStatusErr("downloads: %v", err)
 			return nil
 		}
-		m.downloads.partials, _ = value.([]PartialTransfer)
+		if snap, ok := value.(downloadsSnapshot); ok {
+			m.downloads.partials = snap.partials
+			m.downloads.external = snap.external
+		}
 		m.downloads.loaded = true
 		if count := len(m.downloadsRows()); m.downloads.cursor >= count {
 			m.downloads.cursor = max(0, count-1)
@@ -124,12 +167,14 @@ func (m *Model) recordDownloadHistory(entry downloadHistory) {
 func (m *Model) downloadsRows() []downloadRow {
 	var rows []downloadRow
 	// Active pull jobs with live progress (job registry, newest first).
+	jobRefs := map[string]bool{}
 	if m.svc != nil {
 		for _, j := range m.jobs.snapshot() {
 			if j.Done || !strings.HasPrefix(j.Label, "pull ") {
 				continue
 			}
 			ref := strings.TrimPrefix(j.Label, "pull ")
+			jobRefs[ref] = true
 			row := downloadRow{
 				Kind:       downloadKindActive,
 				JobID:      j.ID,
@@ -173,6 +218,54 @@ func (m *Model) downloadsRows() []downloadRow {
 			}
 		}
 	}
+	// External pulls: CLI-started downloads still running in another
+	// process (activity journal), with live progress from their last
+	// journal update. A record already represented by an in-process pull
+	// job (same input or canonical ref) is skipped — the job row above
+	// is authoritative. The current member destination joins the covered
+	// set so its .partial does not also appear as a resumable partial.
+	for _, rec := range m.downloads.external {
+		if rec.Status != download.ActivityActive {
+			continue
+		}
+		if jobRefs[rec.Ref] || (rec.CanonicalRef != "" && jobRefs[rec.CanonicalRef]) {
+			continue
+		}
+		label := rec.Ref
+		if label == "" {
+			label = rec.CanonicalRef
+		}
+		row := downloadRow{
+			Kind:         downloadKindExternal,
+			Ref:          label,
+			Label:        label,
+			Phase:        rec.Phase,
+			Detail:       rec.Detail,
+			BytesDone:    rec.BytesDone,
+			TotalBytes:   rec.TotalBytes,
+			ResumedFrom:  rec.ResumedFrom,
+			DestPath:     rec.DestPath,
+			StartedAt:    rec.StartedAt,
+			PID:          rec.PID,
+			ActivityPath: rec.Path,
+		}
+		if row.TotalBytes > 0 {
+			row.Percent = float64(row.BytesDone) * 100 / float64(row.TotalBytes)
+			if row.Percent > 100 {
+				row.Percent = 100
+			}
+		} else {
+			row.Percent = -1
+		}
+		row.Org, row.Repo = hfRefOrgRepo(rec.CanonicalRef)
+		if row.Org == "" {
+			row.Org, row.Repo = hfRefOrgRepo(rec.Ref)
+		}
+		if rec.DestPath != "" {
+			activeDests[filepath.Clean(rec.DestPath)] = true
+		}
+		rows = append(rows, row)
+	}
 	for _, pt := range m.downloads.partials {
 		if activeDests[filepath.Clean(pt.DestPath)] {
 			continue
@@ -200,7 +293,13 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 		rows = append(rows, row)
 	}
-	// Recent completions / failures (newest first).
+	// Recent completions / failures (newest first): the in-memory list
+	// from this process's pull jobs, merged with terminal journal
+	// records (CLI completions, and this process's own pulls after a
+	// reattach when the in-memory list is gone). A journal record that
+	// duplicates an in-memory entry (same ref finished at ~the same
+	// time) or was dismissed with 'd' is skipped.
+	var recentRows []downloadRow
 	for _, h := range m.downloads.recent {
 		row := downloadRow{
 			Kind:  downloadKindRecent,
@@ -215,8 +314,47 @@ func (m *Model) downloadsRows() []downloadRow {
 			row.Phase = "failed"
 		}
 		row.Org, row.Repo = hfRefOrgRepo(h.Ref)
-		rows = append(rows, row)
+		recentRows = append(recentRows, row)
 	}
+	for _, rec := range m.downloads.external {
+		if rec.Status == download.ActivityActive {
+			continue
+		}
+		if rec.Path != "" && m.downloads.dismissed[rec.Path] {
+			continue
+		}
+		if journalDuplicatesRecent(rec, m.downloads.recent) {
+			continue
+		}
+		label := rec.Ref
+		if label == "" {
+			label = rec.CanonicalRef
+		}
+		row := downloadRow{
+			Kind:         downloadKindRecent,
+			Ref:          label,
+			Label:        label,
+			Err:          rec.Err,
+			At:           rec.UpdatedAt,
+			PID:          rec.PID,
+			ActivityPath: rec.Path,
+		}
+		if rec.Err == "" {
+			row.Phase = "done: " + rec.Display
+		} else {
+			row.Phase = "failed"
+		}
+		row.Org, row.Repo = hfRefOrgRepo(rec.CanonicalRef)
+		if row.Org == "" {
+			row.Org, row.Repo = hfRefOrgRepo(rec.Ref)
+		}
+		recentRows = append(recentRows, row)
+	}
+	sort.SliceStable(recentRows, func(i, j int) bool { return recentRows[i].At.After(recentRows[j].At) })
+	if len(recentRows) > downloadHistoryBound {
+		recentRows = recentRows[:downloadHistoryBound]
+	}
+	rows = append(rows, recentRows...)
 	// Inline filter (case-insensitive substring over the row surface).
 	f := strings.TrimSpace(m.downloads.filter)
 	if f == "" {
@@ -231,6 +369,26 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 	}
 	return out
+}
+
+// journalDuplicatesRecent reports whether a terminal journal record is
+// already represented by an in-memory recent entry: same input or
+// canonical ref, finished within five minutes of the journal's finalize
+// time (the same pull seen from both sides).
+func journalDuplicatesRecent(rec download.ActivityRecord, recent []downloadHistory) bool {
+	for _, h := range recent {
+		if h.Ref != rec.Ref && (rec.CanonicalRef == "" || h.Ref != rec.CanonicalRef) {
+			continue
+		}
+		d := h.At.Sub(rec.UpdatedAt)
+		if d < 0 {
+			d = -d
+		}
+		if d < 5*time.Minute {
+			return true
+		}
+	}
+	return false
 }
 
 // selectedDownloadRow returns the cursor-selected (filtered) row.
@@ -329,6 +487,10 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "p": // pull / resume the selected ref (resumes .partial mid-file)
 		return m, m.openPullForm(row.Ref)
 	case "x": // stop the selected active download (cancel its job)
+		if row.Kind == downloadKindExternal {
+			m.setStatusErr("download started outside the TUI (pid %d) — stop it in its terminal; its progress keeps updating here", row.PID)
+			return m, nil
+		}
 		if row.Kind != downloadKindActive {
 			m.setStatusErr("stop applies to active downloads")
 			return m, nil
@@ -341,6 +503,10 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.addActivity(fmt.Sprintf("job %s canceled from the Downloads tab", row.Label))
 		return m, nil
 	case " ": // pause / resume the selected active download
+		if row.Kind == downloadKindExternal {
+			m.setStatusErr("download started outside the TUI (pid %d) — pause it in its terminal; its progress keeps updating here", row.PID)
+			return m, nil
+		}
 		if row.Kind != downloadKindActive {
 			m.setStatusErr("pause/resume applies to active downloads")
 			return m, nil
@@ -419,6 +585,14 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			kept = append(kept, h)
 		}
 		m.downloads.recent = kept
+		// Journal-backed rows have no in-memory entry to remove: dismiss
+		// the record path so the next rescan does not resurrect the row.
+		if row.ActivityPath != "" {
+			if m.downloads.dismissed == nil {
+				m.downloads.dismissed = map[string]bool{}
+			}
+			m.downloads.dismissed[row.ActivityPath] = true
+		}
 		if count := len(m.downloadsRows()); m.downloads.cursor >= count {
 			m.downloads.cursor = max(0, count-1)
 		}
@@ -475,6 +649,22 @@ func (m *Model) formatDownloadDetail(row downloadRow) string {
 		}
 		if row.Paused {
 			b.WriteString("state:   PAUSED (space resumes)\n")
+		}
+		if row.TotalBytes > 0 {
+			fmt.Fprintf(&b, "bytes:   %s / %s (%.1f%%)\n", HumanBytes(row.BytesDone), HumanBytes(row.TotalBytes), row.Percent)
+		} else {
+			fmt.Fprintf(&b, "bytes:   %s downloaded\n", HumanBytes(row.BytesDone))
+		}
+		fmt.Fprintf(&b, "resumed from: %s\n", HumanBytes(row.ResumedFrom))
+		fmt.Fprintf(&b, "elapsed: %s\n", time.Since(row.StartedAt).Round(time.Second))
+	case downloadKindExternal:
+		fmt.Fprintf(&b, "source:  external process (pid %d) — started via CLI, not controlled by the TUI\n", row.PID)
+		fmt.Fprintf(&b, "phase:   %s\n", orDash(row.Phase))
+		if row.Detail != "" {
+			fmt.Fprintf(&b, "detail:  %s\n", row.Detail)
+		}
+		if row.DestPath != "" {
+			fmt.Fprintf(&b, "dest:    %s\n", row.DestPath)
 		}
 		if row.TotalBytes > 0 {
 			fmt.Fprintf(&b, "bytes:   %s / %s (%.1f%%)\n", HumanBytes(row.BytesDone), HumanBytes(row.TotalBytes), row.Percent)
@@ -542,6 +732,16 @@ func (m *Model) downloadRowCells(row downloadRow) []string {
 			sizeCell = HumanBytes(row.BytesDone)
 		}
 		ageCell = time.Since(row.StartedAt).Round(time.Second).String()
+	case downloadKindExternal:
+		phaseCell = orDash(row.Phase)
+		progressCell = progressBar(row.Percent, 12)
+		if row.TotalBytes > 0 {
+			sizeCell = HumanBytes(row.BytesDone) + " / " + HumanBytes(row.TotalBytes)
+		} else {
+			sizeCell = HumanBytes(row.BytesDone)
+		}
+		ageCell = time.Since(row.StartedAt).Round(time.Second).String()
+		kindCell = badge("active", "external")
 	case downloadKindPartial:
 		kindCell = badge("warn", "partial")
 		phaseCell = "resumable"

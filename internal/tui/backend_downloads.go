@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -308,6 +309,66 @@ func (s *Service) DiscardPartialTransfer(partialPath string) error {
 		_ = os.Remove(path)
 	}
 	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Cross-process pull activity (CLI-started downloads).
+// ---------------------------------------------------------------------------
+
+// activityRecordRetention bounds how long terminal journal records (and
+// dead active records) are kept for the Downloads tab's recent history.
+const activityRecordRetention = 7 * 24 * time.Hour
+
+// ListExternalDownloads returns the pull-activity journal records written
+// by model pulls in OTHER processes (CLI `llmmgr pull` / `run`), plus this
+// process's own terminal records (the tab deduplicates against its live
+// jobs and in-memory history). Active records are included only while
+// their writing process is verifiably alive (PID + process start time — a
+// recycled PID never counts); a dead active record is an interrupted pull
+// whose .partial row already represents it. Terminal records are kept for
+// activityRecordRetention (older files are pruned best-effort). Newest
+// activity first.
+func (s *Service) ListExternalDownloads() []download.ActivityRecord {
+	dir := download.ActivityDir(s.effPaths().DownloadsCacheDir())
+	recs, err := download.ListActivityRecords(dir)
+	if err != nil {
+		return nil
+	}
+	cutoff := time.Now().Add(-activityRecordRetention)
+	out := make([]download.ActivityRecord, 0, len(recs))
+	for _, rec := range recs {
+		switch rec.Status {
+		case download.ActivityActive:
+			if activityAlive(rec) {
+				out = append(out, rec)
+			} else if rec.UpdatedAt.Before(cutoff) && rec.Path != "" {
+				_ = os.Remove(rec.Path)
+			}
+		case download.ActivityComplete, download.ActivityFailed:
+			if rec.UpdatedAt.Before(cutoff) {
+				if rec.Path != "" {
+					_ = os.Remove(rec.Path)
+				}
+				continue
+			}
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
+// activityAlive reports whether the process that wrote rec is still the
+// same live process (PID + start time verified via /proc). Records
+// without a start time fall back to a recency check on UpdatedAt.
+func activityAlive(rec download.ActivityRecord) bool {
+	if rec.ProcStartTime == 0 {
+		return time.Since(rec.UpdatedAt) < 30*time.Second
+	}
+	st, err := store.ReadProcStartTime(rec.PID)
+	if err != nil {
+		return false
+	}
+	return st == rec.ProcStartTime
 }
 
 // bookkeepingPathFor mirrors the frozen internal/download bookkeeping file
