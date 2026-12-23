@@ -270,7 +270,8 @@ required. Field names below are the exact JSON keys.
 4. The digest is the lowercase hex SHA-256 of those bytes (64 chars).
 
 `SharedMemberRefCounts()` counts, per member `relative_path`, how many
-sets reference it (a path counts at most once per set). Removal of one
+sets reference it (a path counts at most once per set). For removal, scope
+the count to sets with the same `base_dir`. Removal of one
 quant MUST NOT delete a shared file (e.g. an `mmproj` still referenced by
 another set) — check `SharedMemberRefCounts()[path] > 1` before unlinking
 (ARCHITECTURE.md §3).
@@ -363,7 +364,8 @@ registry-schema.md §9 and MUST keep their exact names/semantics:
 ```
 
 - `installs` key MUST equal `digest`. `origin` is `"registry"` |
-  `"local-build"`. Record the immutable install **before** changing its
+  `"local-build"` | `"prebuilt-upstream"`. The latter records a verified upstream
+  release installed from a pinned recipe. Record the immutable install **before** changing its
   active pointer (ARCHITECTURE.md §6 step 5).
 - `pointers` keys are `"<name>/<variant>"`. Empty digest strings mean
   "unset".

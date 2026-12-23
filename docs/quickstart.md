@@ -1,7 +1,6 @@
 # Quickstart — turnkey local guide
 
-Every command below is verified against the real CLI (`--help` output) and the
-repository's build pipeline. Project overview: [`../README.md`](../README.md);
+For a first run with an installed binary, use the [short walkthrough](../README.md#run-a-model). This guide also covers building engines from source. Project overview: [`../README.md`](../README.md);
 design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (frozen); contributor
 onboarding: [`../AGENTGUIDE.md`](../AGENTGUIDE.md) (frozen).
 
@@ -89,7 +88,7 @@ already have — it must hash to the recipe's pinned sha256):
 
 # Offline / deterministic:
 ./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml \
-  --asset ./llama-b13465-bin-ubuntu-x64.tar.gz --activate
+  --asset ./llama-b13494-bin-ubuntu-x64.tar.gz --activate
 
 # GPU variants (need the host NVIDIA driver; no CUDA toolkit):
 ./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cuda12.toml --activate
@@ -270,7 +269,7 @@ binary, verifies and installs it (the exact verified path of step 2's
 `install-prebuilt`), and starts it:
 
 ```sh
-./result/bin/llmmgr pull hf:testorg/tiny
+./result/bin/llmmgr import testdata/models/stories260K-f32.gguf --copy --alias tiny
 ./result/bin/llmmgr run tiny --explain   # auto-installs e.g. llama.cpp/prebuilt-cpu
 ```
 

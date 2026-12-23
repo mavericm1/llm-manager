@@ -1,6 +1,10 @@
 package main
 
 import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -129,5 +133,79 @@ func TestEngineUnknownSubcommandStillRejected(t *testing.T) {
 	}
 	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "unknown subcommand") {
 		t.Fatalf("expected an unknown-subcommand error, got: %s", app.Stderr.(*safeBuffer).String())
+	}
+}
+
+var updateCLIReference = flag.Bool("update-cli-reference", false, "regenerate docs/cli.md from built-in help")
+
+func TestCLIReference(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("# Command reference\n\nGenerated from built-in help. Run `llmmgr <command> --help` for individual flags.\n")
+	for _, section := range []struct{ name, text string }{
+		{"llmmgr", usageText}, {"engine", engineHelpText}, {"catalog", catalogHelpText}, {"profile", profileHelpText}, {"logs", logsHelpText}, {"bench", benchHelpText},
+	} {
+		fmt.Fprintf(&b, "\n## %s\n\n```text\n%s\n```\n", section.name, strings.TrimSpace(section.text))
+	}
+	const path = "../../docs/cli.md"
+	if *updateCLIReference {
+		if err := os.WriteFile(path, []byte(b.String()), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != b.String() {
+		t.Fatalf("regenerate docs/cli.md with nix develop --command go test ./cmd/llmmgr -run '^TestCLIReference$' -update-cli-reference (read error: %v)", err)
+	}
+}
+
+// TestOfflineWalkthrough exercises the literal commands in the guide with
+// an isolated inventory. Only the simple local commands below are accepted.
+func TestOfflineWalkthrough(t *testing.T) {
+	data, err := os.ReadFile("../../docs/model-management.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(data), "```sh\n")
+	if !ok {
+		t.Fatal("offline example missing")
+	}
+	block, _, ok := strings.Cut(rest, "\n```")
+	if !ok {
+		t.Fatal("unterminated example")
+	}
+	a := newTestApp(t)
+	for _, line := range strings.Split(block, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "llmmgr" {
+			t.Fatalf("unexpected example line %q", line)
+		}
+		switch fields[1] {
+		case "import", "inspect", "list", "rm":
+		default:
+			t.Fatalf("unexpected command: %s", line)
+		}
+		for i, arg := range fields {
+			if strings.HasPrefix(arg, "testdata/") {
+				fields[i] = "../../" + arg
+			}
+		}
+		if dispatchCLI(a, fields[1:]...) != 0 {
+			t.Fatalf("%s: %s", line, a.Stderr.(*safeBuffer).String())
+		}
+	}
+	doc, err := a.Stores().ModelInventory().Read(t.Context())
+	if err != nil || len(doc.Sets) != 0 {
+		t.Fatalf("expected clean inventory: %v", err)
+	}
+	if err := filepath.WalkDir(a.Paths.ModelsDir(), func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			t.Errorf("unexpected managed file: %s", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

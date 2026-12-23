@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 448" role="img" aria-labelledby="title">
+<title id="title">llmmgr command palette in a test terminal</title>
+<rect width="720" height="448" rx="12" fill="#101825"/>
+<g font-family="DejaVu Sans Mono, monospace" font-size="16" xml:space="preserve">
+<text x="26" y="31" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">╭───────────────────────────────────────────────────────────────────╮</text>
+<text x="26" y="51" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│                                                                   │</text>
+<text x="26" y="71" fill="#77e4cd" textLength="666" lengthAdjust="spacingAndGlyphs">│  Command Palette                                                  │</text>
+<text x="26" y="91" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│  :                                                                │</text>
+<text x="26" y="111" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│                                                                   │</text>
+<text x="26" y="131" fill="#77e4cd" textLength="666" lengthAdjust="spacingAndGlyphs">│  &gt; Go to Dashboard                       tab 1                    │</text>
+<text x="26" y="151" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Models                           tab 2                   │</text>
+<text x="26" y="171" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Hub                              tab 3                   │</text>
+<text x="26" y="191" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Infer                            tab 4                   │</text>
+<text x="26" y="211" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Engines                          tab 5                   │</text>
+<text x="26" y="231" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Catalog                          tab 6                   │</text>
+<text x="26" y="251" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Aliases/Profiles                 tab 7                   │</text>
+<text x="26" y="271" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Logs                             tab 8                   │</text>
+<text x="26" y="291" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Bench                            tab 9                   │</text>
+<text x="26" y="311" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Go to Config                           tab 10                  │</text>
+<text x="26" y="331" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Refresh current view                   F5                      │</text>
+<text x="26" y="351" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    Start router server (defaults)         serve                   │</text>
+<text x="26" y="371" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│    ▼ 12 more below                                                │</text>
+<text x="26" y="391" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│                                                                   │</text>
+<text x="26" y="411" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">│                                                                   │</text>
+<text x="26" y="431" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">╰───────────────────────────────────────────────────────────────────╯</text>
+</g>
+</svg>
