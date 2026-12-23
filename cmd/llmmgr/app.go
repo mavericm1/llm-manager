@@ -20,7 +20,6 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/pack"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
@@ -389,9 +388,6 @@ func (a *App) AdapterRegistry() *adapters.Registry {
 		// Unreachable for the built-in adapter; panic loudly rather
 		// than serve a broken registry.
 		panic(fmt.Sprintf("llmmgr: register sd-server adapter: %v", err))
-	}
-	if err := pack.Register(reg); err != nil {
-		panic(err)
 	}
 	if err := seppia.NewAdapter(nil).Register(reg); err != nil {
 		// Unreachable for the built-in adapter; panic loudly rather

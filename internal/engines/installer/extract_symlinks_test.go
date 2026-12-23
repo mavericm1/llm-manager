@@ -219,14 +219,3 @@ func TestExtractZipSymlinkInRoot(t *testing.T) {
 		t.Fatalf("escaping zip symlink err = %v, want the unsafe-entry rejection", err)
 	}
 }
-
-func TestSymlinkBeforeImplicitDirectory(t *testing.T) {
-	archive := buildTarGz(t, []tarEntry{
-		{name: "python/bin/idle", typeflag: tar.TypeSymlink, linkname: "idle3"},
-		{name: "python/bin/idle3", body: []byte("runtime")},
-	})
-	dir := extractTarGzToTemp(t, archive, ExtractLimits{AllowInRootSymlinks: true})
-	if got, err := os.ReadFile(filepath.Join(dir, "python/bin/idle")); err != nil || string(got) != "runtime" {
-		t.Fatalf("link: %q %v", got, err)
-	}
-}

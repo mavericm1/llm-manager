@@ -3,7 +3,6 @@ package supervisor
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"time"
 
@@ -25,7 +24,6 @@ type Handle struct {
 	adapter    adapters.Adapter
 	log        *LogWriter
 	logPath    string
-	configDir  string
 	grace      time.Duration
 
 	// leaseID is the engineInventory lease this instance holds; empty
@@ -139,9 +137,6 @@ func (h *Handle) Stop(ctx context.Context) error {
 // release).
 func (h *Handle) finalize() {
 	outcome := <-h.child.exited
-	if h.configDir != "" {
-		_ = os.RemoveAll(h.configDir)
-	}
 
 	h.mu.Lock()
 	intentional := h.stopRequested

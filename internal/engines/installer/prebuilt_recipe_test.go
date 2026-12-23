@@ -142,7 +142,7 @@ func newPrebuiltFixture(t *testing.T, opts prebuiltFixtureOpts) *prebuiltFixture
 
 	// <variant>.toml
 	glibc := ""
-	if opts.linkage == store.LinkagePrebuiltUpstream || opts.linkage == "driver-dependent" {
+	if opts.linkage == store.LinkagePrebuiltUpstream || opts.linkage == "driver-dependent" || opts.linkage == store.LinkageManagedPython {
 		glibc = "\nglibc_min = \"2.35\""
 	}
 	compatTable := "os = \"linux\"\narch = \"x86_64\"\nbackend = \"" + opts.backend + "\"\ncpu_features = []\nlinkage = \"" + opts.linkage + "\"\nformats = [\"gguf\"]" + glibc + "\n"
@@ -642,5 +642,16 @@ func TestPrebuiltRecipeDigestDomainSeparation(t *testing.T) {
 	}
 	if PrebuiltRecipeDigest(archiveSHA, recipeSHA) == PrebuiltRecipeDigest(strings.Repeat("c", 64), recipeSHA) {
 		t.Error("different archive digests must produce different install digests")
+	}
+}
+
+func TestManagedPythonRequiresDedicatedAdapter(t *testing.T) {
+	inst, _ := testInstaller(t)
+	f := newPrebuiltFixture(t, prebuiltFixtureOpts{linkage: store.LinkageManagedPython})
+	if _, err := inst.InstallFromPrebuiltRecipe(t.Context(), f.variantPath, f.installOpts()); !errors.Is(err, errNoPythonAdapter) {
+		t.Fatalf("managed recipe without an adapter: %v", err)
+	}
+	if err := verifyInstalledExecutable(store.EngineInstall{Linkage: store.LinkageManagedPython}); !errors.Is(err, errNoPythonAdapter) {
+		t.Fatalf("legacy install must not be activated: %v", err)
 	}
 }

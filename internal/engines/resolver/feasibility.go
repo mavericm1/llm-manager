@@ -46,12 +46,6 @@ func checkFeasibility(req Request, s survivor) (feasible, *Rejection) {
 		humanBytes(est.TotalBytes), humanBytes(est.WeightsBytes), humanBytes(est.KVCacheBytes),
 		humanBytes(est.ComputeBufferBytes), humanBytes(est.DriverContextBytes), est.Certainty))
 
-	// Pack engines manage residency and do not accept a layer count.
-	if a.Linkage == store.LinkageManagedPython {
-		f.fit = FitUncertain
-		f.notes = append(f.notes, "the engine manages pack residency and device placement. No GPU layer count is proposed")
-		return f, nil
-	}
 	switch a.Backend {
 	case "cpu":
 		return f.cpuFit(req, weights)

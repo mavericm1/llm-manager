@@ -151,26 +151,31 @@ func (d *KnownRecipesDoc) Validate() error {
 		if r.Revision < 1 {
 			return fmt.Errorf("knownRecipes: recipe %q has revision %d, want >= 1", key, r.Revision)
 		}
-		if err := r.Compatibility.Validate(); err != nil {
+		if r.Compatibility.Linkage == LinkageManagedPython && r.Mode != ModePrebuilt {
+			return fmt.Errorf("knownRecipes: recipe %q requires prebuilt mode", key)
+		}
+		if err := r.Compatibility.validateStored(r.Name); err != nil {
 			return fmt.Errorf("knownRecipes: recipe %q: %w", key, err)
 		}
 	}
 	return nil
 }
 
-// ValidPythonPlatform restricts private runtimes to approved engine/platform pairs.
-func ValidPythonPlatform(name, osName, arch, backend string) bool {
-	if osName == "darwin" {
-		return arch == "aarch64" && backend == "metal" && name == "strata"
-	}
-	if osName != "linux" || arch != "x86_64" {
-		return false
-	}
-	return (name == "basalt" && backend == "cuda") || (name == "strata" && (backend == "cuda" || backend == "hip" || backend == "sycl"))
+// validateStored also decodes the two retired experimental pack records.
+// This exception is confined to persisted metadata, never recipe admission.
+func (c *CompatibilitySummary) validateStored(name string) error {
+	legacy := c.Linkage == LinkageManagedPython && len(c.Formats) == 1 && c.Formats[0] == name &&
+		((name == "basalt" && c.Backend == "cuda") ||
+			(name == "strata" && (c.Backend == "cuda" || c.Backend == "hip" || c.Backend == "sycl" || c.Backend == "metal")))
+	return c.validate(legacy)
 }
 
-// Validate checks the compatibility summary against the frozen vocabulary.
+// Validate checks the compatibility summary of a new recipe.
 func (c *CompatibilitySummary) Validate() error {
+	return c.validate(false)
+}
+
+func (c *CompatibilitySummary) validate(legacyPack bool) error {
 	if c.OS != "linux" && c.OS != "darwin" {
 		return fmt.Errorf("os %q must be \"linux\" or \"darwin\"", c.OS)
 	}
@@ -195,8 +200,15 @@ func (c *CompatibilitySummary) Validate() error {
 		return fmt.Errorf("gpu_targets requires hip or sycl")
 	}
 	if c.Linkage == LinkageManagedPython {
-		if len(c.Formats) != 1 || !ValidPythonPlatform(c.Formats[0], c.OS, c.Arch, c.Backend) {
-			return fmt.Errorf("unsupported managed Python platform or pack format")
+		linux := c.OS == "linux" && c.Arch == "x86_64"
+		mac := c.OS == "darwin" && c.Arch == "aarch64" && c.Backend == "metal"
+		if !linux && !mac {
+			return fmt.Errorf("unsupported managed Python platform")
+		}
+		for _, format := range c.Formats {
+			if !legacyPack && format != "gguf" && format != "safetensors" {
+				return fmt.Errorf("managed Python requires direct GGUF or safetensors support, got %q", format)
+			}
 		}
 	}
 	if c.Backend == "metal" && c.OS != "darwin" {
@@ -766,10 +778,10 @@ func (d *EngineInventoryDoc) Validate() error {
 		}
 		if in.Linkage == LinkageManagedPython {
 			c := in.Compatibility
-			if c == nil || c.Linkage != in.Linkage || c.Backend != in.Backend || in.Adapter != in.Name || len(c.Formats) != 1 || c.Formats[0] != in.Adapter || len(in.PythonRuntimeSHA256) != 64 || in.Origin != OriginPrebuiltUpstream {
+			if c == nil || c.Linkage != in.Linkage || c.Backend != in.Backend || in.Adapter != in.Name || len(in.PythonRuntimeSHA256) != 64 || in.Origin != OriginPrebuiltUpstream {
 				return fmt.Errorf("engineInventory: invalid managed Python install %q", key)
 			}
-			if err := c.Validate(); err != nil {
+			if err := c.validateStored(in.Name); err != nil {
 				return fmt.Errorf("engineInventory: invalid requirements for %q: %w", key, err)
 			}
 		}

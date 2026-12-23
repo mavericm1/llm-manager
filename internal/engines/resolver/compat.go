@@ -103,7 +103,7 @@ func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
 		ExecutableSHA256: in.ExecutableSHA256,
 	}
 	if c := in.Compatibility; c != nil {
-		a.OS, a.Arch, a.CPUFeatures, a.GlibcMin, a.Formats, a.CUDA = c.OS, c.Arch, c.CPUFeatures, c.GlibcMin, c.Formats, c.CUDA
+		a.OS, a.Arch, a.CPUFeatures, a.GlibcMin, a.Formats, a.CUDA, a.Vulkan = c.OS, c.Arch, c.CPUFeatures, c.GlibcMin, c.Formats, c.CUDA, c.Vulkan
 	}
 	return a
 }
@@ -193,25 +193,19 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		}
 	}
 
-	// Older local installs have no format metadata. Never route a pack to
-	// such an engine, or an ordinary model to a Python pack adapter.
-	pack := req.Model.Format == "strata" || req.Model.Format == "basalt"
 	format, arch := req.Model.Format, req.Model.Metadata.Architecture
 	failModel := func(reason string) (survivor, []Rejection) {
 		r := rejection(a, StageCompatibility, reason)
 		r.ModelMismatch = true
 		return survivor{}, []Rejection{r}
 	}
-	if pack || a.Linkage == store.LinkageManagedPython {
-		if !pack || a.Linkage != store.LinkageManagedPython || a.Adapter != format {
-			return failModel(adapters.ModelFormatMismatch(a.Name, format, arch, a.Formats))
-		}
-		if c.synthetic {
-			return fail(StageCompatibility, "Reinstall %s from its verified pack recipe to restore compatibility information.", a.Name)
-		}
-		if req.Options.GPULayers != nil {
-			return fail(StageCompatibility, "%s manages GPU placement and does not support gpu_layers", a.Name)
-		}
+	// Previous experimental builds recorded private pack formats. Keep the
+	// inventory readable, but never route them to a metadata-free install.
+	if format == "strata" || format == "basalt" {
+		return failModel("Engine-specific model packs are unsupported. Choose a GGUF or safetensors model.")
+	}
+	if a.Linkage == store.LinkageManagedPython {
+		return fail(StageCompatibility, "no managed Python adapter for %s in this build. Choose a compatible engine from llmmgr engine recipes", a.Name)
 	}
 	if !c.synthetic {
 		caps := adapters.Capabilities{Formats: a.Formats, Architectures: a.SupportedArchitectures}
@@ -257,7 +251,7 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	// .md §5; owner-approved Option 1 amendment): both run against the host
 	// glibc runtime, so the host glibc version must be verified and meet the
 	// recorded minimum.
-	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream || a.Linkage == store.LinkageManagedPython) && a.GlibcMin != "" && !c.synthetic {
+	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream) && a.GlibcMin != "" && !c.synthetic {
 		if req.Host.Glibc.Confidence == hwdetect.ConfidenceUnknown {
 			return fail(StageCompatibility, "host glibc version unverified")
 		}
@@ -303,13 +297,6 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 			}
 		} else {
 			s.uncertainties = append(s.uncertainties, "host Vulkan state was not re-verified for the installed engine; device availability is inherited from install-time verification")
-		}
-	case "hip", "sycl":
-		if c.install == nil || c.install.Compatibility == nil || a.Linkage != store.LinkageManagedPython {
-			return fail(StageCompatibility, "%s requires an installed Strata recipe", a.Backend)
-		}
-		if ok, reason := req.Host.CheckAccelerator(a.Backend, c.install.Compatibility.GPUTargets); !ok {
-			return fail(StageCompatibility, "%s", reason)
 		}
 	case "metal":
 		if cpuOnly {

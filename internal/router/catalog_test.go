@@ -400,12 +400,12 @@ func TestIncompatibleWeightsClientGuidance(t *testing.T) {
 			boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: class, Summary: private}, StderrTail: private}
 			loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartErr: boom})
 			w := newTestWorkload(t, "model", "model")
-			w.Engine.Name = "strata"
+			w.Engine.Name = "llama.cpp"
 			_, srv := testRouter(t, Config{}, loader, CatalogEntry{PublicID: "model", Workload: w, Capabilities: fake.DefaultCapabilities(), Provisioned: true})
 			res := postJSON(t, srv, "/v1/chat/completions", chatBody("model", false))
 			body, _ := io.ReadAll(res.Body)
 			_ = res.Body.Close()
-			if res.StatusCode != 503 || strings.Contains(string(body), private) || strings.Contains(string(body), "full Strata pack") != (class == adapters.ErrClassIncompatibleWeights) {
+			if res.StatusCode != 503 || strings.Contains(string(body), private) || strings.Contains(string(body), "compatible GGUF model") != (class == adapters.ErrClassIncompatibleWeights) {
 				t.Errorf("unexpected %d: %s", res.StatusCode, body)
 			}
 		})

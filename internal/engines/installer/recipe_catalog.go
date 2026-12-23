@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -415,10 +414,8 @@ func SyncKnownRecipes(ctx context.Context, stores *store.Manager, entries []Reci
 // glance so the user can see which recipes fit this machine.
 func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (compatible bool, reason string) {
 	c := entry.Compatibility
-	if c.Linkage == store.LinkageManagedPython && entry.Adapter == "basalt" {
-		if _, err := exec.LookPath("uv"); err != nil {
-			return false, "Basalt requires uv on PATH for installation"
-		}
+	if c.Linkage == store.LinkageManagedPython {
+		return false, errNoPythonAdapter.Error()
 	}
 	if c.OS != "" && c.OS != host.OS {
 		return false, fmt.Sprintf("recipe targets %s but the host is %s", c.OS, orUnknown(host.OS))
@@ -434,7 +431,7 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 			return false, fmt.Sprintf("CPU missing required features: %s", strings.Join(missing, ", "))
 		}
 	}
-	if (c.Linkage == store.LinkageDriverDependent || c.Linkage == store.LinkagePrebuiltUpstream || c.Linkage == store.LinkageManagedPython) && c.GlibcMin != "" {
+	if (c.Linkage == store.LinkageDriverDependent || c.Linkage == store.LinkagePrebuiltUpstream) && c.GlibcMin != "" {
 		if host.Glibc.Confidence == hwdetect.ConfidenceUnknown {
 			return false, fmt.Sprintf("host glibc version unverified (required >= %s)", c.GlibcMin)
 		}
@@ -485,8 +482,6 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 		if c.Vulkan.LoaderDiscovery == "linked" && !host.Vulkan.LoaderPresent {
 			return false, "engine links the Vulkan loader but no Vulkan loader library was found on the host"
 		}
-	case "hip", "sycl":
-		return host.CheckAccelerator(c.Backend, c.GPUTargets)
 	case "metal":
 		if host.Metal.Confidence != hwdetect.ConfidenceVerified {
 			return false, "Metal capability unverified (system_profiler missing, failed or timed out)"

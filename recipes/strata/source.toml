@@ -1,9 +1,0 @@
-schema = 1
-name = "strata"
-
-[source]
-repo = "https://github.com/Niko1221/Strata.git"
-commit = "715c2c3b1d19d4b87b1a930e20a3286d25765d11"
-upstream_version = "v0.2.40"
-submodules = []
-dep = []

@@ -289,10 +289,10 @@ func TestCatalogSaveShowsModelMismatchOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedLocalModelSet(t, m, "org", "repo", strings.Repeat("c", 40), "q4_k_m", "", false, nil)
-	const policy = "strata/prebuilt-sycl"
+	const policy = "test-engine/cpu"
 	digest := strings.Repeat("b", 64)
 	err = m.svc.Stores().EngineInventory().Update(t.Context(), func(inv *store.EngineInventoryDoc) error {
-		inv.Installs[digest] = store.EngineInstall{Name: "strata", Variant: "prebuilt-sycl", Adapter: "strata", Origin: store.OriginPrebuiltUpstream, Backend: "sycl", Digest: digest, Version: "v1", Compatibility: &store.CompatibilitySummary{OS: host.OS, Arch: host.Arch, Backend: "sycl", Formats: []string{"strata"}}}
+		inv.Installs[digest] = store.EngineInstall{Name: "test-engine", Variant: "cpu", Adapter: "test-engine", Origin: store.OriginPrebuiltUpstream, Backend: "cpu", Digest: digest, Version: "v1", Compatibility: &store.CompatibilitySummary{OS: host.OS, Arch: host.Arch, Backend: "cpu", Formats: []string{"safetensors"}}}
 		inv.Pointers[policy] = store.EnginePointer{ActiveDigest: digest}
 		return nil
 	})
@@ -314,7 +314,7 @@ func TestCatalogSaveShowsModelMismatchOnce(t *testing.T) {
 		t.Fatalf("expected guidance dialog, got %T %s", m.modal, m.statusMsg)
 	}
 	message := strings.Join(strings.Fields(v.text), " ")
-	if !strings.Contains(message, "Strata pack") || !strings.Contains(message, "gguf") {
+	if !strings.Contains(message, "Safetensors") || !strings.Contains(message, "gguf") {
 		t.Fatalf("expected model guidance, got %q", v.text)
 	}
 	row, ok := m.selectedCatalogRow()

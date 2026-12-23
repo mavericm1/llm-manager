@@ -13,12 +13,6 @@ func (e *ModelMismatchError) Error() string { return e.Reason }
 // ModelFileHint describes the files this build expects. Keep the guidance
 // independent of private paths, launch arguments and worker output.
 func ModelFileHint(engine string, formats []string) string {
-	switch engine {
-	case "strata":
-		return "Use 'llmmgr import' on a full Strata pack directory containing ple.gguf and tokenizer/."
-	case "basalt":
-		return "Import a single Basalt v2 .basalt file with 'llmmgr import'."
-	}
 	if len(formats) == 0 {
 		return "Check the model requirements for this engine build."
 	}
@@ -40,12 +34,9 @@ func ModelFileHint(engine string, formats []string) string {
 	return fmt.Sprintf("Choose a compatible %s %s for %s.", strings.Join(labels, " or "), kind, engine)
 }
 
-// ModelFormatMismatch is shared by recipe selection and installed engines.
-func ModelFormatMismatch(engine, format, arch string, formats []string) string {
+// modelFormatMismatch is shared by recipe selection and installed engines.
+func modelFormatMismatch(engine, format string, formats []string) string {
 	reason := fmt.Sprintf("Engine %q does not support model format %q. ", engine, format)
-	if engine == "strata" && format == "gguf" && arch == "qwen4exp" {
-		reason += "Strata needs the strata-q4-lite package and model preparation for Qwen4. llmmgr currently supports only full Strata packs. "
-	}
 	return reason + ModelFileHint(engine, formats) + " To keep this model, select a compatible engine."
 }
 

@@ -25,10 +25,10 @@ import (
 var ErrNoRepoWeights = errors.New("aliases: repository has no GGUF or safetensors weights")
 
 // PLETableWarning explains why pulling this GGUF alone cannot serve a model.
-const PLETableWarning = "PLE table only. You also need matching model weights and a prepared pack."
+const PLETableWarning = "PLE table only. This file cannot run on its own. Choose compatible model weights."
 
 // IsPLETable recognizes separately distributed Qwen4 PLE tables. Keep
-// these downloadable because they are inputs to pack preparation.
+// interrupted transfers resumable even for these auxiliary files.
 func IsPLETable(name string) bool {
 	base := strings.ToLower(path.Base(name))
 	return strings.HasSuffix(base, "-ple-q4.gguf") || strings.HasSuffix(base, "-ple-q8_0.gguf")

@@ -115,7 +115,6 @@ var (
 // parsedPrebuiltRecipe is the fully validated merge of source.toml +
 // <variant>.toml for one mode = "prebuilt" recipe.
 type parsedPrebuiltRecipe struct {
-	compatibility store.CompatibilitySummary
 	// sourceBytes / variantBytes are the EXACT file bytes (the recipe
 	// identity digest is computed over them).
 	sourceBytes  []byte
@@ -188,7 +187,6 @@ func parsePrebuiltRecipe(variantTOMLPath string) (*parsedPrebuiltRecipe, error) 
 	}
 
 	recipe := &parsedPrebuiltRecipe{
-		compatibility:   *compat,
 		sourceBytes:     sourceData,
 		variantBytes:    variantData,
 		recipeSHA256:    PrebuiltRecipeSHA256(sourceData, variantData),

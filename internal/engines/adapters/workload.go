@@ -51,7 +51,6 @@ const (
 	LinkageFullyStatic      = "fully-static"
 	LinkageDriverDependent  = "driver-dependent"
 	LinkageExternal         = "external"
-	LinkageManagedPython    = "managed-python"
 	LinkagePrebuiltUpstream = "prebuilt-upstream"
 )
 
@@ -315,15 +314,15 @@ func (e EngineRef) validate() error {
 		return fmt.Errorf("origin %q must be \"registry\", \"local-build\", \"prebuilt-upstream\" or \"external\"", e.Origin)
 	}
 	switch e.Linkage {
-	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream, LinkageManagedPython:
+	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream:
 	default:
-		return fmt.Errorf("linkage %q must be \"managed-python\", \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\" or \"external\"", e.Linkage)
+		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\" or \"external\"", e.Linkage)
 	}
 	if e.Origin != OriginExternal {
 		switch e.Backend {
-		case "cpu", "cuda", "vulkan", "metal", "hip", "sycl":
+		case "cpu", "cuda", "vulkan", "metal":
 		default:
-			return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"metal\", \"hip\" or \"sycl\" for origin %q", e.Backend, e.Origin)
+			return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\" for origin %q", e.Backend, e.Origin)
 		}
 	}
 	if hasControlChars(e.Name) || hasControlChars(e.Variant) || hasControlChars(e.Version) {

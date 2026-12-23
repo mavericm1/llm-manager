@@ -813,61 +813,24 @@ func TestExplicitAllLayersOverBudgetIsAdvisory(t *testing.T) {
 	}
 }
 
-func TestInstalledPackCompatibility(t *testing.T) {
-	req := baseRequest(withRTX3090(baseSnapshot()), smallModel())
-	req.Model.Format = "strata"
-	a := baseArtifact("strata", "prebuilt-cuda12", "cuda")
-	a.Adapter = "strata"
-	a.Linkage = store.LinkageManagedPython
-	in := installRecord(a)
-	in.Compatibility = &store.CompatibilitySummary{OS: a.OS, Arch: a.Arch, Backend: a.Backend, Linkage: a.Linkage, Formats: []string{"strata"}, GlibcMin: "2.34", CUDA: a.CUDA}
-	req.Inventory.Installs[in.Digest] = in
-	if _, err := Resolve(req); err != nil {
-		t.Fatal(err)
-	}
-	in.Compatibility.CUDA.SMTargets = []string{"120"}
-	in.Compatibility.CUDA.PTXTargets = nil
+func TestRetiredPacksCannotBeSelectedOffline(t *testing.T) {
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.AuthorizesNewInstalls = false
+	old := installRecord(baseArtifact("strata", "prebuilt-cuda12", "cuda"))
+	old.Linkage = store.LinkageManagedPython
+	req.Inventory.Installs[old.Digest] = old
 	if _, err := Resolve(req); err == nil {
-		t.Fatal("accepted Blackwell-only worker on Ampere")
+		t.Fatal("selected retired engine")
 	}
-	req.Inventory.Installs = map[string]store.EngineInstall{}
-	cpu := installRecord(mustCPU())
-	req.Inventory.Installs[cpu.Digest] = cpu
-	if _, err := Resolve(req); err == nil {
-		t.Fatal("selected an unrelated engine for a Strata pack")
+	native := installRecord(baseArtifact("llama.cpp", "cpu", "cpu"))
+	req.Inventory.Installs[native.Digest] = native
+	if dec, err := Resolve(req); err != nil || dec.Selected.Artifact.Name != native.Name {
+		t.Fatalf("expected compatible native engine, got %+v, %v", dec.Selected, err)
 	}
-}
-
-func TestInstalledStrataAccelerators(t *testing.T) {
-	for backend, target := range map[string]string{"hip": "gfx1100", "sycl": "intel-arc"} {
-		t.Run(backend, func(t *testing.T) {
-			req := baseRequest(baseSnapshot(), smallModel())
-			req.Model.Format = "strata"
-			a := baseArtifact("strata", "prebuilt-"+backend, backend)
-			a.Adapter, a.Linkage = "strata", store.LinkageManagedPython
-			in := installRecord(a)
-			in.Compatibility = &store.CompatibilitySummary{OS: a.OS, Arch: a.Arch, Backend: backend, Linkage: a.Linkage, Formats: []string{"strata"}, GlibcMin: "2.34", GPUTargets: []string{target}}
-			req.Inventory.Installs[in.Digest] = in
-			if _, err := Resolve(req); err == nil {
-				t.Fatal("accepted an unverified GPU")
-			}
-			device := hwdetect.AcceleratorInfo{Confidence: hwdetect.ConfidenceVerified, Targets: []string{target}}
-			if backend == "hip" {
-				req.Host.HIP = device
-			} else {
-				req.Host.SYCL = device
-			}
-			dec, err := Resolve(req)
-			if err != nil || dec.Selected == nil || dec.Selected.Fit != FitUncertain {
-				t.Fatalf("expected engine-managed placement: %+v %v", dec, err)
-			}
-			req.Model.Format, req.Model.Metadata.Architecture = "gguf", "qwen4exp"
-			req.Options.Vision = true
-			_, err = Resolve(req)
-			var noFit *NoFitError
-			if !errors.As(err, &noFit) || len(noFit.Rejections) != 1 || !strings.Contains(noFit.Rejections[0].Reason, "strata-q4-lite") {
-				t.Fatalf("missing Qwen4 guidance: %v", err)
-			}
-		})
+	for _, format := range []string{"basalt", "strata"} {
+		req.Model.Format = format
+		if _, err := Resolve(req); err == nil {
+			t.Errorf("routed %s to an engine without format metadata", format)
+		}
 	}
 }

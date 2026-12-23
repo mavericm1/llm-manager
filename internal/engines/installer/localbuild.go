@@ -208,6 +208,9 @@ func (m *stagedManifest) validate() error {
 	if m.ExecutableSize < 1 {
 		return fmt.Errorf("installer: manifest executable_size %d must be >= 1", m.ExecutableSize)
 	}
+	if m.Linkage == store.LinkageManagedPython {
+		return errors.New("installer: managed Python requires direct prebuilt installation")
+	}
 	compat := m.compatibility()
 	if err := compat.Validate(); err != nil {
 		return fmt.Errorf("installer: manifest compatibility: %w", err)

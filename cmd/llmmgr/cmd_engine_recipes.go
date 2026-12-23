@@ -53,8 +53,8 @@ type engineRecipeJSON struct {
 // engineRecipesCommand implements `llmmgr engine recipes`: list the whole
 // Recipe Schema v1 catalog (the recipes EMBEDDED in this binary, or a
 // --recipes-dir override) with a per-recipe host-compatibility verdict —
-// OS/arch, CPU ISA features, glibc floor, GPU backend and
-// target availability — so the user sees at a glance which recipes fit
+// OS/arch, CPU ISA features, glibc floor, NVIDIA driver/SM coverage and
+// Vulkan availability — so the user sees at a glance which recipes fit
 // THIS machine. Unless --no-sync is given, the discovered catalog is
 // upserted into knownRecipes.json (schema 1, atomic) so it stays
 // populated and inspectable.
@@ -71,7 +71,7 @@ func engineRecipesCommand(app *App, args []string) int {
 
 List the Recipe Schema v1 recipe catalog embedded in this binary (or a
 --recipes-dir override) with a per-recipe host-compatibility verdict
-(OS/arch, CPU features, glibc, NVIDIA driver/SM, HIP, SYCL, Vulkan, Metal).
+(OS/arch, CPU features, glibc, NVIDIA driver/SM, Vulkan):
 
   llmmgr engine recipes
   llmmgr engine recipes --mode prebuilt

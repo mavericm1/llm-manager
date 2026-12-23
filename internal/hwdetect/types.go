@@ -60,9 +60,7 @@ type Snapshot struct {
 	// linkage (ARCHITECTURE.md §5).
 	Glibc GlibcInfo `json:"glibc"`
 	// CUDA is the NVIDIA GPU / driver capability.
-	CUDA CUDAInfo        `json:"cuda"`
-	HIP  AcceleratorInfo `json:"hip"`
-	SYCL AcceleratorInfo `json:"sycl"`
+	CUDA CUDAInfo `json:"cuda"`
 	// Vulkan is the Vulkan loader / device capability.
 	Vulkan VulkanInfo `json:"vulkan"`
 	// Metal is the Apple Metal GPU capability (macOS).
@@ -77,8 +75,6 @@ func (s Snapshot) clone() Snapshot {
 	out.Memory = s.Memory.clone()
 	out.Glibc.Notes = cloneStrings(s.Glibc.Notes)
 	out.CUDA = s.CUDA.clone()
-	out.HIP.Targets = cloneStrings(s.HIP.Targets)
-	out.SYCL.Targets = cloneStrings(s.SYCL.Targets)
 	out.Vulkan = s.Vulkan.clone()
 	out.Metal = s.Metal.clone()
 	return out

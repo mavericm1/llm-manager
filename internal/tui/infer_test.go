@@ -190,7 +190,7 @@ func TestInferSwitchToRouterClearsDirectAlias(t *testing.T) {
 	if m.infer.model != "" || len(m.infer.models) != 0 || m.sendInferPrompt("hello") != nil {
 		t.Fatal("direct alias crossed over to router")
 	}
-	missing := inferModelInfo{ID: "strata-copy", Status: "missing"}
+	missing := inferModelInfo{ID: "missing-copy", Status: "missing"}
 	m.handleInferModelsMsg(inferModelsMsg{endpoint: "router", models: []inferModelInfo{missing, {ID: "catalog-id", Status: "unloaded"}}})
 	if m.infer.model != "catalog-id" {
 		t.Fatalf("selected %q", m.infer.model)

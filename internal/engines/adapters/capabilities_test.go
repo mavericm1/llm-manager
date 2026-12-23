@@ -223,10 +223,9 @@ func TestModelMismatchGuidance(t *testing.T) {
 		engine, format, arch string
 		allowed, want        []string
 	}{
-		{"strata", "gguf", "qwen4exp", []string{"strata"}, []string{"gguf", "strata-q4-lite package", "model preparation", "full Strata pack", "ple.gguf", "tokenizer/"}},
-		{"basalt", "strata", "", []string{"basalt"}, []string{"strata", "Basalt v2", ".basalt"}},
+		{"test-engine", "gguf", "qwen4exp", []string{"safetensors"}, []string{"gguf", "Safetensors"}},
 		{"llama.cpp", "safetensors", "", []string{"gguf"}, []string{"safetensors", "GGUF"}},
-		{"stable-diffusion.cpp", "basalt", "", []string{"gguf", "safetensors"}, []string{"GGUF or Safetensors", "image generation model"}},
+		{"stable-diffusion.cpp", "unknown", "", []string{"gguf", "safetensors"}, []string{"GGUF or Safetensors", "image generation model"}},
 	} {
 		err := (Capabilities{Formats: tc.allowed}).CheckModel(tc.engine, tc.format, tc.arch)
 		if err == nil {

@@ -2,15 +2,21 @@
 
 Checked 2026-12-23 UTC against Strata v0.2.40 and Basalt v0.11.0. This is a check of upstream releases, file metadata and the llmmgr import and launch paths. Inference remains untested. All file sizes below use decimal GB.
 
+## Decision
+
+llmmgr excludes both engines under the [model portability policy](../../ARCHITECTURE.md). Basalt requires its own file format. Strata accepts some standard files as inputs to a preparation step that builds engine-specific artifacts. Managed Python remains eligible for engines that directly load standard files.
+
+The following notes describe upstream behavior only. A file-list check found five main weights and two PLE choices in the official Qwen4 repository, giving ten possible text bundles. The SC117 revision has four main weights and two tables, giving eight possible bundles. These counts only describe file availability.
+
 ## Strata
 
-### What works in llmmgr today
+### Prepared directories
 
-The [importer](../../internal/modelstore/strata.go) expects a prepared directory with `experts.bin`, `dense.bin`, `embd.bin`, `index.txt`, `manifest.json`, `ple.gguf` and four tokenizer files. The [adapter](../../internal/engines/adapters/pack/adapter.go) passes `--pack` and `--ple-gguf` to the standard worker. The upstream [full pack builder](https://github.com/Niko1221/Strata/blob/v0.2.40/terminal/tools/strata_pack.py) targets [Qwen3.8-Flash-Next GSQ-RCO Q2_0](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) by default. That is a candidate for testing this layout. A raw Hub download still needs preparation.
+The upstream [full pack builder](https://github.com/Niko1221/Strata/blob/v0.2.40/terminal/tools/strata_pack.py) targets [Qwen3.8-Flash-Next GSQ-RCO Q2_0](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF) by default. A raw Hub download still needs preparation.
 
 ### Qwen4-35B-A3B has two ways to start
 
-Both require the `q4_lite` build of the engine. The [release feed](https://github.com/Niko1221/Strata/releases/download/v0.2.40/strata-feed.json) lists the `strata-q4-lite` package under `shape_engines`, separately from the [standard packages llmmgr installs](../../recipes/strata/source.toml). Inside that package the [program is now called `strata`](https://github.com/Niko1221/Strata/blob/v0.2.40/terminal/strata_control/qwen4_family.py#L417-L422). The [upstream guide](https://github.com/Niko1221/Strata/blob/v0.2.40/docs/QWEN4_35B.md) describes the move away from the standalone executable and the conversion steps. Both paths below need additional llmmgr support.
+Both require the `q4_lite` build of the engine. The [release feed](https://github.com/Niko1221/Strata/releases/download/v0.2.40/strata-feed.json) lists the `strata-q4-lite` package under `shape_engines`, separately from the generic worker packages. Inside that package the [program is now called `strata`](https://github.com/Niko1221/Strata/blob/v0.2.40/terminal/strata_control/qwen4_family.py#L417-L422). The [upstream guide](https://github.com/Niko1221/Strata/blob/v0.2.40/docs/QWEN4_35B.md) describes the move away from the standalone executable and the conversion steps.
 
 #### Reuse the Unsloth GGUF pair
 
@@ -45,13 +51,15 @@ The [Hub file list](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/tr
 
 The [upstream catalog](https://github.com/Niko1221/Strata/blob/v0.2.40/README.md) and release feed distinguish more model-specific packages. Examples include [Inkling 2 Mini](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata), [Hy4 Flash](https://huggingface.co/strata-engine/Hy4-Flash-Strata), [Ling 3.2 Air](https://huggingface.co/strata-engine/Ling-3.2-Air-Strata) and [NemoChonk Nano](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata). Each needs a separate file list and compatible engine build. Qwen4's PLE rules apply only to its own builds.
 
+For example, [Hy4](https://huggingface.co/strata-engine/Hy4-Flash-Strata/tree/main) stores its Engram table in a separate `.strata` file. [Ling](https://huggingface.co/strata-engine/Ling-3.2-Air-Strata/tree/main) splits SQ-96 across `.strata.part-aa` and `.strata.part-ab`. Selecting every file ending in `.strata` would miss both halves of Ling's weights and select its optional add-ons.
+
 ## Basalt
 
-llmmgr [pins v0.11.0](../../recipes/basalt/source.toml), also the [latest upstream release](https://github.com/jesdga95/basalt/releases/tag/v0.11.0) when checked on 2026-12-23 UTC. The [Linux x86_64 build requires an NVIDIA Blackwell SM 120 GPU](https://github.com/jesdga95/basalt/blob/v0.11.0/README.md#requirements). Download **one v2 `.basalt` file** and run `llmmgr import ./Qwen4-35B-A3B-NVFP4.basalt`, for example. The [pack](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/model-file.md) contains weights, tokenizer, chat template, metadata and any bundled drafter or vision projector. Raw GGUFs and safetensors need model-specific conversion. [llmmgr rejects a separate `--mmproj`](../../internal/modelstore/import.go#L155-L162).
+[Basalt v0.11.0](https://github.com/jesdga95/basalt/releases/tag/v0.11.0) [requires an NVIDIA Blackwell SM 120 GPU on Linux x86_64](https://github.com/jesdga95/basalt/blob/v0.11.0/README.md#requirements). The [pack](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/model-file.md) contains weights, tokenizer, chat template, metadata and any bundled drafter or vision projector. Raw GGUFs and safetensors need model-specific conversion.
 
 ### Ready-made Hugging Face packs
 
-These examples cover [Basalt’s model list](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/models/index.md). The first 12 bytes of each listed file verified as `BASALTMF` and little-endian version 2. [llmmgr also checks](../../internal/modelstore/import.go#L478-L500) that the file exceeds 64 KiB. These checks establish neither full file integrity nor successful inference.
+These examples cover [Basalt’s model list](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/models/index.md). The first 12 bytes of each listed file verified as `BASALTMF` and little-endian version 2. These checks establish neither full file integrity nor successful inference.
 
 | Hugging Face repository | Example file |
 | --- | --- |
@@ -70,6 +78,6 @@ These examples cover [Basalt’s model list](https://github.com/jesdga95/basalt/
 
 ### Version traps
 
-[Basalt reads v2 and v3](https://github.com/jesdga95/basalt/blob/v0.11.0/src/core/model_file.cpp#L348-L399). Its [writer](https://github.com/jesdga95/basalt/blob/v0.11.0/tools/model_file.py#L26-L76) defaults to v2 for one file and v3 for multiple parts. Older v1 packs need [migration](https://github.com/jesdga95/basalt/blob/v0.11.0/tools/migrations/README.md). **llmmgr rejects every v3 header**, even on a standalone file.
+[Basalt reads v2 and v3](https://github.com/jesdga95/basalt/blob/v0.11.0/src/core/model_file.cpp#L348-L399). Its [writer](https://github.com/jesdga95/basalt/blob/v0.11.0/tools/model_file.py#L26-L76) defaults to v2 for one file and v3 for multiple parts. Older v1 packs need [migration](https://github.com/jesdga95/basalt/blob/v0.11.0/tools/migrations/README.md).
 
 For [DeepSeek-V4.1-Flash-1214](https://huggingface.co/jesdga/DeepSeek-V4.1-Flash-1214-Basalt), native MXFP4 requires keeping both numbered files together and opening `-01.basalt` in Basalt. Even the standalone [`DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt`](https://huggingface.co/jesdga/DeepSeek-V4.1-Flash-1214-Basalt/blob/1e350a449593b6c9b260ddd514fce81d7bfa714a/DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt) has version 3 with zero extra parts in its header. Neither imports into llmmgr.

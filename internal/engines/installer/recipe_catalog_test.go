@@ -6,10 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -842,127 +840,5 @@ func TestInstallFromPrebuiltRecipeFS(t *testing.T) {
 	unsafe.SourcePath = "../escape/source.toml"
 	if _, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, unsafe, PrebuiltRecipeOptions{}); err == nil {
 		t.Fatal("unsafe source path = nil error, want failure")
-	}
-}
-
-func TestManagedPythonPrerequisites(t *testing.T) {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("Linux x86_64 packages")
-	}
-	dir := t.TempDir()
-	t.Setenv("PATH", dir)
-	inst, _ := testInstaller(t)
-	for _, tc := range []struct{ selector, want string }{
-		{"basalt/prebuilt-cuda13", "requires uv"},
-		{"strata/prebuilt-cuda12", "missing-asset"},
-	} {
-		entry := lookupEmbedded(t, tc.selector)
-		_, err := inst.InstallFromPrebuiltRecipeFS(t.Context(), llmmanager.EmbeddedRecipes, entry, PrebuiltRecipeOptions{LocalAssetPath: filepath.Join(dir, "missing-asset")})
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: expected %q before download, got %v", tc.selector, tc.want, err)
-		}
-	}
-	for _, version := range []string{"exit 1", "echo uv 0.9.0"} {
-		if err := os.WriteFile(filepath.Join(dir, "uv"), []byte("#!/bin/sh\n"+version+"\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
-		entry := lookupEmbedded(t, "basalt/prebuilt-cuda13")
-		_, err := inst.InstallFromPrebuiltRecipeFS(t.Context(), llmmanager.EmbeddedRecipes, entry, PrebuiltRecipeOptions{LocalAssetPath: filepath.Join(dir, "missing-asset")})
-		if err == nil || strings.Contains(err.Error(), "requires uv") != (version == "exit 1") {
-			t.Fatalf("%s: %v", version, err)
-		}
-	}
-}
-
-func TestManagedPythonEntryPointVerification(t *testing.T) {
-	root := t.TempDir()
-	for _, name := range []string{"strata", "python/bin/python3.12", "serve/server.py"} {
-		file := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(name), 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	exe := filepath.Join(root, "strata")
-	digest, err := pythonRuntimeDigest("strata", "cuda", exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker, err := hashFileSHA256(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	in := store.EngineInstall{InstallDir: root, Executable: "strata", Adapter: "strata", ExecutableSHA256: worker, Linkage: store.LinkageManagedPython, PythonRuntimeSHA256: digest}
-	if err := verifyInstalledExecutable(in); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "serve/server.py"), []byte("changed"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyInstalledExecutable(in); !errors.Is(err, ErrExecutableDigestMismatch) {
-		t.Fatalf("modified server: %v", err)
-	}
-}
-
-func TestStrataRecipes(t *testing.T) {
-	for variant, target := range map[string]string{
-		"cuda12": "", "cuda13": "", "hip-halo": "gfx1151", "hip-rx6000": "gfx1031", "hip-rx7900": "gfx1100", "hip-rx9070": "gfx1201", "sycl": "intel-arc", "metal": "",
-	} {
-		t.Run(variant, func(t *testing.T) {
-			entry := lookupEmbedded(t, "strata/prebuilt-"+variant)
-			host := syntheticHost()
-			if ok, _ := EvaluateRecipeCompatibility(entry, host); ok {
-				t.Fatal("selected with no GPU evidence")
-			}
-			info := hwdetect.AcceleratorInfo{Confidence: hwdetect.ConfidenceVerified, Targets: []string{target}}
-			switch entry.Compatibility.Backend {
-			case "cuda":
-				host = withCUDA(host, "590.10", rtx3090())
-			case "hip":
-				host.HIP = info
-			case "sycl":
-				host.SYCL = info
-			case "metal":
-				host.OS, host.Arch = "darwin", "aarch64"
-				host.Metal = hwdetect.MetalInfo{Confidence: hwdetect.ConfidenceVerified, Available: true}
-			}
-			if ok, reason := EvaluateRecipeCompatibility(entry, host); !ok {
-				t.Error(reason)
-			}
-			if target != "" {
-				info.Targets[0] = "gfx9999"
-				if ok, _ := EvaluateRecipeCompatibility(entry, host); ok {
-					t.Error("accepted unrelated GPU")
-				}
-			}
-		})
-	}
-}
-
-func TestStrataMetalControlLayout(t *testing.T) {
-	inst, _ := testInstaller(t)
-	recipe, err := parsePrebuiltRecipe("../../../recipes/strata/prebuilt-metal.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := recipe.artifact
-	a.Companions = recipe.companions
-	a.ExecutableSHA256 = ""
-	worker := writeArchive(t, buildTarGz(t, []tarEntry{{name: "strata", body: []byte("worker")}, {name: "metal/kernel", body: []byte("worker")}}), "worker.tar.gz")
-	control := writeArchive(t, buildTarGz(t, []tarEntry{{name: "python/bin/python3.12", body: []byte("python")}, {name: "serve/server.py", body: []byte("server")}, {name: "metal/kernel", body: []byte("control")}}), "control.tar.gz")
-	dir, _, _, err := inst.stagePrebuilt(t.Context(), a, recipe, worker, []string{control}, time.Now(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for path, want := range map[string]string{"metal/kernel": "worker", "control/metal/kernel": "control"} {
-		got, err := os.ReadFile(filepath.Join(dir, path))
-		if err != nil || string(got) != want {
-			t.Errorf("%s: %q, %v", path, got, err)
-		}
-	}
-	if _, err := pythonRuntimeDigest("strata", "metal", filepath.Join(dir, "strata")); err != nil {
-		t.Fatal(err)
 	}
 }

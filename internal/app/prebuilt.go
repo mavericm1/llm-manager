@@ -60,7 +60,7 @@ type RecipeRejection struct {
 //     non-zero --gpu-layers requires a GPU (cuda/vulkan) backend,
 //   - explicit --engine / --variant / --backend filters restrict STRICTLY:
 //     a non-matching recipe is rejected, never silently replaced,
-//   - ranking: backend cuda/metal/hip/sycl > vulkan > cpu, then prefer llama.cpp when the
+//   - ranking: backend cuda > vulkan > cpu, then prefer llama.cpp when the
 //     engine family is auto, then Name asc, then Variant asc.
 //
 // It returns the winning entry (ok = true) or, when nothing fits, the empty
@@ -124,9 +124,6 @@ func gpuLayersBackendBlock(req Request, entry installer.RecipeEntry) (string, bo
 	if gl == nil {
 		return "", false // auto: no backend constraint from --gpu-layers
 	}
-	if entry.Compatibility.Linkage == store.LinkageManagedPython {
-		return "pack engines manage device placement and do not support --gpu-layers", true
-	}
 	backend := entry.Compatibility.Backend
 	if *gl == 0 {
 		if backend != "cpu" {
@@ -141,7 +138,7 @@ func gpuLayersBackendBlock(req Request, entry installer.RecipeEntry) (string, bo
 }
 
 // sortEmbeddedRecipes orders the compatible candidates by the cold-start
-// preference: backend cuda/metal/hip/sycl > vulkan > cpu, then — when the engine family is
+// preference: backend cuda > vulkan > cpu, then — when the engine family is
 // auto — prefer llama.cpp, then Name asc, then Variant asc. (name, variant)
 // is unique per recipe, so this is a total order and the result is fully
 // deterministic.
@@ -164,12 +161,12 @@ func sortEmbeddedRecipes(entries []installer.RecipeEntry, familyIsAuto bool) {
 	})
 }
 
-// embeddedBackendRank is the cold-start backend preference order: cuda/metal/hip/sycl >
+// embeddedBackendRank is the cold-start backend preference order: cuda >
 // vulkan > cpu (the same backend precedence the resolver's stage-3 ranking
 // uses, ARCHITECTURE.md §8 step 3).
 func embeddedBackendRank(backend string) int {
 	switch backend {
-	case "cuda", "metal", "hip", "sycl":
+	case "cuda", "metal":
 		return 3
 	case "vulkan":
 		return 2

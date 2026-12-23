@@ -100,7 +100,7 @@ func importCommand(app *App, args []string) int {
 	catalogReg := fs.Bool("catalog", false, "also register each imported set as a router-exposed catalog entry (downloadableModels.json)")
 	asJSON := fs.Bool("json", false, "print structured JSON output (progress goes to stderr)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf|file.basalt|strata-pack-dir|snapshot-dir>\n"+
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr import [options] <file.gguf|snapshot-dir>\n"+
 			"       llmmgr import --scan [options] <dir>\n\noptions:\n")
 		fs.PrintDefaults()
 	}
@@ -177,13 +177,8 @@ func importCommand(app *App, args []string) int {
 		mode = "copy"
 	}
 	kind := "GGUF"
-	switch set.Format {
-	case aliases.FormatSafetensors:
+	if isDir {
 		kind = "snapshot"
-	case "basalt":
-		kind = "Basalt pack"
-	case "strata":
-		kind = "Strata pack"
 	}
 	if *catalogReg {
 		catalogID := set.Repo

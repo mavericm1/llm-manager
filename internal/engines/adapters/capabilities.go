@@ -196,7 +196,7 @@ func orUnknown(list []string) string {
 // CheckModel checks only declared format and architecture requirements.
 func (c Capabilities) CheckModel(engine, format, arch string) error {
 	if format != "" && !c.SupportsFormat(format) {
-		return &ModelMismatchError{ModelFormatMismatch(engine, format, arch, c.Formats)}
+		return &ModelMismatchError{modelFormatMismatch(engine, format, c.Formats)}
 	}
 	if arch != "" && c.Architectures != nil && !containsString(c.Architectures, arch) {
 		return &ModelMismatchError{modelArchitectureMismatch(engine, arch, c.Architectures)}

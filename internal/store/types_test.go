@@ -97,7 +97,7 @@ func TestDownloadableModelsLocalRefRoundTrip(t *testing.T) {
 }
 
 func TestManagedPythonPlatformRestrictions(t *testing.T) {
-	hip := CompatibilitySummary{OS: "linux", Arch: "x86_64", GlibcMin: "2.34", Backend: "hip", Linkage: LinkageManagedPython, Formats: []string{"strata"}, GPUTargets: []string{"gfx1100"}}
+	hip := CompatibilitySummary{OS: "linux", Arch: "x86_64", GlibcMin: "2.34", Backend: "hip", Linkage: LinkageManagedPython, Formats: []string{"gguf", "safetensors"}, GPUTargets: []string{"gfx1100"}}
 	if err := hip.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestManagedPythonPlatformRestrictions(t *testing.T) {
 		func(c *CompatibilitySummary) { c.GPUTargets = []string{"gfx"} },
 		func(c *CompatibilitySummary) { c.Backend = "sycl" },
 		func(c *CompatibilitySummary) { c.Arch = "aarch64" },
-		func(c *CompatibilitySummary) { c.Formats = []string{"basalt"} },
+		func(c *CompatibilitySummary) { c.Formats = []string{"gguf", "custom-pack"} },
 		func(c *CompatibilitySummary) { c.Linkage = LinkagePrebuiltUpstream },
 	} {
 		c := hip
@@ -115,12 +115,35 @@ func TestManagedPythonPlatformRestrictions(t *testing.T) {
 			t.Errorf("accepted invalid recipe %+v", c)
 		}
 	}
-	mac := CompatibilitySummary{OS: "darwin", Arch: "aarch64", Backend: "metal", Linkage: LinkageManagedPython, Formats: []string{"strata"}}
+	mac := CompatibilitySummary{OS: "darwin", Arch: "aarch64", Backend: "metal", Linkage: LinkageManagedPython, Formats: []string{"safetensors"}}
 	if err := mac.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	mac.Formats = []string{"basalt"}
+	mac.Formats = []string{"gguf", "custom-pack"}
 	if mac.Validate() == nil {
-		t.Error("accepted Basalt on macOS")
+		t.Error("accepted engine-specific format on macOS")
+	}
+}
+
+func TestRetiredPackMetadataIsReadableButCannotQualifyNewRecipes(t *testing.T) {
+	for _, name := range []string{"basalt", "strata"} {
+		c := CompatibilitySummary{OS: "linux", Arch: "x86_64", Backend: "cuda", CUDA: &CudaInfo{SMTargets: []string{"86"}}, GlibcMin: "2.35", Linkage: LinkageManagedPython, Formats: []string{name}}
+		if c.Validate() == nil || c.validateStored("other") == nil {
+			t.Fatalf("accepted new or unrelated %s pack recipe", name)
+		}
+		recipes := KnownRecipesDoc{Schema: 1, Recipes: map[string]KnownRecipe{name + "/cuda": {
+			Name: name, Variant: "cuda", Mode: ModePrebuilt, Revision: 1, Compatibility: c,
+		}}}
+		if err := recipes.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		digest := strings.Repeat("a", 64)
+		doc := EngineInventoryDoc{Schema: 1, Installs: map[string]EngineInstall{digest: {
+			Name: name, Adapter: name, Backend: "cuda", Origin: OriginPrebuiltUpstream, Digest: digest,
+			Linkage: LinkageManagedPython, Compatibility: &c, PythonRuntimeSHA256: strings.Repeat("b", 64),
+		}}}
+		if err := doc.Validate(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

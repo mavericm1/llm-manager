@@ -135,9 +135,6 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: not a directory", dirPath)
 	}
 
-	if _, err := os.Stat(filepath.Join(dirAbs, "experts.bin")); err == nil {
-		return m.importStrata(ctx, dirAbs, opts)
-	}
 	// 1. Root config.json: required and valid.
 	configSrc, cerr := canonicalRegularFile(filepath.Join(dirAbs, aliases.ConfigFileName))
 	if cerr != nil {
@@ -266,23 +263,19 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		}
 	}
 
-	return m.publishDirectory(ctx, dirAbs, opts, aliases.FormatSafetensors, configInfo.ToStoreMetadata(), members, sources, origin)
-}
-
-func (m *Manager) publishDirectory(ctx context.Context, dirPath string, opts ImportOptions, format string, metadata store.GGUFMetadata, members []store.FileMember, sources []string, origin string) (store.ModelSet, error) {
 	setDigest, derr := store.ComputeSetDigest(members)
 	if derr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, derr)
 	}
 	repo := opts.Name
 	if strings.TrimSpace(repo) == "" {
-		repo = filepath.Base(dirPath)
+		repo = filepath.Base(dirAbs)
 	}
 	repo = sanitizeRepoName(repo)
 	rev := "sha256-" + setDigest[:12]
 	quant := aliases.NormalizeQuant(opts.Quant)
 	if quant == "" {
-		quant = format
+		quant = aliases.FormatSafetensors
 	}
 
 	// Per-model flock for the local identity; released on every exit path.
@@ -323,11 +316,11 @@ func (m *Manager) publishDirectory(ctx context.Context, dirPath string, opts Imp
 		Repo:      repo,
 		Revision:  rev,
 		Quant:     quant,
-		Format:    format,
+		Format:    aliases.FormatSafetensors,
 		Origin:    origin,
 		BaseDir:   baseDir,
 		Members:   members,
-		Metadata:  metadata,
+		Metadata:  configInfo.ToStoreMetadata(),
 
 		VerifiedOrigin: VerifiedOriginLocalImport,
 		CreatedAt:      now,

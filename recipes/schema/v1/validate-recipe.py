@@ -949,11 +949,11 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
 
     if linkage == "managed-python":
         linux = os_value == "linux" and arch == "x86_64"
-        mac = os_value == "darwin" and arch == "aarch64"
-        if not ((linux and backend == "cuda" and formats in (["basalt"], ["strata"]))
-                or (linux and backend in ("hip", "sycl") and formats == ["strata"])
-                or (mac and backend == "metal" and formats == ["strata"])):
-            fail(errors, f"{where}: unsupported managed Python platform or format")
+        mac = os_value == "darwin" and arch == "aarch64" and backend == "metal"
+        if not (linux or mac):
+            fail(errors, f"{where}: unsupported managed Python platform")
+        if any(fmt not in ("gguf", "safetensors") for fmt in formats or []):
+            fail(errors, f"{where}: managed Python requires direct GGUF or safetensors support")
     if backend in ("hip", "sycl"):
         if linkage != "managed-python":
             fail(errors, f"{where}: {backend} requires managed-python linkage")

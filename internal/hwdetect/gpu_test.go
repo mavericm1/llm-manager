@@ -424,36 +424,3 @@ func TestParseVulkanSummaryIgnoresNonDeviceBlocks(t *testing.T) {
 		t.Errorf("device 1 = %+v", devices[1])
 	}
 }
-
-func TestAcceleratorEvidence(t *testing.T) {
-	runner := newStubRunner(func(name string, args []string) ([]byte, []byte, error) {
-		switch name {
-		case "rocminfo":
-			return []byte("Name: CPU\n Name: gfx1100\n Name: gfx1100\n Name: amdgcn-amd-amdhsa--gfx1031\n Marketing Name: gfx1200\n"), nil, nil
-		case "sycl-ls":
-			return []byte("[level_zero:gpu][level_zero:0] Intel(R) Arc(TM) A770 Graphics\n"), nil, nil
-		}
-		return nil, nil, exec.ErrNotFound
-	})
-	s := Snapshot{HIP: probeAccelerators(t.Context(), runner, "rocminfo"), SYCL: probeAccelerators(t.Context(), runner, "sycl-ls")}
-	if len(s.HIP.Targets) != 1 || len(s.SYCL.Targets) != 1 {
-		t.Fatalf("unexpected probes: %+v %+v", s.HIP, s.SYCL)
-	}
-	copy := s.clone()
-	copy.HIP.Targets[0] = "gfx1200"
-	copy.SYCL.Targets[0] = "other"
-	for backend, target := range map[string]string{"hip": "gfx1100", "sycl": "intel-arc"} {
-		if ok, reason := s.CheckAccelerator(backend, []string{target}); !ok {
-			t.Error(reason)
-		}
-		if ok, _ := copy.CheckAccelerator(backend, []string{target}); ok {
-			t.Errorf("accepted wrong %s device", backend)
-		}
-	}
-	for _, out := range []string{"[opencl:gpu] Intel Arc", "[level_zero:cpu] Intel Arc", "[level_zero:gpu] Intel graphics architecture", ""} {
-		bad := newStubRunner(func(string, []string) ([]byte, []byte, error) { return []byte(out), nil, nil })
-		if info := probeAccelerators(t.Context(), bad, "sycl-ls"); info.Confidence == ConfidenceVerified {
-			t.Errorf("accepted %q", out)
-		}
-	}
-}

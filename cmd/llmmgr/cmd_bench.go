@@ -69,7 +69,7 @@ func benchRunCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	engine := fs.String("engine", "auto", "engine family: auto (default) or an explicit name (e.g. llama.cpp)")
 	variant := fs.String("variant", "", "explicit engine variant filter (e.g. cpu-avx2)")
-	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda, vulkan, metal, hip or sycl")
+	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda, vulkan or metal")
 	engineBin := fs.String("engine-bin", "", "external engine binary (absolute path); bypasses registry selection")
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml (explicit flags override it)")
 	rt := registerRuntimeFlags(fs)

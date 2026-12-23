@@ -1,9 +1,0 @@
-schema = 1
-name = "basalt"
-
-[source]
-repo = "https://github.com/jesdga95/basalt.git"
-commit = "14a54d72362ff3c92d15acc19fd3054cf20bc3b6"
-upstream_version = "v0.11.0"
-submodules = []
-dep = []

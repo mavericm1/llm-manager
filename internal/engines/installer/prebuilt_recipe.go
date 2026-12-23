@@ -172,7 +172,9 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		return store.EngineInstall{}, err
 	}
 	artifact := recipe.artifact
-	artifact.Companions = recipe.companions
+	if artifact.Linkage == store.LinkageManagedPython {
+		return store.EngineInstall{}, errNoPythonAdapter
+	}
 	if len(opts.LocalCompanionPaths) > len(recipe.companions) {
 		return store.EngineInstall{}, fmt.Errorf("installer: %d companion file(s) given but the recipe declares %d companion(s)", len(opts.LocalCompanionPaths), len(recipe.companions))
 	}
@@ -220,12 +222,6 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		return existing, ierr
 	}
 
-	if artifact.Linkage == store.LinkageManagedPython {
-		if err := checkPythonPrerequisites(ctx, artifact); err != nil {
-			return store.EngineInstall{}, err
-		}
-	}
-
 	// Step 6: resolve + verify the main asset (local file or download).
 	asset, aerr := in.resolvePrebuiltAsset(ctx, artifact, opts)
 	if aerr != nil {
@@ -255,6 +251,7 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		companions[i].Size = size
 		defer func(path string) { _ = os.Remove(path) }(p)
 	}
+	artifact.Companions = companions
 
 	// The resolved artifact must now satisfy the full install-path
 	// validation (size, digests, formats, companion rules).
@@ -272,14 +269,6 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		return store.EngineInstall{}, serr
 	}
 
-	var runtimeSHA string
-	if artifact.Linkage == store.LinkageManagedPython {
-		runtimeSHA, err = pythonRuntimeDigest(artifact.Adapter, artifact.Backend, filepath.Join(staged, artifact.ExecutablePath))
-		if err != nil {
-			_ = os.RemoveAll(staged)
-			return store.EngineInstall{}, err
-		}
-	}
 	version := VersionString(artifact)
 	installDir, err := in.Paths.EngineInstallDir(artifact.Name, artifact.Variant, version, digest)
 	if err != nil {
@@ -302,7 +291,7 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		promoted = true
 	}
 
-	record, err := in.commitPrebuiltRecipe(ctx, recipe, artifact, digest, version, installDir, execSHA, runtimeSHA, now, opts)
+	record, err := in.commitPrebuiltRecipe(ctx, recipe, artifact, digest, version, installDir, execSHA, now, opts)
 	if err != nil {
 		if promoted {
 			_ = os.RemoveAll(installDir)
@@ -459,13 +448,6 @@ func fileSizeOrZero(path string) int64 {
 // staging directory is removed.
 func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryArtifact, recipe *parsedPrebuiltRecipe, archivePath string, companionPaths []string, now time.Time, skipNixOSPatch bool) (string, string, bool, error) {
 	limits := in.extractionLimits(artifact)
-	if artifact.Linkage == store.LinkageManagedPython && artifact.Adapter == "strata" {
-		limits.AllowInRootSymlinks = true
-		// The bundled CPython and terminfo tree contains over 6,500 entries.
-		if limits.MaxEntries <= 0 {
-			limits.MaxEntries = 8192
-		}
-	}
 	enginesDir := in.Paths.EnginesDir()
 	if err := os.MkdirAll(enginesDir, 0o755); err != nil {
 		return "", "", false, fmt.Errorf("installer: create engines dir: %w", err)
@@ -496,18 +478,6 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 	// Companions land beside the executable so $ORIGIN-relative loading
 	// finds them (the NixOS patch puts $ORIGIN first in the RUNPATH).
 	for i, companionPath := range companionPaths {
-		// Both macOS bundles ship a metal/ directory. Keep worker shaders
-		// beside the executable and unpack the control bundle separately.
-		if artifact.Linkage == store.LinkageManagedPython && artifact.Backend == "metal" {
-			dir := filepath.Join(staged, "control")
-			if err := os.Mkdir(dir, 0755); err != nil {
-				return fail(err)
-			}
-			if err := Extract(ctx, artifact.Companions[i].ArchiveFormat, companionPath, dir, "", limits); err != nil {
-				return fail(fmt.Errorf("extract Strata Metal control bundle: %w", err))
-			}
-			continue
-		}
 		if err := in.extractCompanion(ctx, staged, execPath, i, artifact.Companions[i], companionPath, limits); err != nil {
 			return fail(err)
 		}
@@ -523,11 +493,6 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 			return fail(err)
 		}
 		execSHA = compatRec.PatchedExecutableSHA256
-	}
-	if artifact.Linkage == store.LinkageManagedPython {
-		if err := preparePython(ctx, artifact, execPath, skipNixOSPatch, now); err != nil {
-			return fail(err)
-		}
 	}
 	// The provenance record preserves the recipe identity, the upstream
 	// pins and the license record inside the immutable install.
@@ -578,8 +543,7 @@ func writeJSONFile(path string, v any) error {
 // state stores in the canonical lock order (knownRecipes →
 // engineInventory, ARCHITECTURE.md §3) and applies the exact pin /
 // activation rules shared by every install path.
-func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPrebuiltRecipe, artifact store.RegistryArtifact, digest, version, installDir, execSHA, runtimeSHA string, now time.Time, opts PrebuiltRecipeOptions) (store.EngineInstall, error) {
-	compatibility := recipe.compatibility
+func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPrebuiltRecipe, artifact store.RegistryArtifact, digest, version, installDir, execSHA string, now time.Time, opts PrebuiltRecipeOptions) (store.EngineInstall, error) {
 	// 1. knownRecipes upsert (canonical order: knownRecipes first).
 	err := in.Stores.KnownRecipes().Update(ctx, func(doc *store.KnownRecipesDoc) error {
 		if doc.Recipes == nil {
@@ -593,8 +557,18 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 			UpstreamVersion: artifact.UpstreamVersion,
 			Commit:          artifact.Commit,
 			RecipeSHA256:    recipe.recipeSHA256,
-			Compatibility:   compatibility,
-			UpdatedAt:       now.Format(time.RFC3339),
+			Compatibility: store.CompatibilitySummary{
+				OS:          artifact.OS,
+				Arch:        artifact.Arch,
+				Backend:     artifact.Backend,
+				Linkage:     artifact.Linkage,
+				CPUFeatures: artifact.CPUFeatures,
+				Formats:     artifact.Formats,
+				GlibcMin:    artifact.GlibcMin,
+				CUDA:        artifact.CUDA,
+				Vulkan:      artifact.Vulkan,
+			},
+			UpdatedAt: now.Format(time.RFC3339),
 		}
 		return nil
 	})
@@ -621,10 +595,6 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 		Linkage:          artifact.Linkage,
 		Backend:          artifact.Backend,
 		InstalledAt:      now.Format(time.RFC3339),
-	}
-	if artifact.Linkage == store.LinkageManagedPython {
-		record.Compatibility = &compatibility
-		record.PythonRuntimeSHA256 = runtimeSHA
 	}
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		if doc.Installs == nil {

@@ -259,6 +259,27 @@ class TestInvalidFixtures(unittest.TestCase):
                 self.assertIn(expected_fragment, proc.stderr)
 
 
+class TestManagedPythonFormats(unittest.TestCase):
+    def test_standard_model_files_only(self):
+        src = VALID_DIR / "prebuilt-upstream-llama-cuda-companion"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / src.name
+            shutil.copytree(src, fixture)
+            variant = variant_file(fixture)
+            variant.chmod(0o644)
+            text = variant.read_text().replace('linkage = "prebuilt-upstream"', 'linkage = "managed-python"')
+            for formats in (["gguf"], ["safetensors"], ["gguf", "safetensors"], ["strata"], ["gguf", "basalt"]):
+                with self.subTest(formats=formats):
+                    variant.write_text(text.replace('formats = ["gguf"]', "formats = " + json.dumps(formats)))
+                    proc = run_validator(str(variant))
+                    if set(formats) <= {"gguf", "safetensors"}:
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(json.loads(proc.stdout)["compatibility"]["linkage"], "managed-python")
+                    else:
+                        self.assertEqual(proc.returncode, 1)
+                        self.assertIn("direct GGUF or safetensors", proc.stderr)
+
+
 class TestUncompressedTarFormat(unittest.TestCase):
     """archive_format "tar" (uncompressed tar) is accepted for prebuilt
     assets and companions (Step A: uncompressed tar support)."""

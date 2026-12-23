@@ -668,12 +668,19 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 	return nil
 }
 
+// Managed Python requires a dedicated adapter that verifies and supervises
+// the private runtime. No such adapter ships with this build.
+var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available in this build")
+
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
 // The executable path is resolved through the install record's
 // RelativeExecutablePath and verified to stay within the install
 // directory (the stored record is never trusted blindly).
 func verifyInstalledExecutable(install store.EngineInstall) error {
+	if install.Linkage == store.LinkageManagedPython {
+		return errNoPythonAdapter
+	}
 	rel, err := install.RelativeExecutablePath()
 	if err != nil {
 		return err
@@ -692,15 +699,6 @@ func verifyInstalledExecutable(install store.EngineInstall) error {
 	got, err := hashFileSHA256(execPath)
 	if err != nil {
 		return fmt.Errorf("installer: hash %s: %w", execPath, err)
-	}
-	if install.Linkage == store.LinkageManagedPython {
-		runtimeSHA, err := pythonRuntimeDigest(install.Adapter, install.Backend, execPath)
-		if err != nil {
-			return err
-		}
-		if runtimeSHA != install.PythonRuntimeSHA256 {
-			return fmt.Errorf("%w: %s Python interpreter or server changed", ErrExecutableDigestMismatch, install.Name)
-		}
 	}
 	if got != install.ExecutableSHA256 {
 		return fmt.Errorf("%w: %s: recorded %s, on-disk %s", ErrExecutableDigestMismatch, execPath, install.ExecutableSHA256, got)
@@ -724,6 +722,9 @@ func isLoopbackHTTPURL(raw string) bool {
 // validateArtifact rejects artifacts with missing identity or verification
 // fields before anything is fetched.
 func validateArtifact(artifact store.RegistryArtifact) error {
+	if artifact.Linkage == store.LinkageManagedPython {
+		return errNoPythonAdapter
+	}
 	if artifact.Name == "" || artifact.Variant == "" {
 		return errors.New("installer: artifact is missing name or variant")
 	}
