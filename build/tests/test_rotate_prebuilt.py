@@ -1,9 +1,6 @@
 """Offline catalog rotation with real recipe validation and mocked release assets."""
 import json
-from pathlib import Path
-import shutil
 import sys
-import tempfile
 import tomllib
 import unittest
 from unittest import mock
@@ -112,28 +109,38 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(rotation.upstream.load_family(self.path)["mode"], "build")
 
     def test_dry_run_and_apply_existing_releases(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "recipes"
-            for name in ("llamAmpere", "llamAmpere-v0.9.2"):
-                shutil.copytree(rotation.artifacts.DEFAULT_RECIPES_DIR / name, root / name)
-            status = Path(tmp) / "status.json"
-            shutil.copyfile(rotation.artifacts.DEFAULT_PUBLISH_STATUS, status)
-            releases = []
-            for day, (tag, family) in enumerate(rotation.discover(root)["llamAmpere"].items(), 1):
-                assets = [{"name": a["url"].split("/")[-1]} for a in rotation.upstream.build_asset_plan(family)]
-                releases.append(fixtures.make_release(tag, assets, str(day)))
-            with mock.patch.object(rotation.artifacts, "DEFAULT_RECIPES_DIR", root), \
-                    mock.patch.object(rotation.artifacts, "DEFAULT_PUBLISH_STATUS", status), \
-                    mock.patch.object(rotation.upstream.HttpTransport, "get_json", return_value=releases), \
-                    mock.patch.object(sys, "argv", ["rotate"]) as argv:
-                def current():
-                    return rotation.upstream.load_family(root / "llamAmpere")["upstream_version"]
-                self.assertEqual(rotation.main(), 0)
-                self.assertEqual(current(), "v0.9.1.2")
-                argv.append("--apply")
-                self.assertEqual(rotation.main(), 0)
-                self.assertEqual(current(), "v0.9.2")
-                saved = status.read_bytes()
-                self.assertEqual(rotation.main(), 0)
-                self.assertEqual(status.read_bytes(), saved)
-                self.assertIn("llamAmpere/prebuilt-cuda12-sm86-v0.9.1.2", json.loads(saved)["targets"])
+        # Start with a newer release already staged under its versioned name.
+        # The live catalog may retire any particular release on the next update.
+        old, new = fixtures.OLD_TAG, fixtures.NEW_TAG
+        staged = self.root / f"{fixtures.FAMILY}-{new}"
+        self.fixture.write_family(pinned_tag=new, pinned_commit=fixtures.NEW_COMMIT)
+        rotation.render(self.path, staged, "", "-" + new)
+        self.fixture.write_family()
+        targets = {**self.targets, **{f"{key}-{new}": value for key, value in self.targets.items()}}
+        status = self.root / "status.json"
+        status.write_text(json.dumps({"targets": targets}))
+        releases = [self.release(new, 2), self.release(old, 1)]
+
+        def snapshot():
+            return {path.relative_to(self.root): path.read_bytes()
+                    for path in self.root.rglob("*") if path.is_file()}
+
+        with mock.patch.object(rotation.artifacts, "DEFAULT_RECIPES_DIR", self.root), \
+                mock.patch.object(rotation.artifacts, "DEFAULT_PUBLISH_STATUS", status), \
+                mock.patch.object(rotation.upstream.HttpTransport, "get_json", return_value=releases), \
+                mock.patch.object(sys, "argv", ["rotate"]) as argv:
+            before = snapshot()
+            self.assertEqual(rotation.main(), 0)
+            self.assertEqual(snapshot(), before)
+
+            argv.append("--apply")
+            self.assertEqual(rotation.main(), 0)
+            group = rotation.discover(self.root)["llama.cpp"]
+            self.assertEqual(rotation.template(group)["upstream_version"], new)
+            self.assertEqual(group[old]["dir"], f"{fixtures.FAMILY}-{old}")
+            expected = set(self.targets) | {f"{key}-{old}" for key in self.targets}
+            self.assertEqual(set(json.loads(status.read_text())["targets"]), expected)
+
+            saved = snapshot()
+            self.assertEqual(rotation.main(), 0)
+            self.assertEqual(snapshot(), saved)
