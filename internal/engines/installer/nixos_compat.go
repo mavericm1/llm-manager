@@ -623,7 +623,7 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 	if skip {
 		return NixOSCompatRecord{}, false, nil
 	}
-	if linkage != store.LinkagePrebuiltUpstream {
+	if linkage != store.LinkagePrebuiltUpstream && linkage != store.LinkageManagedPython {
 		return NixOSCompatRecord{}, false, nil
 	}
 	stub, err := isNixOSStubLD()
@@ -694,6 +694,10 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 		}
 	}
 	unresolved := unresolvedDependencyNames(unionNeededLibraries(elfs), localNames, coveredDirs)
+	if linkage == store.LinkageManagedPython {
+		// NumPy wheels load libz after the interpreter has been staged.
+		unresolved = append(unresolved, "libz.so.1")
+	}
 	discovered := discoverNixStoreLibraries(unresolved)
 	var discoveredEntries []HostLibraryEntry
 	for _, name := range unresolved {
@@ -705,7 +709,13 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 		discoveredEntries = append(discoveredEntries, HostLibraryEntry{Library: name, Dirs: dirs})
 	}
 	combined := combineRunPath(current, extras...)
-	patch := exec.CommandContext(ctx, "patchelf", "--set-interpreter", nixLD, "--force-rpath", "--set-rpath", combined, execPath)
+	args := []string{"--set-interpreter", nixLD, "--force-rpath", "--set-rpath", combined}
+	if linkage == store.LinkageManagedPython && nixGCCLib != "" {
+		// CPU Torch extensions use their own RUNPATH. Load the host C++ runtime
+		// from the interpreter's verified search path before Python imports them.
+		args = append(args, "--add-needed", "libstdc++.so.6")
+	}
+	patch := exec.CommandContext(ctx, "patchelf", append(args, execPath)...)
 	if out, perr := patch.CombinedOutput(); perr != nil {
 		return NixOSCompatRecord{}, false, fmt.Errorf("installer: patchelf %s: %w: %s", execPath, perr, strings.TrimSpace(string(out)))
 	}

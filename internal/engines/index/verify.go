@@ -264,7 +264,7 @@ func VerifySnapshot(keys []PublicKey, rawIndex, rawSig []byte, opts VerifyOption
 		MergedRevokedSHA256: merged,
 	}
 	for _, a := range artifacts {
-		if revokedSet[a.SHA256] || revokedSet[a.ExecutableSHA256] {
+		if a.Revoked(revokedSet) {
 			result.RevokedArtifacts = append(result.RevokedArtifacts, a)
 			continue
 		}
@@ -457,14 +457,17 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 	default:
 		return fmt.Errorf("%w: %s: 'backend' must be \"cpu\", \"cuda\", \"vulkan\", \"sycl\", \"rocm\" or \"metal\", got %q", ErrSchemaInvalid, where, a.Backend)
 	}
-	if (a.Backend == "sycl" || a.Backend == "rocm") && (a.OS != "linux" || a.Arch != "x86_64" || (a.Linkage != store.LinkagePrebuiltUpstream && (a.Backend != "rocm" || a.Linkage != store.LinkageDriverDependent))) {
+	if (a.Backend == "sycl" || a.Backend == "rocm") && (a.OS != "linux" || a.Arch != "x86_64" || (a.Linkage != store.LinkageManagedPython && a.Linkage != store.LinkagePrebuiltUpstream && (a.Backend != "rocm" || a.Linkage != store.LinkageDriverDependent))) {
 		return fmt.Errorf("%w: %s: native %s requires Linux x86_64 and supported GPU linkage", ErrSchemaInvalid, where, a.Backend)
 	}
 	if a.Backend == "metal" && a.OS != "darwin" {
 		return fmt.Errorf("%w: %s: backend 'metal' requires os 'darwin', got %q", ErrSchemaInvalid, where, a.OS)
 	}
+	if err := a.ValidateManagedPython(); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrSchemaInvalid, where, err)
+	}
 	switch a.Linkage {
-	case "fully-static", "driver-dependent":
+	case "fully-static", "driver-dependent", store.LinkageManagedPython:
 	case "prebuilt-upstream":
 		// Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the
 		// "prebuilt-upstream" class classifies a verified official upstream
@@ -473,9 +476,9 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 			return fmt.Errorf("%w: %s: linkage 'prebuilt-upstream' is only valid with mode = \"prebuilt\" (it classifies a verified official upstream release binary; mode = \"build\" artifacts must be 'fully-static' or 'driver-dependent')", ErrSchemaInvalid, where)
 		}
 	case "external":
-		return fmt.Errorf("%w: %s: linkage 'external' is not an official package linkage; published artifacts must declare 'fully-static', 'driver-dependent' or 'prebuilt-upstream' (ARCHITECTURE.md §5)", ErrSchemaInvalid, where)
+		return fmt.Errorf("%w: %s: linkage 'external' is not an official package linkage; published artifacts must declare 'fully-static', 'driver-dependent', 'managed-python' or 'prebuilt-upstream' (ARCHITECTURE.md §5)", ErrSchemaInvalid, where)
 	default:
-		return fmt.Errorf("%w: %s: 'linkage' must be \"fully-static\", \"driver-dependent\" or \"prebuilt-upstream\", got %q", ErrSchemaInvalid, where, a.Linkage)
+		return fmt.Errorf("%w: %s: 'linkage' must be \"fully-static\", \"driver-dependent\", \"managed-python\" or \"prebuilt-upstream\", got %q", ErrSchemaInvalid, where, a.Linkage)
 	}
 	if err := validateStringList(a.CPUFeatures, "cpu_features", where, reCPUFeature, false, true); err != nil {
 		return err
@@ -516,13 +519,13 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 	// glibc_min: REQUIRED on Linux iff linkage == "driver-dependent" or
 	// "prebuilt-upstream" (both run against the host glibc runtime); MUST
 	// BE ABSENT on Darwin or for "fully-static".
-	requiresGlibc := a.OS == "linux" && (a.Linkage == "driver-dependent" || a.Linkage == "prebuilt-upstream")
+	requiresGlibc := a.OS == "linux" && (a.Linkage == "driver-dependent" || a.Linkage == "prebuilt-upstream" || a.Linkage == store.LinkageManagedPython)
 	if cond.GlibcMin != nil {
 		if a.OS == "darwin" {
 			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for os \"darwin\" (glibc is Linux-only)", ErrSchemaInvalid, where)
 		}
-		if a.Linkage != "driver-dependent" && a.Linkage != "prebuilt-upstream" {
-			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for linkage %q (required only for 'driver-dependent' and 'prebuilt-upstream')", ErrSchemaInvalid, where, a.Linkage)
+		if a.Linkage != "driver-dependent" && a.Linkage != "prebuilt-upstream" && a.Linkage != store.LinkageManagedPython {
+			return fmt.Errorf("%w: %s: 'glibc_min' must be omitted for linkage %q (required only for Linux managed-python, driver-dependent and prebuilt-upstream)", ErrSchemaInvalid, where, a.Linkage)
 		}
 		var glibc string
 		if err := json.Unmarshal(cond.GlibcMin, &glibc); err != nil || !reGlibc.MatchString(glibc) {
@@ -590,9 +593,9 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 
 	// Transport & verification (§4.4).
 	switch a.ArchiveFormat {
-	case "tar", "tar.zst", "tar.gz", "tar.xz", "zip", "raw":
+	case "tar", "tar.zst", "tar.gz", "tar.xz", "zip", "raw", "python-lock":
 	default:
-		return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar\", \"tar.zst\", \"tar.gz\", \"tar.xz\", \"zip\", \"raw\", got %q", ErrSchemaInvalid, where, a.ArchiveFormat)
+		return fmt.Errorf("%w: %s: 'archive_format' must be one of \"tar\", \"tar.zst\", \"tar.gz\", \"tar.xz\", \"zip\", \"raw\", \"python-lock\", got %q", ErrSchemaInvalid, where, a.ArchiveFormat)
 	}
 	if err := validateRelativePath(a.ExecutablePath, where); err != nil {
 		return err

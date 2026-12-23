@@ -156,6 +156,7 @@
               curl
               jq
               python3
+              uv # Regenerate the managed vLLM dependency lock
               shellcheck
               bash
               coreutils
@@ -300,7 +301,7 @@
                 exit 1
               fi
             }
-            check_frozen_doc ARCHITECTURE.md a67ab171c02a3eb04cf921361ce61ad5e5fd557050ef956bbcd965190f7421c1
+            check_frozen_doc ARCHITECTURE.md ed783e45a5e712a45dd5af99ea35850ac6d8aa05d5b3250f14a7a561c4142034
             check_frozen_doc AGENTGUIDE.md 5bc3d22be5769530cc771f4ea7f58e04075b44ffa9f4f7a3fe2bdaf9bff1358d
             find "$src" -type f -name '*.sh' -exec ${pkgs.shellcheck}/bin/shellcheck {} +
             ${pkgs.shellcheck}/bin/shellcheck "$src/.githooks/pre-commit"

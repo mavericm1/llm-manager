@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -137,17 +138,37 @@ func (in *Installer) Install(ctx context.Context, artifact store.RegistryArtifac
 	}
 	// Step 1: revocation gate — BOTH the archive and the executable
 	// digest (registry-schema.md §8 step 7).
-	if err := in.checkNotRevoked(ctx, artifact.SHA256, artifact.ExecutableSHA256); err != nil {
+	digests := []string{artifact.SHA256, artifact.ExecutableSHA256}
+	for _, c := range artifact.Companions {
+		digests = append(digests, c.SHA256)
+	}
+	if err := in.checkNotRevoked(ctx, digests...); err != nil {
 		return store.EngineInstall{}, err
 	}
 	// Step 2: expiry authorization gate.
-	if !opts.SkipFreshnessCheck {
+	managed := artifact.Linkage == store.LinkageManagedPython
+	if !opts.SkipFreshnessCheck || managed {
 		view, err := in.Index.Candidates(ctx, opts.channelOrDefault())
 		if err != nil {
 			return store.EngineInstall{}, fmt.Errorf("installer: read candidate view: %w", err)
 		}
 		if !view.AuthorizesNewInstalls {
 			return store.EngineInstall{}, fmt.Errorf("%w (channel %q, snapshot %d, expires %q)", ErrIndexExpired, opts.channelOrDefault(), view.LastSnapshot, view.Expires)
+		}
+		if managed {
+			found := false
+			for _, a := range view.Artifacts {
+				if reflect.DeepEqual(a, artifact) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return store.EngineInstall{}, fmt.Errorf("installer: managed runtime is absent from the signed channel")
+			}
+			if err := checkVLLMHost(ctx, artifact, opts.SkipNixOSPatch); err != nil {
+				return store.EngineInstall{}, err
+			}
 		}
 	}
 
@@ -330,6 +351,10 @@ func (in *Installer) installVerifiedArchiveWithCompanions(ctx context.Context, a
 	}
 	promoted := false
 	if _, statErr := os.Stat(installDir); statErr == nil {
+		if artifact.Linkage == store.LinkageManagedPython {
+			_ = os.RemoveAll(staged)
+			return store.EngineInstall{}, fmt.Errorf("installer: untracked managed runtime at %s", installDir)
+		}
 		// A concurrent/prior run already published this exact digest:
 		// drop the staging copy and reuse the published install.
 		_ = os.RemoveAll(staged)
@@ -439,7 +464,17 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 	if err != nil {
 		return "", "", fmt.Errorf("installer: create staging dir: %w", err)
 	}
-	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
+	format := artifact.ArchiveFormat
+	var lock []byte
+	if artifact.Linkage == store.LinkageManagedPython {
+		lock, err = verifiedVLLMLock(artifact, archivePath)
+		if err != nil {
+			_ = os.RemoveAll(staged)
+			return "", "", err
+		}
+		format, archivePath = artifact.Companions[0].ArchiveFormat, companionPaths[0]
+	}
+	if err := Extract(ctx, format, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
@@ -456,6 +491,14 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 	if got != artifact.ExecutableSHA256 {
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("%w: %s/%s: expected %s, got %s", ErrExecutableDigestMismatch, artifact.Name, artifact.Variant, artifact.ExecutableSHA256, got)
+	}
+	if artifact.Linkage == store.LinkageManagedPython {
+		digest, _, err := prepareVLLM(ctx, staged, execPath, companionPaths[1:], artifact.Backend, lock, opts.SkipNixOSPatch, in.nowUTC())
+		if err != nil {
+			_ = os.RemoveAll(staged)
+			return "", "", err
+		}
+		return staged, digest, nil
 	}
 	// Companion archives (prebuilt-only) are extracted into the
 	// executable's directory: upstream splits e.g. the CUDA runtime into a
@@ -572,8 +615,17 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryArtifact, installDir, execSHA string, opts InstallOptions) (store.EngineInstall, error) {
 	now := in.nowUTC()
 	compat := artifactCompatibility(artifact)
+	var runtimeSHA string
+	if artifact.Linkage == store.LinkageManagedPython {
+		artifact.ExecutablePath = vllmInterpreter(artifact.Backend)
+		digest, err := vllmRuntimeDigest(installDir, artifact.Backend)
+		if err != nil {
+			return store.EngineInstall{}, err
+		}
+		runtimeSHA = digest
+	}
 	record := store.EngineInstall{
-		Compatibility:    &compat,
+		Compatibility: &compat, PythonRuntimeSHA256: runtimeSHA,
 		Digest:           artifact.SHA256,
 		ExecutableSHA256: execSHA,
 		Name:             artifact.Name,
@@ -594,6 +646,13 @@ func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryA
 		Linkage:        artifact.Linkage,
 		Backend:        artifact.Backend,
 		InstalledAt:    now.Format(time.RFC3339),
+	}
+	if artifact.Linkage == store.LinkageManagedPython {
+		record.PythonInputSHA256 = []string{artifact.ExecutableSHA256}
+		for _, comp := range artifact.Companions {
+			record.PythonInputSHA256 = append(record.PythonInputSHA256, comp.SHA256)
+		}
+
 	}
 	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		if doc.Installs == nil {
@@ -686,8 +745,8 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 }
 
 // Managed Python requires a dedicated adapter that verifies and supervises
-// the private runtime. No such adapter ships with this build.
-var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available in this build")
+// the private runtime. Only the pinned direct vLLM recipe qualifies.
+var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available for this recipe")
 
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
@@ -696,7 +755,16 @@ var errNoPythonAdapter = errors.New("installer: no managed Python adapter is ava
 // directory (the stored record is never trusted blindly).
 func verifyInstalledExecutable(install store.EngineInstall) error {
 	if install.Linkage == store.LinkageManagedPython {
-		return errNoPythonAdapter
+		if install.Name != "vllm" || install.Adapter != "vllm" || install.ExecutablePath != vllmInterpreter(install.Backend) {
+			return errNoPythonAdapter
+		}
+		got, err := vllmRuntimeDigest(install.InstallDir, install.Backend)
+		if err != nil {
+			return err
+		}
+		if got != install.PythonRuntimeSHA256 {
+			return fmt.Errorf("%w: vllm runtime", ErrExecutableDigestMismatch)
+		}
 	}
 	rel, err := install.RelativeExecutablePath()
 	if err != nil {
@@ -739,9 +807,13 @@ func isLoopbackHTTPURL(raw string) bool {
 // validateArtifact rejects artifacts with missing identity or verification
 // fields before anything is fetched.
 func validateArtifact(artifact store.RegistryArtifact) error {
-	if artifact.Linkage == store.LinkageManagedPython {
-		return errNoPythonAdapter
+	if err := artifact.ValidateManagedPython(); err != nil {
+		return err
 	}
+	return validateArtifactFields(artifact)
+}
+
+func validateArtifactFields(artifact store.RegistryArtifact) error {
 	if artifact.Name == "" || artifact.Variant == "" {
 		return errors.New("installer: artifact is missing name or variant")
 	}
@@ -766,7 +838,7 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 		return errors.New("installer: artifact size must be >= 1")
 	}
 	switch artifact.ArchiveFormat {
-	case FormatTar, FormatTarZst, FormatTarGz, FormatZip, FormatRaw:
+	case FormatTar, FormatTarZst, FormatTarGz, FormatZip, FormatRaw, "python-lock":
 	default:
 		return fmt.Errorf("installer: unsupported archive format %q", artifact.ArchiveFormat)
 	}

@@ -26,7 +26,7 @@ const DefaultHFTokenEnv = "HF_TOKEN"
 
 // DefaultRegistryURL is the default HTTPS base URL for the GitHub-hosted
 // signed engine registry (GitHub Pages serving static Minisign-signed
-// channel snapshots at <DefaultRegistryURL>/<channel>/snapshot.json[.minisig]).
+// channel snapshots at <DefaultRegistryURL>/<channel>/snapshot-managed.json[.minisig]).
 const DefaultRegistryURL = "https://mavericm1.github.io/llm-manager/registry/v1"
 
 // Config is the global configuration document (<config>/config.toml).

@@ -962,7 +962,7 @@ class TestSnapshot(ReleaseTestBase):
         self.assertEqual(next_proc.returncode, 0, next_proc.stderr)
 
     def test_all_shipped_prebuilt_recipes_assemble_sign_and_validate(self) -> None:
-        # Offline end-to-end proof: emit .artifact.json for EVERY shipped
+        # Offline end-to-end proof: emit .artifact.json for every publishable
         # mode == "prebuilt" recipe under recipes/ using a synthetic
         # --sizes-json map, sign them into a single stable channel snapshot,
         # and validate with the frozen 0B validator (exit 0).
@@ -1003,6 +1003,14 @@ class TestSnapshot(ReleaseTestBase):
         artifact_files = sorted(out_dir.glob("*.artifact.json"))
         self.assertEqual(len(artifact_files), expected_count)
 
+        managed = [json.loads(f.read_text()) for f in artifact_files if "vllm" in f.name]
+        self.assertEqual(len(managed), 8)
+        self.assertEqual(len({a["sha256"] for a in managed}), len(managed))
+        for a in managed:
+            self.assertEqual(a["archive_format"], "python-lock")
+            self.assertEqual(len(a["companions"]), 3 if a["backend"] == "rocm" else 2)
+            self.assertIn("/internal/engines/installer/", a["urls"][0])
+            self.assertEqual(a["executable"], "uv")
         snap = self.tmp / "engines-stable-prebuilt-s1.json"
         proc = self.run_sign(
             artifact_files, snap,

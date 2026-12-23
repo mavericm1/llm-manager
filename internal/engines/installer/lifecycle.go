@@ -49,7 +49,7 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	}
 	views := make([]InstalledView, 0, len(doc.Installs))
 	for digest, install := range doc.Installs {
-		revoked := revokedSet[digest] || (install.ExecutableSHA256 != "" && revokedSet[install.ExecutableSHA256])
+		revoked := install.Revoked(revokedSet)
 		view := InstalledView{Install: install, Revoked: revoked}
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			view.Active = ptr.ActiveDigest == digest
@@ -446,7 +446,7 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
-	revoked, err := in.checkRevokedPair(ctx, resolved, install.ExecutableSHA256)
+	revoked, err := in.checkRevokedPair(ctx, append([]string{resolved, install.ExecutableSHA256}, install.PythonInputSHA256...)...)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}

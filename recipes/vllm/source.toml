@@ -1,0 +1,9 @@
+schema = 1
+name = "vllm"
+
+[source]
+repo = "https://github.com/vllm-project/vllm.git"
+commit = "4cc0dd4cb95e7cbe783e2532778520cfda95b914"
+upstream_version = "v0.35.0"
+submodules = []
+dep = []

@@ -311,7 +311,7 @@ func (s *Supervisor) startAttempt(
 	cmd.Stdout = lw.StdoutWriter()
 	cmd.Stderr = lw.StderrWriter()
 
-	child := startChild(cmd)
+	child := startChild(cmd, w.Engine.Linkage == store.LinkageManagedPython)
 
 	var startErr error
 	select {

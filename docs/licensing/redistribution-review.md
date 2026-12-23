@@ -58,6 +58,8 @@ modified (SHA-256 digests in `flake.nix` untouched; verified in §9).
 | `llama.cpp/cuda12` | **HOLD** | 0E has not pinned an exact CUDA 12.x toolkit version or container digest; NVIDIA EULA/Attachment A terms for the **exact** version have not been reviewed by the project owner. No legal sign-off may be invented. Blocking checklist + release-owner sign-off procedure: §5. Per `ARCHITECTURE.md` §12, this blocks publication independently of build success. |
 | `testdata/models/stories260K-f32.gguf` | **PUBLISH** (repo + CI use) | MIT provenance fully documented and verified (§6): converted in-repo from the MIT-licensed `karpathy/tinyllamas` checkpoint; `testdata/models/LICENSE` + `README.md` present; byte-identical to the (unlicensed, **not** redistributed) ggml-org reference. |
 
+The eight `vllm/prebuilt-*` targets in `publish-status.json` are **PUBLISH** for signed metadata and manager-authored dependency locks only. Clients download uv, standalone CPython, the AMD Python helper and wheels from upstream providers under their respective terms. This entry grants no permission to mirror or redistribute the binaries.
+
 Machine-readable status for the 0H hard gate (§8.3):
 
 ```json

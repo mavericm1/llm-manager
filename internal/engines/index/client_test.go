@@ -480,3 +480,49 @@ func TestIsDigestRevokedAcrossChannels(t *testing.T) {
 		t.Error("IsDigestRevoked(unknown digest) = true, want false")
 	}
 }
+
+type snapshotTransport func(*http.Request) (*http.Response, error)
+
+func (f snapshotTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDefaultRegistryPrefersCompleteSnapshot(t *testing.T) {
+	for _, scenario := range []string{"complete", "absent", "unsigned", "invalid"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, _ := newTestClient(t)
+			c.RegistryURL = config.DefaultRegistryURL
+			native := false
+			c.HTTPClient = &http.Client{Transport: snapshotTransport(func(r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch filepath.Base(r.URL.Path) {
+				case "snapshot-managed.json":
+					if scenario == "absent" {
+						w.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = w.Write(readFixture(t, snapshot1Path))
+					}
+				case "snapshot-managed.json.minisig":
+					switch scenario {
+					case "unsigned":
+						w.WriteHeader(http.StatusNotFound)
+					case "invalid":
+						_, _ = w.Write([]byte("bad"))
+					default:
+						_, _ = w.Write(readFixture(t, snapshot1SigPath))
+					}
+				case "snapshot.json":
+					native = true
+					_, _ = w.Write(readFixture(t, snapshot1Path))
+				case "snapshot.json.minisig":
+					_, _ = w.Write(readFixture(t, snapshot1SigPath))
+				default:
+					t.Fatal(r.URL)
+				}
+				return w.Result(), nil
+			})}
+			_, err := c.Refresh(t.Context(), "stable")
+			if native != (scenario == "absent") || (err != nil) != (scenario == "invalid" || scenario == "unsigned") {
+				t.Fatalf("native=%v err=%v", native, err)
+			}
+		})
+	}
+}
