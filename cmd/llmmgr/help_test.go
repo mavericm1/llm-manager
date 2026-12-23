@@ -140,11 +140,47 @@ var updateCLIReference = flag.Bool("update-cli-reference", false, "regenerate do
 
 func TestCLIReference(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("# Command reference\n\nGenerated from built-in help. Run `llmmgr <command> --help` for individual flags.\n")
+	b.WriteString("# Command reference\n\nGenerated from built-in help. Run `llmmgr <command> --help` for live usage.\n")
 	for _, section := range []struct{ name, text string }{
 		{"llmmgr", usageText}, {"engine", engineHelpText}, {"catalog", catalogHelpText}, {"profile", profileHelpText}, {"logs", logsHelpText}, {"bench", benchHelpText},
 	} {
 		fmt.Fprintf(&b, "\n## %s\n\n```text\n%s\n```\n", section.name, strings.TrimSpace(section.text))
+	}
+	b.WriteString("\n## Leaf command options\n")
+	leafCmds := [][]string{
+		{"run"},
+		{"serve"},
+		{"pull"},
+		{"import"},
+		{"search"},
+		{"quants"},
+		{"list"},
+		{"inspect"},
+		{"rm"},
+		{"ps"},
+		{"tui"},
+		{"optimize"},
+		{"catalog", "add"},
+		{"profile", "set"},
+		{"engine", "recipes"},
+		{"engine", "install"},
+		{"engine", "install-prebuilt"},
+		{"engine", "update"},
+		{"engine", "build"},
+		{"engine", "export"},
+		{"engine", "import"},
+	}
+	for _, cmd := range leafCmds {
+		app := newTestApp(t)
+		_ = dispatchCLI(app, append(append([]string(nil), cmd...), "--help")...)
+		text := strings.TrimSpace(app.Stdout.(*safeBuffer).String())
+		if text == "" {
+			text = strings.TrimSpace(app.Stderr.(*safeBuffer).String())
+		}
+		if text == "" {
+			t.Fatalf("llmmgr %s --help produced no output", strings.Join(cmd, " "))
+		}
+		fmt.Fprintf(&b, "\n### llmmgr %s\n\n```text\n%s\n```\n", strings.Join(cmd, " "), text)
 	}
 	const path = "../../docs/cli.md"
 	if *updateCLIReference {

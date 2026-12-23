@@ -10,6 +10,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
@@ -486,6 +487,29 @@ func TestApplyPlacementToOptionsLlama(t *testing.T) {
 	}
 	if base.GPULayers != nil {
 		t.Error("base GPULayers mutated")
+	}
+
+	// Unified Apple Silicon Metal placement books on host-ram without forcing GPULayers=0.
+	l := mustNewLedger(t, testHostRAM(64*testGib))
+	metalPlan := mustPlan(t, l, PlacementRequest{Backend: "metal", Estimate: est(16 * testGib)})
+	if metalPlan.Backend != "metal" || metalPlan.HostRAMBytes != 16*testGib || len(metalPlan.GPUs) != 0 {
+		t.Fatalf("metal plan = %+v, want unified host-ram booking", metalPlan)
+	}
+	allLayers := -1
+	metalOut, err := ApplyPlacementToOptions(llama.AdapterName, adapters.RuntimeOptions{GPULayers: &allLayers}, metalPlan)
+	if err != nil {
+		t.Fatalf("llama metal translation: %v", err)
+	}
+	if metalOut.GPULayers == nil || *metalOut.GPULayers != -1 {
+		t.Errorf("llama metal GPULayers = %v, want -1 preserved", metalOut.GPULayers)
+	}
+
+	// sd-server accepts single-device / unified placements and rejects multi-GPU tensor splits.
+	if _, err := ApplyPlacementToOptions(sdcpp.AdapterName, adapters.RuntimeOptions{}, single); err != nil {
+		t.Errorf("sd-server single placement: %v", err)
+	}
+	if _, err := ApplyPlacementToOptions(sdcpp.AdapterName, adapters.RuntimeOptions{}, multi); err == nil {
+		t.Errorf("sd-server multi-GPU split unexpectedly succeeded")
 	}
 }
 

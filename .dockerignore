@@ -1,9 +1,20 @@
-# Keep the Docker build context tiny — the dev image only needs
-# docker/dev-entrypoint.sh at build time; the repo itself is bind-mounted
-# into /workspace at runtime by docker-compose.yml.
+# Keep the Docker build context tiny — only Go sources, embedded recipes/keys
+# and docker/dev-entrypoint.sh are needed at build time.
 .git/
-build/out/
+.github/
+.githooks/
+.vscode/
+build/
 dist/
+docs/
+nix/
+scripts/
+skills/
+testdata/
+tests/
+recipes/schema/
+registry/schema/
+**/__pycache__/
+*.pyc
 result
 result-*
-.vscode/

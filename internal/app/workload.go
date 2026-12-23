@@ -52,6 +52,48 @@ type Service struct {
 	Warn                       func(string, ...any)
 	ProfileWarning             func(string)
 	Progress                   func(string) func(download.ProgressEvent)
+
+	// batch, when non-nil, holds read-once state scoped strictly to a single
+	// BuildServeCatalog / ResolveCatalogBatch call so N catalog models do not
+	// re-read the stores or re-hash the same engine binary N times.
+	batch *resolveBatch
+}
+
+type cachedExec struct {
+	ref adapters.EngineRef
+	err error
+}
+
+type resolveBatch struct {
+	inventory         *store.EngineInventoryDoc
+	views             map[string]index.CandidateView
+	host              *hwdetect.Snapshot
+	hwFingerprint     string
+	localBenchLoaded  bool
+	localBenchByModel map[string][]resolver.BenchmarkEvidence
+	communityLoaded   bool
+	communityBench    []resolver.BenchmarkEvidence
+	execByDigest      map[string]cachedExec
+	adapterReg        *adapters.Registry
+}
+
+func (a *Service) withBatch() *Service {
+	cp := *a
+	cp.batch = &resolveBatch{
+		views:        map[string]index.CandidateView{},
+		execByDigest: map[string]cachedExec{},
+	}
+	return &cp
+}
+
+func (a *Service) adapterRegistry() *adapters.Registry {
+	if a.batch != nil {
+		if a.batch.adapterReg == nil {
+			a.batch.adapterReg = a.AdapterRegistry()
+		}
+		return a.batch.adapterReg
+	}
+	return a.AdapterRegistry()
 }
 
 // Request is one shared workload resolution input (run and serve
@@ -141,7 +183,7 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 // model metadata, failing the resolution on a fatal mismatch and printing
 // non-blocking warnings (e.g. context size above the trained length).
 func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
-	adapter, err := a.AdapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	adapter, err := a.adapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
 	if err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
@@ -209,14 +251,31 @@ func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.E
 	// ResolveExecutable re-verifies the on-disk install against the
 	// signed digest and rejects known revocations at launch time
 	// (ARCHITECTURE.md §6 step 3: revocations apply even to installed
-	// and pinned engines).
+	// and pinned engines). Within a single catalog resolution batch, each
+	// distinct installed digest is verified once instead of re-hashing the
+	// engine binary for every catalog entry.
+	if a.batch != nil {
+		if cached, ok := a.batch.execByDigest[sel.Artifact.SHA256]; ok {
+			if cached.err != nil {
+				return adapters.EngineRef{}, cached.err
+			}
+			return cached.ref, nil
+		}
+	}
 	inst, err := a.Installer()
 	if err != nil {
 		return adapters.EngineRef{}, err
 	}
 	engineRef, err := inst.ResolveExecutable(ctx, sel.Artifact.SHA256)
 	if err != nil {
-		return adapters.EngineRef{}, fmt.Errorf("llmmgr: resolve engine executable: %w", err)
+		wrapped := fmt.Errorf("llmmgr: resolve engine executable: %w", err)
+		if a.batch != nil {
+			a.batch.execByDigest[sel.Artifact.SHA256] = cachedExec{err: wrapped}
+		}
+		return adapters.EngineRef{}, wrapped
+	}
+	if a.batch != nil {
+		a.batch.execByDigest[sel.Artifact.SHA256] = cachedExec{ref: engineRef}
 	}
 	return engineRef, nil
 }
@@ -227,6 +286,23 @@ func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.E
 // failure warns and yields no evidence, so the v1 static heuristic keeps
 // applying instead of failing the resolution.
 func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hwFingerprint string) []resolver.BenchmarkEvidence {
+	if a.batch != nil {
+		if !a.batch.localBenchLoaded {
+			a.batch.localBenchLoaded = true
+			a.batch.localBenchByModel = map[string][]resolver.BenchmarkEvidence{}
+			st := bench.NewStore(a.Paths)
+			records, err := st.List(ctx, bench.QueryFilter{HardwareFingerprint: hwFingerprint})
+			if err != nil {
+				a.Warn("warning: read benchmark cache: %v", err)
+			} else {
+				for _, rec := range records {
+					ev := benchmarkEvidenceFromRecord(rec)
+					a.batch.localBenchByModel[rec.Key.ModelSetDigest] = append(a.batch.localBenchByModel[rec.Key.ModelSetDigest], ev)
+				}
+			}
+		}
+		return a.batch.localBenchByModel[modelSetDigest]
+	}
 	st := bench.NewStore(a.Paths)
 	records, err := st.List(ctx, bench.QueryFilter{
 		ModelSetDigest:      modelSetDigest,
@@ -241,21 +317,25 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 	}
 	out := make([]resolver.BenchmarkEvidence, 0, len(records))
 	for _, rec := range records {
-		out = append(out, resolver.BenchmarkEvidence{
-			EngineDigest:        rec.Key.EngineDigest,
-			ExecutableSHA256:    rec.Key.ExecutableSHA256,
-			ModelSetDigest:      rec.Key.ModelSetDigest,
-			HardwareFingerprint: rec.Key.HardwareFingerprint,
-			ProfileFingerprint:  rec.Key.ProfileFingerprint,
-			GenTokensPerSec:     rec.Metrics.GenTokensPerSec,
-			PrefillTokensPerSec: rec.Metrics.PrefillTokensPerSec,
-			TTFTMs:              rec.Metrics.TTFTMs,
-			EndToEndMs:          rec.Metrics.EndToEndMs,
-			PeakRSSBytes:        rec.Metrics.PeakRSSBytes,
-			MeasuredAt:          rec.MeasuredAt,
-		})
+		out = append(out, benchmarkEvidenceFromRecord(rec))
 	}
 	return out
+}
+
+func benchmarkEvidenceFromRecord(rec bench.Record) resolver.BenchmarkEvidence {
+	return resolver.BenchmarkEvidence{
+		EngineDigest:        rec.Key.EngineDigest,
+		ExecutableSHA256:    rec.Key.ExecutableSHA256,
+		ModelSetDigest:      rec.Key.ModelSetDigest,
+		HardwareFingerprint: rec.Key.HardwareFingerprint,
+		ProfileFingerprint:  rec.Key.ProfileFingerprint,
+		GenTokensPerSec:     rec.Metrics.GenTokensPerSec,
+		PrefillTokensPerSec: rec.Metrics.PrefillTokensPerSec,
+		TTFTMs:              rec.Metrics.TTFTMs,
+		EndToEndMs:          rec.Metrics.EndToEndMs,
+		PeakRSSBytes:        rec.Metrics.PeakRSSBytes,
+		MeasuredAt:          rec.MeasuredAt,
+	}
 }
 
 // communityBenchmarkEvidence loads the non-expired verified community
@@ -264,6 +344,19 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 // failure warns and yields no evidence, so local benchmarks and the v1
 // static heuristic keep applying instead of failing the resolution.
 func (a *Service) communityBenchmarkEvidence(ctx context.Context) []resolver.BenchmarkEvidence {
+	if a.batch != nil {
+		if !a.batch.communityLoaded {
+			a.batch.communityLoaded = true
+			cs := bench.NewCommunityStore(a.Paths)
+			subs, err := cs.ListValid(ctx, time.Now())
+			if err != nil {
+				a.Warn("warning: read community benchmark cache: %v", err)
+			} else {
+				a.batch.communityBench = communityEvidenceFromSubmissions(subs)
+			}
+		}
+		return a.batch.communityBench
+	}
 	cs := bench.NewCommunityStore(a.Paths)
 	subs, err := cs.ListValid(ctx, time.Now())
 	if err != nil {
@@ -433,46 +526,78 @@ func (a *Service) selectEngine(ctx context.Context, req Request) (selection, err
 	if channel == "" {
 		channel = a.ChannelOrDefault()
 	}
-	// Local-first resolution (ARCHITECTURE.md §6): resolve the trusted-key
-	// set and the local engine inventory BEFORE touching the registry, so
-	// a local-only user (engines built/ingested via 'llmmgr engine build',
-	// no trusted keys) never stalls on a DNS lookup to an unreachable
-	// registry. A malformed key set is not swallowed here: IndexClient
-	// resolves the same set and rejects it loudly below.
-	keys, _ := a.TrustedKeys()
-	idx, err := a.IndexClient()
-	if err != nil {
-		return selection{}, err
-	}
-	inventory, err := a.Stores().EngineInventory().Read(ctx)
-	if err != nil {
-		return selection{}, fmt.Errorf("llmmgr: read engine inventory: %w", err)
+	var (
+		inventory *store.EngineInventoryDoc
+		view      index.CandidateView
+		host      hwdetect.Snapshot
+		err       error
+	)
+	if a.batch != nil && a.batch.inventory != nil {
+		inventory = a.batch.inventory
+	} else {
+		inventory, err = a.Stores().EngineInventory().Read(ctx)
+		if err != nil {
+			return selection{}, fmt.Errorf("llmmgr: read engine inventory: %w", err)
+		}
+		if a.batch != nil {
+			a.batch.inventory = inventory
+		}
 	}
 
-	view, err := idx.Candidates(ctx, channel)
-	if err != nil {
-		return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
-	}
-	// A cold or stale index cannot authorize anything, but installed
-	// engines remain usable offline (ARCHITECTURE.md §6 step 3). With
-	// acquisition authorized, trusted keys configured and NO local
-	// installs, try one explicit refresh first so a fresh machine can
-	// bootstrap from the signed registry; a local-only user without keys
-	// never issues a doomed refresh, and a machine that already holds
-	// engines keeps resolving them without any network I/O. A failed
-	// refresh degrades to the persisted (possibly stale) view instead of
-	// failing the command.
-	if req.AllowAcquire && len(view.Artifacts) == 0 && len(keys) > 0 && len(inventory.Installs) == 0 {
-		if _, rerr := idx.Refresh(ctx, channel); rerr == nil {
-			if view, err = idx.Candidates(ctx, channel); err != nil {
+	if a.batch != nil {
+		if cachedView, ok := a.batch.views[channel]; ok {
+			view = cachedView
+		} else {
+			idx, ierr := a.IndexClient()
+			if ierr != nil {
+				return selection{}, ierr
+			}
+			view, err = idx.Candidates(ctx, channel)
+			if err != nil {
 				return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
+			}
+			a.batch.views[channel] = view
+		}
+	} else {
+		keys, _ := a.TrustedKeys()
+		idx, ierr := a.IndexClient()
+		if ierr != nil {
+			return selection{}, ierr
+		}
+		view, err = idx.Candidates(ctx, channel)
+		if err != nil {
+			return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
+		}
+		// A cold or stale index cannot authorize anything, but installed
+		// engines remain usable offline (ARCHITECTURE.md §6 step 3). With
+		// acquisition authorized, trusted keys configured and NO local
+		// installs, try one explicit refresh first so a fresh machine can
+		// bootstrap from the signed registry; a local-only user without keys
+		// never issues a doomed refresh, and a machine that already holds
+		// engines keeps resolving them without any network I/O. A failed
+		// refresh degrades to the persisted (possibly stale) view instead of
+		// failing the command.
+		if req.AllowAcquire && len(view.Artifacts) == 0 && len(keys) > 0 && len(inventory.Installs) == 0 {
+			if _, rerr := idx.Refresh(ctx, channel); rerr == nil {
+				if view, err = idx.Candidates(ctx, channel); err != nil {
+					return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
+				}
 			}
 		}
 	}
 
-	host, err := a.Prober.Detect(ctx)
-	if err != nil {
-		return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
+	if a.batch != nil && a.batch.host != nil {
+		host = *a.batch.host
+	} else {
+		host, err = a.Prober.Detect(ctx)
+		if err != nil {
+			return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
+		}
+		if a.batch != nil {
+			hcopy := host
+			a.batch.host = &hcopy
+			a.batch.hwFingerprint = bench.HardwareFingerprint(host)
+		}
 	}
 	revoked := make(map[string]bool, len(view.KnownRevokedSHA256))
 	for _, d := range view.KnownRevokedSHA256 {
@@ -488,7 +613,12 @@ func (a *Service) selectEngine(ctx context.Context, req Request) (selection, err
 	// fingerprints plus the cached comparable benchmark records. The
 	// resolver only ranks eligible candidates by matching evidence —
 	// compatibility, feasibility, pins and revocations always win.
-	hwFingerprint := bench.HardwareFingerprint(host)
+	hwFingerprint := ""
+	if a.batch != nil && a.batch.hwFingerprint != "" {
+		hwFingerprint = a.batch.hwFingerprint
+	} else {
+		hwFingerprint = bench.HardwareFingerprint(host)
+	}
 	profileFingerprint := ""
 	if opts, nerr := profiles.NormalizeOptions(req.Options); nerr == nil {
 		profileFingerprint = profiles.Fingerprint(opts)

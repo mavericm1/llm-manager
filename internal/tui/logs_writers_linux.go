@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // logWriterInfo describes an OS process that currently holds a log file open
@@ -36,6 +37,7 @@ func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
 		return nil
 	}
 	selfPID := os.Getpid()
+	selfUID := uint32(os.Getuid())
 	writers := map[string]logWriterInfo{}
 
 	for _, pe := range procEntries {
@@ -45,6 +47,12 @@ func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
 		pid, err := strconv.Atoi(pe.Name())
 		if err != nil || pid <= 0 {
 			continue
+		}
+		// Skip processes owned by other UIDs before opening /proc/<pid>/fd.
+		if pfi, serr := os.Stat(filepath.Join("/proc", pe.Name())); serr == nil {
+			if st, ok := pfi.Sys().(*syscall.Stat_t); ok && st.Uid != selfUID {
+				continue
+			}
 		}
 		fdDir := filepath.Join("/proc", pe.Name(), "fd")
 		fds, err := os.ReadDir(fdDir)

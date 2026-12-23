@@ -9,7 +9,6 @@ import (
 
 	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -128,7 +127,7 @@ options:
 	}
 
 	// Host probe: the compatibility verdict is per THIS machine.
-	host, err := hwdetect.NewProber().Detect(ctx)
+	host, err := app.Prober().Detect(ctx)
 	if err != nil {
 		return fail(app, fmt.Errorf("host probe: %w", err))
 	}

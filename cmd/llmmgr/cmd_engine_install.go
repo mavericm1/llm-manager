@@ -140,7 +140,7 @@ under engines/<name>/<variant>/<version>/<digest>/ with origin
   llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
 
   # Or a recipe file on disk (verbatim historical form):
-  llmmgr engine install-prebuilt recipes/llama.cpp/prebuilt-upstream-llama-vulkan.toml
+  llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-vulkan.toml
   llmmgr engine install-prebuilt recipe.toml --asset ./llama-bin.tar.gz --activate
 
 options:

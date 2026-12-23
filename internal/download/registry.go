@@ -72,7 +72,8 @@ type Tracker struct {
 type trackedTransfer struct {
 	info            TransferInfo
 	bookkeepingPath string        // resume-identity file ("" = none)
-	paused          bool          // guarded by Tracker.mu
+	paused          atomic.Bool   // fast-path lock-free check for wait()
+	discarded       atomic.Bool   // set by Cancel so Download cleans up after closing .partial
 	resume          chan struct{} // signaled (buffered) on Unpause
 	cancel          context.CancelFunc
 }
@@ -156,7 +157,7 @@ func (t *Tracker) Pause(id string) bool {
 	if !ok {
 		return false
 	}
-	tr.paused = true
+	tr.paused.Store(true)
 	tr.info.Paused = true
 	return true
 }
@@ -170,7 +171,7 @@ func (t *Tracker) Unpause(id string) bool {
 	t.mu.Lock()
 	tr, ok := t.items[id]
 	if ok {
-		tr.paused = false
+		tr.paused.Store(false)
 		tr.info.Paused = false
 	}
 	t.mu.Unlock()
@@ -216,6 +217,7 @@ func (t *Tracker) Cancel(id string) bool {
 	if !ok {
 		return false
 	}
+	tr.discarded.Store(true)
 	if tr.cancel != nil {
 		tr.cancel()
 	}
@@ -260,6 +262,35 @@ func (t *Tracker) FindByLabel(label string) (TransferInfo, bool) {
 	return TransferInfo{}, false
 }
 
+// lookupTransfer returns the live *trackedTransfer for id so hot-path
+// streaming code can check its atomic paused/discarded flags without locking
+// Tracker.mu on every chunk.
+func (t *Tracker) lookupTransfer(id string) *trackedTransfer {
+	if t == nil || id == "" {
+		return nil
+	}
+	t.mu.Lock()
+	tr := t.items[id]
+	t.mu.Unlock()
+	return tr
+}
+
+// waitTransfer blocks while tr is paused (fast-path lock-free check when
+// unpaused) and returns as soon as it is unpaused or ctx is canceled.
+func waitTransfer(tr *trackedTransfer, ctx context.Context) error {
+	if tr == nil {
+		return ctx.Err()
+	}
+	for tr.paused.Load() {
+		select {
+		case <-tr.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
+}
+
 // wait blocks while the transfer is paused and returns as soon as it is
 // unpaused; a cancelled context unblocks it immediately with ctx.Err(). An
 // unknown or nil-tracked ID returns ctx.Err() (nil when live).
@@ -267,19 +298,5 @@ func (t *Tracker) wait(id string, ctx context.Context) error {
 	if t == nil || id == "" {
 		return ctx.Err()
 	}
-	for {
-		t.mu.Lock()
-		tr, ok := t.items[id]
-		paused := ok && tr.paused
-		t.mu.Unlock()
-		if !paused {
-			return ctx.Err()
-		}
-		select {
-		case <-tr.resume:
-			// Re-check the flag: a later Pause may have re-armed it.
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return waitTransfer(t.lookupTransfer(id), ctx)
 }

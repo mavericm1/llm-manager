@@ -12,7 +12,6 @@ import (
 	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 )
@@ -106,7 +105,7 @@ func optimizeCommand(app *App, args []string) int {
 		}
 	}
 
-	snap, err := hwdetect.NewProber().Detect(ctx)
+	snap, err := app.Prober().Detect(ctx)
 	if err != nil {
 		return fail(app, fmt.Errorf("detect hardware: %w", err))
 	}

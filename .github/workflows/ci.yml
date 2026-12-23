@@ -26,7 +26,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 
 permissions:
@@ -49,29 +49,25 @@ jobs:
 
       - name: Magic Nix Cache
         uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
 
       - name: Nix flake check
         run: nix flake check
 
-      - name: golangci-lint
-        run: nix develop --command golangci-lint run
-
-      - name: Python tests (build/tests, recipes, registry)
-        run: nix develop --command python3 -m unittest discover -s build/tests -v
-
-      - name: Release pipeline tests (build/release)
-        run: nix develop --command python3 -m unittest discover -s build/release -v
-
-      - name: Prebuilt release dry-run (publish-status gate + artifact emission)
-        # Mirrors the release-engines workflow's "Emit prebuilt artifact
-        # entries from validated recipes" step with synthetic sizes: every
-        # mode = "prebuilt" recipe must pass the frozen 0A validator AND be
-        # listed as PUBLISH in docs/licensing/publish-status.json, or this
-        # fails exactly like the signing workflow would (UNLISTED/HOLD
-        # targets are refused). Zero network I/O.
+      - name: Lint, race tests, Python suites & prebuilt release dry-run
+        # Batched inside one `nix develop` invocation to avoid repeated flake
+        # evaluation overhead. Note: build/tests/test_release_llmmgr.py already
+        # executes package-llmmgr.sh --target all and verifies all 9 assets +
+        # SHA256SUMS.txt, so no duplicate full packaging run is needed here.
         run: |
-          set -euo pipefail
-          nix develop --command python3 - <<'PYEOF'
+          nix develop --command bash -euo pipefail -c '
+            golangci-lint run
+            CGO_ENABLED=1 go test -race -count=1 ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/supervisor/... ./internal/tui/...
+            python3 -m unittest discover -s build/tests -v
+            python3 -m unittest discover -s build/release -v
+            python3 -m unittest discover -s build/verification -v
+            python3 - <<PYEOF
           import json, subprocess, sys
           from pathlib import Path
 
@@ -100,52 +96,43 @@ jobs:
           sizes_path.write_text(json.dumps(sizes))
           print(f"dry-run: {count} prebuilt recipes, {len(sizes)} pinned URLs")
           PYEOF
-          nix develop --command ./scripts/prebuilt-artifacts.sh \
-            --out-dir /tmp/prebuilt-dry-run-artifacts \
-            --sizes-json /tmp/prebuilt-dry-run-sizes.json
-          echo "prebuilt release dry-run: PASS"
+            ./scripts/prebuilt-artifacts.sh \
+              --out-dir /tmp/prebuilt-dry-run-artifacts \
+              --sizes-json /tmp/prebuilt-dry-run-sizes.json
+            echo "prebuilt release dry-run: PASS"
+          '
 
+  docker:
+    name: Docker production image smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Release packaging smoke test (all platforms)
-        run: nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --target all --out-dir /tmp/llmmgr-ci-dist
-
-      - name: Verify smoke-test checksums (all 9 assets + manifest)
-        run: |
-          set -euo pipefail
-          cd /tmp/llmmgr-ci-dist
-          for target in linux-x86_64 linux-arm64 darwin-arm64; do
-            for suffix in ".tar.gz" ".tar.zst" ""; do
-              test -f "llmmgr-ci-smoke-${target}${suffix}" || {
-                echo "missing release asset: llmmgr-ci-smoke-${target}${suffix}" >&2
-                exit 1
-              }
-            done
-          done
-          sha256sum -c SHA256SUMS.txt
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
       - name: Docker production image — build (default runtime target)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: llmmgr:ci-smoke
+          build-args: |
+            VERSION=ci-smoke
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Docker production image — smoke checks
         run: |
-          docker build \
-            --build-arg VERSION=ci-smoke \
-            --build-arg COMMIT=$(git rev-parse --short HEAD) \
-            -t llmmgr:ci-smoke .
-
-      - name: Docker production image — --version
-        run: docker run --rm llmmgr:ci-smoke --version
-
-      - name: Docker production image — embedded recipe catalog
-        run: docker run --rm llmmgr:ci-smoke engine recipes --no-sync
-
-      - name: Docker production image — /data volume writable as non-root llmmgr
-        run: |
-          # Zero -v flags: the image's VOLUME ["/data"] is auto-created and
-          # the non-root llmmgr user (UID 10001) must be able to write its
-          # config/state directories (profile set exercises the full
-          # config-write path).
+          set -euo pipefail
+          docker run --rm llmmgr:ci-smoke --version
+          docker run --rm llmmgr:ci-smoke engine recipes --no-sync
+          # Zero -v flags: the image VOLUME ["/data"] is auto-created and the
+          # non-root llmmgr user (UID 10001) must be able to write its config.
           docker run --rm llmmgr:ci-smoke profile set smoke --ctx 4096
-
-      - name: Clean up CI image
-        run: docker rmi llmmgr:ci-smoke
+          docker rmi llmmgr:ci-smoke
 
   macos-arm64:
     name: macOS Apple Silicon (darwin/arm64)
@@ -164,8 +151,8 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      - name: go test (real Darwin hwdetect / proc / spawn paths)
-        run: go test -count=1 ./...
+      - name: go test -race (real Darwin hwdetect / proc / spawn paths)
+        run: go test -race -count=1 ./...
 
       - name: Build native darwin/arm64 binary
         run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /tmp/llmmgr-darwin-arm64 ./cmd/llmmgr

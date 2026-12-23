@@ -60,6 +60,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -218,23 +219,28 @@ def gate1_staged_contract(staged: Path, manifest: dict) -> dict:
 # --------------------------------------------------------------------------
 
 
-def verify_elf_argv(manifest: dict, exe: Path) -> list[str]:
+def verify_elf_argv(manifest: dict, exe: Path, staged: Path | None = None) -> list[str]:
     linkage = manifest.get("linkage")
     argv = ["verify-elf", "--class", str(linkage), "--arch", str(manifest.get("arch"))]
-    if linkage == "driver-dependent":
+    if linkage in ("driver-dependent", "prebuilt-upstream"):
         argv += [
             "--backend",
             str(manifest.get("backend")),
             "--glibc-max",
             str(manifest.get("glibc_min")),
         ]
+    if linkage == "prebuilt-upstream":
+        if staged is not None:
+            argv += ["--package-root", str(staged)]
+        if manifest.get("name"):
+            argv += ["--engine", str(manifest.get("name"))]
     argv.append(str(exe))
     return argv
 
 
 def gate2_elf_linkage(staged: Path, manifest: dict) -> dict:
     exe = staged / str(manifest.get("executable"))
-    argv = verify_elf_argv(manifest, exe)
+    argv = verify_elf_argv(manifest, exe, staged=staged)
     proc = subprocess.run(argv, capture_output=True, text=True)
     output = (proc.stdout + proc.stderr).strip()
     metrics = {"verify_elf_argv": argv, "verify_elf_exit": proc.returncode}
@@ -335,9 +341,14 @@ def parse_objdump_line(line: str) -> dict | None:
 def iter_disassembly(exe: Path):
     """Stream `objdump -d` and yield parsed instruction records."""
     proc = subprocess.Popen(
-        ["objdump", "-d", str(exe)], stdout=subprocess.PIPE, text=True, bufsize=1 << 16
+        ["objdump", "-d", str(exe)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1 << 16,
     )
     assert proc.stdout is not None
+    assert proc.stderr is not None
     try:
         for line in proc.stdout:
             if "\t" not in line:
@@ -347,7 +358,11 @@ def iter_disassembly(exe: Path):
                 yield rec
     finally:
         proc.stdout.close()
-        proc.wait()
+        stderr_text = proc.stderr.read().strip()
+        proc.stderr.close()
+        rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"objdump -d failed (exit {rc}): {stderr_text or exe}")
 
 
 def _is_tzcnt_lzcnt_compatible(rec: dict) -> bool:
@@ -486,6 +501,12 @@ def gate3_isa_audit(staged: Path, manifest: dict) -> dict:
             3, "skip", f"ISA audit not defined for backend '{backend}' in 0G v1 scope",
             {"backend": backend},
         )
+    arch = manifest.get("arch")
+    if arch != "x86_64":
+        return gate_result(
+            3, "skip", f"x86_64 ISA audit not defined for arch '{arch}'",
+            {"arch": arch},
+        )
     if features == []:
         mode, auditor = "baseline", audit_baseline
     elif "avx2" in features and not any(str(f).startswith("avx512") for f in features):
@@ -497,8 +518,10 @@ def gate3_isa_audit(staged: Path, manifest: dict) -> dict:
             {"cpu_features": features},
         )
 
-    records = list(iter_disassembly(exe))
-    violations, metrics = auditor(records)
+    try:
+        violations, metrics = auditor(iter_disassembly(exe))
+    except (OSError, RuntimeError) as exc:
+        return gate_result(3, "fail", [str(exc)], {"mode": mode})
     metrics["mode"] = mode
     detail: list[str] = []
     if violations:
@@ -587,20 +610,29 @@ def find_tracee_pid(trace_path: Path, exe_abs: str) -> int | None:
     return None
 
 
-def so_policy(violation_opens: list[dict], linkage: str) -> list[str]:
+def so_policy(
+    violation_opens: list[dict], linkage: str, staged_root: str | None = None
+) -> list[str]:
     if linkage == "fully-static":
         return [
             f"pid {o['pid']} {o['call']} {o['path']} = {o['fd']}"
             for o in violation_opens
         ]
     # driver-dependent: only OS/driver system library directories allowed.
+    # prebuilt-upstream: OS/driver system libraries plus bundled .so files
+    # strictly inside the immutable staged directory.
+    staged_prefix = (staged_root.rstrip("/") + "/") if staged_root else None
     out = []
     for o in violation_opens:
-        if not o["path"].startswith(SYSTEM_SO_PREFIXES):
-            out.append(
-                f"pid {o['pid']} {o['call']} {o['path']} = {o['fd']} "
-                "(outside OS/driver system-library allowlist)"
-            )
+        path = o["path"]
+        if path.startswith(SYSTEM_SO_PREFIXES):
+            continue
+        if linkage == "prebuilt-upstream" and staged_prefix and path.startswith(staged_prefix):
+            continue
+        out.append(
+            f"pid {o['pid']} {o['call']} {path} = {o['fd']} "
+            "(outside OS/driver system-library allowlist)"
+        )
     return out
 
 
@@ -795,7 +827,10 @@ def run_inference_gates(
                         raise RuntimeError(
                             f"streaming /v1/chat/completions returned HTTP {status}"
                         )
-                    ctype = headers.get("Content-Type", "")
+                    ctype = next(
+                        (v for k, v in headers.items() if k.lower() == "content-type"),
+                        "",
+                    )
                     if not ctype.startswith("text/event-stream"):
                         raise RuntimeError(
                             f"streaming response Content-Type is {ctype!r}, not text/event-stream"
@@ -889,38 +924,41 @@ def run_inference_gates(
     else:
         g5 = gate_result(5, "fail", shutdown_detail, g5_metrics)
 
-    if not trace_file.is_file():
-        return gate_result(4, "fail", "strace trace file missing", g4_metrics), g5
-    parsed = parse_trace(trace_file, exe_abs)
-    if parsed["execve_line"] is None:
-        return (
-            gate_result(
-                4, "fail", "no execve of the staged executable found in trace", g4_metrics
-            ),
-            g5,
+    try:
+        if not trace_file.is_file():
+            return gate_result(4, "fail", "strace trace file missing", g4_metrics), g5
+        parsed = parse_trace(trace_file, exe_abs)
+        if parsed["execve_line"] is None:
+            return (
+                gate_result(
+                    4, "fail", "no execve of the staged executable found in trace", g4_metrics
+                ),
+                g5,
+            )
+        post = parsed["post_so_opens"]
+        g4_metrics["so_open_count"] = len(post)
+        g4_metrics["so_open_paths"] = sorted({o["path"] for o in post})[:20]
+        g4_metrics["pre_execve_so_opens"] = len(parsed["pre_so_opens"])
+        g4_metrics["pre_execve_note"] = (
+            "successful .so opens before the engine execve belong to the `env` "
+            "wrapper itself, not the engine, and are excluded"
         )
-    post = parsed["post_so_opens"]
-    g4_metrics["so_open_count"] = len(post)
-    g4_metrics["so_open_paths"] = sorted({o["path"] for o in post})[:20]
-    g4_metrics["pre_execve_so_opens"] = len(parsed["pre_so_opens"])
-    g4_metrics["pre_execve_note"] = (
-        "successful .so opens before the engine execve belong to the `env` "
-        "wrapper itself, not the engine, and are excluded"
-    )
-    violations = so_policy(post, linkage)
-    if violations:
-        detail = [f"{len(violations)} disallowed .so open(s) after engine execve:"]
-        detail.extend(f"  {v}" for v in violations[:20])
-        g4 = gate_result(4, "fail", detail, g4_metrics)
-    else:
-        g4 = gate_result(
-            4,
-            "pass",
-            f"zero disallowed .so opens after engine execve "
-            f"({len(post)} total, class {linkage})",
-            g4_metrics,
-        )
-    return g4, g5
+        violations = so_policy(post, linkage, staged_root=str(staged.resolve()))
+        if violations:
+            detail = [f"{len(violations)} disallowed .so open(s) after engine execve:"]
+            detail.extend(f"  {v}" for v in violations[:20])
+            g4 = gate_result(4, "fail", detail, g4_metrics)
+        else:
+            g4 = gate_result(
+                4,
+                "pass",
+                f"zero disallowed .so opens after engine execve "
+                f"({len(post)} total, class {linkage})",
+                g4_metrics,
+            )
+        return g4, g5
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------

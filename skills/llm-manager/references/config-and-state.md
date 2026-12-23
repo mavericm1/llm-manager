@@ -192,13 +192,16 @@ runs — use the CLI commands below.**
 `variant`, `mode` (`build`|`prebuilt`), `revision` (>=1),
 `upstream_version`, `commit`, `recipe_sha256`, `updated_at`, and
 `compatibility`: `os` (`linux`|`darwin`), `arch` (`x86_64`|`aarch64`),
-`backend` (`cpu`|`cuda`|`vulkan`|`metal`), `linkage` (`fully-static`|
-`driver-dependent`|`prebuilt-upstream`), `cpu_features[]`, `formats[]`,
-`glibc_min` (required for driver-dependent/prebuilt-upstream on Linux,
-absent for fully-static/darwin), `cuda{toolkit_version,min_driver_version,
-sm_targets[],ptx_targets[]}` (iff backend=cuda), `vulkan{min_api_version,
-loader_discovery}` (iff backend=vulkan). Populated by `engine recipes` /
-`engine install-prebuilt` syncs.
+`backend` (`cpu`|`cuda`|`vulkan`|`sycl`|`rocm`|`metal`, accepting `hip` as a
+selection alias), `linkage` (`fully-static`|`driver-dependent`|
+`prebuilt-upstream`|`managed-python`), `cpu_features[]`, `formats[]`,
+`glibc_min` (required for driver-dependent/prebuilt-upstream/managed-python on
+Linux, absent for fully-static/darwin), `cuda{toolkit_version,
+min_driver_version,sm_targets[],ptx_targets[]}` (iff backend=cuda),
+`vulkan{min_api_version,loader_discovery}` (iff backend=vulkan),
+`sycl{runtime_version,loader_discovery}` (iff backend=sycl),
+`rocm{runtime_version,gpu_targets[]}` (iff backend=rocm). Populated by
+`engine recipes` / `engine install-prebuilt` syncs.
 
 ### 2. `downloadableModels.json` — router catalog
 
@@ -239,7 +242,9 @@ flake_lock_sha256?, sbom_sha256?, attestation_url?}`).
       "adapter_version": 1, "executable": "llama-server",
       "executable_path": "<optional, relative to install_dir>",
       "install_dir": "...", "origin": "registry|local-build|prebuilt-upstream",
-      "linkage": "...", "backend": "...", "installed_at": "..."
+      "linkage": "...", "backend": "...", "installed_at": "...",
+      "compatibility": { "...": "saved host requirements for offline checks" },
+      "python_runtime_sha256": "<optional, managed-python only>"
     }
   },
   "pointers": {

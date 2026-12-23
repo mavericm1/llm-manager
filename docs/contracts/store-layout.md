@@ -139,9 +139,11 @@ required. Field names below are the exact JSON keys.
         "linkage": "fully-static",
         "cpu_features": [],
         "formats": ["gguf"],
-        "glibc_min": "<omitted unless driver-dependent>",
+        "glibc_min": "<Linux driver-dependent/prebuilt-upstream/managed-python only; omitted for fully-static or darwin>",
         "cuda": { "...": "only when backend == cuda" },
-        "vulkan": { "...": "only when backend == vulkan" }
+        "vulkan": { "...": "only when backend == vulkan" },
+        "sycl": { "...": "only when backend == sycl" },
+        "rocm": { "...": "only when backend == rocm" }
       },
       "updated_at": "<RFC3339>"
     }
@@ -152,12 +154,14 @@ required. Field names below are the exact JSON keys.
 - Map key MUST equal `"<name>/<variant>"`.
 - `mode` is `"build"` | `"prebuilt"` (recipe-schema.md §5.1).
 - `compatibility` uses the frozen shared vocabulary (recipe-schema.md §8 /
-  registry-schema.md §4.2): `glibc_min` present iff `linkage ==
-  "driver-dependent"`; `cuda` present iff `backend == "cuda"`; `vulkan`
-  present iff `backend == "vulkan"`. Native Linux x86_64 `sycl` and `rocm`
-  records carry their matching runtime block, including any ROCm `gfx_targets`.
-  Installed engines preserve these requirements in `compatibility` for offline
-  checks. Older records without this field remain readable.
+  registry-schema.md §4.2): `glibc_min` present on Linux iff `linkage` is
+  `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"` (absent
+  for `"fully-static"` or `os == "darwin"`); `cuda` present iff `backend ==
+  "cuda"`; `vulkan` present iff `backend == "vulkan"`. Native Linux x86_64
+  `sycl` and `rocm` records carry their matching runtime block, including any
+  ROCm `gfx_targets`. Installed engines preserve these requirements in
+  `compatibility` for offline checks. Older records without this field remain
+  readable.
 - `recipe_sha256` is the digest of the canonical merged recipe JSON
   (recipe-schema.md §9) — a stable identity for the merged recipe.
 
@@ -174,7 +178,7 @@ required. Field names below are the exact JSON keys.
       "revision": "<commit-or-ref>",
       "description": "…",
       "engine_policy": "auto",
-      "runtime_options": { "ctx": 8192 },
+      "runtime_options": { "context_size": 8192 },
       "capabilities": ["chat", "completions"],
       "router_exposed": true,
       "updated_at": "<RFC3339>"

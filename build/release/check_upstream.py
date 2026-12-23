@@ -506,7 +506,13 @@ def resolve_branch_head(transport, owner: str, repo: str, branch: str, repo_url:
         commits = transport.get_json(
             f"{API_BASE}/repos/{owner}/{repo}/commits/{quoted}?per_page=1"
         )
-        if isinstance(commits, list) and commits and isinstance(commits[0], dict):
+        # GitHub's /repos/{owner}/{repo}/commits/{ref} returns a single commit
+        # dict; older fixtures/wrappers may return a single-element list.
+        if isinstance(commits, dict):
+            sha = commits.get("sha")
+            if isinstance(sha, str) and RE_COMMIT_SHA.match(sha):
+                return sha
+        elif isinstance(commits, list) and commits and isinstance(commits[0], dict):
             sha = commits[0].get("sha")
             if isinstance(sha, str) and RE_COMMIT_SHA.match(sha):
                 return sha
@@ -536,7 +542,12 @@ def _assets_by_name(release: dict) -> dict[str, dict]:
     return assets_by_name
 
 
-def resolve_asset_digest(asset: dict, assets_by_name: dict, transport) -> tuple[str | None, str]:
+def resolve_asset_digest(
+    asset: dict,
+    assets_by_name: dict,
+    transport,
+    sums_cache: dict[str, str | None] | None = None,
+) -> tuple[str | None, str]:
     """Return (sha256 | None, digest_source) for one candidate asset.
 
     Priority: the GitHub API asset ``digest`` field (``sha256:...``), then a
@@ -564,10 +575,16 @@ def resolve_asset_digest(asset: dict, assets_by_name: dict, transport) -> tuple[
         sums = assets_by_name.get(sums_name)
         if sums is None or not isinstance(sums.get("url"), str):
             continue
-        try:
-            text = transport.get_text(sums["url"])
-        except (CheckError, OSError):
-            text = None
+        sums_url = sums["url"]
+        if sums_cache is not None and sums_url in sums_cache:
+            text = sums_cache[sums_url]
+        else:
+            try:
+                text = transport.get_text(sums_url)
+            except (CheckError, OSError):
+                text = None
+            if sums_cache is not None:
+                sums_cache[sums_url] = text
         if not text:
             continue
         for line in text.splitlines():
@@ -588,6 +605,7 @@ def build_variant_records(
     summary uses, so ``result["variants"]`` is uniform across families.
     """
     assets_by_name = _assets_by_name(release)
+    sums_cache: dict[str, str | None] = {}
     grouped: dict[str, list[dict]] = {}
     order: list[str] = []
     for entry in expected:
@@ -611,7 +629,9 @@ def build_variant_records(
             record["url"] = browser_url if isinstance(browser_url, str) else entry["url"]
             size = asset.get("size")
             record["size"] = size if isinstance(size, int) else None
-            sha256, digest_source = resolve_asset_digest(asset, assets_by_name, transport)
+            sha256, digest_source = resolve_asset_digest(
+                asset, assets_by_name, transport, sums_cache=sums_cache
+            )
             record["sha256"] = sha256
             record["digest_source"] = digest_source
         grouped[variant].append(record)

@@ -1,6 +1,7 @@
 package gguf
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -100,40 +101,61 @@ func ParseFile(path string) (Info, error) {
 // Parse reads and validates a GGUF header from r under the given limits.
 // Zero or negative Limits fields fall back to DefaultLimits. Only the
 // metadata the Info struct needs is retained; every other value (huge
-// tokenizer arrays and the like) is skipped with bounded, zero-allocation
-// copies. The reader never panics on malformed input.
+// tokenizer arrays and the like) is skipped with bounded, buffered reads.
+// The reader never panics on malformed input.
 func Parse(r io.Reader, limits Limits) (Info, error) {
 	lim := limits.withDefaults()
+	bufSize := 64 << 10
+	if lim.MaxHeaderBytes < int64(bufSize) {
+		bufSize = int(lim.MaxHeaderBytes)
+		if bufSize < 16 {
+			bufSize = 16
+		}
+	}
+	br := bufio.NewReaderSize(io.LimitReader(r, lim.MaxHeaderBytes+1), bufSize)
 	p := &parser{
-		r:   &limitReader{r: r, remaining: lim.MaxHeaderBytes},
-		lim: lim,
+		br:        br,
+		remaining: lim.MaxHeaderBytes,
+		lim:       lim,
 	}
 	return p.parse()
 }
 
-// limitReader bounds the total bytes consumed from the underlying reader;
-// reads past the budget fail with ErrHeaderLimitExceeded.
-type limitReader struct {
-	r         io.Reader
-	remaining int64
-}
-
-func (l *limitReader) Read(p []byte) (int, error) {
-	if l.remaining <= 0 {
-		return 0, fmt.Errorf("%w: consumed the MaxHeaderBytes budget", ErrHeaderLimitExceeded)
-	}
-	if int64(len(p)) > l.remaining {
-		p = p[:l.remaining]
-	}
-	n, err := l.r.Read(p)
-	l.remaining -= int64(n)
-	return n, err
-}
-
-// parser holds the bounded reader plus the accumulated parse state.
+// parser holds the bounded buffered reader plus the accumulated parse state.
 type parser struct {
-	r   io.Reader
-	lim Limits
+	br        *bufio.Reader
+	remaining int64
+	lim       Limits
+}
+
+// skip discards exactly n bytes from the buffered header stream while
+// enforcing the MaxHeaderBytes budget identically to a byte-counted limit
+// reader (EOF before the budget is exhausted yields ErrMalformedHeader;
+// attempting to consume past the budget yields ErrHeaderLimitExceeded).
+func (p *parser) skip(n int64) error {
+	for n > 0 {
+		if p.remaining <= 0 {
+			// Distinguish EOF right at the limit from bytes past the limit.
+			if _, err := p.br.ReadByte(); err != nil {
+				return wrapSkipErr(err)
+			}
+			return fmt.Errorf("%w: consumed the MaxHeaderBytes budget", ErrHeaderLimitExceeded)
+		}
+		chunk := n
+		if chunk > p.remaining {
+			chunk = p.remaining
+		}
+		if chunk > math.MaxInt {
+			chunk = math.MaxInt
+		}
+		discarded, err := p.br.Discard(int(chunk))
+		p.remaining -= int64(discarded)
+		n -= int64(discarded)
+		if err != nil {
+			return wrapSkipErr(err)
+		}
+	}
+	return nil
 }
 
 type parseState struct {
@@ -510,10 +532,7 @@ func (p *parser) skipString() error {
 	if n == 0 {
 		return nil
 	}
-	if _, err := io.CopyN(io.Discard, p.r, int64(n)); err != nil {
-		return wrapSkipErr(err)
-	}
-	return nil
+	return p.skip(int64(n))
 }
 
 // wrapSkipErr classifies a failed bounded skip copy: truncation is a
@@ -604,10 +623,7 @@ func (p *parser) skipArray(depth int) error {
 		if count > uint64(math.MaxInt64)/size {
 			return fmt.Errorf("%w: array length %d overflows skip size", ErrHeaderLimitExceeded, count)
 		}
-		if _, err := io.CopyN(io.Discard, p.r, int64(count)*int64(size)); err != nil {
-			return wrapSkipErr(err)
-		}
-		return nil
+		return p.skip(int64(count) * int64(size))
 	}
 }
 
@@ -639,11 +655,23 @@ func (st *parseState) finalize() {
 }
 
 func (p *parser) readFull(buf []byte) error {
-	if _, err := io.ReadFull(p.r, buf); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return fmt.Errorf("%w: unexpected end of header: %w", ErrMalformedHeader, err)
+	for len(buf) > 0 {
+		if p.remaining <= 0 {
+			return fmt.Errorf("%w: consumed the MaxHeaderBytes budget", ErrHeaderLimitExceeded)
 		}
-		return err
+		want := buf
+		if int64(len(want)) > p.remaining {
+			want = want[:p.remaining]
+		}
+		n, err := io.ReadFull(p.br, want)
+		p.remaining -= int64(n)
+		buf = buf[n:]
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("%w: unexpected end of header: %w", ErrMalformedHeader, err)
+			}
+			return err
+		}
 	}
 	return nil
 }

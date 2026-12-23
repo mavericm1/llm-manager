@@ -370,10 +370,11 @@ func (s *scheduler) Close(ctx context.Context) error {
 	for _, g := range groups {
 		s.failGroupLocked(g, ErrRouterClosed)
 	}
-	// Collect every slot and abort every in-flight shared load: the runLoad
-	// cleanup path tears down any materialized handle synchronously and
-	// releases the reservation.
+	// Collect every slot and its current handle under s.mu, and abort every
+	// in-flight shared load: the runLoad cleanup path tears down any
+	// materialized handle synchronously and releases the reservation.
 	slots := make([]*residentSlot, 0, len(s.slots))
+	handles := make([]adapters.ProcessHandle, 0, len(s.slots))
 	for _, slot := range s.slots {
 		if slot.state == slotLoading && slot.group != nil {
 			if slot.group.orphanTimer != nil {
@@ -385,6 +386,9 @@ func (s *scheduler) Close(ctx context.Context) error {
 				slot.group.cancel()
 			}
 		}
+		if slot.handle != nil {
+			handles = append(handles, slot.handle)
+		}
 		slots = append(slots, slot)
 	}
 	s.mu.Unlock()
@@ -394,27 +398,27 @@ func (s *scheduler) Close(ctx context.Context) error {
 	// Stop every resident handle concurrently (idempotent; the exit
 	// watchers observe the exits via Wait()).
 	var wg sync.WaitGroup
-	for _, slot := range slots {
-		if slot.handle == nil {
-			continue
-		}
+	for _, h := range handles {
 		wg.Add(1)
-		go func(sl *residentSlot) {
+		go func(handle adapters.ProcessHandle) {
 			defer wg.Done()
 			stopCtx, cancel := context.WithTimeout(ctx, s.cfg.ShutdownTimeout)
 			defer cancel()
-			_ = sl.handle.Stop(stopCtx)
-		}(slot)
+			_ = handle.Stop(stopCtx)
+		}(h)
 	}
 
 	// Wait for every slot to be fully reaped (its exited channel closes
-	// only after the process exited AND its reservation was released).
+	// only after the process exited AND its reservation was released),
+	// bounded by a single shared ShutdownTimeout timer across all slots.
+	shutdownTimer := time.NewTimer(s.cfg.ShutdownTimeout)
+	defer shutdownTimer.Stop()
 	for _, slot := range slots {
 		select {
 		case <-slot.exited:
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(s.cfg.ShutdownTimeout):
+		case <-shutdownTimer.C:
 			return fmt.Errorf("router: resident engine did not exit within %s", s.cfg.ShutdownTimeout)
 		}
 	}

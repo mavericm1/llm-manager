@@ -1,7 +1,18 @@
 # Changelog
 
-## v0.5.4 (unreleased)
+## v0.5.5 (unreleased)
 
+- Optimized router proxying (shared loopback transport, zero-copy model-ID rewriting, eager body-budget release, RFC 8259 JSON escape decoding, lock-free aborted-load teardown, exact idle-TTL timer scheduling, unified Apple Silicon Metal and `sd-server` multi-model placement, and SSE-safe graceful shutdown).
+- Accelerated GGUF header parsing with buffered reads, parallelized hardware probes, shared `hwdetect.Prober` caching across CLI commands, deduplicated catalog resolution & installer revocation checks, wired `download.concurrent` into sharded pulls, switched `import --copy` to single-pass hash+copy, parsed ELF headers in-process via `debug/elf` during NixOS compat patching, and streamed offline bundles with companion archive support.
+- Reduced idle TUI store/procfs polling, coalesced fast SSE streams without goroutine leaks, and fixed stale Logs tab/help hints.
+- Fixed prebuilt engine rotation & updater workflows (single-line TOML arrays for `mistral.rs`, bounded GitHub API pagination, ZIP directory entries, `cargo.sh` `/cargo-home` mount, `install.sh` relative install dirs, and CI/Nix fileset optimizations).
+- Updated documentation, generated leaf CLI reference flags in `docs/cli.md`, and agent skills references.
+
+## v0.5.4
+
+- Added native Linux x86_64 Intel SYCL and AMD ROCm/HIP (`--backend sycl`, `--backend rocm`/`hip`) support and expanded GPU engine recipes (`llama.cpp` SYCL/ROCm, `prism-llama.cpp` CUDA/ROCm/SYCL, `mistral.rs` CUDA 13, `seppia` CUDA 13, `stable-diffusion.cpp` ROCm).
+- Required direct loading of standard model files (GGUF / Hugging Face safetensors) and retired Basalt and Strata model-pack integrations while keeping historical inventories readable.
+- Added model-mismatch warnings when catalog and engine choices conflict, universal Mach-O prebuilt support on Apple Silicon, retained-engine pin preservation, pinned quant resume, and Qwen4 PLE-only download warnings.
 - The Engines tab shows available releases and separates registry checks, selected updates and bulk updates. Updates skip releases already installed.
 - Catalog entries follow engine updates and deletions across versioned variant names. The TUI reloads the managed router and prompts for a replacement when needed.
 - CUDA memory estimates respect explicit all-layer requests. The Linux Nix app and development shell include Vulkan detection tools.

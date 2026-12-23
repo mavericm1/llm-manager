@@ -46,10 +46,18 @@ die() {
 LLMMGR_REPO=${LLMMGR_REPO:-mavericm1/llm-manager}
 LLMMGR_INSTALL_DIR=${LLMMGR_INSTALL_DIR:-${HOME}/.local/bin}
 
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/llmmgr-install.XXXXXX")
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+
 fetch() {
-	# fetch <url> <destination> — curl with a wget fallback.
+	# fetch <url> <destination> — curl with a wget fallback. Enforce HTTPS
+	# and TLS >= 1.2 unless an explicit local override base URL was supplied.
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL -o "$2" "$1"
+		if [ -n "${LLMMGR_RELEASE_BASE_URL:-}" ]; then
+			curl -fsSL -o "$2" "$1"
+		else
+			curl --proto '=https' --tlsv1.2 -fsSL -o "$2" "$1"
+		fi
 	elif command -v wget >/dev/null 2>&1; then
 		wget -qO "$2" "$1"
 	else
@@ -59,12 +67,15 @@ fetch() {
 
 if [ -z "${LLMMGR_VERSION:-}" ]; then
 	echo "install.sh: resolving the latest release of ${LLMMGR_REPO}..."
-	LATEST_JSON=$(mktemp)
+	LATEST_JSON="${TMP_DIR}/latest.json"
 	fetch "https://api.github.com/repos/${LLMMGR_REPO}/releases/latest" "$LATEST_JSON" ||
 		die "could not query the GitHub releases API for the latest version"
-	LLMMGR_VERSION=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$LATEST_JSON" |
-		head -n 1)
-	rm -f "$LATEST_JSON"
+	if command -v jq >/dev/null 2>&1; then
+		LLMMGR_VERSION=$(jq -r '.tag_name // empty' "$LATEST_JSON")
+	else
+		LLMMGR_VERSION=$(sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$LATEST_JSON" |
+			head -n 1)
+	fi
 	[ -n "$LLMMGR_VERSION" ] || die "could not determine the latest release tag"
 fi
 
@@ -122,10 +133,7 @@ else
 	BASE_URL="https://github.com/${LLMMGR_REPO}/releases/download/${LLMMGR_VERSION}"
 fi
 
-# 3. Download into a temp dir that is always cleaned up. The template form
-#    works identically on GNU (Linux) and BSD (macOS) mktemp.
-TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/llmmgr-install.XXXXXX")
-trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+# 3. Download into the temp dir created above (cleaned up on exit).
 
 echo "install.sh: detected ${OS_NAME}/${ARCH_NAME} → target ${TARGET}"
 echo "install.sh: downloading ${TARBALL} from ${BASE_URL}..."
@@ -148,7 +156,6 @@ EXPECTED=$(awk -v f="$TARBALL" '$2 == f || $2 == "*" f { print $1 }' \
 [ -n "$EXPECTED" ] ||
 	die "no SHA-256 entry for ${TARBALL} in SHA256SUMS.txt; refusing to install"
 
-cd "$TMP_DIR"
 # shellcheck disable=SC2086 # SHA256_CMD is intentionally two words
 $SHA256_CMD "${TMP_DIR}/${TARBALL}" >"${TMP_DIR}/actual.sha256" ||
 	die "SHA-256 computation failed"

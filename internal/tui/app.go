@@ -177,9 +177,10 @@ type Model struct {
 
 	// quitting gates the final tea.Quit; detached marks an exit that leaves
 	// detached `serve`/`run` subprocesses running for automatic reattach.
-	quitting  bool
-	detached  bool
-	tickCount int
+	quitting            bool
+	detached            bool
+	tickCount           int
+	instancesRefreshing bool
 
 	// lastClick* track table-row clicks for double-click detection (a
 	// second click on the same row within doubleClickDelay dispatches
@@ -433,6 +434,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case instancesMsg:
+		m.instancesRefreshing = false
 		m.instances = []InstanceInfo(msg)
 		return m, nil
 
@@ -484,7 +486,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.drainWarnings()
 		m.server = m.rt.ServerStatus()
 		m.tickCount++
-		cmds := []tea.Cmd{tickCmd(), m.refreshInstances(), m.tickLogs()}
+		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}
+		// Pace external-lease/instance store polling (every ~2s when idle,
+		// ~0.8s while a runtime is active) instead of hammering flock+JSON on
+		// every 400ms tick; lifecycle events still trigger instant refreshes.
+		instEvery := 5
+		if m.rt.HasActiveRuntime() {
+			instEvery = 2
+		}
+		if m.tickCount%instEvery == 0 {
+			if cmd := m.refreshInstances(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
 		if m.tickCount%3 == 0 && m.rt.HasActiveRuntime() {
 			cmds = append(cmds, m.refreshDetachedCmd())
 		}
@@ -636,9 +650,13 @@ func (m *Model) paletteActions() []paletteAction {
 	actions := make([]paletteAction, 0, len(tabNames)+12)
 	for i, name := range tabNames {
 		tab := Tab(i)
+		keyNum := i + 1
+		if i == 9 {
+			keyNum = 0
+		}
 		actions = append(actions, paletteAction{
 			Title: "Go to " + name,
-			Hint:  fmt.Sprintf("tab %d", i+1),
+			Hint:  fmt.Sprintf("tab %d", keyNum),
 			Run: func(m *Model) tea.Cmd {
 				return m.setTab(tab)
 			},
@@ -958,8 +976,13 @@ func (m *Model) tabHint() string {
 	return "? help"
 }
 
-// refreshInstances reloads the unified instance table (async).
+// refreshInstances reloads the unified instance table (async, coalesced so
+// overlapping ticks never pile up concurrent store reads).
 func (m *Model) refreshInstances() tea.Cmd {
+	if m.instancesRefreshing {
+		return nil
+	}
+	m.instancesRefreshing = true
 	rt := m.rt
 	return func() tea.Msg {
 		return instancesMsg(rt.ListInstances(context.Background()))

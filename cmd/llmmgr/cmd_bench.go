@@ -135,7 +135,7 @@ func benchRunCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
-	snap, err := hwdetect.NewProber().Detect(ctx)
+	snap, err := app.Prober().Detect(ctx)
 	if err != nil {
 		return fail(app, fmt.Errorf("detect hardware: %w", err))
 	}

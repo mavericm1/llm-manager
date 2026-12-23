@@ -179,9 +179,9 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 			r.mu.Unlock()
 			if newFailureCount > 0 {
 				detail := r.recentEngineFailureSummary(ctx)
-				msg := fmt.Sprintf("engine startup failed (%d total) — press 7 for Logs", newFailureCount)
+				msg := fmt.Sprintf("engine startup failed (%d total) — press 8 for Logs", newFailureCount)
 				if detail != "" {
-					msg = fmt.Sprintf("engine startup failed (%d total): %s — press 7 for Logs", newFailureCount, detail)
+					msg = fmt.Sprintf("engine startup failed (%d total): %s — press 8 for Logs", newFailureCount, detail)
 				}
 				r.setLastError(msg)
 				r.emitErr(EventServer, msg, "")

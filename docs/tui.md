@@ -26,19 +26,20 @@ options:
   -h                print this help
 ```
 
-Valid `--tab` values: `dashboard`, `models`, `hub`, `downloads`, `engines`,
-`catalog`, `aliases`, `profiles`, `logs`, `bench`, `config`. An unknown
-`--tab` exits with status 2 (like every other flag error); `--tab profiles`
-opens Tab 7 directly on the **Profiles** sub-view; `llmmgr tui --help`
-exits 0. The
-registry flags behave exactly like the same flags on every other networked
-command and can also be changed mid-session (Config tab, `R`).
+Valid `--tab` values: `dashboard`, `models`, `hub`, `downloads`, `infer`
+(aliases `inference`, `chat`), `engines`, `catalog`, `aliases`, `profiles`,
+`logs`, `bench`, `config`. An unknown `--tab` exits with status 2 (like every
+other flag error); `--tab downloads` opens Tab 3 (**Hub**) directly on its
+**Downloads** sub-view; `--tab profiles` opens Tab 7 directly on the
+**Profiles** sub-view; `llmmgr tui --help` exits 0. The registry flags behave
+exactly like the same flags on every other networked command and can also be
+changed mid-session (Config tab, `R`).
 
 ## Interface layout
 
 ```text
-llmmgr 0.5.4  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
-[1] Dashboard [2] Models [3] Hub [4] Downloads [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
+llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+[1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
@@ -72,11 +73,11 @@ llmmgr 0.5.4  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
 | --- | --- |
 | `1`–`9` / `0` | jump to tab (`0` = the tenth tab, Config) |
 | `Tab` / `Shift+Tab` | next / previous tab |
-| `PgUp` / `PgDn` | page up / page down through any list, table, form, picker or viewer |
+| `PgUp` / `PgDn` | page up / page down through lists, tables, forms, pickers or viewers (on Infer, scrolls the transcript by 8 lines) |
 | `:` or `Ctrl+P` | command palette |
 | `?` | keyboard-shortcuts overlay |
 | `F5` / `r` | refresh current view (`F5` everywhere; `r` on tabs where `r` is not bound to Run) |
-| `q` | quit (prompts to stop active server/runs) — not bound on Hub & Aliases/Profiles |
+| `q` | quit (prompts to stop or detach active server/runs) — not bound on Hub search/quants or Aliases/Profiles (active inside Hub → Downloads) |
 | `Ctrl+C` | quit from **any** tab (even where `q` is bound) |
 
 ### Mouse controls
@@ -226,15 +227,16 @@ filterable picker modal on submit rather than requiring you to type a
 filename — including when pulling directly from search results or other
 tabs.
 
-### 4. Downloads — transfers, partials & revision checks
+#### Hub → Downloads sub-view (`D` from Hub, `Esc` back; or `--tab downloads`)
 
-One table with **three kinds of rows**: **active** downloads (running pull
-jobs with live byte-based progress from the job registry and the shared
-download tracker), **interrupted/resumable** `.partial` transfers (scanned
-from the model store and joined with their resume bookkeeping — dest, size
-and age) and **recent** completions/failures (a bounded in-session list fed
-by the pull job handlers). Pulls resume natively: re-pulling a reference
-resumes its `.partial` mid-file.
+One table with **four kinds of rows**: **active** in-TUI downloads (running
+pull jobs with live byte-based progress from the job registry and the shared
+download tracker), **external** CLI pulls (other `llmmgr pull` processes
+tracked via the cross-process activity journal), **interrupted/resumable**
+`.partial` transfers (scanned from the model store and joined with their
+resume bookkeeping — dest, size and age), and **recent** completions/failures
+(a bounded in-session/journaled list). Pulls resume natively: re-pulling a
+reference resumes its `.partial` mid-file.
 
 | Key | Action |
 | --- | --- |
@@ -248,6 +250,7 @@ resumes its `.partial` mid-file.
 | `U` / `u` | check the selected model / **all** local models for a newer Hub revision (see below) |
 | `d` | remove a finished row from the recent list (files untouched) |
 | `r` | refresh the partial scan |
+| `Esc` | return to Hub search |
 
 **Revision checks are strictly read-only**: every local model set whose
 source is a Hub reference and whose revision is a pinned 40-hex commit is
@@ -256,6 +259,24 @@ org/repo, bounded concurrency, rendered as a viewer report). A newer
 revision is **never applied automatically** — the report explains how to
 update (re-pull with the new revision or without the pinned revision so the
 reference re-resolves to main).
+
+### 4. Infer — interactive chat & streaming inference
+
+Tab 4 (`Infer`, compact label `AI`, `--tab infer|inference|chat`) provides a
+built-in streaming `/v1/chat/completions` console against the running router
+server, any direct `llmmgr run` instance, or an arbitrary OpenAI-compatible
+endpoint URL (with optional masked bearer key).
+
+| Key | Action |
+| --- | --- |
+| `i` / `Enter` | focus prompt input and send a streaming chat turn |
+| `t` | pick target (running router server, active engine instance, or custom URL) |
+| `m` | pick a model from `/v1/models` or auto-launch a local model |
+| `p` | edit endpoint, model, system prompt, temperature, `max_tokens`, and masked API key |
+| `x` | abort in-flight generation |
+| `c` | clear conversation transcript |
+| `j`/`k`, `g`/`G`, `PgUp`/`PgDn`, `Ctrl+U`/`Ctrl+D` | scroll transcript |
+| `r` | refresh discovered `/v1/models` |
 
 ### 5. Engines — installed packages & recipes
 
@@ -430,6 +451,8 @@ cursor streams an inline tail preview in the right pane automatically.
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom (updates the inline preview) |
 | `Enter` | open the selected log in the full-screen scrollable viewer |
+| `d` / `Del` / `Backspace` | delete selected inactive log (confirms; refuses active logs) |
+| `P` | prune all inactive log files (confirms; keeps active logs) |
 | `a` | toggle **LIVE-only** filter (only logs currently being written) |
 | `v` | switch right pane between **Live Log Preview** and **Activity Feed** |
 | `f` | follow-tail toggle (enabled by default) |
@@ -439,7 +462,9 @@ cursor streams an inline tail preview in the right pane automatically.
 | `r` | refresh |
 
 Instance logs include the last **failed start**, so crashes are diagnosable
-without leaving the TUI.
+without leaving the TUI. Standalone CLI `llmmgr serve` sessions are also
+recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to
+them automatically on launch.
 
 ### 9. Bench & Optimize
 
@@ -457,6 +482,7 @@ without leaving the TUI.
 | Key | Action |
 | --- | --- |
 | `e` | edit `config.toml` (every field, validated, atomic save) |
+| `p` | edit storage path overrides (`config.toml [paths]`) |
 | `R` | session registry overrides (`--registry-url` / `--channel` / `--pubkey` equivalents) |
 | `r` | refresh |
 
@@ -473,31 +499,33 @@ Every CLI subcommand is reachable from the TUI:
 | `llmmgr version` | Config | view |
 | `llmmgr run <ref>` | Models / Dashboard / Catalog / Aliases | `r` / `n` / `r` (full run form) / `r` |
 | `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
+| interactive chat (`/v1/chat/completions`) | Infer | `i`/`Enter` prompt, `t` target, `m` model, `p` params, `x` abort |
 | `llmmgr search <query>` | Hub | `s` / `/` |
 | `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
-| `llmmgr pull <ref>` | Models / Hub / Catalog / Aliases / Downloads | `p` (Downloads: live progress, pause/resume, stop) |
+| `llmmgr pull <ref>` | Models / Hub / Hub → Downloads / Catalog / Aliases | `p` (Downloads: live progress, pause/resume, stop) |
 | `llmmgr import <file\|dir>` | Models | `i` |
 | `llmmgr import --scan <dir>` | Models | `I` (dry-run preview → bulk import) |
 | `llmmgr list` | Models | view |
 | `llmmgr inspect <ref>` | Models | `Enter` / `s` |
 | `llmmgr rm <ref>` | Models | `d` |
 | `llmmgr ps` | Dashboard | Instances (ps) table |
-| `llmmgr logs` | Logs | `Enter` (also Dashboard `l`) |
+| `llmmgr logs` / `logs rm` / `logs prune` | Logs | `Enter` (also Dashboard `l`), `d` delete, `P` prune |
 | `llmmgr engine list` | Engines | view |
 | `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
 | `llmmgr engine recipes` | Engines | `v` (recipes view) |
 | `llmmgr engine update` | Engines | `U` selected / `W` all |
+| `llmmgr engine activate` / `deactivate` / `rm` | Engines | `A` activate, `D` deactivate, `d` delete |
 | `llmmgr engine pin` / `unpin` | Engines | `p` / `u` |
 | `llmmgr engine rollback` | Engines | `b` |
 | `llmmgr engine prune` | Engines | `P` |
 | `llmmgr engine build` | Engines | `B` (recipe file or `--staged-dir`) |
 | `llmmgr engine export` / `import` | Engines | `x` / `m` |
-| `llmmgr catalog add` / `list` / `rm` | Catalog / Aliases | `n` / view / `d` (+ `e`, `t`, `Enter`, `r`) / `C`, `e`, `d`, `Enter`, `r`, `t` on `catalog` rows |
+| `llmmgr catalog add` / `list` / `rm` | Catalog / Aliases | `n` / view / `d` (+ `e`, `c` clone, `t`, `Enter`, `r`) / `C`, `e`, `d`, `Enter`, `r`, `t` on `catalog` rows |
 | `llmmgr profile list` / `show` / `set` / `rm` | Aliases & Profiles | profiles view: view / `Enter`, `n`+`e`, `d` |
 | `llmmgr bench` (run, list) | Bench | `b`, view |
 | `llmmgr bench import-community` | Bench | `c` |
 | `llmmgr optimize <model>` | Bench / Models | `o` |
-| `config.toml` editing | Config | `e` |
+| `config.toml` & `[paths]` editing | Config | `e` (config), `p` (storage paths) |
 | `aliases.toml` CRUD | Aliases & Profiles | aliases view (`global` rows: `n`, `e`, `d`) |
 | registry overrides (`--registry-url` etc.) | Config | `R` |
 

@@ -41,17 +41,16 @@ func TestCombineRunPath(t *testing.T) {
 	}
 }
 
-func TestBracketedValue(t *testing.T) {
-	line := "\t0x000000000000000f (RUNPATH)        Library runpath: [$ORIGIN:/opt/lib]"
-	got, ok := bracketedValue(line)
-	if !ok || got != "$ORIGIN:/opt/lib" {
-		t.Errorf("bracketedValue = %q, %v", got, ok)
+func TestElfDynamicInfoNonELF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plain.txt")
+	if err := os.WriteFile(path, []byte("not an elf"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := bracketedValue("no brackets here"); ok {
-		t.Error("bracketedValue on plain line = ok, want false")
+	if _, _, err := elfDynamicInfo(path); err == nil {
+		t.Error("elfDynamicInfo on plain text succeeded, want error")
 	}
-	if _, ok := bracketedValue("[unbalanced"); ok {
-		t.Error("bracketedValue on unbalanced line = ok, want false")
+	if _, err := elfProgramInterpreter(context.Background(), path); err == nil {
+		t.Error("elfProgramInterpreter on plain text succeeded, want error")
 	}
 }
 
@@ -433,9 +432,6 @@ func TestUnresolvedDependencyNames(t *testing.T) {
 }
 
 func TestScanPackageELFs(t *testing.T) {
-	if _, err := exec.LookPath("readelf"); err != nil {
-		t.Skip("readelf unavailable")
-	}
 	const systemBinary = "/run/current-system/sw/bin/env"
 	data, err := os.ReadFile(systemBinary)
 	if err != nil {

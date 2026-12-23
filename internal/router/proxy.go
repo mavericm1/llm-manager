@@ -1,12 +1,50 @@
 package router
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 )
+
+// newProxyTransport builds a dedicated loopback HTTP transport shared across
+// proxied engine requests: generous per-host idle connection pooling avoids
+// ephemeral port churn under concurrent traffic, and DisableCompression avoids
+// wasted CPU on local loopback JSON/SSE streams.
+func newProxyTransport() *http.Transport {
+	return &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+	}
+}
+
+// releaseOnCloseBody wraps an upstream request body reader and invokes release
+// as soon as http.Transport closes the request body (immediately after the
+// request payload has been transmitted to the local engine), so large vision
+// payloads don't pin the BodyLimiter budget throughout multi-minute SSE
+// responses.
+type releaseOnCloseBody struct {
+	r       io.Reader
+	release func()
+}
+
+func (b *releaseOnCloseBody) Read(p []byte) (int, error) { return b.r.Read(p) }
+func (b *releaseOnCloseBody) Close() error {
+	if b.release != nil {
+		b.release()
+	}
+	return nil
+}
 
 // proxyTo forwards one bounded request body to the resident engine through
 // an unbuffered reverse proxy (ARCHITECTURE.md §9 step 4: "Stream SSE
@@ -18,7 +56,7 @@ import (
 // the ENTIRE lifetime of the stream — ServeHTTP only returns when the
 // response completed, errored or the connection broke — and a partially
 // generated stream is never replayed on a mid-stream engine failure.
-func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, body []byte) {
+func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, body io.Reader, contentLength int64, releaseBody func()) {
 	target, err := url.Parse(lease.Endpoint())
 	if err != nil || target.Scheme == "" || target.Host == "" {
 		WriteOpenAIError(w, http.StatusBadGateway, errTypeServer, "upstream_error", "",
@@ -28,10 +66,11 @@ func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, 
 
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
-	outReq.Body = io.NopCloser(bytes.NewReader(body))
-	outReq.ContentLength = int64(len(body))
+	outReq.Body = &releaseOnCloseBody{r: body, release: releaseBody}
+	outReq.ContentLength = contentLength
 
 	proxy := &httputil.ReverseProxy{
+		Transport: rt.transport,
 		// FlushInterval -1: unbuffered SSE streaming — every engine flush
 		// reaches the client immediately.
 		FlushInterval: -1,
@@ -41,12 +80,17 @@ func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, 
 			// Never forward client auth to the engine.
 			pr.Out.Header.Del("Authorization")
 		},
-		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, err error) {
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			// Client disconnected before response headers arrived: nothing
+			// left to write (avoid a misleading 502 error response).
+			if errors.Is(err, context.Canceled) || req.Context().Err() != nil {
+				return
+			}
 			// Reached only when the failure happened before any response
 			// byte was written (mid-stream failures terminate the stream
-			// without replay).
+			// without replay). Avoid leaking internal loopback addresses.
 			WriteOpenAIError(rw, http.StatusBadGateway, errTypeServer, "upstream_error", "",
-				"engine request failed: "+err.Error())
+				"resident engine request failed; consult the manager logs for details")
 		},
 	}
 	proxy.ServeHTTP(w, outReq)

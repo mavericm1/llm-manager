@@ -59,7 +59,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -217,7 +216,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	if err := w.Validate(); err != nil {
 		return adapters.CmdSpec{}, fmt.Errorf("mistralrs adapter: invalid workload: %w", err)
 	}
-	if err := validateHost(host); err != nil {
+	if err := adapters.ValidateHost(host); err != nil {
 		return adapters.CmdSpec{}, fmt.Errorf("mistralrs adapter: %w", err)
 	}
 	if port < 1 || port > 65535 {
@@ -330,7 +329,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	return adapters.CmdSpec{
 		Executable: w.Engine.ExecutablePath,
 		Args:       args,
-		Env:        sanitizedEnv(),
+		Env:        adapters.SanitizedEnv("HF_HUB_OFFLINE=1"),
 		WorkDir:    workDir,
 	}, nil
 }
@@ -379,42 +378,6 @@ func ggufFilesFor(w adapters.Workload) ([]string, string, error) {
 	}
 	sort.Strings(files)
 	return files, dir, nil
-}
-
-// validateHost rejects empty hosts, whitespace and control characters (a
-// host becomes a single validated argv element, never a shell string).
-func validateHost(host string) error {
-	if host == "" {
-		return errors.New("host is empty")
-	}
-	for i := 0; i < len(host); i++ {
-		if host[i] <= 0x20 || host[i] == 0x7f {
-			return fmt.Errorf("host %q contains whitespace or control characters", host)
-		}
-	}
-	return nil
-}
-
-// sanitizedEnv builds the explicit minimal environment for the engine
-// child (ARCHITECTURE.md §7 step 3: "Sanitize inherited environment,
-// especially loader overrides and tokens"). Only HOME and TMPDIR are
-// copied from the manager process, and only when set; loader overrides
-// (LD_PRELOAD, LD_LIBRARY_PATH, ...), tokens (HF_TOKEN, ...), bearer keys
-// and every other inherited variable can never leak, by construction.
-//
-// HF_HUB_OFFLINE=1 is ALWAYS set (workstream 3B): the workload's model
-// files are already local, and mistral.rs honors HF_HUB_OFFLINE (verified
-// in mistralrs-core/src/pipeline/hf.rs at the pinned commit: truthy
-// values 1/true/yes/on), so the engine NEVER phones home to Hugging Face
-// at runtime — a hard offline/security guarantee.
-func sanitizedEnv() []string {
-	env := []string{"HF_HUB_OFFLINE=1"}
-	for _, key := range []string{"HOME", "TMPDIR"} {
-		if v, ok := os.LookupEnv(key); ok && v != "" {
-			env = append(env, key+"="+v)
-		}
-	}
-	return env
 }
 
 // HealthCheck implements adapters.Adapter: it GETs <endpoint>/health with

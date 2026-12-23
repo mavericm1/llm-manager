@@ -77,14 +77,45 @@ func (m *Model) sendInferPrompt(prompt string) tea.Cmd {
 	return waitInferStream(ch)
 }
 
-// waitInferStream waits for the next streaming event from ch.
+// waitInferStream waits for the next streaming event from ch, coalescing any
+// additional deltas already buffered in ch into a single message so fast GPU
+// token streams (100+ tok/s) do not trigger a full terminal re-render per token.
 func waitInferStream(ch chan inferStreamEvent) tea.Cmd {
 	return func() tea.Msg {
 		ev, ok := <-ch
 		if !ok {
 			return inferStreamMsg{event: inferStreamEvent{done: true}, ch: ch}
 		}
-		return inferStreamMsg{event: ev, ch: ch}
+		if ev.done || ev.err != nil {
+			return inferStreamMsg{event: ev, ch: ch}
+		}
+		var sb strings.Builder
+		sb.WriteString(ev.delta)
+		for {
+			select {
+			case next, ok := <-ch:
+				if !ok {
+					ev.delta = sb.String()
+					ev.done = true
+					return inferStreamMsg{event: ev, ch: ch}
+				}
+				sb.WriteString(next.delta)
+				if next.stats != "" {
+					ev.stats = next.stats
+				}
+				if next.err != nil {
+					ev.err = next.err
+				}
+				if next.done {
+					ev.delta = sb.String()
+					ev.done = true
+					return inferStreamMsg{event: ev, ch: ch}
+				}
+			default:
+				ev.delta = sb.String()
+				return inferStreamMsg{event: ev, ch: ch}
+			}
+		}
 	}
 }
 
@@ -125,15 +156,23 @@ func (m *Model) handleInferStreamMsg(msg inferStreamMsg) tea.Cmd {
 // streams SSE token deltas (or a fallback non-streaming JSON response) to ch.
 func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload map[string]any, ch chan<- inferStreamEvent) {
 	defer close(ch)
+	send := func(ev inferStreamEvent) bool {
+		select {
+		case ch <- ev:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
 
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		ch <- inferStreamEvent{err: err, done: true}
+		send(inferStreamEvent{err: err, done: true})
 		return
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/chat/completions", bytes.NewReader(raw))
 	if err != nil {
-		ch <- inferStreamEvent{err: err, done: true}
+		send(inferStreamEvent{err: err, done: true})
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -145,14 +184,14 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload 
 	started := time.Now()
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
-		ch <- inferStreamEvent{err: err, done: true}
+		send(inferStreamEvent{err: err, done: true})
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		ch <- inferStreamEvent{err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), done: true}
+		send(inferStreamEvent{err: fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), done: true})
 		return
 	}
 
@@ -161,7 +200,7 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload 
 		// Non-streaming JSON fallback.
 		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 		if rerr != nil {
-			ch <- inferStreamEvent{err: rerr, done: true}
+			send(inferStreamEvent{err: rerr, done: true})
 			return
 		}
 		var out struct {
@@ -175,7 +214,7 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload 
 			} `json:"usage"`
 		}
 		if jerr := json.Unmarshal(body, &out); jerr != nil {
-			ch <- inferStreamEvent{err: fmt.Errorf("decode response: %w", jerr), done: true}
+			send(inferStreamEvent{err: fmt.Errorf("decode response: %w", jerr), done: true})
 			return
 		}
 		elapsed := time.Since(started)
@@ -184,7 +223,7 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload 
 			content = out.Choices[0].Message.Content
 		}
 		stats := formatInferStats(out.Usage.CompletionTokens, 0, elapsed)
-		ch <- inferStreamEvent{delta: content, stats: stats, done: true}
+		send(inferStreamEvent{delta: content, stats: stats, done: true})
 		return
 	}
 
@@ -234,31 +273,27 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload 
 					ttft = time.Since(started)
 				}
 				chunkCount++
-				select {
-				case ch <- inferStreamEvent{delta: delta}:
-				case <-ctx.Done():
-					ch <- inferStreamEvent{err: ctx.Err(), done: true}
+				if !send(inferStreamEvent{delta: delta}) {
 					return
 				}
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		ch <- inferStreamEvent{err: err, done: true}
+		send(inferStreamEvent{err: err, done: true})
 		return
 	}
 	if ctx.Err() != nil {
-		ch <- inferStreamEvent{err: ctx.Err(), done: true}
 		return
 	}
 	tokens := usageTokens
 	if tokens == 0 {
 		tokens = chunkCount
 	}
-	ch <- inferStreamEvent{
+	send(inferStreamEvent{
 		stats: formatInferStats(tokens, ttft, time.Since(started)),
 		done:  true,
-	}
+	})
 }
 
 // formatInferStats renders compact latency & throughput metrics for one turn.

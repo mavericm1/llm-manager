@@ -30,11 +30,58 @@
       # Go control-plane binary (workstream 1A): one statically built,
       # CGO_ENABLED=0 binary via buildGoModule, verified fully-static by
       # verify-elf at postInstall time (AGENTGUIDE.md §2).
+      llmmgrVersion = "0.5.5";
+
+      # Narrow filesets so docs/CI/Docker/Python edits do not invalidate the
+      # Go binary derivation (and Go edits do not re-run contract checks).
+      mkGoBuildSrc =
+        pkgs:
+        let
+          fs = pkgs.lib.fileset;
+        in
+        fs.toSource {
+          root = ./.;
+          fileset = fs.unions [
+            ./go.mod
+            ./go.sum
+            ./recipes_embed.go
+            ./registry_keys_embed.go
+            ./cmd
+            ./internal
+            ./registry/keys
+            (fs.fileFilter (file: file.hasExt "toml") ./recipes)
+          ];
+        };
+
+      mkGoTestSrc =
+        pkgs:
+        let
+          fs = pkgs.lib.fileset;
+        in
+        fs.toSource {
+          root = ./.;
+          fileset = fs.unions [
+            ./go.mod
+            ./go.sum
+            ./recipes_embed.go
+            ./registry_keys_embed.go
+            ./cmd
+            ./internal
+            ./tests
+            ./testdata
+            ./registry/keys
+            ./docs/cli.md
+            ./docs/model-management.md
+            (fs.fileFilter (file: file.hasExt "toml") ./recipes)
+          ];
+        };
+
       mkLLMmgr =
         system:
         let
           pkgs = pkgsFor system;
           nix = nixFor system;
+          archName = if system == "aarch64-linux" then "aarch64" else "x86_64";
           # Deterministic build date: nix flake populates
           # self.lastModifiedDate from the HEAD commit timestamp as a
           # "YYYYMMDDHHMMSS" UTC string; reformat it to RFC3339
@@ -54,8 +101,8 @@
         in
         pkgs.buildGoModule {
           pname = "llmmgr";
-          version = "0.5.4";
-          src = self;
+          version = llmmgrVersion;
+          src = mkGoBuildSrc pkgs;
           subPackages = [ "cmd/llmmgr" ];
           vendorHash = "sha256-0s4UQoyb3gTx6e5WnQwwmiH5FPwU7Zy7L4CWUjy81+I=";
           env.CGO_ENABLED = "0";
@@ -63,15 +110,15 @@
             "-s"
             "-w"
             "-X"
-            "main.version=0.5.4"
+            "main.version=${llmmgrVersion}"
             "-X"
             "main.commit=${self.shortRev or self.dirtyShortRev or "unknown"}"
             "-X"
             "main.date=${mainDate}"
           ];
           doCheck = false; # tests run hermetically in checks.go-test
-          postInstall = pkgs.lib.optionalString (system == "x86_64-linux") ''
-            ${nix.verifyElf}/bin/verify-elf --class fully-static --arch x86_64 $out/bin/llmmgr
+          postInstall = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            ${nix.verifyElf}/bin/verify-elf --class fully-static --arch ${archName} $out/bin/llmmgr
           '';
           meta.mainProgram = "llmmgr";
         };
@@ -102,6 +149,7 @@
               zstd
               gnutar
               minisign
+              openssl
 
               # General utilities
               git
@@ -119,6 +167,11 @@
               vulkan-tools # vulkaninfo for engine compatibility checks
               nix.verifyElf
             ];
+            shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.stdenv.cc.cc.lib}/lib}"
+              export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
+              export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"
+            '';
           };
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           # Hermetic pkgsStatic (musl) CPU build shell for 0C
@@ -133,9 +186,11 @@
         let
           pkgs = pkgsFor system;
           nix = nixFor system;
+          llmmgrPkg = mkLLMmgr system;
         in
         {
-          llmmgr = mkLLMmgr system;
+          default = llmmgrPkg;
+          llmmgr = llmmgrPkg;
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           verify-elf = nix.verifyElf;
@@ -165,8 +220,8 @@
             if pkgs.stdenv.hostPlatform.isLinux then
               "${
                 pkgs.writeShellScriptBin "llmmgr-app" ''
-                  export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin:${pkgs.vulkan-tools}/bin"
-                  export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.gcc-unwrapped.lib}/lib}"
+                  export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin:${pkgs.vulkan-tools}/bin:${pkgs.glibc.bin}/bin"
+                  export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.stdenv.cc.cc.lib}/lib}"
                   export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
                   export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"
                   exec ${llmmgrPkg}/bin/llmmgr "$@"
@@ -212,7 +267,21 @@
           # references; the frozen markdown docs must match the owner-approved
           # SHA-256 digests pinned below; shellcheck every shell script and
           # the git pre-commit hook.
-          docs = pkgs.runCommand "docs-check" { src = self; } ''
+          docs = pkgs.runCommand "docs-check" {
+            src =
+              let
+                fs = pkgs.lib.fileset;
+              in
+              fs.toSource {
+                root = ./.;
+                fileset = fs.unions [
+                  ./ARCHITECTURE.md
+                  ./AGENTGUIDE.md
+                  ./.githooks/pre-commit
+                  (fs.fileFilter (file: file.hasExt "sh") ./.)
+                ];
+              };
+          } ''
             test -f "$src/ARCHITECTURE.md" || { echo "missing ARCHITECTURE.md" >&2; exit 1; }
             test -f "$src/AGENTGUIDE.md" || { echo "missing AGENTGUIDE.md" >&2; exit 1; }
             if grep -niE 'state\.db|modernc\.org/sqlite' "$src/ARCHITECTURE.md" "$src/AGENTGUIDE.md"; then
@@ -249,7 +318,17 @@
 
           # Recipe schema v1 contract tests (workstream 0A, frozen).
           recipe-contract = pkgs.runCommand "recipe-contract" {
-            src = self;
+            src =
+              let
+                fs = pkgs.lib.fileset;
+              in
+              fs.toSource {
+                root = ./.;
+                fileset = fs.unions [
+                  ./recipes
+                  ./testdata/recipes
+                ];
+              };
             nativeBuildInputs = [ pkgs.python3 ];
           } ''
             # $src in the Nix store is read-only: keep Python from writing
@@ -262,7 +341,17 @@
           # Registry schema v1 contract tests (workstream 0B, frozen); the
           # validator shells out to minisign, which must be in PATH.
           registry-contract = pkgs.runCommand "registry-contract" {
-            src = self;
+            src =
+              let
+                fs = pkgs.lib.fileset;
+              in
+              fs.toSource {
+                root = ./.;
+                fileset = fs.unions [
+                  ./registry
+                  ./testdata/registry
+                ];
+              };
             nativeBuildInputs = [
               pkgs.python3
               pkgs.minisign
@@ -275,22 +364,28 @@
 
           # Go unit + vet tests (workstream 1A): runs go vet ./... and
           # go test ./... hermetically (vendored deps, no network) using
-          # the same buildGoModule derivation as packages.llmmgr.
+          # the same buildGoModule derivation as packages.llmmgr without
+          # re-running installPhase/verify-elf.
           go-test = (mkLLMmgr system).overrideAttrs (old: {
+            src = mkGoTestSrc pkgs;
             doCheck = true;
+            buildPhase = "true";
             checkPhase = ''
               runHook preCheck
               go vet ./...
               go test ./...
               runHook postCheck
             '';
+            installPhase = ''
+              touch "$out"
+            '';
+            postInstall = "";
           });
 
-          # Static-binary gate (workstream 1A): the packaged llmmgr runs
-          # and is verified fully-static (zero DT_NEEDED, no PT_INTERP).
+          # Static-binary gate (workstream 1A): the packaged llmmgr (already
+          # verified fully-static by postInstall) executes --version cleanly.
           llmmgr-static = pkgs.runCommand "llmmgr-static-check" { } ''
             ${mkLLMmgr system}/bin/llmmgr --version
-            ${nix.verifyElf}/bin/verify-elf --class fully-static --arch x86_64 ${mkLLMmgr system}/bin/llmmgr
             touch "$out"
           '';
         }

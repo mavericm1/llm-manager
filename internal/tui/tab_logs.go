@@ -235,11 +235,12 @@ func (m *Model) tickLogs() tea.Cmd {
 		})
 	}
 	if m.tab == TabLogs {
-		// Refresh the log directory & open-writer PIDs every ~1.2s (3 ticks)
-		// so newly started or stopped processes highlight automatically.
-		if m.tickCount%3 == 0 {
+		// Refresh the log directory & open-writer PIDs every ~4.8s (12 ticks)
+		// to avoid scanning /proc/<pid>/fd every second while still picking up
+		// newly started or stopped processes automatically.
+		if m.tickCount%12 == 0 {
 			cmds = append(cmds, m.refreshLogs())
-		} else if m.logs.follow && !m.logs.showActivity {
+		} else if m.tickCount%2 == 0 && m.logs.follow && !m.logs.showActivity {
 			// Stream the inline preview smoothly on intermediate ticks when
 			// inspecting an active log.
 			if cur, ok := m.selectedLogEntry(); ok && cur.Active {

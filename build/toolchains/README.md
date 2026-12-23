@@ -5,13 +5,14 @@ builds (ARCHITECTURE.md §4 "One build path", §5 "Backend rules", §10 repo
 layout). CPU engines do **not** use containers here: they build hermetically
 through Nix `pkgsStatic` (see `nix/static-cpu.nix`).
 
-## Three toolchains, two linkage classes
+## Four toolchains, two linkage classes
 
 | Toolchain | Location | Linkage class | Portable to |
 | --- | --- | --- | --- |
 | Nix `pkgsStatic` (musl) | `nix/static-cpu.nix` (`nix:pkgsStatic`) | `fully-static` | NixOS **and** every x86_64 Linux distro — zero `DT_NEEDED`, no `PT_INTERP` |
 | Old-glibc CUDA 12 container | `build/toolchains/cuda12-ubuntu2204.Dockerfile` | `driver-dependent` | Distros with glibc ≥ the recorded ceiling, given the host GPU driver interface (`libcuda.so.1` or the Vulkan loader) |
 | Old-glibc Vulkan container | `build/toolchains/vulkan-ubuntu2204.Dockerfile` | `driver-dependent` | Distros with glibc ≥ 2.35 (Ubuntu 22.04 baseline) plus a host Vulkan loader (`libvulkan.so.1`) and a Vulkan ≥ 1.2 driver |
+| Old-glibc ROCm/HIP container | `build/toolchains/rocm-ubuntu2204.Dockerfile` | `driver-dependent` | Distros with glibc ≥ 2.35 (Ubuntu 22.04 baseline) plus `/dev/kfd` and matching AMD ROCm/HIP runtime libraries (`libamdhip64`, `libhipblas`, `librocblas`) |
 
 ### CPU: Nix `pkgsStatic` (musl), `fully-static`
 

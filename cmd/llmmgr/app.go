@@ -25,6 +25,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -119,6 +120,9 @@ type App struct {
 	// stores is the lazily built 1A store manager (shared by all
 	// components so every command sees one consistent state view).
 	stores *store.Manager
+	// prober is the lazily built hardware prober shared across subcommand
+	// steps so the 10-second snapshot cache is actually reused.
+	prober *hwdetect.Prober
 }
 
 // newApp builds the App from the process environment: default XDG paths,
@@ -182,6 +186,14 @@ func (a *App) Stores() *store.Manager {
 		a.stores = store.NewManager(a.Paths)
 	}
 	return a.stores
+}
+
+// Prober returns the shared cached hardware prober, building it on first use.
+func (a *App) Prober() *hwdetect.Prober {
+	if a.prober == nil {
+		a.prober = hwdetect.NewProber()
+	}
+	return a.prober
 }
 
 // Secrets resolves the HF token and router API key from the configured
@@ -338,7 +350,9 @@ func (a *App) ModelManager() (*modelstore.Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llmmgr: hub client: %w", err)
 	}
-	return modelstore.NewManager(a.Paths, a.Stores(), aliases.NewResolver(a.Aliases, hub), a.DownloadClient()), nil
+	mgr := modelstore.NewManager(a.Paths, a.Stores(), aliases.NewResolver(a.Aliases, hub), a.DownloadClient())
+	mgr.SetMaxConcurrent(a.Config.Download.Concurrent)
+	return mgr, nil
 }
 
 // Installer builds the verified engine installer over the index client

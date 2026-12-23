@@ -39,20 +39,26 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if g.resolved {
 		// All waiters left before the outcome arrived (disconnect or
 		// timeout hygiene) or Close aborted the load: the load context was
 		// canceled. Tear down any handle that still materialized
-		// SYNCHRONOUSLY so the slot is fully reserved through shutdown —
-		// the next workload never overlaps a dying process — and release
-		// the reservation immediately.
+		// SYNCHRONOUSLY while keeping the slot (in slotStopping) and its
+		// ledger reservation held — releasing s.mu across h.Stop so other
+		// residents, /metrics and /v1/models stay responsive.
 		if err == nil && h != nil {
-			_ = h.Stop(context.Background())
+			slot.state = slotStopping
+			timeout := s.cfg.ShutdownTimeout
+			s.mu.Unlock()
+			stopCtx, cancel := context.WithTimeout(context.Background(), timeout)
+			_ = h.Stop(stopCtx)
+			cancel()
+			s.mu.Lock()
 		}
 		s.detachSlotLocked(slot)
 		s.pumpLocked()
+		s.mu.Unlock()
 		return
 	}
 	g.resolved = true
@@ -70,13 +76,21 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 		s.detachSlotLocked(slot)
 		s.failGroupLocked(g, err)
 		s.pumpLocked()
+		s.mu.Unlock()
 		return
 	}
 	if s.closed {
 		// Shutdown raced the load: do not install a new resident.
-		_ = h.Stop(context.Background())
+		slot.state = slotStopping
+		timeout := s.cfg.ShutdownTimeout
+		s.mu.Unlock()
+		stopCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		_ = h.Stop(stopCtx)
+		cancel()
+		s.mu.Lock()
 		s.detachSlotLocked(slot)
 		s.pumpLocked()
+		s.mu.Unlock()
 		return
 	}
 	// Install the resident and admit every waiter with the shared outcome.
@@ -97,6 +111,7 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	}
 	go s.watchExit(slot)
 	s.pumpLocked()
+	s.mu.Unlock()
 }
 
 // admitGroupLocked hands one in-flight lease to every pending waiter of the

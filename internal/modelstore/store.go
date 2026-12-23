@@ -24,6 +24,7 @@
 package modelstore
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -78,6 +79,10 @@ const VerifiedOriginLocalImport = "local-import"
 // and digests came from Hub LFS metadata (tree LFS block or probe).
 const VerifiedOriginHubAPI = "hf-api-lfs-metadata"
 
+// DefaultMaxConcurrent is the default bounded concurrency for multi-member
+// pulls and Hub metadata probes (matching config.Download.Concurrent).
+const DefaultMaxConcurrent = 4
+
 // Manager is the model store facade: it publishes and queries model file
 // sets in modelInventory.json, performs the 6-step pull transaction, local
 // imports, lease-safe removal and runtime member resolution.
@@ -86,10 +91,11 @@ const VerifiedOriginHubAPI = "hf-api-lfs-metadata"
 // operation (List/Lookup/Inspect/Touch/ResolveMembers/Import/Remove still
 // work; Pull reports a typed configuration error).
 type Manager struct {
-	paths    config.Paths
-	stores   *store.Manager
-	resolver *aliases.Resolver
-	download *download.Client
+	paths         config.Paths
+	stores        *store.Manager
+	resolver      *aliases.Resolver
+	download      *download.Client
+	maxConcurrent int
 }
 
 // NewManager builds the model store manager. stores must not be nil;
@@ -98,7 +104,30 @@ func NewManager(paths config.Paths, stores *store.Manager, resolver *aliases.Res
 	if stores == nil {
 		panic("modelstore: NewManager requires a non-nil store.Manager")
 	}
-	return &Manager{paths: paths, stores: stores, resolver: resolver, download: dl}
+	return &Manager{
+		paths:         paths,
+		stores:        stores,
+		resolver:      resolver,
+		download:      dl,
+		maxConcurrent: DefaultMaxConcurrent,
+	}
+}
+
+// SetMaxConcurrent overrides the maximum concurrent member transfers and
+// metadata probes used by Pull (values < 1 fall back to DefaultMaxConcurrent).
+func (m *Manager) SetMaxConcurrent(n int) {
+	if n < 1 {
+		m.maxConcurrent = DefaultMaxConcurrent
+		return
+	}
+	m.maxConcurrent = n
+}
+
+func (m *Manager) concurrency() int {
+	if m.maxConcurrent < 1 {
+		return DefaultMaxConcurrent
+	}
+	return m.maxConcurrent
 }
 
 // Paths returns the underlying XDG layout.
@@ -138,17 +167,37 @@ func (m *Manager) baseDirFor(set store.ModelSet) (string, error) {
 // hashFile SHA-256 hashes the ENTIRE regular file at path and returns the
 // lowercase hex digest and the exact byte count.
 func hashFile(path string) (string, int64, error) {
+	return hashFileCtx(context.Background(), path)
+}
+
+// hashFileCtx SHA-256 hashes the ENTIRE regular file at path with a 256 KiB
+// read buffer while checking ctx cancellation between chunks.
+func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	size, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
+	buf := make([]byte, 256*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+			total += int64(n)
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return "", 0, rerr
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), size, nil
+	return hex.EncodeToString(h.Sum(nil)), total, nil
 }
 
 // isSHA256Hex reports whether s is exactly 64 lowercase hex characters.

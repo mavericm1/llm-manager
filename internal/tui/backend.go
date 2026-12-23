@@ -374,8 +374,11 @@ func (s *Service) ModelManager() (*modelstore.Manager, error) {
 	s.mu.RLock()
 	al := s.cfg.Aliases
 	paths := s.paths
+	concurrent := s.cfg.Config.Download.Concurrent
 	s.mu.RUnlock()
-	return modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, hub), s.DownloadClient()), nil
+	mgr := modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, hub), s.DownloadClient())
+	mgr.SetMaxConcurrent(concurrent)
+	return mgr, nil
 }
 
 // embeddedTrustedKeysPattern selects every trusted Minisign Ed25519 public

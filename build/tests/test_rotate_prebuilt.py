@@ -153,3 +153,22 @@ class RotationTests(unittest.TestCase):
             saved = snapshot()
             self.assertEqual(rotation.main(), 0)
             self.assertEqual(snapshot(), saved)
+
+    def test_pagination_stops_at_max_pages_for_nightly_only_repo(self):
+        # A nightly-only repo never fills keep_stable; pagination must stop at
+        # max_pages instead of exhausting the repository's entire history.
+        page1 = [self.release(f"b{200 - i}", max(1, 20 - i)) for i in range(15)]
+        page2 = [self.release(f"b{185 - i}", 1) for i in range(15)]
+        calls = []
+
+        class CountingTransport:
+            def get_json(self, url):
+                calls.append(url)
+                if "page=2" in url:
+                    return page2
+                return page1
+
+        self.policy["defaults"]["max_pages"] = 2
+        keep, _ = rotation.select(self.group, self.policy, CountingTransport())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(keep[:3], ["b200", "b199", "b198"])

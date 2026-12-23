@@ -436,7 +436,7 @@ func (m *Model) viewDashboard() string {
 		serverLines = append(serverLines, fmt.Sprintf("metrics: %d/%d resident · %d in-flight · %d queued · %d requests",
 			mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests, mt.QueuedWaiters, mt.RequestsTotal))
 		if mt.LoadFailuresTotal > 0 {
-			serverLines = append(serverLines, errStyle.Render(fmt.Sprintf("load failures: %d — engine failed to start (press 7 for Logs)", mt.LoadFailuresTotal)))
+			serverLines = append(serverLines, errStyle.Render(fmt.Sprintf("load failures: %d — engine failed to start (press 8 for Logs)", mt.LoadFailuresTotal)))
 		}
 		if m.dash.probe != "" {
 			serverLines = append(serverLines, "probe:\n"+m.dash.probe)

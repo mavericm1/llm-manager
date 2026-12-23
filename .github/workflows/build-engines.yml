@@ -49,9 +49,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write # actions/attest-build-provenance (OIDC)
-  attestations: write # actions/attest-build-provenance
-  actions: read # actions/attest-build-provenance
 
 concurrency:
   group: build-engines-${{ github.ref }}
@@ -61,6 +58,8 @@ jobs:
   discover:
     name: Recipe discovery & validation
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       matrix: ${{ steps.discover.outputs.matrix }}
     steps:
@@ -68,13 +67,18 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v12
+        uses: DeterminateSystems/nix-installer-action@v16
+
+      - name: Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
 
       # Scan recipes/*/*.toml (excluding source.toml), validate every merged
-      # recipe with the frozen 0A validator BEFORE anything else, and emit
-      # the build matrix: engine, variant, recipe path, upstream version,
-      # recipe revision and the 0F publish status of the (name, variant)
-      # target (UNLISTED when absent — packaging refuses those).
+      # recipe with the frozen 0A validator BEFORE anything else in a single
+      # nix develop invocation, and emit the build matrix for Linux x86_64
+      # mode="build" recipes (using source.toml's canonical .name rather than
+      # the directory name).
       - name: Validate recipes and derive the build matrix
         id: discover
         env:
@@ -82,49 +86,60 @@ jobs:
           RECIPE_FILTER: ${{ inputs.recipe }}
         run: |
           set -euo pipefail
-          entries="[]"
-          found=0
-          for variant_toml in recipes/*/*.toml; do
-            base=$(basename -- "$variant_toml")
-            [ "$base" = "source.toml" ] && continue
-            engine=$(dirname -- "$variant_toml" | xargs basename)
-            # Optional manual filter: skip engine families outside it.
-            if [ -n "$RECIPE_FILTER" ] && [ "$engine" != "$RECIPE_FILTER" ]; then
-              echo "skipping $engine (filtered by recipe input: $RECIPE_FILTER)"
-              continue
-            fi
-            found=1
-            # Validation precedes everything (frozen recipe-schema.md §9).
-            merged=$(nix develop --command python3 \
-              recipes/schema/v1/validate-recipe.py "$variant_toml")
-            name=$(printf '%s' "$merged" | jq -r '.name')
-            variant=$(printf '%s' "$merged" | jq -r '.variant')
-            upstream=$(printf '%s' "$merged" | jq -r '.source.upstream_version')
-            revision=$(printf '%s' "$merged" | jq -r '.revision')
-            publish_status=$(jq -r --arg target "$name/$variant" \
-              '.targets[$target].status // "UNLISTED"' "$PUBLISH_STATUS")
-            entries=$(jq -c \
-              --arg engine "$engine" \
-              --arg variant "$variant" \
-              --arg recipe "$variant_toml" \
-              --arg upstream "$upstream" \
-              --argjson revision "$revision" \
-              --arg status "$publish_status" \
-              '. + [{engine: $engine, variant: $variant, recipe: $recipe,
-                     upstream_version: $upstream, recipe_revision: $revision,
-                     publish_status: $status}]' <<<"$entries")
-            echo "discovered $name/$variant (publish status: $publish_status)"
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::no variant recipes matched (filter: '${RECIPE_FILTER:-<none>}') under recipes/*/" >&2
-            exit 1
-          fi
-          echo "matrix={\"include\":$entries}" >> "$GITHUB_OUTPUT"
+          matrix_json=$(nix develop --command python3 - <<'PYEOF'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          repo = Path.cwd()
+          pub = json.loads(Path(os.environ["PUBLISH_STATUS"]).read_text(encoding="utf-8"))
+          recipe_filter = os.environ.get("RECIPE_FILTER", "").strip()
+          entries = []
+          for variant_toml in sorted((repo / "recipes").glob("*/*.toml")):
+              if variant_toml.name == "source.toml":
+                  continue
+              dir_name = variant_toml.parent.name
+              proc = subprocess.run(
+                  [sys.executable, str(repo / "recipes/schema/v1/validate-recipe.py"), str(variant_toml)],
+                  capture_output=True, text=True, check=True, timeout=60,
+              )
+              merged = json.loads(proc.stdout)
+              name = merged["name"]
+              variant = merged["variant"]
+              mode = merged.get("mode", "build")
+              compat = merged.get("compatibility", {})
+              if recipe_filter and recipe_filter not in (name, dir_name):
+                  continue
+              # Source-build runner is ubuntu-latest (linux/x86_64): only
+              # mode="build" linux/x86_64 recipes belong in this build matrix.
+              if mode != "build" or compat.get("os") != "linux" or compat.get("arch") != "x86_64":
+                  continue
+              target = f"{name}/{variant}"
+              status = (pub.get("targets") or {}).get(target, {}).get("status", "UNLISTED")
+              entries.append({
+                  "engine": name,
+                  "variant": variant,
+                  "recipe": variant_toml.relative_to(repo).as_posix(),
+                  "upstream_version": merged["source"]["upstream_version"],
+                  "recipe_revision": merged["revision"],
+                  "publish_status": status,
+              })
+              print(f"discovered {target} (publish status: {status})", file=sys.stderr)
+          if not entries:
+              sys.exit(f"no buildable linux/x86_64 recipes matched (filter: {recipe_filter!r})")
+          print(json.dumps({"include": entries}, separators=(",", ":")))
+          PYEOF
+          )
+          echo "matrix=${matrix_json}" >> "$GITHUB_OUTPUT"
 
   build:
     name: build ${{ matrix.engine }}/${{ matrix.variant }}
     needs: discover
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # actions/attest-build-provenance (OIDC)
+      attestations: write # actions/attest-build-provenance
+      actions: read # actions/attest-build-provenance
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
@@ -133,7 +148,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v12
+        uses: DeterminateSystems/nix-installer-action@v16
+
+      - name: Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
 
       # Hermetic build through the single build entrypoint (0C). For
       # fully-static CPU recipes the script re-enters
