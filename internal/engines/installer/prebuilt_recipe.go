@@ -494,7 +494,7 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 		if err != nil {
 			return fail(err)
 		}
-		artifact.ExecutablePath = vllmInterpreter(artifact.Backend)
+		artifact.ExecutablePath = vllmInterpreter(staged, artifact.Backend)
 	} else {
 		// Companions land beside the executable so $ORIGIN-relative loading
 		// finds them (the NixOS patch puts $ORIGIN first in the RUNPATH).
@@ -591,7 +591,7 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 	compat := artifactCompatibility(artifact)
 	var runtimeSHA string
 	if artifact.Linkage == store.LinkageManagedPython {
-		artifact.ExecutablePath = vllmInterpreter(artifact.Backend)
+		artifact.ExecutablePath = vllmInterpreter(installDir, artifact.Backend)
 		runtimeSHA, err = vllmRuntimeDigest(installDir, artifact.Backend)
 		if err != nil {
 			return store.EngineInstall{}, err

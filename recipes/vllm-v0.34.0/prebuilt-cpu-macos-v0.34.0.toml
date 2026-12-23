@@ -1,0 +1,33 @@
+# Private CPython 3.12.16 and uv, installed on demand.
+# vllm-cpu-macos-v0.34.0-requirements.txt SHA-256: 42799b370786f27f62bb1ec5c615ce7b04cc22eb9d66c9459b87c325f0794340
+revision = 1
+variant = "prebuilt-cpu-macos-v0.34.0"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz"]
+sha256 = "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
+archive_format = "tar.gz"
+executable_path = "uv-aarch64-apple-darwin/uv"
+executable_sha256 = "3442c0f9e86bdf9bbbe8f8d4cabf52162716644c322886ef75235bc216882f6a"
+
+[[prebuilt.companions]]
+urls = ["https://releases.astral.sh/github/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"]
+sha256 = "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "darwin"
+arch = "aarch64"
+backend = "cpu"
+cpu_features = []
+linkage = "managed-python"
+formats = ["safetensors"]
+
+[package]
+executable = "uv"
+adapter = "vllm"
+adapter_version = 1
+upstream_license = "Apache-2.0"
+license_files = ["LICENSE"]

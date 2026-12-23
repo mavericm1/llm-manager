@@ -70,7 +70,9 @@ llmmgr serve
 
 After registry publication, `llmmgr engine install vllm/prebuilt-cuda13` installs the signed version. The direct command above uses the exact recipe and lock embedded in the manager. Both paths verify uv, CPython and the wheel hashes. Neither requires a system Python or uv. Initial installation requires a network connection. Offline bundles cannot include these runtimes.
 
-vLLM 0.35.0 uses private CPython 3.12.16 except on ROCm, which uses 3.14.11. The AMD SDK Python module is extracted directly from its verified source archive. Metal uses vLLM’s macOS CPU wheel with the vLLM-Metal plugin, stable PyTorch and the released MLX-LM 0.32.2 wheel. This differs from upstream’s development Git pin. Validate your model on the target device before deployment.
+The short names select the current stable release. To select a retained version, use its full variant name, for example `llmmgr engine install-prebuilt vllm/prebuilt-metal-v0.34.0`.
+
+vLLM 0.35.0 uses private CPython 3.12.16 except on ROCm, which uses 3.14.11. The retained 0.34.0 ROCm build uses CPython 3.12.16 and ROCm 10.0. Use a manager newer than 0.5.5 for that build. The AMD SDK Python module is extracted directly from its verified source archive. Metal pairs the macOS CPU wheel with the matching vLLM-Metal plugin and uses released MLX wheels in place of upstream Git pins. Validate your model on the target device before deployment.
 
 Allow about 9 GiB for CUDA plus cache and model files. ROCm includes multiple device libraries and can require considerably more space. NixOS hosts with stub-ld need `patchelf` during installation. Triton uses a C compiler at runtime.
 

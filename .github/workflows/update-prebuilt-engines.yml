@@ -39,6 +39,15 @@ jobs:
             echo "found=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # ROCm dependency resolution can expand more than 20 GiB of wheels.
+      # Only remove unused SDKs from the disposable GitHub-hosted image.
+      - name: Make room for GPU wheels
+        if: runner.environment == 'github-hosted' && (inputs.dry_run || steps.pending.outputs.found != 'true')
+        run: |
+          if (( $(df -BG --output=avail "$RUNNER_TEMP" | tail -1 | tr -dc '0-9') < 35 )); then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          fi
+
       - name: Install Nix
         if: inputs.dry_run || steps.pending.outputs.found != 'true'
         uses: DeterminateSystems/nix-installer-action@v16
@@ -75,7 +84,7 @@ jobs:
             echo "::error::rotate_prebuilt.py did not produce $RUNNER_TEMP/summary.md; skipping PR creation" >&2
             exit 1
           fi
-          git add -A -- recipes docs/licensing/publish-status.json
+          git add -A -- recipes docs/licensing/publish-status.json 'internal/engines/installer/vllm-*-requirements.txt'
           if git diff --cached --quiet; then exit 0; fi
           git diff --cached --check
           branch="automation/prebuilt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

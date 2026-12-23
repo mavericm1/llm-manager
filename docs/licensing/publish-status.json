@@ -36,6 +36,38 @@
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
+    "vllm/prebuilt-cpu-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cpu-arm64-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cpu-macos-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cuda13-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cuda13-arm64-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-metal-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-rocm-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-xpu-v0.34.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
     "llama.cpp/cpu-generic": {
       "status": "PUBLISH"
     },

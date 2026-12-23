@@ -15,6 +15,7 @@ import tomllib
 import check_upstream as upstream
 import prebuilt_artifacts as artifacts
 import update_prebuilt as updater
+import vllm_locks
 
 POLICY = Path(__file__).with_name("prebuilt-retention.toml")
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -75,7 +76,9 @@ def select(group, policy, transport):
     if pins - group.keys():
         raise ValueError(f"pins must be existing recipe tags: {sorted(pins - group.keys())}")
     patterns = [re.compile(p) for p in (defaults["nightly_pattern"], options.get("nightly_pattern")) if p]
-    plan = upstream.build_asset_plan(base)
+    managed = base["engine"] == "vllm"
+    metal = vllm_locks.metal_releases(transport, max_pages) if managed else None
+    plan = [] if managed else upstream.build_asset_plan(base)
     owner, repo = upstream.parse_repo_url(base["repo"])
     url = f"{upstream.API_BASE}/repos/{owner}/{repo}/releases?per_page={upstream.RELEASES_PAGE_SIZE}"
     releases = {}
@@ -96,6 +99,11 @@ def select(group, policy, transport):
                 continue
             if tag in group:
                 seen.add(tag)
+            if managed:
+                wheels = vllm_locks.matched_wheels(release, metal)
+                if wheels:
+                    releases[tag] = {**release, "wheels": wheels}
+                continue
             names = upstream._asset_names(release)
             if all(upstream.expected_name(a, tag) in names for a in plan):
                 releases[tag] = release
@@ -125,6 +133,8 @@ def select(group, policy, transport):
     # If the current release disappeared or lost assets, an older release
     # must not silently take over its short name.
     current = base["upstream_version"]
+    if managed and limits[0] and not buckets[0]:
+        raise ValueError("no complete stable vLLM release")
     if is_older(keep[0], current):
         raise ValueError(f"refusing to roll back {current} to {keep[0]}")
     keep.extend(sorted(pins - set(keep)))
@@ -148,7 +158,7 @@ def render(source, dest, old_suffix, suffix):
                                      "\n".join(lines).strip() + "\n")
 
 
-def rotate(root, group, keep, releases, targets, transport, asset_transport=None):
+def rotate(root, group, keep, releases, targets, transport, asset_transport=None, lock_dir=None):
     base = template(group)
     engine = base["engine"]
     mixed = len(base["variants"]) != len(variants(base))
@@ -167,6 +177,12 @@ def rotate(root, group, keep, releases, targets, transport, asset_transport=None
         output = stage / "recipes"
         output.mkdir()
         new_targets = {}
+        managed = engine == "vllm"
+        if managed:
+            if lock_dir is None or variants(base) != {"prebuilt-" + t for t in vllm_locks.TARGETS}:
+                raise ValueError("expected staged locks and the complete vLLM target set")
+            locks = stage / "locks"
+            locks.mkdir()
         for tag in keep:
             existing = group.get(tag)
             suffix = "" if tag == keep[0] else "-" + tag.lower()
@@ -177,7 +193,10 @@ def rotate(root, group, keep, releases, targets, transport, asset_transport=None
                 raise ValueError(f"directory collision: {dest.name}")
             original = existing or base
             src = root / original["dir"]
-            if existing and dest.name == src.name:
+            if managed:
+                vllm_locks.render(src, dest, original["dir"][len(base["dir"]):], suffix, tag,
+                                  None if existing else releases[tag], transport, asset_transport, lock_dir, locks)
+            elif existing and dest.name == src.name:
                 shutil.copytree(src, dest)
             else:
                 work = stage / ("work-" + tag)
@@ -192,7 +211,10 @@ def rotate(root, group, keep, releases, targets, transport, asset_transport=None
                 target = f"{engine}/{name}{suffix}"
                 if target in new_targets or targets.get(target, approved) != approved:
                     raise ValueError(f"duplicate or unapproved target: {target}")
-                artifacts.validate_recipe(dest / (name + suffix + ".toml"))
+                path = dest / (name + suffix + ".toml")
+                merged, _ = artifacts.validate_recipe(path)
+                if managed:
+                    artifacts.verified_python_lock(merged, path, locks)
                 new_targets[target] = approved
         # Only after the entire replacement set passes, retire old variants.
         for family in group.values():
@@ -205,12 +227,17 @@ def rotate(root, group, keep, releases, targets, transport, asset_transport=None
             if len(family["variants"]) == len(variants(family)):
                 (directory / "source.toml").unlink()
                 directory.rmdir()
+        if managed:
+            for family in group.values():
+                for name in variants(family):
+                    (lock_dir / artifacts.python_lock_name(name)).unlink(missing_ok=True)
+            shutil.copytree(locks, lock_dir, dirs_exist_ok=True)
         targets.update(new_targets)
         for path in output.iterdir():
             shutil.copytree(path, root / path.name)
 
 
-def check_unique_artifacts(root):
+def check_unique_artifacts(root, lock_dir=None):
     """Compare the primary SHA-256 values the registry will actually sign."""
     seen = {}
     for path in root.glob("*/*.toml"):
@@ -220,7 +247,7 @@ def check_unique_artifacts(root):
         if data.get("compatibility", {}).get("linkage") == "managed-python":
             # Several locks can legitimately use the same uv companion.
             merged, _ = artifacts.validate_recipe(path)
-            _, digest, _ = artifacts.verified_python_lock(merged, path)
+            _, digest, _ = artifacts.verified_python_lock(merged, path, lock_dir)
         else:
             digest = data["prebuilt"]["sha256"]
         if digest in seen:
@@ -231,6 +258,7 @@ def check_unique_artifacts(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write verified changes (default: dry run)")
+    parser.add_argument("--engine", help="only rotate this engine")
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args()
     policy = tomllib.loads(POLICY.read_text())
@@ -244,22 +272,43 @@ def main():
         root = Path(tmp) / "recipes"
         shutil.copytree(artifacts.DEFAULT_RECIPES_DIR, root, symlinks=True)
         groups = discover(root)
+        if args.engine:
+            if args.engine not in groups:
+                parser.error(f"unknown or manual engine: {args.engine}")
+            groups = {args.engine: groups[args.engine]}
+        lock_dir = None
+        if "vllm" in groups:
+            lock_dir = Path(tmp) / "locks"
+            lock_dir.mkdir()
+            for path in artifacts.LOCK_DIR.glob("vllm-*-requirements.txt"):
+                shutil.copyfile(path, lock_dir / path.name)
+            old_locks = {p.name for p in lock_dir.iterdir()}
         for engine, group in groups.items():
             try:
                 keep, releases = select(group, policy, transport)
                 added = [t for t in keep if t not in group]
                 retired = sorted(group.keys() - set(keep))
                 if added or retired or keep[0] != template(group)["upstream_version"]:
-                    rotate(root, group, keep, releases, doc["targets"], transport)
+                    rotate(root, group, keep, releases, doc["targets"], transport, lock_dir=lock_dir)
                 lines.append(f"- **{engine}** — add {', '.join(added) or 'none'}, "
                              f"retire {', '.join(retired) or 'none'}, default {keep[0]}")
+                if engine == "vllm":
+                    lines.append(f"  - vLLM and Metal versions for all {len(vllm_locks.TARGETS)} targets — "
+                                 + ", ".join(keep))
             except (ValueError, upstream.CheckError, updater.UpdateError,
                     artifacts.PrebuiltArtifactError) as exc:
                 failed = True
                 print(upstream.redact(f"{engine}: {exc}", token), file=sys.stderr)
                 lines.append(f"- **{engine}** — unchanged, verification failed. See run log.")
-        check_unique_artifacts(root)
+        check_unique_artifacts(root, lock_dir)
         if args.apply:
+            if lock_dir:
+                for path in lock_dir.iterdir():
+                    dest = artifacts.LOCK_DIR / path.name
+                    if not dest.exists() or dest.read_bytes() != path.read_bytes():
+                        artifacts.atomic_write_bytes(dest, path.read_bytes())
+                for name in old_locks - {p.name for p in lock_dir.iterdir()}:
+                    (artifacts.LOCK_DIR / name).unlink()
             real = artifacts.DEFAULT_RECIPES_DIR
             for path in real.glob("*/*.toml"):
                 if not (root / path.relative_to(real)).exists():

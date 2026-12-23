@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import NoReturn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCK_DIR = REPO_ROOT / "internal/engines/installer"
 DEFAULT_RECIPES_DIR = REPO_ROOT / "recipes"
 DEFAULT_PUBLISH_STATUS = REPO_ROOT / "docs" / "licensing" / "publish-status.json"
 VALIDATE_RECIPE = REPO_ROOT / "recipes" / "schema" / "v1" / "validate-recipe.py"
@@ -264,21 +265,35 @@ def build_artifact(
     return artifact
 
 
-def verified_python_lock(merged: dict, recipe_path: Path) -> tuple[Path, str, int]:
+def python_lock_name(variant: str) -> str:
+    if not re.fullmatch(r"prebuilt-[a-z0-9][a-z0-9._-]*", variant):
+        fail(f"unsupported managed Python recipe {variant}")
+    return f"vllm-{variant.removeprefix('prebuilt-')}-requirements.txt"
+
+
+def python_lock_header(version: str, recipe: dict) -> str:
+    uv = recipe["prebuilt"]
+    header = f"# llmmgr vllm {version} {recipe['variant']} r{recipe['revision']} "
+    return header + " ".join(c["sha256"] for c in [uv, *uv.get("companions", [])]) + "\n"
+
+
+def verified_python_lock(merged: dict, recipe_path: Path, lock_dir=None) -> tuple[Path, str, int]:
     """Resolve the signed primary asset for both rotation and publication."""
     variant = merged["variant"]
-    if merged["name"] != "vllm" or not re.fullmatch(r"prebuilt-[a-z0-9-]+", variant):
+    if merged["name"] != "vllm":
         fail(f"unsupported managed Python recipe {variant}")
-    lock_name = f"vllm-{variant.removeprefix('prebuilt-')}-requirements.txt"
+    lock_name = python_lock_name(variant)
     path = Path("internal/engines/installer") / lock_name
-    data = (REPO_ROOT / path).read_bytes()
+    try:
+        data = ((lock_dir or LOCK_DIR) / lock_name).read_bytes()
+    except OSError as exc:
+        fail(f"{variant}: unavailable wheel lock: {exc}")
+    if len(data) > 4 * 1024 * 1024:
+        fail(f"{variant}: oversized wheel lock")
     digest = hashlib.sha256(data).hexdigest()
     recipe = recipe_path.read_text()
-    uv = merged["prebuilt"]
-    companions = [uv, *uv.get("companions", [])]
     version = merged["source"]["upstream_version"]
-    header = f"# llmmgr vllm {version} {variant} r{merged['revision']} "
-    header += " ".join(c["sha256"] for c in companions) + "\n"
+    header = python_lock_header(version, merged)
     if not data.startswith(header.encode()) or f"{lock_name} SHA-256: {digest}" not in recipe:
         fail(f"{variant}: wheel lock does not match the version, recipe or companions")
     pins = data.decode().replace("\\\n", "").splitlines()[1:]
@@ -290,6 +305,9 @@ def verified_python_lock(merged: dict, recipe_path: Path) -> tuple[Path, str, in
     ver = re.escape(version.removeprefix("v"))
     if not any(re.match(rf"vllm(?:=={ver}(?:\+\S+)? | @ https://\S+/vllm-{ver}(?:%2B|\+|-))", pin) for pin in pins):
         fail(f"{variant}: missing matching vLLM wheel")
+    if merged["compatibility"]["backend"] == "metal" and not any(
+            re.match(rf"vllm-metal @ https://\S+/vllm_metal-{ver}-", pin) for pin in pins):
+        fail(f"{variant}: missing matching Metal wheel")
     return path, digest, len(data)
 
 
