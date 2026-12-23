@@ -37,7 +37,7 @@ command and can also be changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.3  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+llmmgr 0.5.4  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
 [1] Dashboard [2] Models [3] Hub [4] Downloads [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
@@ -259,8 +259,39 @@ reference re-resolves to main).
 
 ### 5. Engines — installed packages & recipes
 
-`v` / `[` / `]` switch between the two views; `S` syncs `knownRecipes.json`
-in both; `r` refreshes.
+Both views use two rows of clickable commands. Shared controls stay in the
+same positions when you switch views. At 80 columns, shorter labels
+keep every command visible. Press `h` for full descriptions or to reach
+hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
+Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
+registry check. In either view, `S` writes local recipes to `knownRecipes.json`.
+
+In **Installed engines**, press `R` to fetch and verify the signed registry
+without installing any packages. The header shows the channel, cached snapshot
+and number of variants with updates. An absent or expired snapshot needs a
+fresh check. The **update** column shows the newest available version for each
+name/variant, including pinned variants. All local versions count, even staged
+ones. Use `A` to switch to a version you already have.
+
+Press `I` in **Installed engines** to browse the signed registry. The picker
+uses the cached snapshot and refreshes it if absent or expired. For a new
+check at any time, press `R` before opening the picker. Compatible builds
+appear first. **Local** shows an active or installed copy of that release,
+or the version already present for that variant. Highlight a row to see
+why it cannot be selected. Use `A` for an existing install or `u` to unpin
+a variant before switching versions.
+
+Use Space or click a row to toggle selection. Choose up to one release per
+variant, then press Enter to install and activate all checked engines.
+Escape closes the picker without installing. If one install fails, the
+remaining selections still run and the results identify the failures.
+
+Both update actions refresh the registry before installing and activating
+newer releases. They skip pinned variants unless you select **Move existing
+pins**, which moves a pin within the same variant. If the registry uses
+a new variant name for the release, unpin the old name first. A higher
+recipe revision counts as an update. Repackaging the same version and revision
+under a different digest does not.
 
 **Installed engines:**
 
@@ -269,10 +300,13 @@ in both; `r` refreshes.
 | `A` | activate / promote the selected engine |
 | `p` / `u` | pin the selected engine / unpin the family |
 | `b` | rollback the selected family |
-| `U` | update engines from the signed registry |
+| `R` | check the registry for updates without installing |
+| `U` | update only the highlighted engine and variant |
+| `W` | update all installed variants, optionally filtered by engine or variant |
+| `D` / `d` | deactivate the variant / delete the selected version |
 | `P` | prune unreferenced engines |
 | `x` / `m` | export / import an offline bundle |
-| `I` | install from the signed registry (engine + variant form) |
+| `I` | browse the signed registry and select engines to install |
 | `B` | build from a recipe file or ingest `--staged-dir` |
 
 **Recipes:**
@@ -291,6 +325,28 @@ The status column combines the live badges (`active`, `pinned`, last-known-
 good; revoked wins; staged fallback).
 
 ### 6. Catalog — the router-allowed model catalog
+
+Saving a model or changing an engine refreshes the catalog and requests a
+hot reload of the managed router. Existing streams continue uninterrupted.
+Check **engine ver** in the table or open a model for its resolved engine
+and version.
+
+An update follows the same hardware variant across versioned registry names.
+For example, upgrading `prebuilt-cuda12` to `prebuilt-cuda12-b13581` moves
+matching catalog entries to the new name. Deleting that release can switch
+them back to another active release of the same variant. Other policies,
+including `auto`, and model settings stay intact.
+
+- **Choose engine** means the selected variant is no longer installed. Press
+  `e` to choose a replacement or reinstall it from Engines.
+- **Vulkan check** or **CUDA check** means the GPU probe failed. The table
+  still shows the active version. On Linux, `nix run . -- tui` and the Nix
+  development shell include `vulkaninfo`. CUDA detection uses `nvidia-smi`.
+- **Blocked** means the engine could not run this model with its current
+  settings. Press `Enter` for the full reason.
+- **Provisioned** means the model and engine resolved locally. Actual memory
+  allocation happens at startup. An explicit `gpu_layers=-1` keeps the
+  all-layers request even when the VRAM estimate is uncertain.
 
 | Key | Action |
 | --- | --- |
@@ -430,7 +486,7 @@ Every CLI subcommand is reachable from the TUI:
 | `llmmgr engine list` | Engines | view |
 | `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
 | `llmmgr engine recipes` | Engines | `v` (recipes view) |
-| `llmmgr engine update` | Engines | `U` |
+| `llmmgr engine update` | Engines | `U` selected / `W` all |
 | `llmmgr engine pin` / `unpin` | Engines | `p` / `u` |
 | `llmmgr engine rollback` | Engines | `b` |
 | `llmmgr engine prune` | Engines | `P` |

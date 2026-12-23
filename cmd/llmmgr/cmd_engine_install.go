@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
@@ -336,73 +335,20 @@ func engineUpdateCommand(app *App, args []string) int {
 		return 0
 	}
 
-	// Group installed families deterministically.
-	type family struct {
-		name, variant string
-		pinnedDigest  string
-		installedSet  map[string]bool
-	}
-	families := map[string]*family{}
-	var order []string
-	for _, v := range installed {
-		in := v.Install
-		if *onlyEngine != "" && in.Name != *onlyEngine {
-			continue
-		}
-		if *onlyVariant != "" && in.Variant != *onlyVariant {
-			continue
-		}
-		key := in.Name + "/" + in.Variant
-		f, ok := families[key]
-		if !ok {
-			f = &family{name: in.Name, variant: in.Variant, installedSet: map[string]bool{}}
-			families[key] = f
-			order = append(order, key)
-		}
-		f.installedSet[in.Digest] = true
-		if v.Pinned {
-			f.pinnedDigest = in.Digest
-		}
-	}
-
-	// One renderer for the whole update: the label changes per family,
-	// which resets the per-transfer progress state automatically.
 	pr := NewProgressRenderer(app.Stderr)
 	exit := 0
-	for _, key := range order {
-		f := families[key]
-		// Candidate artifacts of this family from the fresh index,
-		// excluding already-installed digests, sorted deterministically;
-		// the newest (version, recipe revision, digest) wins.
-		var candidates []store.RegistryArtifact
-		for _, a := range view.Artifacts {
-			if a.Name != f.name || a.Variant != f.variant || f.installedSet[a.SHA256] {
-				continue
-			}
-			candidates = append(candidates, a)
-		}
-		if len(candidates) == 0 {
+	for _, plan := range installer.PlanUpdates(installed, view.Artifacts, *onlyEngine, *onlyVariant) {
+		key := plan.Key
+		if plan.Target == nil {
 			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %s: already up to date\n", key)
 			continue
 		}
-		sort.Slice(candidates, func(i, j int) bool {
-			a, b := candidates[i], candidates[j]
-			if a.UpstreamVersion != b.UpstreamVersion {
-				return a.UpstreamVersion < b.UpstreamVersion
-			}
-			if a.RecipeRevision != b.RecipeRevision {
-				return a.RecipeRevision < b.RecipeRevision
-			}
-			return a.SHA256 < b.SHA256
-		})
-		best := candidates[len(candidates)-1]
-
-		if f.pinnedDigest != "" && f.pinnedDigest != best.SHA256 && !*force {
+		if plan.PinnedDigest != "" && !*force {
 			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: %s: pinned to %s; skipping (use --force to override)\n",
-				key, shortDigest(f.pinnedDigest))
+				key, shortDigest(plan.PinnedDigest))
 			continue
 		}
-		install, err := inst.Install(ctx, best, installer.InstallOptions{
+		install, err := inst.ApplyUpdate(ctx, plan, installer.InstallOptions{
 			Channel:    ch,
 			Activate:   true,
 			Force:      *force,

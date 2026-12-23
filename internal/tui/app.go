@@ -815,9 +815,7 @@ func (m *Model) View() string {
 	body := m.viewTab()
 	footer := m.viewFooter()
 
-	// Reserve 4 lines: header (1) + tabs (1) + action bar (1) + footer
-	// (1); the tab body fills the exact remaining height so the footer
-	// always sits on row m.height-1 across every tab and terminal size.
+	// Keep the footer on the last row regardless of the action bar height.
 	body = fitToHeight(body, m.bodyBudget())
 
 	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")
@@ -940,9 +938,9 @@ func (m *Model) tabHint() string {
 		return "i/Enter prompt · t target · m model · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
-			return "v switch view · Enter/a install+activate · i install · I advanced · B build · D details · m mode · f compat · S sync"
+			return "v installed · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
 		}
-		return "v switch view · A activate · p pin · u unpin · b rollback · U update · P prune · x export · m import · I registry install · B build · S sync"
+		return "v recipes · h actions · I registry · R check · U update selected · W update all · r reload local"
 	case TabCatalog:
 		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:

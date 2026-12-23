@@ -317,7 +317,7 @@ func (in *Installer) prebuiltIdempotent(ctx context.Context, digest string, opts
 	if !opts.Activate {
 		return existing, true, nil
 	}
-	if err := in.activateDigest(ctx, existing.Name, existing.Variant, digest, opts.Force); err != nil {
+	if err := in.activateDigest(ctx, existing.Name, existing.Variant, digest, InstallOptions{Force: opts.Force}); err != nil {
 		return store.EngineInstall{}, false, err
 	}
 	return existing, true, nil

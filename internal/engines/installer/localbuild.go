@@ -673,7 +673,7 @@ func (in *Installer) localBuildIdempotent(ctx context.Context, build *stagedBuil
 	if !opts.Activate {
 		return existing, true, nil
 	}
-	if err := in.activateDigest(ctx, existing.Name, existing.Variant, build.digest, opts.Force); err != nil {
+	if err := in.activateDigest(ctx, existing.Name, existing.Variant, build.digest, InstallOptions{Force: opts.Force}); err != nil {
 		return store.EngineInstall{}, false, err
 	}
 	return existing, true, nil

@@ -156,7 +156,9 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 		return *f, nil
 	}
 
-	explicitLayers := req.Options.GPULayers != nil && *req.Options.GPULayers > 0
+	// -1 explicitly requests all layers. Preserve that choice just like a
+	// positive layer count when the estimate exceeds the current VRAM snapshot.
+	explicitLayers := req.Options.GPULayers != nil && *req.Options.GPULayers != 0
 	switch {
 	case f.est.TotalBytes <= budget:
 		f.fit = FitFull
