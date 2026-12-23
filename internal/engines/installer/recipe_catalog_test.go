@@ -842,3 +842,44 @@ func TestInstallFromPrebuiltRecipeFS(t *testing.T) {
 		t.Fatal("unsafe source path = nil error, want failure")
 	}
 }
+
+func TestVLLMRecipeAndRuntime(t *testing.T) {
+	entries, err := DiscoverRecipes(llmmanager.EmbeddedRecipes, "recipes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []string{"cpu", "cpu-arm64", "cpu-macos", "cuda13", "cuda13-arm64", "xpu", "rocm", "metal"} {
+		e, err := LookupRecipe(entries, "vllm/prebuilt-"+variant)
+		if err != nil || vllmLock(e.Variant, e.RecipeSHA256) == nil || vllmLock(e.Variant, "changed") != nil {
+			t.Fatalf("unexpected recipe: %+v, %v", e, err)
+		}
+	}
+	dir := t.TempDir()
+	for _, name := range []string{vllmPython, vllmEntry, "requirements.txt"} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sha, err := vllmRuntimeDigest(dir, "cuda")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := hashFileSHA256(filepath.Join(dir, vllmPython))
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := store.EngineInstall{Name: "vllm", Adapter: "vllm", InstallDir: dir, ExecutablePath: vllmPython, Executable: "python3.12", ExecutableSHA256: exe, PythonRuntimeSHA256: sha, Linkage: store.LinkageManagedPython}
+	if err := verifyInstalledExecutable(install); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, vllmEntry), []byte("changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyInstalledExecutable(install); !errors.Is(err, ErrExecutableDigestMismatch) {
+		t.Fatalf("modified runtime: %v", err)
+	}
+}

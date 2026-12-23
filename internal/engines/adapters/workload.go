@@ -314,9 +314,13 @@ func (e EngineRef) validate() error {
 		return fmt.Errorf("origin %q must be \"registry\", \"local-build\", \"prebuilt-upstream\" or \"external\"", e.Origin)
 	}
 	switch e.Linkage {
+	case store.LinkageManagedPython:
+		if e.Name != "vllm" || e.Adapter != "vllm" || (e.Backend != "cuda" && e.Backend != "cpu" && e.Backend != "metal" && e.Backend != "sycl" && e.Backend != "rocm") || (e.Origin != OriginPrebuiltUpstream && e.Origin != OriginRegistry) {
+			return fmt.Errorf("unsupported managed Python engine %q", e.Name)
+		}
 	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream:
 	default:
-		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\" or \"external\"", e.Linkage)
+		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\", \"managed-python\" or \"external\"", e.Linkage)
 	}
 	if e.Origin != OriginExternal {
 		switch e.Backend {

@@ -152,11 +152,22 @@ func (c *Client) Refresh(ctx context.Context, channel string) (VerifiedResult, e
 	if base == "" {
 		return VerifiedResult{}, errors.New("index: RegistryURL is not configured")
 	}
-	rawIndex, err := c.fetch(ctx, fmt.Sprintf("%s/%s/snapshot.json", base, channel), MaxSnapshotBytes)
+	url := fmt.Sprintf("%s/%s/snapshot.json", base, channel)
+	nativeURL := url
+	if base == config.DefaultRegistryURL {
+		url = fmt.Sprintf("%s/%s/snapshot-managed.json", base, channel)
+	}
+	rawIndex, err := c.fetch(ctx, url, MaxSnapshotBytes)
+	// Before the first dual publication the full snapshot may not exist.
+	// Never retry a different document on a signature or verification error.
+	if url != nativeURL && errors.Is(err, errNotFound) {
+		url = nativeURL
+		rawIndex, err = c.fetch(ctx, url, MaxSnapshotBytes)
+	}
 	if err != nil {
 		return VerifiedResult{}, fmt.Errorf("index: refresh %s snapshot: %w", channel, err)
 	}
-	rawSig, err := c.fetch(ctx, fmt.Sprintf("%s/%s/snapshot.json.minisig", base, channel), MaxSignatureBytes)
+	rawSig, err := c.fetch(ctx, url+".minisig", MaxSignatureBytes)
 	if err != nil {
 		// A missing signature file is the SIG_MISSING class, not an I/O
 		// error (registry-schema.md §8 step 1).
@@ -256,7 +267,7 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 		revoked[d] = true
 	}
 	for _, a := range ch.Artifacts {
-		if revoked[a.SHA256] || revoked[a.ExecutableSHA256] {
+		if a.Revoked(revoked) {
 			continue
 		}
 		view.Artifacts = append(view.Artifacts, a)

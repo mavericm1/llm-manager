@@ -55,7 +55,7 @@ on:
           - experimental
         default: stable
       snapshot:
-        description: Next snapshot number (auto or a strictly increasing positive integer)
+        description: Full snapshot number (auto reserves two numbers for mixed releases)
         default: "auto"
         type: string
         required: true
@@ -91,7 +91,7 @@ on:
         type: string
         default: ""
       publish_pages:
-        description: Publish <channel>/snapshot.json[.minisig] to the gh-pages branch (GitHub Pages registry)
+        description: Publish signed full and native channel snapshots to the gh-pages branch
         type: boolean
         default: true
 
@@ -231,7 +231,10 @@ jobs:
           pages_ref=$(git ls-remote --heads origin refs/heads/gh-pages)
           if [[ -n "$pages_ref" ]]; then
             git fetch --depth=1 origin gh-pages
-            path="registry/v1/${CHANNEL}/snapshot.json"
+            path="registry/v1/${CHANNEL}/snapshot-managed.json"
+            if ! git cat-file -e "FETCH_HEAD:$path" 2>/dev/null; then
+              path="registry/v1/${CHANNEL}/snapshot.json"
+            fi
             prior_path=$(git ls-tree --name-only FETCH_HEAD -- "$path")
             if [[ -n "$prior_path" ]]; then
               git show "FETCH_HEAD:$path" > prior-snapshot.json
@@ -291,7 +294,11 @@ jobs:
               match = re.fullmatch(rf"refs/tags/engines-{channel}-s([0-9]+)", line.split()[1])
               if match:
                   last = max(last, int(match[1]))
-          print(last + 1)
+          # Different signed bytes must never share a snapshot number, even
+          # when a user upgrades from a native-only client on the same day.
+          kinds = {json.loads(p.read_text())["linkage"] == "managed-python"
+                   for p in Path("candidates").rglob("*.artifact.json")}
+          print(last + (2 if len(kinds) == 2 else 1))
           PY
             )
           fi
@@ -370,20 +377,29 @@ jobs:
             exit 1
           fi
 
-          # snapshot.py signs (minisign -S, Ed25519 default — never -E) and
+          # snapshot.py signs (minisign -S using the provisioned Ed25519 key) and
           # validates with the frozen 0B validator against the repository's
           # trusted public key(s); it fails if validation is not exit 0.
-          nix develop --command ./scripts/sign-snapshot.sh \
-            --channel "$CHANNEL" \
-            --snapshot "$SNAPSHOT" \
-            --out "${TAG}.json" \
-            "${url_args[@]}" \
-            "${revoke_args[@]}" \
-            --ttl-days "$TTL_DAYS" \
-            --secret-key "$key_file" \
-            "${pubkey_args[@]}" \
-            "${state_args[@]}" \
-            "${artifacts[@]}"
+          sign_snapshot() {
+            local number="$1" output="$2"
+            shift 2
+            nix develop --command ./scripts/sign-snapshot.sh \
+              --channel "$CHANNEL" --snapshot "$number" --out "$output" \
+              "${url_args[@]}" "${revoke_args[@]}" --ttl-days "$TTL_DAYS" \
+              --secret-key "$key_file" "${pubkey_args[@]}" "${state_args[@]}" "$@"
+          }
+          native=()
+          for artifact in "${artifacts[@]}"; do
+            linkage=$(jq -er .linkage "$artifact")
+            if [[ "$linkage" != managed-python ]]; then native+=("$artifact"); fi
+          done
+          sign_snapshot "$SNAPSHOT" "${TAG}.json" "${artifacts[@]}"
+          if (( ${#native[@]} == ${#artifacts[@]} )); then
+            cp "${TAG}.json" "${TAG}-native.json"
+            cp "${TAG}.json.minisig" "${TAG}-native.json.minisig"
+          elif (( ${#native[@]} )); then
+            sign_snapshot "$((SNAPSHOT - 1))" "${TAG}-native.json" "${native[@]}"
+          fi
 
       - name: Publish immutable GitHub Release
         env:
@@ -401,6 +417,9 @@ jobs:
             exit 1
           fi
           assets=("${TAG}.json" "${TAG}.json.minisig")
+          if [[ -f "${TAG}-native.json" ]]; then
+            assets+=("${TAG}-native.json" "${TAG}-native.json.minisig")
+          fi
           while IFS= read -r f; do
             assets+=("$f")
           done < <(find candidates -type f \( \
@@ -432,14 +451,19 @@ jobs:
           # Copy exact signed bytes (never re-encode JSON: signature covers raw bytes).
           touch "$pages_dir/.nojekyll"
           mkdir -p "$pages_dir/registry/v1/${CHANNEL}" "$pages_dir/registry/v1/keys"
-          cp "${TAG}.json" "$pages_dir/registry/v1/${CHANNEL}/snapshot.json"
-          cp "${TAG}.json.minisig" "$pages_dir/registry/v1/${CHANNEL}/snapshot.json.minisig"
+          channel_dir="$pages_dir/registry/v1/${CHANNEL}"
+          for suffix in json json.minisig; do
+            cp "${TAG}.$suffix" "$channel_dir/snapshot-managed.$suffix"
+            if [[ -f "${TAG}-native.$suffix" ]]; then
+              cp "${TAG}-native.$suffix" "$channel_dir/snapshot.$suffix"
+            fi
+          done
           rm -f "$pages_dir/registry/v1/keys/"*.pub
           cp registry/keys/*.pub "$pages_dir/registry/v1/keys/"
 
           git -C "$pages_dir" config user.name "github-actions[bot]"
           git -C "$pages_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$pages_dir" add .nojekyll "registry/v1/${CHANNEL}/snapshot.json" "registry/v1/${CHANNEL}/snapshot.json.minisig" "registry/v1/keys/"
+          git -C "$pages_dir" add .nojekyll "registry/v1/${CHANNEL}/" "registry/v1/keys/"
           if git -C "$pages_dir" diff --cached --quiet; then
             echo "gh-pages already has identical snapshot bytes for ${CHANNEL}; nothing to commit"
           else

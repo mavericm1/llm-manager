@@ -224,13 +224,13 @@ Required fields (exact vocabulary — see §8 for the cross-workstream list):
 | `arch` | string | REQUIRED. `"x86_64"` or `"aarch64"`. |
 | `backend` | string | REQUIRED. `"cpu"`, `"cuda"`, `"vulkan"`, `"metal"`, `"sycl"`, `"rocm"` (or legacy `"hip"` for `managed-python`). |
 | `cpu_features` | array of strings | REQUIRED (may be empty). Lowercase Linux `/proc/cpuinfo` flag names (`^[a-z0-9]+(_[a-z0-9]+)*$`, e.g. `avx2`, `f16c`, `sse4_2`). No duplicates. Never inferred from variant labels. |
-| `linkage` | string | REQUIRED. `"fully-static"`, `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"`. `"prebuilt-upstream"` (owner-approved Option 1 amendment, ARCHITECTURE.md §5) and `"managed-python"` (owner-approved amendment, excluded from signed releases) are **only valid when `mode == "prebuilt"`**; a `mode == "build"` recipe must declare `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
+| `linkage` | string | REQUIRED. `"fully-static"`, `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"`. `"prebuilt-upstream"` (owner-approved Option 1 amendment, ARCHITECTURE.md §5) and `"managed-python"` (direct or signed under ARCHITECTURE.md §6) are **only valid when `mode == "prebuilt"`**; a `mode == "build"` recipe must declare `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
 | `formats` | array of strings | REQUIRED, non-empty. Model format strings (e.g. `["gguf"]`), `^[a-z0-9][a-z0-9._+-]*$`. |
 | `glibc_min` | string | REQUIRED on `os == "linux"` **iff** `linkage` is `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"`: the minimum host glibc symbol version requirement, `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`, `"2.38"`). **MUST BE ABSENT** when `linkage == "fully-static"` or `os == "darwin"`. |
 | `cuda` | table | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$` e.g. `"75"`, `"90"`, `"120a"`, no duplicates), `ptx_targets` (array, same pattern, may be empty). |
 | `vulkan` | table | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` or `"linked"`). |
-| `sycl` | table | Required only for native `sycl` on Linux x86_64 with `prebuilt-upstream` linkage. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
-| `rocm` | table | Required only for `rocm` on Linux x86_64 with `driver-dependent` or `prebuilt-upstream` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
+| `sycl` | table | Required for `sycl` on Linux x86_64 with `prebuilt-upstream` linkage or managed Intel XPU. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
+| `rocm` | table | Required only for `rocm` on Linux x86_64 with `driver-dependent`, `prebuilt-upstream` or `managed-python` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
 
 Unknown compatibility keys are rejected. The CLI accepts `hip` as a selection alias for native `rocm`. Managed Python records keep their existing `gpu_targets` representation.
 
@@ -340,8 +340,8 @@ schema (this document) and the registry index schema (0B):
 | `glibc_min` | string (e.g. `"2.28"` or `"2.35"`) — REQUIRED iff `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`; MUST BE OMITTED/ABSENT when `linkage == "fully-static"` |
 | `cuda` | object REQUIRED iff `backend == "cuda"` (MUST BE ABSENT otherwise): `{ toolkit_version, min_driver_version, sm_targets: string[], ptx_targets: string[] }` |
 | `vulkan` | object REQUIRED iff `backend == "vulkan"` (MUST BE ABSENT otherwise): `{ min_api_version, loader_discovery: "volk" \| "linked" }` |
-| `sycl` | Required only for native `sycl` on Linux x86_64 with `prebuilt-upstream` linkage. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
-| `rocm` | Required only for `rocm` on Linux x86_64 with `driver-dependent` or `prebuilt-upstream` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
+| `sycl` | Required for `sycl` on Linux x86_64 with `prebuilt-upstream` linkage or managed Intel XPU. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
+| `rocm` | Required only for `rocm` on Linux x86_64 with `driver-dependent`, `prebuilt-upstream` or `managed-python` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
 
 ## 9. Validator CLI contract
 

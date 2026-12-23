@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"os"
 	"os/exec"
 	"runtime"
 	"syscall"
@@ -27,7 +28,11 @@ import (
 // The spawn result is reported on started (buffered, exactly one delivery);
 // the terminal wait outcome is delivered on exited (buffered, exactly one
 // delivery) and reaped is closed once the child is fully reaped.
-func startChild(cmd *exec.Cmd) *ownedChild {
+func startChild(cmd *exec.Cmd, watchWorkers bool) *ownedChild {
+	// A worker may keep the log pipes open after the API process crashes.
+	if watchWorkers {
+		cmd.WaitDelay = 2 * time.Second
+	}
 	c := &ownedChild{
 		cmd:     cmd,
 		started: make(chan error, 1),
@@ -48,6 +53,20 @@ func startChild(cmd *exec.Cmd) *ownedChild {
 			return
 		}
 		c.pid = cmd.Process.Pid
+		// Pdeathsig protects only the direct child. An independent watchdog
+		// owns the group cleanup if the manager dies before workers exit.
+		var pipe *os.File
+		var watchdog *exec.Cmd
+		if watchWorkers {
+			var err error
+			pipe, watchdog, err = spawnWatchdog(c.pid)
+			if err != nil {
+				_ = syscall.Kill(-c.pid, syscall.SIGKILL)
+				_ = cmd.Wait()
+				c.started <- err
+				return
+			}
+		}
 		c.started <- nil
 		outcome := exitOutcome{err: cmd.Wait(), code: -1}
 		if ps := cmd.ProcessState; ps != nil {
@@ -55,6 +74,15 @@ func startChild(cmd *exec.Cmd) *ownedChild {
 			if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 				outcome.signal = signalName(ws.Signal())
 			}
+		}
+		if watchWorkers {
+			// On a crash, closing without the clean sentinel also cleans up
+			// any remaining workers before releasing the placement reservation.
+			if outcome.err == nil {
+				_, _ = pipe.Write([]byte{watchdogCleanMsg})
+			}
+			_ = pipe.Close()
+			_ = watchdog.Wait()
 		}
 		c.exited <- outcome
 		close(c.reaped)

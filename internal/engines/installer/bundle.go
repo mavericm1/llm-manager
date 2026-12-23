@@ -245,6 +245,12 @@ func (in *Installer) ExportBundle(ctx context.Context, opts ExportOptions) (Expo
 		if opts.DigestFilter != "" && a.SHA256 != opts.DigestFilter {
 			continue
 		}
+		if a.Linkage == store.LinkageManagedPython {
+			if opts.EngineFilter != "" || opts.VariantFilter != "" || opts.DigestFilter != "" {
+				return ExportResult{}, fmt.Errorf("installer: offline bundles cannot include managed Python wheels")
+			}
+			continue
+		}
 		selected = append(selected, a)
 	}
 	sort.Slice(selected, func(i, j int) bool {
@@ -624,6 +630,9 @@ func (in *Installer) ImportBundle(ctx context.Context, bundlePath string, opts I
 		artifact, ok := active[arch.Digest]
 		if !ok {
 			return ImportBundleResult{}, fmt.Errorf("%w: archive %s (%s/%s) is not listed in the verified %s snapshot %d", ErrBundleInvalid, arch.Digest, arch.Name, arch.Variant, manifest.Channel, verified.Snapshot)
+		}
+		if artifact.Linkage == store.LinkageManagedPython {
+			return ImportBundleResult{}, fmt.Errorf("%w: missing managed Python wheel payload", ErrBundleInvalid)
 		}
 		if err := in.checkNotRevoked(ctx, artifact.SHA256, artifact.ExecutableSHA256); err != nil {
 			return ImportBundleResult{}, err
