@@ -1,5 +1,6 @@
 """Offline catalog rotation with real recipe validation and mocked release assets."""
 import json
+import shutil
 import sys
 import tomllib
 import unittest
@@ -93,6 +94,25 @@ class RotationTests(unittest.TestCase):
             {"template": rotation.upstream.asset_template("sd-master-123abcd-bin-linux.zip",
                                                            "master-15-123abcd")},
             "master-16-00aabbc"), "sd-master-00aabbc-bin-linux.zip")
+
+    def test_shared_bootstraps_use_distinct_verified_locks(self):
+        root = rotation.artifacts.DEFAULT_RECIPES_DIR
+        rotation.check_unique_artifacts(root)
+        family = shutil.copytree(root / "vllm", self.root / "vllm")
+        duplicate = shutil.copytree(family, self.root / "vllm-copy")
+        with self.assertRaisesRegex(ValueError, "duplicate archive"):
+            rotation.check_unique_artifacts(self.root)
+        shutil.rmtree(duplicate)
+        cpu = family / "prebuilt-cpu.toml"
+        cpu.write_text(cpu.read_text().replace("SHA-256: ", "SHA-256: invalid-"))
+        with self.assertRaisesRegex(rotation.artifacts.PrebuiltArtifactError, "wheel lock"):
+            rotation.check_unique_artifacts(self.root)
+
+    def test_duplicate_native_archive_still_rejected(self):
+        recipe = next(self.path.glob("prebuilt-*.toml"))
+        shutil.copyfile(recipe, self.path / "duplicate.toml")
+        with self.assertRaisesRegex(ValueError, "duplicate archive"):
+            rotation.check_unique_artifacts(self.root)
 
     def test_manual_gpu_families_stay_outside_general_rotation(self):
         root = rotation.artifacts.DEFAULT_RECIPES_DIR

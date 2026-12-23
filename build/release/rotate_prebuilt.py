@@ -210,6 +210,24 @@ def rotate(root, group, keep, releases, targets, transport, asset_transport=None
             shutil.copytree(path, root / path.name)
 
 
+def check_unique_artifacts(root):
+    """Compare the primary SHA-256 values the registry will actually sign."""
+    seen = {}
+    for path in root.glob("*/*.toml"):
+        data = tomllib.loads(path.read_text())
+        if data.get("mode") != "prebuilt":
+            continue
+        if data.get("compatibility", {}).get("linkage") == "managed-python":
+            # Several locks can legitimately use the same uv companion.
+            merged, _ = artifacts.validate_recipe(path)
+            _, digest, _ = artifacts.verified_python_lock(merged, path)
+        else:
+            digest = data["prebuilt"]["sha256"]
+        if digest in seen:
+            raise ValueError(f"duplicate archive in {seen[digest]} and {path}")
+        seen[digest] = path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="write verified changes (default: dry run)")
@@ -240,16 +258,7 @@ def main():
                 failed = True
                 print(upstream.redact(f"{engine}: {exc}", token), file=sys.stderr)
                 lines.append(f"- **{engine}** — unchanged, verification failed. See run log.")
-        # Refuse duplicate archives before submitting a PR. The registry
-        # rejects duplicate SHA-256 even across different versions.
-        seen = {}
-        for path in root.glob("*/*.toml"):
-            data = tomllib.loads(path.read_text())
-            if data.get("mode") == "prebuilt":
-                digest = data["prebuilt"]["sha256"]
-                if digest in seen:
-                    raise ValueError(f"duplicate archive in {seen[digest]} and {path}")
-                seen[digest] = path
+        check_unique_artifacts(root)
         if args.apply:
             real = artifacts.DEFAULT_RECIPES_DIR
             for path in real.glob("*/*.toml"):
