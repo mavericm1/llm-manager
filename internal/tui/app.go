@@ -700,6 +700,9 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 			m.downloads.cursor = 0
 		}
 		return nil
+	case TabEngines:
+		m.engines.filter = value
+		m.engines.cursor = 0
 	case TabCatalog:
 		m.catalog.filter = value
 		m.catalog.cursor = 0
@@ -737,6 +740,13 @@ func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
 		if m.hub.inDownloads && m.downloads.filter != "" {
 			m.downloads.filter = ""
 			m.downloads.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
+		}
+	case TabEngines:
+		if m.engines.filter != "" {
+			m.engines.filter = ""
+			m.engines.cursor = 0
 			m.setStatus("filter cleared")
 			return nil, true
 		}
@@ -970,9 +980,9 @@ func (m *Model) tabHint() string {
 		return "i/Enter prompt · t target · m model · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
-			return "v installed · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
+			return "v installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
 		}
-		return "v recipes · h actions · I registry · R check · U update selected · W update all · r reload local"
+		return "v recipes · / filter · h actions · I registry · R check · U update selected · W update all · r reload local"
 	case TabCatalog:
 		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:

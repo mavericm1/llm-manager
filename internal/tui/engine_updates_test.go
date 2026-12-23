@@ -328,3 +328,48 @@ func TestCatalogShowsInstalledVersionWhenVulkanProbeUnavailable(t *testing.T) {
 		t.Fatalf("catalog row: %+v, status %s", row, m.statusMsg)
 	}
 }
+
+func TestEngineFilter(t *testing.T) {
+	m := newTestModel(t, TabEngines)
+	m.width, m.height = 80, 24
+	for _, name := range []string{"other", "llama-one", "unrelated", "llama-two"} {
+		m.engines.installed = append(m.engines.installed, installer.InstalledView{Install: store.EngineInstall{Name: name, Variant: "cpu"}})
+		m.engines.recipes = append(m.engines.recipes, RecipeView{Entry: installer.RecipeEntry{Name: name, Variant: "cuda"}})
+	}
+	m.Update(key('G'))
+	m.Update(key('/'))
+	m.Update(key([]rune("LLama")...))
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.tableRowCount() != 2 || m.engines.cursor != 0 || len(m.engines.installed) != 4 {
+		t.Fatal("filter should select the first match and preserve inventory")
+	}
+	frame := m.View()
+	if !strings.Contains(frame, "filter: LLama") || strings.Contains(frame, "unrelated") {
+		t.Fatalf("unexpected filtered frame:\n%s", frame)
+	}
+	y := selectedRowY(t, frame, "llama-one")
+	updateMouse(t, m, mousePress(4, y+1))
+	if v, ok := m.selectedEngine(); !ok || v.Install.Name != "llama-two" {
+		t.Fatalf("wrong filtered selection: %+v", v)
+	}
+	m.Update(key('v'))
+	defer m.jobs.CancelAll()
+	m.Update(key('G'))
+	m.Update(key('j'))
+	if v, ok := m.selectedRecipe(); !ok || v.Entry.Name != "llama-two" || m.tableRowCount() != 2 {
+		t.Fatalf("wrong filtered recipe: %+v", v)
+	}
+	m.Update(key('/'))
+	if m.input.Value() != "LLama" {
+		t.Fatal("missing existing filter")
+	}
+	m.input.SetValue("no-matches")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if _, ok := m.selectedRecipe(); ok || m.tableRowCount() != 0 {
+		t.Fatal("empty results must not select a hidden recipe")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.tableRowCount() != 4 || m.engines.cursor != 0 {
+		t.Fatal("Esc did not restore all recipes")
+	}
+}

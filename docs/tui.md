@@ -290,6 +290,12 @@ hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
 Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
 registry check. In either view, `S` writes local recipes to `knownRecipes.json`.
 
+Press `/` or click **Filter**, type part of a name, variant, backend, version,
+adapter or linkage, then press Enter. Matching ignores case. The filter
+stays active when you switch views and combines with the recipe mode and
+compatibility filters. Press Esc to clear the text filter. **Update all**
+and **Prune** still apply to the full inventory.
+
 In **Installed engines**, press `R` to fetch and verify the signed registry
 without installing any packages. The header shows the channel, cached snapshot
 and number of variants with updates. An absent or expired snapshot needs a

@@ -90,6 +90,7 @@ func helpText() string {
 	b.WriteString(titleStyle.Render("Engines") + "\n")
 	b.WriteString("  j/k         move · g/G top/bottom\n")
 	b.WriteString("  v / [ / ]   switch installed engines ↔ recipes\n")
+	b.WriteString("  /           filter engines and recipes · Enter applies · Esc clears\n")
 	b.WriteString("  h           browse actions and their scope\n")
 	b.WriteString("  r / F5      reload local data and cached registry · no network check\n")
 	b.WriteString("  R           check signed registry only · show available versions\n")

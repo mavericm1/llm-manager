@@ -205,7 +205,7 @@ func (m *Model) buttonRows() [][]buttonSpan {
 	if m.tab != TabEngines {
 		return [][]buttonSpan{layoutButtonBar(buttons, m.width, 0)}
 	}
-	split := (len(buttons) + 1) / 2
+	split := engineButtonSplit(len(buttons))
 	return [][]buttonSpan{
 		layoutButtonBar(buttons[:split], m.width, 0),
 		layoutButtonBar(buttons[split:], m.width, 0),
@@ -782,10 +782,7 @@ func (m *Model) tableRowCount() int {
 		}
 		return len(m.hub.results)
 	case TabEngines:
-		if m.engines.view == 1 {
-			return len(m.engines.recipes)
-		}
-		return len(m.engines.installed)
+		return m.engines.rowCount()
 	case TabCatalog:
 		return len(m.catalog.filteredRows())
 	case TabAliasesProfiles:
