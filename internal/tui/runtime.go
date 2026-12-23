@@ -267,7 +267,7 @@ func (r *RuntimeManager) handleStateEvent(e adapters.StateEvent) {
 		if detail == "" {
 			detail = "engine exited unexpectedly"
 		}
-		msg := fmt.Sprintf("engine %s failed to start/crashed: %s (press 7 for Logs)", e.InstanceID, detail)
+		msg := fmt.Sprintf("engine %s failed to start/crashed: %s (press 8 for Logs)", e.InstanceID, detail)
 		r.setLastError(msg)
 		r.emitErr(EventState, msg, e.InstanceID)
 		return
@@ -434,40 +434,50 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	// External leases: every persisted lease NOT owned by this TUI.
 	sup, err := r.supervisor()
 	if err == nil {
-		if leases, lerr := sup.ListLeases(ctx); lerr == nil {
-			// Resolve human-readable model and engine names from local inventories.
-			modelByDigest, engineByDigest := r.svc.digestLabels(ctx)
-
+		if leases, lerr := sup.ListLeases(ctx); lerr == nil && len(leases) > 0 {
+			// Check whether any lease survives suppression before reading
+			// modelInventory + engineInventory for display labels.
+			hasExternal := false
 			for i := range leases {
-				l := leases[i]
-				if suppressedLeases[l.LeaseID] {
-					continue
+				if !suppressedLeases[leases[i].LeaseID] {
+					hasExternal = true
+					break
 				}
-				leaseCopy := l
+			}
+			if hasExternal {
+				modelByDigest, engineByDigest := r.svc.digestLabels(ctx)
 
-				modelLabel := ShortDigest(l.ModelSetDigest)
-				if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
-					modelLabel = name
+				for i := range leases {
+					l := leases[i]
+					if suppressedLeases[l.LeaseID] {
+						continue
+					}
+					leaseCopy := l
+
+					modelLabel := ShortDigest(l.ModelSetDigest)
+					if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
+						modelLabel = name
+					}
+
+					engineLabel := ShortDigest(l.EngineDigest)
+					if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
+						engineLabel = name
+					}
+
+					out = append(out, InstanceInfo{
+						InstanceID:  l.LeaseID,
+						LogID:       l.LeaseID,
+						Source:      "external",
+						ModelLabel:  modelLabel,
+						EngineLabel: engineLabel,
+						State:       l.State,
+						PID:         l.PID,
+						Endpoint:    l.Endpoint,
+						CreatedAt:   l.CreatedAt,
+						Managed:     false,
+						Lease:       &leaseCopy,
+					})
 				}
-
-				engineLabel := ShortDigest(l.EngineDigest)
-				if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
-					engineLabel = name
-				}
-
-				out = append(out, InstanceInfo{
-					InstanceID:  l.LeaseID,
-					LogID:       l.LeaseID,
-					Source:      "external",
-					ModelLabel:  modelLabel,
-					EngineLabel: engineLabel,
-					State:       l.State,
-					PID:         l.PID,
-					Endpoint:    l.Endpoint,
-					CreatedAt:   l.CreatedAt,
-					Managed:     false,
-					Lease:       &leaseCopy,
-				})
 			}
 		}
 	}
