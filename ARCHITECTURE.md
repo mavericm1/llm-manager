@@ -6,7 +6,7 @@
 
 > **Owner-approved model portability and managed Python amendment (§1, §3–§7).** Engines must load standard model files directly, including GGUF and Hugging Face safetensors snapshots. Users must be able to reuse the same compatible model set across engines. An engine may build disposable internal caches. An integration that requires users or llmmgr to download, convert, or maintain engine-specific model packs is out of scope.
 >
-> A direct, pinned prebuilt recipe may use the separate `managed-python` linkage on Linux x86_64 or Apple Silicon macOS with Metal. Use a private bundled interpreter or an isolated environment with locked dependencies. Check prerequisites such as uv before downloading. Verify the runtime and entry point, supervise the server and any workers as one process group, and serve only on loopback. Managed Python installs carry no static portability guarantee and remain excluded from signed release publishing. All native linkage and platform rules remain unchanged.
+> A direct or registry-signed pinned prebuilt recipe may use the separate `managed-python` linkage on Linux x86_64 or Apple Silicon macOS with Metal. Use a private bundled interpreter or an isolated environment with locked dependencies. Check prerequisites such as uv before downloading. Verify the runtime and entry point, supervise the server and any workers as one process group, and serve only on loopback. Managed Python installs carry no static portability guarantee. Signed versions follow the managed runtime rules in §6. All native linkage and platform rules remain unchanged.
 
 > **Owner-approved Darwin/Metal amendment:** `os = "darwin"` (`arch = "aarch64"`) and `backend = "metal"` are supported alongside Linux x86_64 with the same subprocess isolation and managed Python requirements as Linux. Prebuilt macOS Metal engines (`mode = "prebuilt"`, `linkage = "prebuilt-upstream"`, no `glibc_min`) consume verified official upstream Mach-O bundles with bundled `@rpath` dylibs and macOS system frameworks only. Because Darwin lacks Linux `Pdeathsig`, the Darwin process supervisor pairs `Setpgid` with a pipe-monitored crash-cleanup watchdog so abrupt manager death terminates the engine process group cleanly.
 
@@ -374,7 +374,7 @@ Byte-identical independent rebuilds are a later goal, not a v1 guarantee.
 
 ## 5. Linkage policy and engine matrix
 
-Official artifacts contain compiled executables and data only. **No application
+Native build artifacts contain compiled executables and data only. **No application
 shared libraries may be shipped or loaded**, including backend plugins. Display
 the linkage class in engine listings and selection explanations.
 
@@ -382,7 +382,7 @@ the linkage class in engine listings and selection explanations.
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
 | `driver-dependent` | Host glibc runtime and CUDA, Vulkan or ROCm driver and runtime interfaces as specified below | Official GPU builds |
-| `managed-python` | Private verified runtime and locked dependencies, with direct standard model loading | Pinned prebuilt recipes only, outside signed releases |
+| `managed-python` | Private verified runtime and locked dependencies, with direct standard model loading | Direct and signed prebuilt recipes, including vLLM CUDA and vLLM Metal |
 | `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), the Linux exceptions below and self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
@@ -475,6 +475,12 @@ runtime dependencies. Future external adapters can supervise them through the
 same HTTP boundary.
 
 ## 6. Registry, distribution and trust
+
+### Signed managed Python versions
+
+The owner-approved registry extension allows `managed-python` only in prebuilt mode. For vLLM, support Linux x86_64 CUDA and Apple Silicon macOS Metal with separate locks. Sign each version in the existing Minisign channel snapshot. Bind the upstream version, commit, recipe revision, adapter, platform and compatibility metadata to a version-specific `python-lock` asset. The asset digest identifies the installation. Its header binds the variant, version, revision and bootstrap and interpreter archive digests. Its exact dependency pins and SHA-256 hashes cover every installed wheel. The signed companions are the uv and CPython archives, in that order. The signed executable path and executable digest identify uv inside the first companion.
+
+Verify the lock and both companions before running the bootstrap. Install only hash-verified wheels into the isolated runtime. Verify the resulting interpreter and server entry point before activation and reuse. Preserve channel expiry, monotonicity, revocation, activation, pin and rollback checks. Reject incomplete offline transfers. Keep a signed native-only snapshot for older readers. Updated clients must verify the complete signed snapshot and never fall back on signature or validation failure.
 
 ### Release identity and transport
 
