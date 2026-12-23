@@ -215,7 +215,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// already published and fully verified on disk is reused without any
 	// Hub access (ARCHITECTURE.md §2). Refresh forces the full pipeline.
 	if !opts.Refresh {
-		set, ok, err := m.reusePinnedSet(ctx, input)
+		set, ok, err := m.reusePinnedSet(ctx, input, opts)
 		if err != nil {
 			return store.ModelSet{}, err
 		}
@@ -528,8 +528,9 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 // canonical reference pinned to a 40-hex commit and exactly one published
 // set matches that identity with every member file verified on disk, the
 // set is reused without any Hub access.
-func (m *Manager) reusePinnedSet(ctx context.Context, input string) (store.ModelSet, bool, error) {
-	ref, err := aliases.ParseRef(input)
+func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOptions) (store.ModelSet, bool, error) {
+	expanded, err := aliases.Expand(input, nil, opts.Quant)
+	ref := expanded.Ref
 	if err != nil || !aliases.IsCommitSHA(ref.Rev) {
 		return store.ModelSet{}, false, nil
 	}
@@ -540,7 +541,20 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string) (store.Model
 	var match store.ModelSet
 	found := false
 	for _, s := range doc.Sets {
-		if s.Org != ref.Org || s.Repo != ref.Repo || s.Revision != ref.Rev {
+		if s.Origin != store.OriginHub || s.Org != ref.Org || s.Repo != ref.Repo || s.Revision != ref.Rev {
+			continue
+		}
+		if ref.Quant != "" && !strings.EqualFold(s.Quant, ref.Quant) {
+			continue
+		}
+		projector := ""
+		for _, mem := range s.Members {
+			if mem.Role == aliases.RoleMMProj {
+				projector = filepath.Base(mem.RelativePath)
+			}
+		}
+		if (projector != "") != opts.IncludeVision ||
+			(opts.IncludeVision && !strings.Contains(strings.ToLower(projector), strings.ToLower(opts.MMProjSelector))) {
 			continue
 		}
 		if found {
@@ -556,10 +570,6 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string) (store.Model
 		return store.ModelSet{}, false, nil
 	}
 	for _, mem := range match.Members {
-		if match.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
-			// Imports are never reused via this Hub fast path.
-			return store.ModelSet{}, false, nil
-		}
 		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
 		if herr != nil || sha != mem.SHA256 || size != mem.Size {
 			return store.ModelSet{}, false, nil

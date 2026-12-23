@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -120,7 +121,7 @@ func catalogAddCommand(app *App, args []string) int {
 		}
 		// Default the quant to the resolved set's quant (lowercased) when
 		// --quant was not passed and the ref does not already carry one.
-		if quantValue == "" && set.Quant != "" && !refCarriesQuantSuffix(ref) {
+		if quantValue == "" && set.Quant != "" && !workloads.RefCarriesQuantSuffix(ref) {
 			quantValue = strings.ToLower(set.Quant)
 		}
 	}

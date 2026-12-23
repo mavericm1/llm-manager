@@ -284,3 +284,52 @@ func TestModelLockSerialization(t *testing.T) {
 	lock2.Unlock()
 	cancel()
 }
+
+func TestLeaseAndRemovalSerialize(t *testing.T) {
+	for _, order := range []string{"lease-first", "remove-first", "concurrent"} {
+		t.Run(order, func(t *testing.T) {
+			ms, _ := newTestManager(t, "", nil)
+			src := filepath.Join(t.TempDir(), "model.gguf")
+			if err := os.WriteFile(src, readFixture(t), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			set, err := ms.Import(ctx, src, ImportOptions{Copy: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, err := store.ReadProcStartTime(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease := store.ProcessLease{LeaseID: "test", WorkloadID: "test", ModelSetDigest: set.SetDigest, EngineDigest: set.SetDigest, PID: os.Getpid(), ProcStartTime: start, Endpoint: "127.0.0.1:1234", State: "starting", CreatedAt: nowRFC3339()}
+			record := func() error { return ms.Stores().RecordProcessLease(ctx, lease, set.BaseDir) }
+			remove := func() error { _, err := ms.Remove(ctx, set.SetDigest); return err }
+			var leaseErr, removeErr error
+			switch order {
+			case "lease-first":
+				leaseErr = record()
+				removeErr = remove()
+			case "remove-first":
+				removeErr = remove()
+				leaseErr = record()
+			default:
+				done := make(chan error, 1)
+				go func() { done <- record() }()
+				removeErr = remove()
+				leaseErr = <-done
+			}
+			if (leaseErr == nil) == (removeErr == nil) || (leaseErr == nil && !errors.Is(removeErr, ErrModelSetActive)) {
+				t.Fatalf("lease: %v, remove: %v", leaseErr, removeErr)
+			}
+			active, err := ms.Stores().IsModelSetActive(ctx, set.SetDigest)
+			if err != nil || active != (leaseErr == nil) {
+				t.Fatalf("active=%v: %v", active, err)
+			}
+			_, err = ms.Lookup(ctx, set.SetDigest)
+			if (err == nil) != active {
+				t.Fatalf("active=%v, lookup: %v", active, err)
+			}
+		})
+	}
+}

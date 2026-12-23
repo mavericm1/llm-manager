@@ -368,7 +368,7 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		//    (image edits) is preserved verbatim, never rewritten.
 		outBody := body
 		if entry.Adapter != nil && m.json {
-			if translated := entry.Adapter.TranslateModelID(entry.PublicID, entry.Workload); translated != m.id {
+			if translated := entry.Adapter.TranslateModelID(entry.PublicID, lease.workload); translated != m.id {
 				outBody = rewriteModelID(body, m, translated)
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -443,8 +444,8 @@ func TestCatalogModelRef(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := catalogModelRef(tc.m); got != tc.want {
-				t.Errorf("catalogModelRef(%+v) = %q, want %q", tc.m, got, tc.want)
+			if got := workloads.CatalogModelRef(tc.m); got != tc.want {
+				t.Errorf("workloads.CatalogModelRef(%+v) = %q, want %q", tc.m, got, tc.want)
 			}
 		})
 	}

@@ -42,7 +42,7 @@ type RemoveResult struct {
 //     leased, without touching state or disk.
 //  4. Atomically update modelInventory.json in a short transaction: re-verify
 //     the set exists, remove it, and compute the remaining
-//     SharedMemberRefCounts across ALL remaining sets.
+//     SharedMemberRefCounts in the same base directory.
 //  5. Unlink each member ONLY when its remaining refcount is 0 (managed
 //     files) — or unlink only the managed symlink for import-symlink members,
 //     NEVER their targets. Shared files stay on disk.
@@ -72,27 +72,29 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	if rerr := m.reconcileStaleLeases(ctx); rerr != nil {
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, rerr)
 	}
-	active, err := m.stores.IsModelSetActive(ctx, set.SetDigest)
-	if err != nil {
-		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
-	}
-	if active {
-		return RemoveResult{}, fmt.Errorf("%w: set %s (%s/%s@%s) is leased by a live process",
-			ErrModelSetActive, set.SetDigest, set.Org, set.Repo, set.Revision)
-	}
-
 	// 4. Short atomic inventory transaction: re-verify, remove, and compute
-	//    the remaining shared-member refcounts across ALL remaining sets.
+	//    the remaining shared-member refcounts in the same base directory.
 	var removedSet store.ModelSet
 	var refCounts map[string]int
-	if uerr := m.stores.ModelInventory().Update(ctx, func(doc *store.ModelInventoryDoc) error {
+	if uerr := m.stores.UpdateModelForRemoval(ctx, set.SetDigest, func(doc *store.ModelInventoryDoc, active bool) error {
+		if active {
+			return fmt.Errorf("%w: set %s (%s/%s@%s) is leased by a live process", ErrModelSetActive, set.SetDigest, set.Org, set.Repo, set.Revision)
+		}
 		current, ok := doc.Sets[set.SetDigest]
-		if !ok {
+		if !ok || current.BaseDir != set.BaseDir {
 			return fmt.Errorf("%w: %s", ErrModelNotFound, set.SetDigest)
 		}
 		removedSet = current
 		delete(doc.Sets, set.SetDigest)
-		refCounts = doc.SharedMemberRefCounts()
+		// The store contract counts relative paths. Scope it to the
+		// directory being unlinked so unrelated snapshots never collide.
+		siblings := store.NewModelInventoryDoc()
+		for digest, other := range doc.Sets {
+			if filepath.Clean(other.BaseDir) == filepath.Clean(current.BaseDir) {
+				siblings.Sets[digest] = other
+			}
+		}
+		refCounts = siblings.SharedMemberRefCounts()
 		return nil
 	}); uerr != nil {
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, uerr)
@@ -103,6 +105,11 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	result := RemoveResult{Set: removedSet}
 	pruneRoots := []string{absBase}
 	for _, mem := range removedSet.Members {
+		if refCounts[mem.RelativePath] > 0 {
+			// Still referenced by another published set: keep the file.
+			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
+			continue
+		}
 		if removedSet.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
 			// Never delete the external target — only the managed link.
 			linkPath := filepath.Join(absBase, mem.RelativePath)
@@ -112,11 +119,6 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 				}
 				result.RemovedFiles = append(result.RemovedFiles, linkPath)
 			}
-			continue
-		}
-		if refCounts[mem.RelativePath] > 0 {
-			// Still referenced by another published set: keep the file.
-			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
 			continue
 		}
 		path := filepath.Join(absBase, mem.RelativePath)

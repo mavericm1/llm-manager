@@ -468,12 +468,8 @@ func inspectCommand(app *App, args []string) int {
 		s.Metadata.LayerCount, orDash(s.Metadata.FileType))
 	_, _ = fmt.Fprintln(app.Stdout, "members:")
 	for _, m := range report.Members {
-		status := "ok"
-		if !m.Exists {
-			status = "missing"
-		}
 		_, _ = fmt.Fprintf(app.Stdout, "  %-10s %-40s %10d bytes  %s  [%s]\n",
-			m.Role, m.RelativePath, m.Size, m.SHA256, status)
+			m.Role, m.RelativePath, m.Size, m.SHA256, m.Status)
 		if m.SymlinkTarget != "" {
 			_, _ = fmt.Fprintf(app.Stdout, "  %s-> %s\n", strings.Repeat(" ", 12), m.SymlinkTarget)
 		}
@@ -521,7 +517,7 @@ func rmCommand(app *App, args []string) int {
 		}
 	}
 
-	result, err := models.Remove(ctx, query)
+	result, err := models.Remove(ctx, set.SetDigest)
 	if err != nil {
 		return fail(app, err)
 	}
