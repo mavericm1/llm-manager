@@ -798,3 +798,17 @@ func TestZeroCandidateRemedyIsPrebuiltFirst(t *testing.T) {
 		t.Errorf("NoFitError.Error() = %q, want the remedies section", noFit.Error())
 	}
 }
+
+func TestExplicitAllLayersOverBudgetIsAdvisory(t *testing.T) {
+	req := baseRequest(withRTX3090(baseSnapshot()), modelSet(30, "llama", 80, 8, 128, 4096))
+	req.Candidates = []store.RegistryArtifact{baseArtifact("llama.cpp", "cuda12", "cuda")}
+	all := -1
+	req.Options.GPULayers = &all
+	dec, err := Resolve(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.Selected == nil || dec.Selected.Fit != FitUncertain || dec.Selected.EffectiveOptions.GPULayers == nil || *dec.Selected.EffectiveOptions.GPULayers != -1 {
+		t.Fatalf("expected advisory fit with all layers preserved: %+v", dec.Selected)
+	}
+}

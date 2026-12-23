@@ -82,6 +82,9 @@ type InstallOptions struct {
 	SkipFreshnessCheck bool
 	// Force overrides a pin on a different digest during activation.
 	Force bool
+	// MovePin moves an existing pin with a forced update so the resolver
+	// follows the newly activated release. Ordinary installs leave pins alone.
+	MovePin bool
 	// SkipNixOSPatch disables the NixOS interpreter/DT_RPATH compatibility
 	// patch for prebuilt-upstream artifacts (mirrors
 	// PrebuiltRecipeOptions.SkipNixOSPatch). The default false applies the
@@ -367,7 +370,7 @@ func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryA
 	}
 	// Activation on an already-installed digest: apply the pointer rules
 	// without re-downloading.
-	if err := in.activateDigest(ctx, artifact.Name, artifact.Variant, artifact.SHA256, opts.Force); err != nil {
+	if err := in.activateDigest(ctx, artifact.Name, artifact.Variant, artifact.SHA256, opts); err != nil {
 		return nil, err
 	}
 	return &existing, nil
@@ -599,6 +602,9 @@ func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryA
 			}
 			ptr.ActiveDigest = artifact.SHA256
 		}
+		if opts.Activate && opts.Force && opts.MovePin && ptr.PinnedDigest != "" {
+			ptr.PinnedDigest = artifact.SHA256
+		}
 		doc.Pointers[key] = ptr
 		return nil
 	})
@@ -611,18 +617,21 @@ func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryA
 // activateDigest applies the pointer promotion rules for an already
 // installed digest (used by the idempotent re-install path and by
 // Promote). It never touches install records.
-func (in *Installer) activateDigest(ctx context.Context, name, variant, digest string, force bool) error {
+func (in *Installer) activateDigest(ctx context.Context, name, variant, digest string, opts InstallOptions) error {
 	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		key := name + "/" + variant
 		ptr := doc.Pointers[key]
 		if ptr.ActiveDigest == "" {
 			ptr.ActiveDigest = digest
 		} else if ptr.ActiveDigest != digest {
-			if ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && !force {
+			if ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && !opts.Force {
 				return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
 			}
 			ptr.LastKnownGoodDigest = ptr.ActiveDigest
 			ptr.ActiveDigest = digest
+		}
+		if opts.Force && opts.MovePin && ptr.PinnedDigest != "" {
+			ptr.PinnedDigest = digest
 		}
 		if doc.Pointers == nil {
 			doc.Pointers = map[string]store.EnginePointer{}

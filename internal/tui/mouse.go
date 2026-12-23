@@ -283,34 +283,11 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[r Refresh]", Key: "r"},
 		}
 	case TabEngines:
-		if m.engines.view == 0 {
-			return []uiButton{
-				{Label: "[v Recipes]", Key: "v"},
-				{Label: "[A Activate]", Key: "A"},
-				{Label: "[D Deactivate]", Key: "D"},
-				{Label: "[d Delete]", Key: "d"},
-				{Label: "[p Pin]", Key: "p"},
-				{Label: "[u Unpin]", Key: "u"},
-				{Label: "[b Rollback]", Key: "b"},
-				{Label: "[U Update]", Key: "U"},
-				{Label: "[P Prune]", Key: "P"},
-				{Label: "[I Install]", Key: "I"},
-				{Label: "[B Build]", Key: "B"},
-				{Label: "[x Export]", Key: "x"},
-				{Label: "[m Import]", Key: "m"},
-			}
+		var buttons []uiButton
+		for _, action := range m.engineActions() {
+			buttons = append(buttons, uiButton{Label: "[" + action.key + " " + action.label + "]", Key: action.key})
 		}
-		return []uiButton{
-			{Label: "[v Installed]", Key: "v"},
-			{Label: "[a Install+Act]", Key: "a"},
-			{Label: "[i Staged]", Key: "i"},
-			{Label: "[I Advanced]", Key: "I"},
-			{Label: "[D Details]", Key: "D"},
-			{Label: "[m Mode]", Key: "m"},
-			{Label: "[f Compat]", Key: "f"},
-			{Label: "[B Build]", Key: "B"},
-			{Label: "[S Sync]", Key: "S"},
-		}
+		return buttons
 	case TabCatalog:
 		return []uiButton{
 			{Label: "[Enter Details]", Key: "enter"},
