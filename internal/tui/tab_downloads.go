@@ -88,12 +88,11 @@ type downloadRow struct {
 	ResumedFrom int64
 
 	// Partial transfer (partial rows).
-	DestPath        string
-	PartialPath     string
-	Size            int64
-	Age             time.Duration
-	BookkeepingPath string
-	ExpectedSize    int64
+	DestPath     string
+	Partials     []PartialTransfer
+	Size         int64
+	Age          time.Duration
+	ExpectedSize int64
 
 	// Recent rows.
 	Err string
@@ -229,7 +228,7 @@ func (m *Model) downloadsRows() []downloadRow {
 		modelsDir = m.svc.effPaths().ModelsDir()
 		for _, tr := range m.svc.DownloadTracker().Snapshot() {
 			if tr.DestPath != "" {
-				activeDests[filepath.Clean(tr.DestPath)] = true
+				activeDests[partialFamily(tr.DestPath)] = true
 			}
 		}
 	}
@@ -242,6 +241,12 @@ func (m *Model) downloadsRows() []downloadRow {
 	for _, rec := range m.downloads.external {
 		if rec.Status != download.ActivityActive {
 			continue
+		}
+		for _, dest := range rec.DestPaths {
+			activeDests[partialFamily(dest)] = true
+		}
+		if rec.DestPath != "" {
+			activeDests[partialFamily(rec.DestPath)] = true
 		}
 		if jobRefs[rec.Ref] || (rec.CanonicalRef != "" && jobRefs[rec.CanonicalRef]) {
 			continue
@@ -269,37 +274,18 @@ func (m *Model) downloadsRows() []downloadRow {
 		if row.Org == "" {
 			row.Org, row.Repo = hfRefOrgRepo(rec.Ref)
 		}
-		if rec.DestPath != "" {
-			activeDests[filepath.Clean(rec.DestPath)] = true
-		}
 		rows = append(rows, row)
 	}
-	for _, pt := range m.downloads.partials {
-		if activeDests[filepath.Clean(pt.DestPath)] {
-			continue
-		}
-		org, repo, rev := partialOrgRepoRev(modelsDir, pt.DestPath)
-		ref := ""
-		if org != "" && repo != "" {
-			ref = store.RefPrefixHub + org + "/" + repo
-			if aliases.IsCommitSHA(rev) {
-				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
+	partials := partialRows(modelsDir, m.downloads.partials, activeDests, jobRefs)
+	// An interrupted pull can finalize as failed on exit. Keep its error
+	// in the resumable row instead of listing the same attempt twice.
+	interrupted := make(map[string]*downloadRow)
+	for i := range partials {
+		for _, pt := range partials[i].Partials {
+			if pt.JournalPath != "" {
+				interrupted[pt.JournalPath] = &partials[i]
 			}
 		}
-		row := downloadRow{
-			Kind:            downloadKindPartial,
-			Ref:             ref,
-			Label:           filepath.Base(pt.DestPath),
-			DestPath:        pt.DestPath,
-			PartialPath:     pt.PartialPath,
-			Size:            pt.Size,
-			Age:             pt.Age,
-			BookkeepingPath: pt.BookkeepingPath,
-			ExpectedSize:    pt.ExpectedSize,
-			Org:             org,
-			Repo:            repo,
-		}
-		rows = append(rows, row)
 	}
 	// Recent completions / failures (newest first): the in-memory list
 	// from this process's pull jobs, merged with terminal journal
@@ -326,6 +312,10 @@ func (m *Model) downloadsRows() []downloadRow {
 	}
 	for _, rec := range m.downloads.external {
 		if rec.Status == download.ActivityActive {
+			continue
+		}
+		if row := interrupted[rec.Path]; row != nil && rec.Status == download.ActivityFailed {
+			row.Err = rec.Err
 			continue
 		}
 		if rec.Path != "" && m.downloads.dismissed[rec.Path] {
@@ -362,6 +352,7 @@ func (m *Model) downloadsRows() []downloadRow {
 	if len(recentRows) > downloadHistoryBound {
 		recentRows = recentRows[:downloadHistoryBound]
 	}
+	rows = append(rows, partials...)
 	rows = append(rows, recentRows...)
 	// Inline filter (case-insensitive substring over the row surface).
 	f := strings.TrimSpace(m.downloads.filter)
@@ -377,6 +368,52 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 	}
 	return out
+}
+
+// partialRows preserves newest-first ordering. Prefer the original pull
+// selection, falling back to a shard family for files with no journal.
+func partialRows(modelsDir string, partials []PartialTransfer, activeDests, jobRefs map[string]bool) []downloadRow {
+	var rows []downloadRow
+	groups := make(map[string]int)
+	for _, pt := range partials {
+		key := partialFamily(pt.DestPath)
+		if activeDests[key] {
+			continue
+		}
+		org, repo, rev := partialOrgRepoRev(modelsDir, pt.DestPath)
+		ref, label := "", filepath.Base(pt.DestPath)
+		if org != "" && repo != "" {
+			ref = store.RefPrefixHub + org + "/" + repo
+			if aliases.IsCommitSHA(rev) {
+				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
+				if pt.JournalPath != "" || pt.Quant != "" {
+					key = ref
+				}
+				label = strings.TrimSuffix(strings.TrimPrefix(ref, store.RefPrefixHub), "@"+rev)
+			}
+		}
+		if jobRefs[ref] {
+			continue
+		}
+		i, ok := groups[key]
+		if !ok {
+			i = len(rows)
+			groups[key] = i
+			rows = append(rows, downloadRow{
+				Kind: downloadKindPartial, Ref: ref, Label: label, Org: org, Repo: repo,
+				DestPath: pt.DestPath, Age: pt.Age, ExpectedSize: pt.ExpectedSize,
+			})
+		} else if rows[i].ExpectedSize > 0 && pt.ExpectedSize > 0 {
+			rows[i].ExpectedSize += pt.ExpectedSize
+		} else {
+			rows[i].ExpectedSize = 0
+		}
+		row := &rows[i]
+		row.Partials = append(row.Partials, pt)
+		row.Size += pt.Size
+		row.Detail += " " + pt.DestPath
+	}
+	return rows
 }
 
 // journalDuplicatesRecent reports whether a terminal journal record is
@@ -544,35 +581,17 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatusErr("discard applies to interrupted partial transfers")
 			return m, nil
 		}
-		if m.svc != nil {
-			for _, tr := range m.svc.DownloadTracker().Snapshot() {
-				if filepath.Clean(tr.DestPath) == filepath.Clean(row.DestPath) {
-					m.setStatusErr("cannot discard a partial while its download is active — stop it first (x)")
-					return m, nil
-				}
-			}
+		if len(row.Partials) == 1 {
+			return m, m.confirmDiscardPartial(row.Partials[0])
 		}
-		svc := m.svc
-		partialPath := row.PartialPath
-		return m, m.openModal(&confirmModal{
-			title: "Discard partial transfer",
-			body: fmt.Sprintf("Discard the staged partial transfer?\n\n%s\n\n"+
-				"The .partial file and its resume bookkeeping are deleted;\n"+
-				"the next pull of %s starts over from byte 0.",
-				partialPath, orDash(row.DestPath)),
-			onConfirm: func(m *Model) tea.Cmd {
-				return m.startJob("discard partial", func(ctx context.Context, _ jobEmitter) (any, error) {
-					return nil, svc.DiscardPartialTransfer(partialPath)
-				}, func(_ any, err error) tea.Cmd {
-					if err != nil {
-						m.setStatusErr("discard: %v", err)
-						return nil
-					}
-					m.setStatus("discarded %s", filepath.Base(partialPath))
-					return m.refreshDownloads()
-				})
-			},
-		})
+		var actions []paletteAction
+		for _, pt := range row.Partials {
+			actions = append(actions, paletteAction{
+				Title: filepath.Base(pt.DestPath), Hint: HumanBytes(pt.Size),
+				Run: func(m *Model) tea.Cmd { return m.confirmDiscardPartial(pt) },
+			})
+		}
+		return m, m.openModal(newPickerModal("Choose one partial file to discard", actions))
 	case "U": // check the selected model for a newer revision
 		if row.Org == "" || row.Repo == "" {
 			m.setStatusErr("no model selected for a revision check")
@@ -611,6 +630,38 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *Model) confirmDiscardPartial(pt PartialTransfer) tea.Cmd {
+	if m.svc != nil {
+		for _, tr := range m.svc.DownloadTracker().Snapshot() {
+			if filepath.Clean(tr.DestPath) == filepath.Clean(pt.DestPath) {
+				m.setStatusErr("cannot discard a partial while its download is active — stop it first (x)")
+				return nil
+			}
+		}
+	}
+	svc := m.svc
+	partialPath := pt.PartialPath
+	return m.openModal(&confirmModal{
+		title: "Discard partial transfer",
+		body: fmt.Sprintf("Discard the staged partial transfer?\n\n%s\n\n"+
+			"The .partial file and its resume bookkeeping are deleted;\n"+
+			"the next pull of %s starts over from byte 0.",
+			partialPath, orDash(pt.DestPath)),
+		onConfirm: func(m *Model) tea.Cmd {
+			return m.startJob("discard partial", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return nil, svc.DiscardPartialTransfer(partialPath)
+			}, func(_ any, err error) tea.Cmd {
+				if err != nil {
+					m.setStatusErr("discard: %v", err)
+					return nil
+				}
+				m.setStatus("discarded %s", filepath.Base(partialPath))
+				return m.refreshDownloads()
+			})
+		},
+	})
 }
 
 // checkModelUpdatesJob runs the read-only revision check (optionally
@@ -685,19 +736,21 @@ func (m *Model) formatDownloadDetail(row downloadRow) string {
 		fmt.Fprintf(&b, "resumed from: %s\n", HumanBytes(row.ResumedFrom))
 		fmt.Fprintf(&b, "elapsed: %s\n", time.Since(row.StartedAt).Round(time.Second))
 	case downloadKindPartial:
-		fmt.Fprintf(&b, "dest:    %s\n", row.DestPath)
-		fmt.Fprintf(&b, "partial: %s\n", row.PartialPath)
-		fmt.Fprintf(&b, "size:    %s", HumanBytes(row.Size))
-		if row.ExpectedSize > 0 {
-			fmt.Fprintf(&b, " / %s expected", HumanBytes(row.ExpectedSize))
+		fmt.Fprintf(&b, "saved:   %s in %d partial file(s)\n", HumanBytes(row.Size), len(row.Partials))
+		if row.Err != "" {
+			fmt.Fprintf(&b, "last error: %s\n", row.Err)
 		}
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "age:     %s since the last write\n", row.Age.Round(time.Second))
-		fmt.Fprintf(&b, "bookkeeping: %s\n", orDash(row.BookkeepingPath))
-		if aliases.IsPLETable(row.DestPath) {
-			b.WriteString(aliases.PLETableWarning + "\n")
+		b.WriteString("Press p to resume the model pull.\n")
+		for _, pt := range row.Partials {
+			fmt.Fprintf(&b, "\ndest:    %s\npartial: %s\nsize:    %s", pt.DestPath, pt.PartialPath, HumanBytes(pt.Size))
+			if pt.ExpectedSize > 0 {
+				fmt.Fprintf(&b, " / %s expected", HumanBytes(pt.ExpectedSize))
+			}
+			fmt.Fprintf(&b, "\nage:     %s since the last write\nbookkeeping: %s\n", pt.Age.Round(time.Second), orDash(pt.BookkeepingPath))
+			if aliases.IsPLETable(pt.DestPath) {
+				b.WriteString(aliases.PLETableWarning + "\n")
+			}
 		}
-		b.WriteString("re-pull (p) resumes this transfer mid-file.\n")
 	case downloadKindRecent:
 		if row.Err != "" {
 			fmt.Fprintf(&b, "result:  FAILED\nerror:   %s\n", row.Err)
@@ -757,7 +810,9 @@ func (m *Model) downloadRowCells(row downloadRow) []string {
 	case downloadKindPartial:
 		kindCell = badge("warn", "partial")
 		phaseCell = "resumable"
-		if aliases.IsPLETable(row.DestPath) {
+		if len(row.Partials) > 1 {
+			phaseCell = fmt.Sprintf("%d files · resume", len(row.Partials))
+		} else if aliases.IsPLETable(row.DestPath) {
 			phaseCell = "resumable · PLE only"
 		}
 		sizeCell = HumanBytes(row.Size)
