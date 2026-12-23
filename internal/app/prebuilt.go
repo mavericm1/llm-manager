@@ -90,14 +90,13 @@ func SelectEmbeddedPrebuiltRecipe(entries []installer.RecipeEntry, host hwdetect
 				fmt.Sprintf("backend filter %q does not match %q", req.Backend, entry.Compatibility.Backend)})
 			continue
 		}
-		if ok, reason := installer.EvaluateRecipeCompatibility(entry, host); !ok {
-			rejections = append(rejections, RecipeRejection{entry.Key(), reason})
+		caps := adapters.Capabilities{Formats: entry.Compatibility.Formats}
+		if err := caps.CheckModel(entry.Name, req.Set.Format, req.Set.Metadata.Architecture); err != nil {
+			rejections = append(rejections, RecipeRejection{entry.Key(), err.Error()})
 			continue
 		}
-		if req.Set.Format != "" && !containsFormat(entry.Compatibility.Formats, req.Set.Format) {
-			rejections = append(rejections, RecipeRejection{entry.Key(),
-				fmt.Sprintf("recipe supports formats [%s] but the model format is %q",
-					strings.Join(entry.Compatibility.Formats, ", "), req.Set.Format)})
+		if ok, reason := installer.EvaluateRecipeCompatibility(entry, host); !ok {
+			rejections = append(rejections, RecipeRejection{entry.Key(), reason})
 			continue
 		}
 		if reason, blocked := gpuLayersBackendBlock(req, entry); blocked {
@@ -181,17 +180,6 @@ func embeddedBackendRank(backend string) int {
 	}
 }
 
-// containsFormat reports whether the recipe's compatibility format list
-// carries the model format.
-func containsFormat(formats []string, format string) bool {
-	for _, f := range formats {
-		if f == format {
-			return true
-		}
-	}
-	return false
-}
-
 // embeddedAutoInstallPolicyBlocked reports whether the resolver decision
 // carries a trust-policy rejection — a revoked digest or a pinned variant —
 // that the cold-start auto-install must NEVER bypass. Revocations and pins
@@ -227,6 +215,25 @@ func (a *Service) autoInstallEmbeddedPrebuilt(ctx context.Context, req Request, 
 		_, _ = fmt.Fprint(a.Stdout, formatEmbeddedExplain(decision, rejections, winner, ok))
 	}
 	if !ok {
+		// Surface a shared constraint on an explicitly selected family even
+		// without --explain. Mixed failures still need the per-recipe report.
+		if req.EngineFamily != "" && req.EngineFamily != resolver.EngineFamilyAuto {
+			var reason string
+			for _, r := range rejections {
+				family, variant, _ := strings.Cut(r.Key, "/")
+				if family != req.EngineFamily || (req.Variant != "" && variant != req.Variant) {
+					continue
+				}
+				if reason != "" && reason != r.Reason {
+					reason = ""
+					break
+				}
+				reason = r.Reason
+			}
+			if reason != "" {
+				return adapters.EngineRef{}, fmt.Errorf("llmmgr: no embedded prebuilt recipe matches this request. %s", reason)
+			}
+		}
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: no embedded prebuilt recipe matches this request (see the --explain report for the per-recipe reasons)")
 	}
 

@@ -196,40 +196,30 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	// Older local installs have no format metadata. Never route a pack to
 	// such an engine, or an ordinary model to a Python pack adapter.
 	pack := req.Model.Format == "strata" || req.Model.Format == "basalt"
-	if a.Linkage == store.LinkageManagedPython && !pack {
-		switch a.Adapter {
-		case "strata":
-			if req.Model.Format == "gguf" && req.Model.Metadata.Architecture == "qwen4exp" {
-				return fail(StageCompatibility, "Strata requires a prepared Qwen4 pack and the separate strata-q4-lite worker for this GGUF. Choose a compatible GGUF engine for this catalog entry")
-			}
-			return fail(StageCompatibility, "Strata requires a full Strata pack. Import the pack directory with 'llmmgr import' or choose an engine for %q", req.Model.Format)
-		case "basalt":
-			return fail(StageCompatibility, "Basalt requires a Basalt v2 pack. Import the .basalt file with 'llmmgr import' or choose an engine for %q", req.Model.Format)
-		}
-	}
-	if a.Linkage == store.LinkageManagedPython && req.Options.GPULayers != nil {
-		return fail(StageCompatibility, "%s manages GPU placement and does not support gpu_layers", a.Name)
+	format, arch := req.Model.Format, req.Model.Metadata.Architecture
+	failModel := func(reason string) (survivor, []Rejection) {
+		r := rejection(a, StageCompatibility, reason)
+		r.ModelMismatch = true
+		return survivor{}, []Rejection{r}
 	}
 	if pack || a.Linkage == store.LinkageManagedPython {
-		if !pack || a.Linkage != store.LinkageManagedPython || a.Adapter != req.Model.Format || c.synthetic {
-			return fail(StageCompatibility, "model format %q requires a verified %s pack installation", req.Model.Format, req.Model.Format)
+		if !pack || a.Linkage != store.LinkageManagedPython || a.Adapter != format {
+			return failModel(adapters.ModelFormatMismatch(a.Name, format, arch, a.Formats))
+		}
+		if c.synthetic {
+			return fail(StageCompatibility, "Reinstall %s from its verified pack recipe to restore compatibility information.", a.Name)
+		}
+		if req.Options.GPULayers != nil {
+			return fail(StageCompatibility, "%s manages GPU placement and does not support gpu_layers", a.Name)
 		}
 	}
-	// Model format.
-	if req.Model.Format != "" && !c.synthetic && !containsString(a.Formats, req.Model.Format) {
-		return fail(StageCompatibility, "model format %q is not supported (supported formats: %s)", req.Model.Format, orList(a.Formats))
-	}
-
-	// Model architecture — frozen 0B/1A rule: nil SupportedArchitectures
-	// means compatibility UNKNOWN (accept with an uncertainty note, never
-	// reject); a non-nil slice is the tested list (reject a known-
-	// unsupported architecture; an empty slice is negative evidence).
-	if arch := req.Model.Metadata.Architecture; arch != "" && !c.synthetic {
-		switch {
-		case a.SupportedArchitectures == nil:
+	if !c.synthetic {
+		caps := adapters.Capabilities{Formats: a.Formats, Architectures: a.SupportedArchitectures}
+		if err := caps.CheckModel(a.Name, format, arch); err != nil {
+			return failModel(err.Error())
+		}
+		if arch != "" && a.SupportedArchitectures == nil {
 			s.uncertainties = append(s.uncertainties, fmt.Sprintf("%s/%s reports no tested model architectures; compatibility with architecture %q is unverified", a.Name, a.Variant, arch))
-		case !containsString(a.SupportedArchitectures, arch):
-			return fail(StageCompatibility, "model architecture %q is not in the tested architectures [%s]", arch, strings.Join(a.SupportedArchitectures, ", "))
 		}
 	}
 

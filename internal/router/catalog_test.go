@@ -11,6 +11,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 )
 
 func TestCatalogValidationAndListing(t *testing.T) {
@@ -389,5 +390,24 @@ func TestUnprovisionedEntryIs503(t *testing.T) {
 	}
 	if got := loader.startCount(); got != 0 {
 		t.Errorf("loader starts = %d, want 0 for unprovisioned model", got)
+	}
+}
+
+func TestIncompatibleWeightsClientGuidance(t *testing.T) {
+	for _, class := range []adapters.ErrorClass{adapters.ErrClassIncompatibleWeights, adapters.ErrClassInsufficientMemory} {
+		t.Run(string(class), func(t *testing.T) {
+			const private = "/private/path/to/worker"
+			boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: class, Summary: private}, StderrTail: private}
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartErr: boom})
+			w := newTestWorkload(t, "model", "model")
+			w.Engine.Name = "strata"
+			_, srv := testRouter(t, Config{}, loader, CatalogEntry{PublicID: "model", Workload: w, Capabilities: fake.DefaultCapabilities(), Provisioned: true})
+			res := postJSON(t, srv, "/v1/chat/completions", chatBody("model", false))
+			body, _ := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != 503 || strings.Contains(string(body), private) || strings.Contains(string(body), "full Strata pack") != (class == adapters.ErrClassIncompatibleWeights) {
+				t.Errorf("unexpected %d: %s", res.StatusCode, body)
+			}
+		})
 	}
 }

@@ -359,7 +359,7 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		//    error or client disconnect.
 		lease, err := rt.sched.Acquire(r.Context(), entry)
 		if err != nil {
-			rt.writeAcquireError(rec, entry.PublicID, err)
+			rt.writeAcquireError(rec, entry, err)
 			return
 		}
 		defer lease.Release()
@@ -385,7 +385,9 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 // writeAcquireError maps scheduler acquisition errors to OpenAI-shaped
 // responses: 400 validation, 429 queue full, 503 startup/unavailable/
 // placement-impossible, 504 wait/load timeout.
-func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err error) {
+func (rt *Router) writeAcquireError(w http.ResponseWriter, entry CatalogEntry, err error) {
+	publicID := entry.PublicID
+	var classified interface{ ErrorClass() adapters.ErrorClass }
 	switch {
 	case errors.Is(err, ErrQueueFull):
 		WriteOpenAIError(w, http.StatusTooManyRequests, errTypeServer, "queue_full", "",
@@ -406,6 +408,11 @@ func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err 
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		// The client disconnected; there is nobody left to answer.
 		return
+	case errors.As(err, &classified) && classified.ErrorClass() == adapters.ErrClassIncompatibleWeights:
+		// Only use catalog metadata. Stderr may include local paths or secrets.
+		hint := adapters.ModelFileHint(entry.Workload.Engine.Name, entry.Capabilities.Formats)
+		WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer, "engine_start_failed", "model",
+			"The engine could not load the weights for "+publicID+". Check that all model files are complete. "+hint)
 	default:
 		// Engine startup failure (spawn/readiness): actionable 503. The
 		// loader error text may contain filesystem paths, so it stays in

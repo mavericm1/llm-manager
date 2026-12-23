@@ -217,3 +217,29 @@ func TestKvCacheQuantRequested(t *testing.T) {
 
 func boolPtr(b bool) *bool { return &b }
 func intPtr(i int) *int    { return &i }
+
+func TestModelMismatchGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		engine, format, arch string
+		allowed, want        []string
+	}{
+		{"strata", "gguf", "qwen4exp", []string{"strata"}, []string{"gguf", "strata-q4-lite", "full Strata pack", "ple.gguf", "tokenizer/"}},
+		{"basalt", "strata", "", []string{"basalt"}, []string{"strata", "Basalt v2", ".basalt"}},
+		{"llama.cpp", "safetensors", "", []string{"gguf"}, []string{"safetensors", "GGUF"}},
+		{"stable-diffusion.cpp", "basalt", "", []string{"gguf", "safetensors"}, []string{"GGUF or Safetensors", "image generation model"}},
+	} {
+		err := (Capabilities{Formats: tc.allowed}).CheckModel(tc.engine, tc.format, tc.arch)
+		if err == nil {
+			t.Fatalf("accepted %s for %s", tc.format, tc.engine)
+		}
+		for _, part := range tc.want {
+			if !strings.Contains(err.Error(), part) {
+				t.Errorf("%s: missing %q in %s", tc.engine, part, err)
+			}
+		}
+	}
+	caps := Capabilities{Formats: []string{"gguf"}, Architectures: []string{"llama", "qwen2"}}
+	if err := caps.CheckModel("test", "gguf", "other"); err == nil || !strings.Contains(err.Error(), "llama, qwen2") {
+		t.Errorf("expected tested architectures: %v", err)
+	}
+}

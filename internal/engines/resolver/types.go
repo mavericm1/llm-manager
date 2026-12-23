@@ -236,6 +236,8 @@ type Rejection struct {
 	Digest string
 	// Stage is the phase that rejected the candidate.
 	Stage Stage
+	// ModelMismatch identifies a known format or architecture mismatch.
+	ModelMismatch bool
 	// Reason is the concrete, human-readable failure reason.
 	Reason string
 }

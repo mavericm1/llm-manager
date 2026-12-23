@@ -22,6 +22,7 @@ import (
 // catalogState is the catalog tab state.
 type catalogState struct {
 	refreshID uint64
+	savedID   string // show a one-time mismatch warning after the save refresh
 	rows      []CatalogRow
 	cursor    int
 	filter    string
@@ -84,11 +85,30 @@ func (m *Model) refreshCatalog() tea.Cmd {
 		}
 		m.catalog.rows, _ = value.([]CatalogRow)
 		m.catalog.loaded = true
+		savedID := m.catalog.savedID
+		m.catalog.savedID = ""
+
 		if m.catalog.cursor >= len(m.catalog.rows) {
 			m.catalog.cursor = max(0, len(m.catalog.rows)-1)
 		}
+		if savedID != "" {
+			for _, row := range m.catalog.rows {
+				if row.Model.ID == savedID && row.ModelMismatch {
+					m.setStatusErr("Saved %s. %s", savedID, row.Status)
+					if m.tab == TabCatalog && m.modal == nil {
+						return m.showModelMismatch(row)
+					}
+					break
+				}
+			}
+		}
 		return nil
 	})
+}
+
+func (m *Model) showModelMismatch(row CatalogRow) tea.Cmd {
+	text := strings.TrimPrefix(row.Status, "Model mismatch · ") + "\n\nEdit the catalog entry to change the model ref or engine policy."
+	return m.openModal(newViewerModal("Model mismatch — "+row.Model.ID, strings.Join(wrapProseLines(text, m.width-12), "\n"), m.width, m.height))
 }
 
 // filteredRows returns the catalog rows narrowed by the inline filter
@@ -839,6 +859,7 @@ func (m *Model) submitCatalogForm(existing bool, values map[string]string, check
 			return nil
 		}
 		m.setStatus("catalog %s saved (%s)", id, entry.HFRef)
+		m.catalog.savedID = id
 		if m.tab == TabAliasesProfiles {
 			return tea.Batch(m.refreshCatalogAndRouter(), m.refreshAliasesProfiles())
 		}

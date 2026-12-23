@@ -487,6 +487,13 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 			Hint:  hint,
 			Run: func(m *Model) tea.Cmd {
 				if info.Status == "missing" {
+					if m.infer.useServerKey {
+						for _, row := range m.catalog.rows {
+							if row.Model.ID == info.ID && row.ModelMismatch {
+								return m.showModelMismatch(row)
+							}
+						}
+					}
 					m.setStatusErr("model %s is unavailable. Check the model and engine in Catalog", info.ID)
 					return nil
 				}
@@ -804,7 +811,7 @@ func (m *Model) viewInfer() string {
 			} else if body == "" && msg.Role == "assistant" && m.infer.generating {
 				body = mutedStyle.Render("…")
 			}
-			for _, wrapped := range wrapInferLines(body, innerW-2) {
+			for _, wrapped := range wrapProseLines(body, innerW-2) {
 				transcriptLines = append(transcriptLines, "  "+wrapped)
 			}
 			transcriptLines = append(transcriptLines, "")
@@ -839,9 +846,9 @@ func (m *Model) viewInfer() string {
 	return pane(title, true, content, m.width, bodyH)
 }
 
-// wrapInferLines wraps multi-line text to maxW columns cleanly at word
+// wrapProseLines wraps multi-line text to maxW columns cleanly at word
 // boundaries where possible.
-func wrapInferLines(text string, maxW int) []string {
+func wrapProseLines(text string, maxW int) []string {
 	if maxW < 8 {
 		maxW = 8
 	}

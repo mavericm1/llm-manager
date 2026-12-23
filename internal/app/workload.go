@@ -146,6 +146,10 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
 	caps := adapter.Capabilities(w.Engine)
+	// Older installed engines may lack the recipe's format metadata.
+	if err := caps.CheckModel(w.Engine.Name, w.ModelSet.Format, w.ModelSet.Metadata.Architecture); err != nil {
+		return fmt.Errorf("llmmgr: %w", err)
+	}
 	hasMMProj := false
 	for _, m := range w.Members {
 		if m.Role == adapters.RoleMMProj {

@@ -169,11 +169,16 @@ func (adapter) ParseError(tail string) adapters.ClassifiedError {
 		e.Class = adapters.ErrClassInsufficientMemory
 	case strings.Contains(s, "cublas") || strings.Contains(s, "no cuda") || strings.Contains(s, "blackwell"):
 		e.Class = adapters.ErrClassUnsupportedDevice
-	case strings.Contains(s, "invalid pack") || strings.Contains(s, "tokenizer is missing"):
+	case strings.Contains(s, "invalid pack"), strings.Contains(s, "tokenizer is missing"),
+		strings.Contains(s, "unsupported model architecture"), strings.Contains(s, "unknown model architecture"),
+		strings.Contains(s, "unsupported model format"), strings.Contains(s, "unsupported pack version"):
 		e.Class = adapters.ErrClassIncompatibleWeights
 	}
 	e.Summary = string(e.Class)
-	if e.Class == adapters.ErrClassUnknown {
+	switch e.Class {
+	case adapters.ErrClassIncompatibleWeights:
+		e.Summary = "the model pack is incomplete or incompatible with this worker"
+	case adapters.ErrClassUnknown:
 		e.Summary = "engine startup failed. Check llmmgr logs for the worker error"
 	}
 	return e

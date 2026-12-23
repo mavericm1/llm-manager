@@ -280,3 +280,50 @@ func TestCatalogCloneNoopWithoutSelection(t *testing.T) {
 		t.Error("'c' returned a command with no catalog entry selected")
 	}
 }
+
+func TestCatalogSaveShowsModelMismatchOnce(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	m := newTestModel(t, TabCatalog)
+	host, err := m.svc.DetectHardware(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLocalModelSet(t, m, "org", "repo", strings.Repeat("c", 40), "q4_k_m", "", false, nil)
+	const policy = "strata/prebuilt-sycl"
+	digest := strings.Repeat("b", 64)
+	err = m.svc.Stores().EngineInventory().Update(t.Context(), func(inv *store.EngineInventoryDoc) error {
+		inv.Installs[digest] = store.EngineInstall{Name: "strata", Variant: "prebuilt-sycl", Adapter: "strata", Origin: store.OriginPrebuiltUpstream, Backend: "sycl", Digest: digest, Version: "v1", Compatibility: &store.CompatibilitySummary{OS: host.OS, Arch: host.Arch, Backend: "sycl", Formats: []string{"strata"}}}
+		inv.Pointers[policy] = store.EnginePointer{ActiveDigest: digest}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"id": "copy", "ref": "hf:org/repo", "quant": "q4_k_m", "engine-policy": policy}
+	save := m.submitCatalogForm(false, values, map[string]bool{"router-exposed": true}, nil, nil)
+	if save == nil {
+		t.Fatal(m.statusMsg)
+	}
+	_, refresh := m.Update(save())
+	if refresh == nil {
+		t.Fatal(m.statusMsg)
+	}
+	m.Update(refresh())
+	v, ok := m.modal.(*viewerModal)
+	if !ok {
+		t.Fatalf("expected guidance dialog, got %T %s", m.modal, m.statusMsg)
+	}
+	message := strings.Join(strings.Fields(v.text), " ")
+	if !strings.Contains(message, "Strata pack") || !strings.Contains(message, "gguf") {
+		t.Fatalf("expected model guidance, got %q", v.text)
+	}
+	row, ok := m.selectedCatalogRow()
+	if !ok || row.Model.EnginePolicy != policy || !row.ModelMismatch || row.Provisioned {
+		t.Fatalf("expected saved incompatible entry: %+v", row)
+	}
+	m.modal = nil
+	m.Update(m.refreshCatalog()())
+	if m.modal != nil {
+		t.Fatal("repeated mismatch dialog on refresh")
+	}
+}
