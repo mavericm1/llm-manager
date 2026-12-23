@@ -42,6 +42,7 @@ import hashlib
 import io
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -362,6 +363,40 @@ license_files = [
   "llama-{old_tag}/LICENSE",
 ]
 """
+
+
+class DarwinVerificationTests(unittest.TestCase):
+    ARM = 0x0100000C
+    X86 = 0x01000007
+
+    @staticmethod
+    def executable(cpu):
+        return struct.pack("<8I", 0xFEEDFACF, cpu, 0, 2, 0, 0, 0, 0)
+
+    def universal(self, cpu=ARM, offset=96, size=32):
+        # Same fat header and slice order as stable-diffusion.cpp master-1288.
+        table = struct.pack(">12I", 0xCAFEBABE, 2, self.X86, 0, 64, 32, 4,
+                            cpu, 0, offset, size, 4)
+        return table.ljust(64, b"\0") + self.executable(self.X86) + self.executable(cpu)
+
+    def verify(self, data):
+        entry = {"variant": "prebuilt-metal", "doc": {"compatibility": {"os": "darwin"}}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sd-server"
+            path.write_bytes(data)
+            update_prebuilt._run_verify_elf(entry, path, path.parent)
+
+    def test_thin_and_universal_arm64(self):
+        self.verify(self.executable(self.ARM))
+        self.verify(self.universal())
+
+    def test_reject_missing_forged_and_truncated_arm64(self):
+        for data in (self.executable(self.X86), self.universal(self.X86),
+                     self.universal()[:96] + self.executable(self.X86),
+                     self.universal()[:24], self.universal()[:-1],
+                     self.universal(offset=16), self.universal(size=8)):
+            with self.subTest(header=data[:48].hex()), self.assertRaises(update_prebuilt.UpdateError):
+                self.verify(data)
 
 
 class UpdatePrebuiltTests(unittest.TestCase):

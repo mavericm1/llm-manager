@@ -75,6 +75,7 @@ import os
 import posixpath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -877,27 +878,54 @@ def _flatten_companion(comp_extract: Path, pkg_root: Path, index: int) -> None:
         shutil.move(str(entry), str(dest))
 
 
-def _run_verify_elf(plan_entry: dict, exe_full: Path, pkg_root: Path) -> str:
-    """verify-elf with the recipe's OWN linkage class (build-engine.sh parity).
+def _has_arm64_executable(path: Path) -> bool:
+    """Check a thin Mach-O header or the ARM64 slice of a universal binary."""
+    arm64 = 0x0100000C
+    header = struct.Struct("<8I")  # mach_header_64, little-endian
+    with path.open("rb") as handle:
+        length = os.fstat(handle.fileno()).st_size
+        if length < header.size:
+            return False
+        magic, count = struct.unpack(">II", handle.read(8))
+        offset, size = 0, length
+        if magic in (0xCAFEBABE, 0xCAFEBABF):  # FAT_MAGIC, FAT_MAGIC_64
+            record = struct.Struct(">5I" if magic == 0xCAFEBABE else ">IIQQII")
+            table_end = 8 + count * record.size
+            if not 1 <= count <= 32 or table_end > length:
+                return False
+            ranges = []
+            for _ in range(count):
+                cpu, _, start, span, *_ = record.unpack(handle.read(record.size))
+                end = start + span
+                if start < table_end or span == 0 or end > length:
+                    return False
+                if any(start < hi and end > lo for lo, hi in ranges):
+                    return False
+                ranges.append((start, end))
+                if cpu == arm64:
+                    offset, size = start, span
+            if not offset or size < header.size:
+                return False
 
-    Darwin (macOS) recipes carry Mach-O executables that the Linux-only
-    verify-elf ELF verifier cannot parse: for ``os == "darwin"`` the gate
-    instead validates the Mach-O 64-bit ARM64 magic header — the same
-    deterministic check ``scripts/package-llmmgr.sh`` applies to our own
-    darwin-arm64 release binaries.
-    """
+        # Check the slice itself, not just the architecture advertised by
+        # the outer table. Hashing and installation still use the whole file.
+        handle.seek(offset)
+        magic, cpu, _, kind, _, commands_size, _, _ = header.unpack(handle.read(header.size))
+        return (magic == 0xFEEDFACF and cpu == arm64 and kind == 2  # MH_EXECUTE
+                and commands_size <= size - header.size)
+
+
+def _run_verify_elf(plan_entry: dict, exe_full: Path, pkg_root: Path) -> str:
+    """Verify Darwin ARM64 executable headers or run the Linux ELF linkage gate."""
     compat = plan_entry["doc"].get("compatibility") or {}
     if compat.get("os") == "darwin":
-        with exe_full.open("rb") as handle:
-            magic = handle.read(8)
-        if magic != b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01":
+        if not _has_arm64_executable(exe_full):
             raise UpdateError(
                 f"variant '{plan_entry['variant']}': darwin executable "
-                f"'{exe_full}' is not a Mach-O 64-bit ARM64 binary "
-                f"(first 8 bytes: {magic.hex()}, expected cf fa ed fe 0c 00 00 01); "
-                "refusing to write any recipe change"
+                f"'{exe_full}' has no valid Mach-O 64-bit ARM64 executable header "
+                "(thin or universal); refusing to write any recipe change"
             )
-        return "darwin Mach-O 64-bit ARM64 magic OK"
+        return "darwin Mach-O 64-bit ARM64 executable header OK"
     linkage = compat.get("linkage")
     arch = compat.get("arch")
     backend = compat.get("backend")
