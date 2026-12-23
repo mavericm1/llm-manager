@@ -617,7 +617,7 @@ func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryA
 	compat := artifactCompatibility(artifact)
 	var runtimeSHA string
 	if artifact.Linkage == store.LinkageManagedPython {
-		artifact.ExecutablePath = vllmInterpreter(artifact.Backend)
+		artifact.ExecutablePath = vllmInterpreter(installDir, artifact.Backend)
 		digest, err := vllmRuntimeDigest(installDir, artifact.Backend)
 		if err != nil {
 			return store.EngineInstall{}, err
@@ -755,7 +755,7 @@ var errNoPythonAdapter = errors.New("installer: no managed Python adapter is ava
 // directory (the stored record is never trusted blindly).
 func verifyInstalledExecutable(install store.EngineInstall) error {
 	if install.Linkage == store.LinkageManagedPython {
-		if install.Name != "vllm" || install.Adapter != "vllm" || install.ExecutablePath != vllmInterpreter(install.Backend) {
+		if install.Name != "vllm" || install.Adapter != "vllm" || install.ExecutablePath != vllmInterpreter(install.InstallDir, install.Backend) {
 			return errNoPythonAdapter
 		}
 		got, err := vllmRuntimeDigest(install.InstallDir, install.Backend)

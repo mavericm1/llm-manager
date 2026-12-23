@@ -854,6 +854,11 @@ func TestVLLMRecipeAndRuntime(t *testing.T) {
 			t.Fatalf("unexpected recipe: %+v, %v", e, err)
 		}
 	}
+	for _, e := range entries {
+		if e.Name == "vllm" && vllmLock(e.Variant, e.RecipeSHA256) == nil {
+			t.Fatalf("missing embedded lock for %s", e.Key())
+		}
+	}
 	dir := t.TempDir()
 	for _, name := range []string{vllmPython, vllmEntry, "requirements.txt"} {
 		path := filepath.Join(dir, name)
@@ -881,5 +886,30 @@ func TestVLLMRecipeAndRuntime(t *testing.T) {
 	}
 	if err := verifyInstalledExecutable(install); !errors.Is(err, ErrExecutableDigestMismatch) {
 		t.Fatalf("modified runtime: %v", err)
+	}
+}
+
+func TestROCmPythonLayout(t *testing.T) {
+	for _, version := range []string{"3.12", "3.14"} {
+		t.Run(version, func(t *testing.T) {
+			root := t.TempDir()
+			python := "python/bin/python" + version
+			packages := "python/lib/python" + version + "/site-packages/"
+			for _, name := range []string{python, "requirements.txt", packages + "vllm/entrypoints/cli/main.py", packages + "rocm_sdk/__init__.py"} {
+				path := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(name), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := vllmInterpreter(root, "rocm"); got != python {
+				t.Fatalf("selected %s, want %s", got, python)
+			}
+			if _, err := vllmRuntimeDigest(root, "rocm"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

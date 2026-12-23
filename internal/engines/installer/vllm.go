@@ -30,11 +30,15 @@ func vllmLock(variant, recipeSHA string) []byte {
 	if !strings.HasPrefix(variant, "prebuilt-") {
 		return nil
 	}
-	src, err := llmmanager.EmbeddedRecipes.ReadFile("recipes/vllm/source.toml")
+	family := "recipes/vllm"
+	if i := strings.LastIndex(variant, "-v"); i >= 0 {
+		family += variant[i:]
+	}
+	src, err := llmmanager.EmbeddedRecipes.ReadFile(family + "/source.toml")
 	if err != nil {
 		return nil
 	}
-	doc, err := llmmanager.EmbeddedRecipes.ReadFile("recipes/vllm/" + variant + ".toml")
+	doc, err := llmmanager.EmbeddedRecipes.ReadFile(family + "/" + variant + ".toml")
 	if err != nil || PrebuiltRecipeSHA256(src, doc) != recipeSHA {
 		return nil
 	}
@@ -45,14 +49,18 @@ func vllmLock(variant, recipeSHA string) []byte {
 	return lock
 }
 
-func vllmPath(path, backend string) string {
+// ROCm wheels span two CPython ABIs. Use the interpreter shipped by the
+// verified companion archive for this release, including during inventory checks.
+func vllmPath(root, path, backend string) string {
 	if backend == "rocm" {
-		return strings.Replace(path, "python3.12", "python3.14", 1)
+		if _, err := os.Lstat(filepath.Join(root, "python/bin/python3.14")); err == nil {
+			return strings.Replace(path, "python3.12", "python3.14", 1)
+		}
 	}
 	return path
 }
 
-func vllmInterpreter(backend string) string { return vllmPath(vllmPython, backend) }
+func vllmInterpreter(root, backend string) string { return vllmPath(root, vllmPython, backend) }
 
 func checkVLLMRecipe(ctx context.Context, recipe *parsedPrebuiltRecipe, skipPatch bool) error {
 	a := recipe.artifact
@@ -121,7 +129,7 @@ func prepareVLLM(ctx context.Context, root, uv string, archives []string, backen
 	if err := os.Rename(filepath.Join(temp, "python"), prefix); err != nil {
 		return "", false, err
 	}
-	py := filepath.Join(root, vllmInterpreter(backend))
+	py := filepath.Join(root, vllmInterpreter(root, backend))
 	if err := os.Chmod(py, 0755); err != nil {
 		return "", false, err
 	}
@@ -138,9 +146,9 @@ func prepareVLLM(ctx context.Context, root, uv string, archives []string, backen
 		return "", false, err
 	}
 	args := []string{"--no-config", "pip", "install",
-		"--python", py, "--target", vllmPath("python/lib/python3.12/site-packages", backend),
+		"--python", py, "--target", vllmPath(root, "python/lib/python3.12/site-packages", backend),
 		"--no-build", "--require-hashes", "--link-mode", "copy", "-r", "requirements.txt"}
-	// The Metal lock replaces the upstream mlx-lm Git dependency with a pinned wheel.
+	// The Metal lock replaces upstream MLX Git dependencies with pinned wheels.
 	if backend == "metal" || backend == "rocm" {
 		args = append(args, "--no-deps")
 	}
@@ -166,7 +174,7 @@ func prepareVLLM(ctx context.Context, root, uv string, archives []string, backen
 		if err != nil || len(matches) != 1 {
 			return "", false, fmt.Errorf("vllm: invalid ROCm SDK module archive")
 		}
-		if err := os.Rename(matches[0], filepath.Join(prefix, "lib/python3.14/site-packages/rocm_sdk")); err != nil {
+		if err := os.Rename(matches[0], filepath.Join(root, vllmPath(root, "python/lib/python3.12/site-packages/rocm_sdk", backend))); err != nil {
 			return "", false, err
 		}
 	}
@@ -194,9 +202,9 @@ func prepareVLLM(ctx context.Context, root, uv string, archives []string, backen
 
 func vllmRuntimeDigest(root, backend string) (string, error) {
 	h := sha256.New()
-	files := []string{vllmInterpreter(backend), vllmPath(vllmEntry, backend), "requirements.txt"}
+	files := []string{vllmInterpreter(root, backend), vllmPath(root, vllmEntry, backend), "requirements.txt"}
 	if backend == "rocm" {
-		files = append(files, "python/lib/python3.14/site-packages/rocm_sdk/__init__.py")
+		files = append(files, vllmPath(root, "python/lib/python3.12/site-packages/rocm_sdk/__init__.py", backend))
 	}
 	if backend == "metal" {
 		files = append(files, vllmMetalEntry)

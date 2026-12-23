@@ -968,6 +968,7 @@ class TestSnapshot(ReleaseTestBase):
         # and validate with the frozen 0B validator (exit 0).
         sizes: dict[str, int] = {}
         expected_count = 0
+        expected_managed = 0
         for p in sorted((REPO_ROOT / "recipes").glob("*/*.toml")):
             if p.name == "source.toml":
                 continue
@@ -979,6 +980,8 @@ class TestSnapshot(ReleaseTestBase):
             if doc.get("mode") != "prebuilt":
                 continue
             expected_count += 1
+            if doc["compatibility"]["linkage"] == "managed-python":
+                expected_managed += 1
             pb = doc["prebuilt"]
             for url in pb["urls"]:
                 sizes[url] = 50_000_000 + expected_count
@@ -1004,7 +1007,8 @@ class TestSnapshot(ReleaseTestBase):
         self.assertEqual(len(artifact_files), expected_count)
 
         managed = [json.loads(f.read_text()) for f in artifact_files if "vllm" in f.name]
-        self.assertEqual(len(managed), 8)
+        self.assertGreaterEqual(expected_managed, 8)
+        self.assertEqual(len(managed), expected_managed)
         self.assertEqual(len({a["sha256"] for a in managed}), len(managed))
         for a in managed:
             self.assertEqual(a["archive_format"], "python-lock")

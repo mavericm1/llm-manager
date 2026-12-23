@@ -1,7 +1,6 @@
 # Platform-specific releases have a different asset set and runtime ABI
 # from the general catalog. Update their verified pins independently.
 manual_families = [
-  "vllm", # uv bootstrap and Python wheels are pinned together.
   "llama.cpp-prebuilt-sycl",
   "prism-llama.cpp-gpu-b12389",
   "stable-diffusion.cpp-gpu-master-1288",
@@ -25,3 +24,6 @@ nightly_pattern = '^prism-b[0-9]+-'
 
 [engines."stable-diffusion.cpp"]
 nightly_pattern = '^master-'
+
+[engines."vllm"]
+nightly_pattern = '(?:rc|a|b)\d+$|\.dev\d+'

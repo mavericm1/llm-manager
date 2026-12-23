@@ -1,0 +1,40 @@
+# Private CPython 3.12.16 and uv, installed on demand.
+# vllm-cuda13-arm64-v0.34.0-requirements.txt SHA-256: 710efd80e6fae937314977576cbd824c27ad52a0dd8e7bec9618870cd559defd
+revision = 1
+variant = "prebuilt-cuda13-arm64-v0.34.0"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-unknown-linux-musl.tar.gz"]
+sha256 = "b2e6fd5c9810c7a510850c23d53b673c46c38cbdf88c20c20a4e2f2fcc6c699c"
+archive_format = "tar.gz"
+executable_path = "uv-aarch64-unknown-linux-musl/uv"
+executable_sha256 = "f69a9cec30bd34806278ee798c4a4c7293b910d72b481e459301b4262998c3b2"
+
+[[prebuilt.companions]]
+urls = ["https://releases.astral.sh/github/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"]
+sha256 = "377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "linux"
+arch = "aarch64"
+backend = "cuda"
+cpu_features = []
+linkage = "managed-python"
+glibc_min = "2.35"
+formats = ["safetensors"]
+
+[compatibility.cuda]
+toolkit_version = "13.0"
+min_driver_version = "580.65.06"
+sm_targets = ["75", "80", "86", "89", "90", "100", "120"]
+ptx_targets = []
+
+[package]
+executable = "uv"
+adapter = "vllm"
+adapter_version = 1
+upstream_license = "Apache-2.0"
+license_files = ["LICENSE"]
