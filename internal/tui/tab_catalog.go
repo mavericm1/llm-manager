@@ -15,17 +15,17 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // catalogState is the catalog tab state.
 type catalogState struct {
-	rows   []CatalogRow
-	cursor int
-	filter string
-	loaded bool
+	refreshID uint64
+	rows      []CatalogRow
+	cursor    int
+	filter    string
+	loaded    bool
 }
 
 // catalogPrefill seeds the catalog add/edit form.
@@ -67,10 +67,17 @@ type presetOptions struct {
 
 // refreshCatalog reloads the catalog with live provisioning status.
 func (m *Model) refreshCatalog() tea.Cmd {
+	// A slow hardware probe started before an edit or engine change must
+	// not overwrite a later catalog refresh.
+	m.catalog.refreshID++
+	id := m.catalog.refreshID
 	svc := m.svc
 	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
 		return svc.ListCatalog(ctx)
 	}, func(value any, err error) tea.Cmd {
+		if id != m.catalog.refreshID {
+			return nil
+		}
 		if err != nil {
 			m.setStatusErr("catalog: %v", err)
 			return nil
@@ -193,7 +200,11 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		return m, m.openModal(newViewerModal("Catalog — "+row.Model.ID, formatCatalogEntryDetail(row.Model, row.Status), m.width, m.height))
+		detail := formatCatalogEntryDetail(row.Model, strings.Join(wrapModalLines(row.Status, m.width-24), "\n                "))
+		if row.Engine != "" {
+			detail = fmt.Sprintf("resolved engine: %s %s\n", row.Engine, row.Version) + detail
+		}
+		return m, m.openModal(newViewerModal("Catalog — "+row.Model.ID, detail, m.width, m.height))
 	case "r": // run the selected entry pre-filled (F5 refreshes instead)
 		row, ok := m.selectedCatalogRow()
 		if !ok {
@@ -337,14 +348,11 @@ func (m *Model) uniqueCloneID(sourceID string) string {
 func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
 	opts := []string{"auto"}
 	seen := map[string]bool{"auto": true}
-	var views []installer.InstalledView
+	views := m.engines.installed
 	if m.svc != nil {
 		if list, err := m.svc.ListInstalledEngines(context.Background()); err == nil {
 			views = list
 		}
-	}
-	if len(views) == 0 {
-		views = m.engines.installed
 	}
 	for _, v := range views {
 		if !v.Active || v.Revoked {
@@ -832,9 +840,9 @@ func (m *Model) submitCatalogForm(existing bool, values map[string]string, check
 		}
 		m.setStatus("catalog %s saved (%s)", id, entry.HFRef)
 		if m.tab == TabAliasesProfiles {
-			return tea.Batch(m.refreshCatalog(), m.refreshAliasesProfiles())
+			return tea.Batch(m.refreshCatalogAndRouter(), m.refreshAliasesProfiles())
 		}
-		return m.refreshCatalog()
+		return m.refreshCatalogAndRouter()
 	})
 }
 
@@ -887,17 +895,21 @@ func (m *Model) viewCatalog() string {
 		}
 		status := badge("ok", "provisioned")
 		if !row.Provisioned {
-			status = badge("missing", row.Status)
+			class := "warn"
+			if strings.HasPrefix(row.Status, "Choose engine") || strings.HasPrefix(row.Status, "Missing model") {
+				class = "missing"
+			}
+			status = badge(class, row.Status)
 		}
 		rows = append(rows, []string{
 			row.Model.ID, row.Model.HFRef, orDash(row.Model.Quant),
-			orDash(row.Model.EnginePolicy), exposed, status,
+			orDash(row.Model.EnginePolicy), orDash(row.Version), exposed, status,
 		})
 	}
 	if !m.catalog.loaded {
 		return pane("Catalog", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
 	return pane("Catalog (catalog list — live provisioning status)", true, header+renderTable(
-		[]string{"id", "ref", "quant", "policy", "router", "status"},
+		[]string{"id", "ref", "quant", "policy", "engine ver", "router", "status"},
 		rows, m.catalog.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
 }

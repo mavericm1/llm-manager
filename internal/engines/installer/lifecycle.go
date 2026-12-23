@@ -117,6 +117,7 @@ func (in *Installer) Remove(ctx context.Context, digestQuery string, force bool)
 		return RemoveResult{}, fmt.Errorf("installer: remove requires an engine digest")
 	}
 	var result RemoveResult
+	var removed store.EngineInstall
 	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		removedLeases, err := store.ReconcileStaleLeases(doc)
 		if err != nil {
@@ -165,6 +166,7 @@ func (in *Installer) Remove(ctx context.Context, digestQuery string, force bool)
 				}
 			}
 		}
+		removed = install
 		delete(doc.Installs, digest)
 		result.Digest = digest
 		result.Name = install.Name
@@ -185,7 +187,7 @@ func (in *Installer) Remove(ctx context.Context, digestQuery string, force bool)
 			pruneEmptyParents(enginesDir, filepath.Dir(clean))
 		}
 	}
-	return result, nil
+	return result, in.reconcileRemovedVariant(ctx, removed)
 }
 
 // resolveInstalledDigest resolves an exact digest or unique >=8-char hex

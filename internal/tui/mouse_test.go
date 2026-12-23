@@ -929,3 +929,43 @@ func TestKeyMsgFromString(t *testing.T) {
 		t.Errorf("/ = %v/%q, want runes /", got.Type, string(got.Runes))
 	}
 }
+
+func TestStableModeButtons(t *testing.T) {
+	for _, width := range []int{80, 100, 140, 180} {
+		m := newTestModel(t, TabEngines)
+		m.width = width
+		positions := func() map[string][2]int {
+			out := map[string][2]int{}
+			for row, spans := range m.buttonRows() {
+				line := ansiSGR.ReplaceAllString(renderButtonSpans(spans), "")
+				for _, s := range spans {
+					if !strings.HasPrefix(line[s.startX:], ansiSGR.ReplaceAllString(s.Label, "")) {
+						t.Fatalf("rendered position drift: %s", line)
+					}
+					out[s.Key] = [2]int{row, s.startX}
+				}
+			}
+			return out
+		}
+		check := func(tab Tab, change func(), keys ...string) {
+			t.Helper()
+			m.tab = tab
+			before := positions()
+			change()
+			after := positions()
+			for _, k := range keys {
+				a, ok := before[k]
+				b, ok2 := after[k]
+				if ok != ok2 || a != b || width >= 140 && !ok {
+					t.Fatalf("width %d tab %v key %s: %v -> %v", width, tab, k, before, after)
+				}
+			}
+		}
+		check(TabEngines, func() { m.Update(key('v')) }, "v", "h", "I", "B", "r", "S", "m", "D")
+		check(TabDashboard, func() { m.server.Running = true }, "S", "n", "X", "l")
+		check(TabAliasesProfiles, func() { m.aliasesProfiles.view = 1 }, "v", "enter", "n", "e", "d")
+		check(TabLogs, func() { m.logs.liveOnly = true; m.logs.showActivity = true }, "enter", "a", "v", "d", "P", "f", "+", "-", "/", "r")
+		check(TabHub, func() { m.hub.inQuants = true }, "p", "D", "q", "a", "c", "enter")
+		check(TabHub, func() { m.hub.inDownloads = true }, "esc", "p", "enter", "r")
+	}
+}

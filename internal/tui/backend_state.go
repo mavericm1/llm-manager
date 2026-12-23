@@ -34,11 +34,12 @@ import (
 type CatalogRow struct {
 	// Model is the frozen catalog record.
 	Model store.DownloadableModel
+	// Engine and Version are resolved locally, never written into the policy.
+	Engine, Version string
 	// Provisioned reports whether the model set and engine are locally
 	// available.
 	Provisioned bool
-	// Status is the operator-facing status: "provisioned" or
-	// "missing: <reason>".
+	// Status includes the actionable reason when provisioning fails.
 	Status string
 }
 
@@ -58,22 +59,68 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	var installed map[string]bool
+	var active map[string]string
 	rows := make([]CatalogRow, 0, len(ids))
 	for _, id := range ids {
 		m := doc.Models[id]
 		row := CatalogRow{Model: m, Status: "provisioned"}
 		entry := s.workloads().ResolveCatalogEntry(ctx, models, m)
 		row.Provisioned = entry.Provisioned
-		if !entry.Provisioned {
-			if entry.ProvisionError != "" {
-				row.Status = "missing: " + entry.ProvisionError
+		if entry.Provisioned {
+			engine := entry.Workload.Engine
+			row.Engine = engine.Name + "/" + engine.Variant
+			row.Version = engine.Version
+		} else if reason, ok := strings.CutPrefix(entry.ProvisionError, "engine for "+m.ID+": "); ok {
+			if installed == nil {
+				inv, err := s.Stores().EngineInventory().Read(ctx)
+				if err != nil {
+					return nil, fmt.Errorf("tui: read engine inventory: %w", err)
+				}
+				installed = map[string]bool{}
+				active = map[string]string{}
+				for key, ptr := range inv.Pointers {
+					if in, ok := inv.Installs[ptr.ActiveDigest]; ok {
+						active[key] = in.Version
+					}
+				}
+				for _, in := range inv.Installs {
+					installed[in.Name] = true
+					installed[in.Name+"/"+in.Variant] = true
+				}
+			}
+			policy := strings.TrimSpace(m.EnginePolicy)
+			if policy != "" && policy != "auto" && !installed[policy] {
+				row.Status = "Choose engine · " + policy + " is not installed. Edit this model (e) or reinstall the engine."
 			} else {
-				row.Status = "missing"
+				row.Version = active[policy]
+				row.Status = catalogBlockedReason(reason)
+			}
+		} else {
+			switch {
+			case strings.HasPrefix(entry.ProvisionError, "runtime_options for "):
+				row.Status = "Settings · " + entry.ProvisionError
+			case strings.Contains(entry.ProvisionError, "is not available locally"):
+				row.Status = "Missing model · " + entry.ProvisionError
+			default:
+				row.Status = "Model error · " + entry.ProvisionError
 			}
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// Keep the relevant probe visible even in a narrow status column.
+func catalogBlockedReason(reason string) string {
+	switch {
+	case strings.Contains(reason, "Vulkan capability unverified"):
+		return "Vulkan check · Run vulkaninfo --summary to verify the GPU. " + reason
+	case strings.Contains(reason, "CUDA capability unverified"):
+		return "CUDA check · Run nvidia-smi to verify the GPU. " + reason
+	default:
+		return "Blocked · " + reason
+	}
 }
 
 // UpsertCatalogEntry validates and writes (or replaces) one catalog entry.

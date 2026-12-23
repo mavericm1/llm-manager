@@ -13,11 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -197,19 +197,27 @@ func (s *Service) InstallRegistryEngine(ctx context.Context, name, variant, dige
 	return install, nil
 }
 
+// engineRegistry reads the verified cache unless an explicit action requests
+// a signed refresh. Neither path downloads engine packages.
+func (s *Service) engineRegistry(ctx context.Context, refresh bool) (index.CandidateView, error) {
+	ch := s.ChannelOrDefault()
+	idx, err := s.IndexClient()
+	if err != nil {
+		return index.CandidateView{}, err
+	}
+	if refresh {
+		if _, err := idx.Refresh(ctx, ch); err != nil {
+			return index.CandidateView{}, fmt.Errorf("refresh registry (%s): %w", ch, err)
+		}
+	}
+	return idx.Candidates(ctx, ch)
+}
+
 // UpdateEngines refreshes the signed index and updates every installed
 // family to the newest candidate (the CLI's engine update). Empty
 // onlyEngine/onlyVariant update everything; force overrides pins.
 func (s *Service) UpdateEngines(ctx context.Context, onlyEngine, onlyVariant string, force bool, onProgress func(download.ProgressEvent)) ([]store.EngineInstall, error) {
-	ch := s.ChannelOrDefault()
-	idx, err := s.IndexClient()
-	if err != nil {
-		return nil, err
-	}
-	if _, rerr := idx.Refresh(ctx, ch); rerr != nil {
-		return nil, fmt.Errorf("tui: refresh index (%s): %w", ch, rerr)
-	}
-	view, err := idx.Candidates(ctx, ch)
+	view, err := s.engineRegistry(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -225,77 +233,33 @@ func (s *Service) UpdateEngines(ctx context.Context, onlyEngine, onlyVariant str
 		return nil, err
 	}
 
-	type family struct {
-		name, variant string
-		pinnedDigest  string
-		installedSet  map[string]bool
-	}
-	families := map[string]*family{}
-	var order []string
-	for _, v := range installed {
-		in := v.Install
-		if onlyEngine != "" && in.Name != onlyEngine {
-			continue
-		}
-		if onlyVariant != "" && in.Variant != onlyVariant {
-			continue
-		}
-		key := in.Name + "/" + in.Variant
-		f, ok := families[key]
-		if !ok {
-			f = &family{name: in.Name, variant: in.Variant, installedSet: map[string]bool{}}
-			families[key] = f
-			order = append(order, key)
-		}
-		f.installedSet[in.Digest] = true
-		if v.Pinned {
-			f.pinnedDigest = in.Digest
-		}
-	}
-
 	var updated []store.EngineInstall
 	var failures []string
-	for _, key := range order {
-		f := families[key]
-		var candidates []store.RegistryArtifact
-		for _, a := range view.Artifacts {
-			if a.Name != f.name || a.Variant != f.variant || f.installedSet[a.SHA256] {
-				continue
-			}
-			candidates = append(candidates, a)
-		}
-		if len(candidates) == 0 {
-			continue // already up to date
-		}
-		sort.Slice(candidates, func(i, j int) bool {
-			a, b := candidates[i], candidates[j]
-			if a.UpstreamVersion != b.UpstreamVersion {
-				return a.UpstreamVersion < b.UpstreamVersion
-			}
-			if a.RecipeRevision != b.RecipeRevision {
-				return a.RecipeRevision < b.RecipeRevision
-			}
-			return a.SHA256 < b.SHA256
-		})
-		best := candidates[len(candidates)-1]
-		if f.pinnedDigest != "" && f.pinnedDigest != best.SHA256 && !force {
-			s.warn("warning: %s is pinned to %s; skipped (force to override)", key, ShortDigest(f.pinnedDigest))
+	for _, plan := range installer.PlanUpdates(installed, view.Artifacts, onlyEngine, onlyVariant) {
+		key := plan.Key
+		if plan.Target == nil {
 			continue
 		}
-		install, ierr := inst.Install(ctx, best, installer.InstallOptions{
-			Channel:    ch,
+		if plan.PinnedDigest != "" && !force {
+			s.warn("warning: %s is pinned to %s; skipped (force to override)", key, ShortDigest(plan.PinnedDigest))
+			continue
+		}
+		install, ierr := inst.ApplyUpdate(ctx, plan, installer.InstallOptions{
+			Channel:    view.Channel,
+			MovePin:    force,
 			Activate:   true,
 			Force:      force,
 			OnProgress: onProgress,
 		})
+		if install.Digest != "" {
+			updated = append(updated, install)
+		}
 		if ierr != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", key, ierr))
-			continue
 		}
-		updated = append(updated, install)
 	}
-	if len(failures) > 0 && len(updated) == 0 {
-		return nil, fmt.Errorf("tui: engine update failed: %s", strings.Join(failures, "; "))
+	if len(failures) > 0 {
+		return updated, fmt.Errorf("tui: engine update failed: %s", strings.Join(failures, "; "))
 	}
 	return updated, nil
 }
@@ -627,7 +591,7 @@ func (s *Service) pickFamilyArtifact(ctx context.Context, name, variant, digest 
 	switch len(matches) {
 	case 0:
 		if len(available) == 0 {
-			return store.RegistryArtifact{}, fmt.Errorf("tui: channel %s lists no artifacts (refresh with U or configure --registry-url/--pubkey)", ch)
+			return store.RegistryArtifact{}, fmt.Errorf("tui: channel %s lists no artifacts (refresh with R or configure --registry-url/--pubkey)", ch)
 		}
 		return store.RegistryArtifact{}, fmt.Errorf("tui: no %s/%s artifact in channel %s; available: %s",
 			name, variant, ch, strings.Join(available, ", "))
