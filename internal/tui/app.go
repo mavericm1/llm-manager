@@ -815,9 +815,7 @@ func (m *Model) View() string {
 	body := m.viewTab()
 	footer := m.viewFooter()
 
-	// Reserve 4 lines: header (1) + tabs (1) + action bar (1) + footer
-	// (1); the tab body fills the exact remaining height so the footer
-	// always sits on row m.height-1 across every tab and terminal size.
+	// Keep the footer on the last row regardless of the action bar height.
 	body = fitToHeight(body, m.bodyBudget())
 
 	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")

@@ -259,7 +259,9 @@ reference re-resolves to main).
 
 ### 5. Engines — installed packages & recipes
 
-Use `v` / `[` / `]` to switch views and `h` to browse all actions.
+Both views use two rows of clickable commands. At 80 columns, shorter labels
+keep every command visible. Press `h` for full descriptions or to reach
+hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
 Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
 registry check. In either view, `S` writes local recipes to `knownRecipes.json`.
 

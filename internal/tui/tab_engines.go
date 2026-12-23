@@ -149,45 +149,48 @@ func (m *Model) selectedRecipe() (RecipeView, bool) {
 }
 
 type engineAction struct {
-	key, label, hint string
+	key, label, short, hint string
 }
 
-// The menu keeps every action reachable when the button bar is clipped.
+// Each view splits after the first half (rounded up). Keep related
+// commands together and put the menu early for very narrow terminals.
 func (m *Model) engineActions() []engineAction {
 	if m.engines.view == 1 {
 		return []engineAction{
-			{"v", "Installed", "Manage local engines"},
-			{"h", "Actions", ""},
-			{"a", "Install + activate", "Use selected prebuilt now"},
-			{"i", "Stage", "Install without activating"},
-			{"I", "Advanced", "Set prebuilt install options"},
-			{"D", "Details", "Inspect selected recipe"},
-			{"m", "Mode", "Filter by build or prebuilt"},
-			{"f", "Compat", "Toggle compatible recipes only"},
-			{"B", "Build", "Build the selected recipe"},
-			{"S", "Sync recipes", "Write local recipe catalog"},
-			{"r", "Reload", "Reread local recipes"},
+			{"v", "Installed", "", "Manage local engines"},
+			{"h", "Actions", "", ""},
+			{"a", "Install + activate", "", "Use selected prebuilt now"},
+			{"i", "Stage", "", "Install without activating"},
+			{"I", "Advanced", "", "Set prebuilt install options"},
+			{"B", "Build", "", "Build the selected recipe"},
+
+			{"D", "Details", "", "Inspect selected recipe"},
+			{"m", "Mode", "", "Filter by build or prebuilt"},
+			{"f", "Compat", "", "Toggle compatible recipes only"},
+			{"S", "Sync recipes", "", "Write local recipe catalog"},
+			{"r", "Reload", "", "Reread local recipes"},
 		}
 	}
 	return []engineAction{
-		{"R", "Check registry", "Refresh signed index only"},
-		{"U", "Update selected", "Refresh + upgrade one variant"},
-		{"W", "Update all", "Refresh + upgrade all variants"},
-		{"h", "Actions", ""},
-		{"v", "Recipes", "Browse local recipes"},
-		{"A", "Activate", "Use selected version"},
-		{"D", "Deactivate", "Clear variant's active version"},
-		{"d", "Delete", "Remove selected version"},
-		{"p", "Pin", "Lock variant to this version"},
-		{"u", "Unpin", "Unlock selected variant"},
-		{"b", "Rollback", "Restore last known good"},
-		{"P", "Prune", "Remove all unused installs"},
-		{"I", "Registry install", "Install and activate by name"},
-		{"B", "Build", "Build or ingest local files"},
-		{"x", "Export", "Create offline bundle"},
-		{"m", "Import", "Install from offline bundle"},
-		{"S", "Sync recipes", "Write local recipe catalog"},
-		{"r", "Reload local", "Reread inventory and cache"},
+		{"R", "Check registry", "Check", "Refresh signed index only"},
+		{"U", "Update selected", "Update", "Refresh + upgrade one variant"},
+		{"W", "Update all", "", "Refresh + upgrade all variants"},
+		{"h", "Actions", "Menu", ""},
+		{"v", "Recipes", "", "Browse local recipes"},
+		{"I", "Registry install", "Install", "Install and activate by name"},
+		{"B", "Build", "", "Build or ingest local files"},
+		{"r", "Reload local", "Reload", "Reread inventory and cache"},
+		{"S", "Sync recipes", "Sync", "Write local recipe catalog"},
+
+		{"A", "Activate", "", "Use selected version"},
+		{"D", "Deactivate", "", "Clear variant's active version"},
+		{"d", "Delete", "Del", "Remove selected version"},
+		{"p", "Pin", "", "Lock variant to this version"},
+		{"u", "Unpin", "", "Unlock selected variant"},
+		{"b", "Rollback", "", "Restore last known good"},
+		{"P", "Prune", "", "Remove all unused installs"},
+		{"x", "Export", "", "Create offline bundle"},
+		{"m", "Import", "", "Install from offline bundle"},
 	}
 }
 
@@ -937,7 +940,7 @@ func (m *Model) viewEngines() string {
 		}
 		header := mutedStyle.Render(truncateLine(m.engines.registryStatus+" · R check registry only · r reload local", m.paneTableWidth())) + "\n"
 		return pane("Installed Engines (engine list)", true, header+renderTable(
-			columns, rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+			columns, rows, m.engines.cursor, m.engineTableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 	}
 	rows := make([][]string, 0, len(m.engines.recipes))
 	for _, v := range m.engines.recipes {
@@ -956,5 +959,5 @@ func (m *Model) viewEngines() string {
 	header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
 	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
-		rows, m.engines.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+		rows, m.engines.cursor, m.engineTableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }

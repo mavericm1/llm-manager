@@ -176,16 +176,36 @@ func hitTestButton(spans []buttonSpan, x int) (uiButton, bool) {
 	return uiButton{}, false
 }
 
-// viewButtonBar renders the clickable action button bar (the first body
-// row, directly under the tab strip).
-func (m *Model) viewButtonBar() string {
-	return renderButtonSpans(layoutButtonBar(tabButtons(m), m.width, 0))
+func (m *Model) buttonBarHeight() int {
+	if m.tab == TabEngines {
+		return 2
+	}
+	return 1
 }
 
-// clickButtonBar dispatches the action-bar button under x through the
-// exact tab key handler (zero duplicated business logic).
-func (m *Model) clickButtonBar(x int) (tea.Cmd, bool) {
-	btn, ok := hitTestButton(layoutButtonBar(tabButtons(m), m.width, 0), x)
+// buttonRows supplies the same spans for drawing and mouse clicks.
+func (m *Model) buttonRows() [][]buttonSpan {
+	buttons := tabButtons(m)
+	if m.tab != TabEngines {
+		return [][]buttonSpan{layoutButtonBar(buttons, m.width, 0)}
+	}
+	split := (len(buttons) + 1) / 2
+	return [][]buttonSpan{
+		layoutButtonBar(buttons[:split], m.width, 0),
+		layoutButtonBar(buttons[split:], m.width, 0),
+	}
+}
+
+func (m *Model) viewButtonBar() string {
+	var lines []string
+	for _, row := range m.buttonRows() {
+		lines = append(lines, renderButtonSpans(row))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) clickButtonBar(x, row int) (tea.Cmd, bool) {
+	btn, ok := hitTestButton(m.buttonRows()[row], x)
 	if !ok {
 		return nil, false
 	}
@@ -283,9 +303,30 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[r Refresh]", Key: "r"},
 		}
 	case TabEngines:
-		var buttons []uiButton
-		for _, action := range m.engineActions() {
-			buttons = append(buttons, uiButton{Label: "[" + action.key + " " + action.label + "]", Key: action.key})
+		actions := m.engineActions()
+		buttons := make([]uiButton, len(actions))
+		split := (len(actions) + 1) / 2
+		var widths [2]int
+		for i, a := range actions {
+			buttons[i] = uiButton{Label: "[" + a.key + " " + a.label + "]", Key: a.key}
+			widths[i/split] += lipglossWidth(buttons[i].Label) + 1
+		}
+		// Shorten both rows together, keeping hotkeys visually distinct
+		// without spending two columns per command on brackets.
+		if max(widths[0], widths[1])-1 > m.width {
+			// Drop the brackets first. Shorten lower-priority labels
+			// from the end of each row only while it still overflows.
+			widths[0] -= 2*split + 1
+			widths[1] -= 2*(len(actions)-split) + 1
+			for i := len(actions) - 1; i >= 0; i-- {
+				a := actions[i]
+				label := a.label
+				if a.short != "" && widths[i/split] > m.width {
+					widths[i/split] -= lipglossWidth(label) - lipglossWidth(a.short)
+					label = a.short
+				}
+				buttons[i].Label = buttonStyle.Bold(true).Reverse(true).Render(a.key) + " " + buttonStyle.Render(label)
+			}
 		}
 		return buttons
 	case TabCatalog:
@@ -462,16 +503,13 @@ func (m *Model) clickFooter(x int) (tea.Cmd, bool) {
 // Per-tab pane height budgets (shared with the view functions).
 // ---------------------------------------------------------------------------
 
-// bodyBudget is the body height View() reserves for the tab body:
-// header (1) + tabs (1) + action bar (1) + footer (1) = 4 chrome lines,
-// so the rendered view fills the terminal exactly and the footer sits on
-// the last row (the mouse footer hit test).
+// Reserve the header, tab strip, action rows and footer.
 func (m *Model) bodyBudget() int {
-	h := m.height - 4
-	if h < 3 {
-		h = 3
-	}
-	return h
+	return max(3, m.height-3-m.buttonBarHeight())
+}
+
+func (m *Model) engineTableRows() int {
+	return max(1, m.bodyBudget()-8)
 }
 
 // dashboardLayoutBudget mirrors viewDashboard's height split: the activity
@@ -542,9 +580,8 @@ type tableGeom struct {
 
 // tableGeometry returns the active tab's table geometry (nil when the tab
 // renders no table right now). The constants mirror the pane chrome of the
-// view functions exactly: the body starts at row 3 (header 0, tabs 1,
-// action bar 2), the pane border is row 3, the pane title row 4 and the
-// pane content starts at row 5.
+// view functions exactly: the body starts at row 3, or row 4 on
+// Engines where the action bar has two rows.
 func (m *Model) tableGeometry() *tableGeom {
 	switch m.tab {
 	case TabDashboard:
@@ -591,18 +628,10 @@ func (m *Model) tableGeometry() *tableGeom {
 			minX:      0, maxX: m.width,
 		}
 	case TabEngines:
-		if m.engines.view == 0 {
-			return &tableGeom{
-				firstRowY: 7,
-				maxRows:   m.height - 12,
-				total:     len(m.engines.installed),
-				minX:      0, maxX: m.width,
-			}
-		}
 		return &tableGeom{
-			firstRowY: 7,
-			maxRows:   m.height - 12,
-			total:     len(m.engines.recipes),
+			firstRowY: 6 + m.buttonBarHeight(),
+			maxRows:   m.engineTableRows(),
+			total:     m.tableRowCount(),
 			minX:      0, maxX: m.width,
 		}
 	case TabCatalog:
@@ -837,7 +866,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 // mouseLeftClick routes one left-click: tab strip (row 1), action button
-// bar (row 2), footer quick buttons (last row) or a table row.
+// bar (starting on row 2), footer quick buttons (last row) or a table row.
 func (m *Model) mouseLeftClick(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// Tab strip.
 	if msg.Y == 1 {
@@ -849,8 +878,8 @@ func (m *Model) mouseLeftClick(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	// Action button bar.
-	if msg.Y == 2 {
-		cmd, _ := m.clickButtonBar(msg.X)
+	if row := msg.Y - 2; row >= 0 && row < m.buttonBarHeight() {
+		cmd, _ := m.clickButtonBar(msg.X, row)
 		return m, cmd
 	}
 	// Footer quick buttons (only while no filter bar is active).

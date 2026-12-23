@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -57,20 +58,22 @@ func TestEngineRegistryActions(t *testing.T) {
 	if hits.Load() != 0 || !strings.Contains(m.viewEngines(), "no cached registry") {
 		t.Fatal(m.viewEngines())
 	}
-	for _, label := range []string{"Check registry", "Update selected", "Update all", "Actions"} {
+	for _, label := range []string{"Check", "Update", "Update all", "Menu"} {
 		if !strings.Contains(m.viewButtonBar(), label) {
 			t.Fatal(m.viewButtonBar())
 		}
 	}
 	click := func(k string) tea.Cmd {
 		t.Helper()
-		for _, span := range layoutButtonBar(tabButtons(m), m.width, 0) {
-			if span.Key == k {
-				cmd, ok := m.clickButtonBar(span.startX)
-				if !ok {
-					t.Fatalf("click %s", k)
+		for row, spans := range m.buttonRows() {
+			for _, span := range spans {
+				if span.Key == k {
+					cmd, ok := m.clickButtonBar(span.startX, row)
+					if !ok {
+						t.Fatalf("click %s", k)
+					}
+					return cmd
 				}
-				return cmd
 			}
 		}
 		t.Fatalf("missing button %s", k)
@@ -218,5 +221,74 @@ func TestCatalogAfterLastEngineDeleted(t *testing.T) {
 	rows, err := m.svc.ListCatalog(ctx)
 	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Status, "Choose engine") || !strings.Contains(rows[0].Status, policy) {
 		t.Fatalf("rows = %+v, error = %v", rows, err)
+	}
+}
+
+func TestEngineActionRows(t *testing.T) {
+	for _, view := range []int{0, 1} {
+		m := newTestModel(t, TabEngines)
+		m.engines.view = view
+		for i := range 30 {
+			name := fmt.Sprintf("engine%02d", i)
+			m.engines.installed = append(m.engines.installed, installer.InstalledView{Install: store.EngineInstall{Name: name, Variant: "cpu"}})
+			m.engines.recipes = append(m.engines.recipes, RecipeView{Entry: installer.RecipeEntry{Name: name, Variant: "cpu"}})
+		}
+		for _, width := range []int{80, 100, 140, 64} {
+			m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+			frame := m.View()
+			lines := strings.Split(frame, "\n")
+			if len(lines) != 24 || lines[23] != m.viewFooter() {
+				t.Fatalf("wrong footer position at width %d: %s", width, frame)
+			}
+			rows := m.buttonRows()
+			if len(rows) != 2 || len(rows[1]) == 0 {
+				t.Fatal("expected two action rows")
+			}
+			if width >= 80 && len(rows[0])+len(rows[1]) != len(m.engineActions()) {
+				t.Fatalf("clipped at width %d: %s", width, m.viewButtonBar())
+			}
+			for i := range rows {
+				if lipglossWidth(lines[2+i]) > width {
+					t.Fatalf("row %d too wide: %q", i, lines[2+i])
+				}
+			}
+			if width == 140 && view == 0 {
+				for _, label := range []string{"Check registry", "Update selected", "Update all", "Actions"} {
+					if !strings.Contains(lines[2], label) {
+						t.Fatalf("missing %q on wide terminal: %s", label, lines[2])
+					}
+				}
+			}
+			if width != 80 {
+				continue
+			}
+			y := selectedRowY(t, frame, "engine00")
+			updateMouse(t, m, mousePress(4, y+2))
+			if m.engines.cursor != 2 {
+				t.Fatalf("clicked third engine, cursor = %d", m.engines.cursor)
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
+			if m.engines.cursor != 13 {
+				t.Fatalf("page down cursor = %d", m.engines.cursor)
+			}
+			selectedRowY(t, m.View(), "engine13")
+			label := "Del"
+			if view == 1 {
+				label = "Details"
+			}
+			x := strings.Index(ansiSGR.ReplaceAllString(lines[3], ""), label)
+			if x < 0 {
+				t.Fatalf("missing %s in %s", label, lines[3])
+			}
+			updateMouse(t, m, mousePress(x, 3))
+			if view == 0 {
+				if _, ok := m.modal.(*confirmModal); !ok {
+					t.Fatalf("delete opened %T", m.modal)
+				}
+			} else if _, ok := m.modal.(*viewerModal); !ok {
+				t.Fatalf("details opened %T", m.modal)
+			}
+			m.modal = nil
+		}
 	}
 }
