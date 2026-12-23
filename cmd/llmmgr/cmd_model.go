@@ -180,14 +180,32 @@ func importCommand(app *App, args []string) int {
 	if isDir {
 		kind = "snapshot"
 	}
+	catalogID := ""
 	if *catalogReg {
-		catalogID := set.Repo
+		catalogID = set.Repo
 		if len(*alias) > 0 && strings.TrimSpace((*alias)[0]) != "" {
 			catalogID = strings.TrimSpace((*alias)[0])
 		}
 		if cerr := registerCatalogEntryForSet(app, ctx, catalogID, set); cerr != nil {
 			return fail(app, cerr)
 		}
+	}
+	if *asJSON {
+		out := struct {
+			Kind      string         `json:"kind"`
+			Mode      string         `json:"mode"`
+			CatalogID string         `json:"catalog_id,omitempty"`
+			Set       store.ModelSet `json:"set"`
+		}{
+			Kind:      kind,
+			Mode:      mode,
+			CatalogID: catalogID,
+			Set:       set,
+		}
+		if err := writeJSON(app.Stdout, out); err != nil {
+			return fail(app, err)
+		}
+		return 0
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported %s %s (%s mode, %d member(s), digest %s)\n",
 		kind, modelDisplayID(set), mode, len(set.Members), shortDigest(set.SetDigest))

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Dockerfile — PRODUCTION runtime image for llm-manager (llmmgr).
 #
 # MULTI-ARCH: published for linux/amd64 AND linux/arm64 (ubuntu:26.04 is an
@@ -56,10 +57,12 @@ WORKDIR /src
 # Cache Go modules cleanly: dependency download is a separate layer that
 # only invalidates when go.mod/go.sum change.
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 # Source + embedded recipe catalog (recipes_embed.go //go:embed recipes/*/*.toml)
 # + embedded trusted registry public keys (registry_keys_embed.go //go:embed registry/keys).
+# .dockerignore excludes recipes/schema/ so Python validator changes never
+# invalidate Go build layers.
 COPY recipes_embed.go registry_keys_embed.go ./
 COPY recipes ./recipes
 COPY registry/keys ./registry/keys
@@ -67,7 +70,9 @@ COPY cmd ./cmd
 COPY internal ./internal
 
 # Fully static binary (CGO_ENABLED=0): zero DT_NEEDED, no PT_INTERP.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
     -o /out/llmmgr ./cmd/llmmgr
 
@@ -94,21 +99,15 @@ RUN apt-get update \
         libgomp1 \
         libstdc++6 \
         libgcc-s1 \
+        libssl3t64 \
         libvulkan1 \
         vulkan-tools \
         mesa-vulkan-drivers \
         tini \
-    && rm -rf /var/lib/apt/lists/*
-
-# Dedicated non-root system user. NOTE: Ubuntu already has UID 1000
-# (`ubuntu`), so the container user uses 10001 to avoid host collisions
-# when /data is bind-mounted.
-RUN groupadd --system --gid 10001 llmmgr \
-    && useradd --system --uid 10001 --gid llmmgr --home-dir /data --shell /usr/sbin/nologin llmmgr
-
-# Pre-create the full XDG tree owned by llmmgr so a fresh automatic /data
-# volume is writable by the container user on first run.
-RUN mkdir -p \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 llmmgr \
+    && useradd --system --uid 10001 --gid llmmgr --home-dir /data --shell /usr/sbin/nologin llmmgr \
+    && mkdir -p \
         /data/share/llm-manager/engines \
         /data/share/llm-manager/models \
         /data/state/llm-manager \
@@ -116,7 +115,8 @@ RUN mkdir -p \
         /data/config/llm-manager \
         /models \
     && chown -R llmmgr:llmmgr /data /models \
-    && chmod -R 0755 /data /models
+    && chmod -R 0755 /data /models \
+    && chmod 0750 /data/config /data/config/llm-manager
 
 # Point every XDG base at /data so engines, pulled models, the five JSON
 # state files, config and cache all live on ONE persistent volume.
@@ -137,6 +137,9 @@ LABEL org.opencontainers.image.title="llmmgr" \
       org.opencontainers.image.licenses="MIT"
 
 EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 
 USER llmmgr
 WORKDIR /data

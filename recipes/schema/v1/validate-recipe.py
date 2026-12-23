@@ -399,10 +399,16 @@ def validate_source(doc, path: Path, errors: list[str]) -> dict | None:
                 check_unknown_keys(entry, DEP_KEYS, entry_where, errors)
                 dep_name = require_nonempty_str(entry, "name", entry_where, errors)
                 if dep_name is not None:
-                    if any(ch.isspace() for ch in dep_name):
+                    if (
+                        any(ch.isspace() for ch in dep_name)
+                        or "/" in dep_name
+                        or "\\" in dep_name
+                        or dep_name in (".", "..")
+                        or ".." in dep_name
+                    ):
                         fail(
                             errors,
-                            f"{entry_where}: 'name' must not contain whitespace",
+                            f"{entry_where}: 'name' must be a single safe identifier without whitespace, slashes or '..'",
                         )
                     if dep_name in seen_names:
                         fail(
@@ -600,10 +606,10 @@ def validate_build(variant_doc: dict, path: Path, linkage, errors: list[str]):
     args = check_str_list(build, "args", where, errors, nonempty=False)
     if args is not None:
         for arg in args:
-            if "-march=native" in arg:
+            if "-march=native" in arg or "-mtune=native" in arg or "target-cpu=native" in arg:
                 fail(
                     errors,
-                    f"{where}: published recipes must not pass '-march=native': '{arg}'",
+                    f"{where}: published recipes must not pass host-native ISA leakage flags ('-march=native', '-mtune=native', 'target-cpu=native'): '{arg}'",
                 )
             if RE_NATIVE_ON.search(arg):
                 fail(

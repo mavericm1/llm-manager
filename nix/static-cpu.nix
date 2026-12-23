@@ -155,9 +155,9 @@ in
         mkdir -p "$out/bin"
         ${lib.concatMapStringsSep "\n" (bin: ''
             if [ -x "build/${bin}" ]; then
-              install -Dm755 "build/${bin}" "$out/bin/${bin}"
+              install -Dm755 "build/${bin}" "$out/bin/$(basename -- "${bin}")"
             elif [ -x "${bin}" ]; then
-              install -Dm755 "${bin}" "$out/bin/${bin}"
+              install -Dm755 "${bin}" "$out/bin/$(basename -- "${bin}")"
             else
               echo "ERROR: installBins entry '${bin}' not found in the build tree" >&2
               exit 1
@@ -168,22 +168,21 @@ in
 
       # Hard gate (ARCHITECTURE.md §5 "Release verification"): every installed
       # executable must be fully-static — zero DT_NEEDED, no PT_INTERP, no
-      # RPATH/RUNPATH, no /nix/store leakage. Runs during `nix build` itself
-      # (postInstall) and again under `doInstallCheck`.
-      postInstall = ''
-        for exe in "$out"/bin/*; do
-          [ -x "$exe" ] || continue
-          verify-elf --class fully-static --backend cpu "$exe"
-        done
-      '';
-
+      # RPATH/RUNPATH, no /nix/store leakage. Runs once during installCheckPhase
+      # (and fails if zero binaries were installed).
       doInstallCheck = true;
       installCheckPhase = ''
         runHook preInstallCheck
+        verified=0
         for exe in "$out"/bin/*; do
-          [ -x "$exe" ] || continue
+          [ -f "$exe" ] && [ -x "$exe" ] || continue
           verify-elf --class fully-static --backend cpu "$exe"
+          verified=$((verified + 1))
         done
+        if [ "$verified" -eq 0 ]; then
+          echo "ERROR: mkStaticCpuEngine installed zero executables in $out/bin" >&2
+          exit 1
+        fi
         runHook postInstallCheck
       '';
     });

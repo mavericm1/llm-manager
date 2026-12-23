@@ -67,6 +67,17 @@ var (
 	ErrArchiveDigestMismatch = errors.New("installer: bundle archive digest mismatch")
 )
 
+// BundleCompanion is one companion archive entry carried alongside a
+// prebuilt-upstream engine archive (e.g. llama.cpp's cudart-*.tar.gz).
+type BundleCompanion struct {
+	// Digest is the companion archive SHA-256 (signed snapshot value).
+	Digest string `json:"digest"`
+	// Filename is the safe relative bundle path "archives/<digest>.<ext>".
+	Filename string `json:"filename"`
+	// Size is the exact companion archive size in bytes (signed snapshot value).
+	Size int64 `json:"size"`
+}
+
 // BundleArchive is one engine archive entry of a bundle manifest.
 type BundleArchive struct {
 	// Digest is the artifact archive SHA-256 (the install digest).
@@ -80,6 +91,9 @@ type BundleArchive struct {
 	Name string `json:"name"`
 	// Variant is the variant slug (signed snapshot value).
 	Variant string `json:"variant"`
+	// Companions lists any companion archives required by a prebuilt-upstream
+	// artifact (empty/omitted for artifacts without companions).
+	Companions []BundleCompanion `json:"companions,omitempty"`
 }
 
 // BundleManifest is the bundle.json document of an offline bundle.
@@ -263,6 +277,7 @@ func (in *Installer) ExportBundle(ctx context.Context, opts ExportOptions) (Expo
 		Archives:      []BundleArchive{},
 	}
 	digests := make([]string, 0, len(selected))
+	seenBundlePath := map[string]bool{}
 	for _, a := range selected {
 		archivePath, err := in.locateExportArchive(ctx, a, opts.ArchivePaths)
 		if err != nil {
@@ -271,20 +286,39 @@ func (in *Installer) ExportBundle(ctx context.Context, opts ExportOptions) (Expo
 		if err := verifyBundleArchiveFile(archivePath, a); err != nil {
 			return ExportResult{}, err
 		}
-		data, err := os.ReadFile(archivePath)
-		if err != nil {
-			return ExportResult{}, fmt.Errorf("installer: read archive %s: %w", archivePath, err)
-		}
 		filename := bundleArchiveFilename(a)
-		manifest.Archives = append(manifest.Archives, BundleArchive{
+		entry := BundleArchive{
 			Digest:   a.SHA256,
 			Filename: filename,
 			Size:     a.Size,
 			Name:     a.Name,
 			Variant:  a.Variant,
-		})
+		}
+		if !seenBundlePath[filename] {
+			seenBundlePath[filename] = true
+			files = append(files, bundleFile{name: filename, srcPath: archivePath, size: a.Size})
+		}
+		for i, comp := range a.Companions {
+			compPath, cerr := in.locateExportCompanion(ctx, a, i, comp, opts.ArchivePaths)
+			if cerr != nil {
+				return ExportResult{}, cerr
+			}
+			if cerr := verifyBundleCompanionFile(compPath, comp); cerr != nil {
+				return ExportResult{}, cerr
+			}
+			compFile := bundleCompanionFilename(comp)
+			entry.Companions = append(entry.Companions, BundleCompanion{
+				Digest:   comp.SHA256,
+				Filename: compFile,
+				Size:     comp.Size,
+			})
+			if !seenBundlePath[compFile] {
+				seenBundlePath[compFile] = true
+				files = append(files, bundleFile{name: compFile, srcPath: compPath, size: comp.Size})
+			}
+		}
+		manifest.Archives = append(manifest.Archives, entry)
 		digests = append(digests, a.SHA256)
-		files = append(files, bundleFile{name: filename, data: data})
 	}
 
 	manifestRaw, err := json.MarshalIndent(manifest, "", "  ")
@@ -382,6 +416,53 @@ func verifyBundleArchiveFile(path string, artifact store.RegistryArtifact) error
 		return fmt.Errorf("%w: %s: signed snapshot records %s, file hashes to %s", ErrArchiveDigestMismatch, path, artifact.SHA256, got)
 	}
 	return nil
+}
+
+// locateExportCompanion finds or fetches one companion archive matching comp.
+func (in *Installer) locateExportCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive, archivePaths []string) (string, error) {
+	for _, p := range archivePaths {
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() {
+			continue
+		}
+		got, err := hashFileSHA256(p)
+		if err != nil {
+			return "", fmt.Errorf("installer: hash candidate companion %s: %w", p, err)
+		}
+		if got == comp.SHA256 {
+			return p, nil
+		}
+	}
+	if in.Downloads == nil {
+		return "", fmt.Errorf("installer: no local companion archive matches %s/%s companion %d (%s...): pass its path via --archive or configure a download client",
+			artifact.Name, artifact.Variant, index, shortDigestForExport(comp.SHA256))
+	}
+	return in.downloadCompanion(ctx, artifact, index, comp, nil)
+}
+
+// verifyBundleCompanionFile verifies size and SHA-256 of one companion file.
+func verifyBundleCompanionFile(path string, comp store.CompanionArchive) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("installer: stat companion %s: %w", path, err)
+	}
+	if fi.Size() != comp.Size {
+		return fmt.Errorf("%w: %s: signed snapshot records %d bytes, companion file is %d bytes", ErrArchiveDigestMismatch, path, comp.Size, fi.Size())
+	}
+	got, err := hashFileSHA256(path)
+	if err != nil {
+		return fmt.Errorf("installer: hash companion %s: %w", path, err)
+	}
+	if got != comp.SHA256 {
+		return fmt.Errorf("%w: %s: signed snapshot records %s, companion hashes to %s", ErrArchiveDigestMismatch, path, comp.SHA256, got)
+	}
+	return nil
+}
+
+// bundleCompanionFilename is the deterministic bundle entry name of one
+// companion archive: "archives/<sha256>.<ext>".
+func bundleCompanionFilename(comp store.CompanionArchive) string {
+	return BundleArchivesDir + "/" + comp.SHA256 + "." + comp.ArchiveFormat
 }
 
 // bundleArchiveFilename is the deterministic bundle entry name of one
@@ -517,8 +598,9 @@ func (in *Installer) ImportBundle(ctx context.Context, bundlePath string, opts I
 		revoked[a.SHA256] = a
 	}
 	type bundleEntry struct {
-		archive  BundleArchive
-		artifact store.RegistryArtifact
+		archive        BundleArchive
+		artifact       store.RegistryArtifact
+		companionPaths []string
 	}
 	var entries []bundleEntry
 	seen := map[string]bool{}
@@ -551,7 +633,31 @@ func (in *Installer) ImportBundle(ctx context.Context, bundlePath string, opts I
 		if err := verifyBundleArchiveFile(archivePath, artifact); err != nil {
 			return ImportBundleResult{}, err
 		}
-		entries = append(entries, bundleEntry{archive: arch, artifact: artifact})
+		var compPaths []string
+		if len(artifact.Companions) > 0 || len(arch.Companions) > 0 {
+			if len(arch.Companions) != len(artifact.Companions) {
+				return ImportBundleResult{}, fmt.Errorf("%w: %s/%s declares %d companion(s) in snapshot but bundle lists %d", ErrBundleInvalid, artifact.Name, artifact.Variant, len(artifact.Companions), len(arch.Companions))
+			}
+			compPaths = make([]string, len(arch.Companions))
+			for ci, bc := range arch.Companions {
+				sc := artifact.Companions[ci]
+				if bc.Digest != sc.SHA256 {
+					return ImportBundleResult{}, fmt.Errorf("%w: %s/%s companion %d digest %q does not match signed snapshot %q", ErrBundleInvalid, artifact.Name, artifact.Variant, ci, bc.Digest, sc.SHA256)
+				}
+				if err := validateBundleFilename(bc.Filename, bc.Digest); err != nil {
+					return ImportBundleResult{}, err
+				}
+				if err := in.checkNotRevoked(ctx, sc.SHA256); err != nil {
+					return ImportBundleResult{}, err
+				}
+				cp := filepath.Join(staging, filepath.FromSlash(bc.Filename))
+				if err := verifyBundleCompanionFile(cp, sc); err != nil {
+					return ImportBundleResult{}, err
+				}
+				compPaths[ci] = cp
+			}
+		}
+		entries = append(entries, bundleEntry{archive: arch, artifact: artifact, companionPaths: compPaths})
 	}
 	// Defense in depth: no unlisted file may hide under archives/.
 	if err := checkNoUnlistedBundleArchives(staging, manifest); err != nil {
@@ -604,7 +710,7 @@ func (in *Installer) ImportBundle(ctx context.Context, bundlePath string, opts I
 		if err != nil {
 			return ImportBundleResult{}, err
 		}
-		rec, err := in.installVerifiedArchive(ctx, e.artifact, filepath.Join(staging, filepath.FromSlash(e.archive.Filename)), installOpts)
+		rec, err := in.installVerifiedArchiveWithCompanions(ctx, e.artifact, filepath.Join(staging, filepath.FromSlash(e.archive.Filename)), e.companionPaths, installOpts)
 		release()
 		if err != nil {
 			return ImportBundleResult{}, err
@@ -670,17 +776,21 @@ func parseBundleManifest(raw []byte) (BundleManifest, error) {
 // names a safe regular-file path directly under archives/ whose base name
 // carries the entry digest.
 func validateBundleArchiveFilename(arch BundleArchive) error {
-	rel, err := validateEntryPath(arch.Filename)
+	return validateBundleFilename(arch.Filename, arch.Digest)
+}
+
+func validateBundleFilename(filename, digest string) error {
+	rel, err := validateEntryPath(filename)
 	if err != nil {
 		return fmt.Errorf("%w: archive entry path: %w", ErrBundleInvalid, err)
 	}
 	slash := filepath.ToSlash(rel)
 	if !strings.HasPrefix(slash, BundleArchivesDir+"/") {
-		return fmt.Errorf("%w: archive entry %q must live under %q/", ErrBundleInvalid, arch.Filename, BundleArchivesDir)
+		return fmt.Errorf("%w: archive entry %q must live under %q/", ErrBundleInvalid, filename, BundleArchivesDir)
 	}
 	base := path.Base(slash)
-	if !strings.HasPrefix(base, arch.Digest+".") {
-		return fmt.Errorf("%w: archive entry %q must be named %q.<ext> for digest %s", ErrBundleInvalid, arch.Filename, arch.Digest, arch.Digest)
+	if !strings.HasPrefix(base, digest+".") {
+		return fmt.Errorf("%w: archive entry %q must be named %q.<ext> for digest %s", ErrBundleInvalid, filename, digest, digest)
 	}
 	return nil
 }
@@ -692,6 +802,9 @@ func checkNoUnlistedBundleArchives(staging string, manifest BundleManifest) erro
 	allowed := make(map[string]bool, len(manifest.Archives))
 	for _, arch := range manifest.Archives {
 		allowed[filepath.ToSlash(filepath.Clean(arch.Filename))] = true
+		for _, comp := range arch.Companions {
+			allowed[filepath.ToSlash(filepath.Clean(comp.Filename))] = true
+		}
 	}
 	dir := filepath.Join(staging, BundleArchivesDir)
 	return filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
@@ -719,10 +832,14 @@ func checkNoUnlistedBundleArchives(staging string, manifest BundleManifest) erro
 // Bundle file I/O (deterministic .tar.zst, atomic publication).
 // ---------------------------------------------------------------------------
 
-// bundleFile is one regular-file entry of a bundle archive.
+// bundleFile is one regular-file entry of a bundle archive: either small
+// in-memory metadata (data) or a large on-disk archive streamed directly
+// from srcPath (O(1) RAM regardless of archive size).
 type bundleFile struct {
-	name string
-	data []byte
+	name    string
+	data    []byte
+	srcPath string
+	size    int64
 }
 
 // writeBundleFile writes the bundle atomically: a deterministic (sorted
@@ -780,17 +897,35 @@ func writeBundleStream(w io.Writer, files []bundleFile) error {
 		return fmt.Errorf("installer: zstd writer: %w", err)
 	}
 	tw := tar.NewWriter(zw)
+	copyBuf := make([]byte, 256*1024)
 	for _, f := range files {
+		size := int64(len(f.data))
+		if f.srcPath != "" {
+			size = f.size
+		}
 		hdr := &tar.Header{
 			Name:     f.name,
 			Mode:     0o644,
 			Typeflag: tar.TypeReg,
-			Size:     int64(len(f.data)),
+			Size:     size,
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return fmt.Errorf("installer: write bundle header %s: %w", f.name, err)
 		}
-		if _, err := tw.Write(f.data); err != nil {
+		if f.srcPath != "" {
+			sf, err := os.Open(f.srcPath)
+			if err != nil {
+				return fmt.Errorf("installer: open bundle source %s: %w", f.srcPath, err)
+			}
+			n, cerr := io.CopyBuffer(tw, io.LimitReader(sf, size), copyBuf)
+			_ = sf.Close()
+			if cerr != nil {
+				return fmt.Errorf("installer: stream bundle entry %s: %w", f.name, cerr)
+			}
+			if n != size {
+				return fmt.Errorf("installer: bundle source %s size changed during export (wrote %d of %d bytes)", f.srcPath, n, size)
+			}
+		} else if _, err := tw.Write(f.data); err != nil {
 			return fmt.Errorf("installer: write bundle entry %s: %w", f.name, err)
 		}
 	}

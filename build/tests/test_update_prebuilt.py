@@ -823,6 +823,61 @@ class UpdatePrebuiltTests(unittest.TestCase):
         self.assertIn("--dry-run", proc.stdout)
         self.assertIn("--verify-elf", proc.stdout)
 
+    def test_single_line_urls_and_license_files_surgical_update(self):
+        # Regression test for mistral.rs prebuilt-cuda132-sm*.toml: recipes
+        # with single-line `urls = ["..."]` and `license_files = []` must
+        # update cleanly instead of failing with "could not locate urls".
+        raw = (
+            'revision = 1\n'
+            'variant = "prebuilt-cuda132-sm100"\n'
+            'mode = "prebuilt"\n'
+            'patches = []\n\n'
+            '[prebuilt] # inline comment\n'
+            'urls = ["https://example.invalid/v0.9.5/app.tar.gz"]\n'
+            'sha256 = "' + "0" * 64 + '"\n'
+            'archive_format = "tar.gz"\n'
+            'executable_path = "mistralrs"\n'
+            'executable_sha256 = "' + "1" * 64 + '"\n\n'
+            '[package]\n'
+            'executable = "mistralrs"\n'
+            'adapter = "mistralrs"\n'
+            'adapter_version = 1\n'
+            'upstream_license = "MIT"\n'
+            'license_files = []\n'
+        )
+        updated = update_prebuilt._update_variant_toml(
+            raw,
+            label="prebuilt-cuda132-sm100.toml",
+            revision=1,
+            prebuilt_plan={
+                "urls": ["https://example.invalid/v0.9.6/app.tar.gz"],
+                "sha256": "a" * 64,
+                "executable_path": "mistralrs",
+                "executable_sha256": "b" * 64,
+            },
+            companion_plans=[],
+            license_files=[],
+            old_tag="v0.9.5",
+            new_tag="v0.9.6",
+        )
+        self.assertIn('urls = ["https://example.invalid/v0.9.6/app.tar.gz"]', updated)
+        self.assertIn('sha256 = "' + "a" * 64 + '"', updated)
+        self.assertIn("license_files = []", updated)
+
+    def test_extract_zip_handles_directory_entries(self):
+        import zipfile
+
+        tmp = Path(tempfile.mkdtemp(prefix="test-zip-dir-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        zpath = tmp / "pkg.zip"
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("bin/", "")
+            zf.writestr("bin/sd-server", b"hello")
+        dest = tmp / "out"
+        dest.mkdir()
+        update_prebuilt._extract_zip(zpath, dest)
+        self.assertEqual((dest / "bin" / "sd-server").read_bytes(), b"hello")
+
 
 if __name__ == "__main__":
     unittest.main()

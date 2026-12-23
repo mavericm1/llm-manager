@@ -63,7 +63,7 @@ and release checks remain supported on `x86_64-linux` only.
 docker compose run --rm dev go test ./...
 docker compose run --rm dev golangci-lint run
 docker compose run --rm dev nix flake check
-docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.1
+docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.5.4
 docker compose run --rm dev python3 -m unittest discover -s build/tests -v
 docker compose run --rm dev nix build .#llmmgr
 docker compose run --rm dev nix run .#llmmgr -- --version
@@ -125,8 +125,10 @@ the cache.
 
 ## 2. Developing with native Nix / NixOS
 
-On a supported Linux host or Apple Silicon macOS with Nix installed, from
-the repo root (`nix build` and `nix flake check` currently target x86-64 Linux):
+On a supported Linux host (`x86_64-linux` / `aarch64-linux`) or Apple Silicon
+macOS (`aarch64-darwin`) with Nix installed, from the repo root (`packages` and
+`apps` support all three platforms; `nix flake check` currently targets
+`x86_64-linux`):
 
 ```sh
 nix develop                                   # dev shell (same tools as Docker)
@@ -185,14 +187,17 @@ updates wait for it to be merged or closed. Dry runs still work.
 
 The [retention policy](../build/release/prebuilt-retention.toml) keeps the
 two newest stable releases and ten newest nightly builds **per engine**, by
-publication date. GitHub prereleases and tags matching the default or engine
-nightly pattern count as nightly. Drafts and releases missing any configured
-asset or companion are skipped. To retain an additional existing tag, add
-it to the engine's `pins` list, for example `pins = ["b13581"]` under
-`[engines."llama.cpp"]`. The short variant names track the newest eligible
-stable release, falling back to the latest nightly. Other releases use
-versioned variant names. Existing versioned recipes participate in rotation
-unless pinned. Retirement affects future catalogs and snapshots only.
+publication date (bounded per run by `max_pages`). Platform-specific GPU
+families listed under `manual_families` (such as SYCL and specialized GPU
+packages) stay outside general rotation and are updated independently. GitHub
+prereleases and tags matching the default or engine nightly pattern count as
+nightly. Drafts and releases missing any configured asset or companion are
+skipped. To retain an additional existing tag, add it to the engine's `pins`
+list, for example `pins = ["b13581"]` under `[engines."llama.cpp"]`. The short
+variant names track the newest eligible stable release, falling back to the
+latest nightly. Other releases use versioned variant names. Existing versioned
+recipes participate in rotation unless pinned. Retirement affects future
+catalogs and snapshots only.
 
 New versions reuse the approved variant set. The updater verifies new
 downloads, checks Linux ELF linkage or the Darwin ARM64 Mach-O header, and
@@ -272,8 +277,11 @@ git add -A                                # Nix only sees tracked files!
 nix flake check                           # docs guard + frozen-doc SHA-256, shellcheck,
                                           # contract tests, go vet/test, static-binary gate
 nix develop --command golangci-lint run   # Go lint — 0 issues required
+nix develop --command bash -c 'CGO_ENABLED=1 go test -race ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/supervisor/... ./internal/tui/...'
 nix develop --command python3 -m unittest discover -s build/tests -v
-nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --out-dir /tmp/llmmgr-ci-dist
+nix develop --command python3 -m unittest discover -s build/release -v
+nix develop --command python3 -m unittest discover -s build/verification -v
+nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --target all --out-dir /tmp/llmmgr-ci-dist
 (cd /tmp/llmmgr-ci-dist && sha256sum -c SHA256SUMS.txt)
 ```
 

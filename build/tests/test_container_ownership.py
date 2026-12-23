@@ -249,12 +249,15 @@ class TestCargoDriverContainerOwnership(unittest.TestCase):
 
             invocations = read_invocations(log)
             # The fetch phase writes into the host-mounted /cargo-home bind.
-            fetch_lines = [line for line in invocations if ":/cargo-home" in line]
+            fetch_lines = [
+                line for line in invocations if ":/cargo-home" in line and ":/build" not in line
+            ]
             self.assertEqual(len(fetch_lines), 1, invocations)
             assert_ownership_flags(self, fetch_lines[0])
-            # The build phase writes into the host-mounted /build bind.
+            # The offline build phase mounts both /build and /cargo-home.
             build_lines = [line for line in invocations if ":/build" in line]
             self.assertEqual(len(build_lines), 1, invocations)
+            self.assertIn(":/cargo-home", build_lines[0])
             assert_ownership_flags(self, build_lines[0])
 
             self.assertTrue(out.is_file())

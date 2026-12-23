@@ -32,7 +32,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pending=$(gh pr list --state open --author 'github-actions[bot]' --json headRefName,url \
+          pending=$(gh pr list --state open --search 'author:app/github-actions' --json headRefName,url \
             --jq '.[] | select(.headRefName | startswith("automation/prebuilt-")) | .url')
           if [[ -n "$pending" ]]; then
             echo "Existing update awaiting review: $pending" >> "$GITHUB_STEP_SUMMARY"
@@ -42,6 +42,12 @@ jobs:
       - name: Install Nix
         if: inputs.dry_run || steps.pending.outputs.found != 'true'
         uses: DeterminateSystems/nix-installer-action@v16
+
+      - name: Magic Nix Cache
+        if: inputs.dry_run || steps.pending.outputs.found != 'true'
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
 
       - name: Verify upstream assets and prepare recipes
         if: inputs.dry_run || steps.pending.outputs.found != 'true'
@@ -55,14 +61,20 @@ jobs:
           result=0
           nix develop --command python3 build/release/rotate_prebuilt.py \
             --summary "$RUNNER_TEMP/summary.md" "${args[@]}" || result=$?
-          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$RUNNER_TEMP/summary.md" ]]; then
+            cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "result=$result" >> "$GITHUB_OUTPUT"
 
       - name: Propose verified changes
-        if: "!inputs.dry_run && !steps.pending.outputs.found"
+        if: "!inputs.dry_run && steps.pending.outputs.found != 'true'"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ ! -f "$RUNNER_TEMP/summary.md" ]]; then
+            echo "::error::rotate_prebuilt.py did not produce $RUNNER_TEMP/summary.md; skipping PR creation" >&2
+            exit 1
+          fi
           git add -A -- recipes docs/licensing/publish-status.json
           if git diff --cached --quiet; then exit 0; fi
           git diff --cached --check

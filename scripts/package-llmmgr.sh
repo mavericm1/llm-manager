@@ -139,10 +139,13 @@ fi
 
 # Default date: HEAD committer time converted to UTC RFC3339; the same
 # commit timestamp also becomes SOURCE_DATE_EPOCH for tar determinism.
-SOURCE_DATE_EPOCH=$(git -C "$REPO_ROOT" show -s --format=%ct HEAD) ||
-	die "could not determine the commit timestamp; pass --date explicitly"
-if [ -z "$DATE" ]; then
-	DATE=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ) ||
+if [ -n "$DATE" ]; then
+	SOURCE_DATE_EPOCH=$(git -C "$REPO_ROOT" show -s --format=%ct HEAD 2>/dev/null || echo 0)
+else
+	SOURCE_DATE_EPOCH=$(git -C "$REPO_ROOT" show -s --format=%ct HEAD) ||
+		die "could not determine the commit timestamp; pass --date explicitly"
+	DATE=$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null ||
+		date -u -r "${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ) ||
 		die "could not convert the commit timestamp to UTC"
 fi
 case "$DATE" in
@@ -268,7 +271,7 @@ build_target() {
 
 	# .tar.zst (fixed level; zstd frames embed no timestamp by default).
 	tar -C "$payload" "${TAR_FLAGS[@]}" -cf - llmmgr README.md LICENSE |
-		zstd -q -o "${OUT_DIR}/${asset_base}.tar.zst" || die "tar.zst creation failed for ${target}"
+		zstd -q -f -o "${OUT_DIR}/${asset_base}.tar.zst" || die "tar.zst creation failed for ${target}"
 
 	# Raw executable (portable to the target platform).
 	install -m 0755 "$bin" "${OUT_DIR}/${asset_base}"
@@ -287,7 +290,7 @@ done
 #    everything in one shot.
 (
 	cd "$OUT_DIR"
-	sha256sum "${EMITTED[@]}" | sort >SHA256SUMS.txt
+	sha256sum "${EMITTED[@]}" | LC_ALL=C sort -k2 >SHA256SUMS.txt
 )
 
 echo "package-llmmgr: wrote release assets to ${OUT_DIR}:"

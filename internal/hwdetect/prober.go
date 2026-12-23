@@ -119,14 +119,17 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 	}
 	runner := p.commandRunner()
 	if useDarwin {
-		snap.CPU = ProbeDarwinCPU(ctx, runner)
-		snap.Memory = ProbeDarwinMemory(ctx, runner)
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() { defer wg.Done(); snap.CPU = ProbeDarwinCPU(ctx, runner) }()
+		go func() { defer wg.Done(); snap.Memory = ProbeDarwinMemory(ctx, runner) }()
+		go func() { defer wg.Done(); snap.Metal = ProbeMetal(ctx, runner) }()
+		wg.Wait()
 		snap.Glibc = GlibcInfo{Confidence: ConfidenceUnknown, Notes: []string{"glibc not applicable on darwin"}}
 		snap.CUDA = CUDAInfo{Confidence: ConfidenceUnknown, Notes: []string{"CUDA not applicable on darwin"}}
 		snap.Vulkan = VulkanInfo{Confidence: ConfidenceUnknown, Notes: []string{"Vulkan not probed on darwin"}}
 		snap.SYCL = SYCLInfo{Confidence: ConfidenceUnknown, Notes: []string{"SYCL not applicable on darwin"}}
 		snap.ROCM = ROCmInfo{Confidence: ConfidenceUnknown, Notes: []string{"ROCm not applicable on darwin"}}
-		snap.Metal = ProbeMetal(ctx, runner)
 		return snap, nil
 	}
 
@@ -142,13 +145,17 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.Memory.Notes = append(snap.Memory.Notes, fmt.Sprintf("read /proc/meminfo: %v", err))
 	}
 
-	snap.Glibc = ProbeGlibc(ctx, runner)
-	snap.CUDA = ProbeCUDA(ctx, runner)
-	snap.Vulkan = ProbeVulkan(ctx, runner, p.stat())
-	snap.SYCL = ProbeSYCL(ctx, runner, p.stat())
-	snap.ROCM = ProbeROCm(ctx, runner, p.stat())
+	stat := p.stat()
+	var wg sync.WaitGroup
+	wg.Add(5)
+	go func() { defer wg.Done(); snap.Glibc = ProbeGlibc(ctx, runner) }()
+	go func() { defer wg.Done(); snap.CUDA = ProbeCUDA(ctx, runner) }()
+	go func() { defer wg.Done(); snap.Vulkan = ProbeVulkan(ctx, runner, stat) }()
+	go func() { defer wg.Done(); snap.SYCL = ProbeSYCL(ctx, runner, stat) }()
+	go func() { defer wg.Done(); snap.ROCM = ProbeROCm(ctx, runner, stat) }()
+	wg.Wait()
 	if snap.Arch == "x86_64" {
-		snap.GPULibraries = probeGPULibraries(ctx, runner, p.stat(), snap)
+		snap.GPULibraries = probeGPULibraries(ctx, runner, stat, snap)
 	}
 	snap.Metal = MetalInfo{Confidence: ConfidenceUnknown, Notes: []string{"Metal not applicable on linux"}}
 	return snap, nil

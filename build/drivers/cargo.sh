@@ -167,8 +167,8 @@ case "$LINKAGE" in
 esac
 [ "${#TARGETS[@]}" -gt 0 ] || die "at least one --target is required"
 case "$BACKEND" in
-  cpu | cuda | vulkan) ;;
-  *) die "--backend must be cpu, cuda or vulkan, got '$BACKEND'" ;;
+  cpu | cuda | vulkan | rocm) ;;
+  *) die "--backend must be cpu, cuda, vulkan or rocm, got '$BACKEND'" ;;
 esac
 [ -f "$SRC_DIR/Cargo.toml" ] ||
   die "no Cargo.toml found under --src '$SRC_DIR' (the pinned tree must be a Cargo workspace)"
@@ -359,6 +359,7 @@ else
     -e HOME=/tmp \
     -v "$SRC_DIR:/src:ro" \
     -v "$BUILD_DIR:/build" \
+    -v "$CARGO_HOME_DIR:/cargo-home" \
     -e CARGO_HOME=/cargo-home \
     -e CARGO_TARGET_DIR=/build/target \
     -e SOURCE_DATE_EPOCH \

@@ -209,8 +209,6 @@ let
   verifyElfUnit = pkgs.runCommand "verify-elf-unit" {
     nativeBuildInputs = [
       verifyElf
-      prebuiltUpstreamGlibcCeilingFixture
-      prebuiltUpstreamSiblingLibFixture
       pkgs.binutils # readelf (compute the fixture glibc ceilings)
       pkgs.patchelf # craft the absolute-RPATH and libpython failure cases
       pkgs.coreutils
@@ -219,7 +217,7 @@ let
     ];
   } ''
     set -euo pipefail
-    mkdir -p "$out"
+    WORK="$(mktemp -d)"
 
     STATIC="${staticMuslBin}/bin/static-musl-fixture"
     DYNAMIC="${dynamicNixBin}/bin/dynamic-nix-fixture"
@@ -254,12 +252,12 @@ let
     expect_pass() {
       local desc="$1"
       shift
-      if "$@" > "$out/pass.log" 2>&1; then
+      if "$@" > "$WORK/pass.log" 2>&1; then
         pass_count=$((pass_count + 1))
         echo "ok   - $desc"
       else
         echo "FAIL - $desc (expected exit 0, got non-zero)" >&2
-        cat "$out/pass.log" >&2
+        cat "$WORK/pass.log" >&2
         exit 1
       fi
     }
@@ -269,13 +267,13 @@ let
     expect_fail() {
       local desc="$1"
       shift
-      if "$@" > "$out/fail.log" 2>&1; then
+      if "$@" > "$WORK/fail.log" 2>&1; then
         echo "FAIL - $desc (expected non-zero exit, got 0)" >&2
         exit 1
       fi
-      if ! grep -q '^ERROR: ' "$out/fail.log"; then
+      if ! grep -q '^ERROR: ' "$WORK/fail.log"; then
         echo "FAIL - $desc (expected an 'ERROR: ' line on stderr)" >&2
-        cat "$out/fail.log" >&2
+        cat "$WORK/fail.log" >&2
         exit 1
       fi
       pass_count=$((pass_count + 1))
@@ -288,18 +286,18 @@ let
     expect_fail_matching() {
       local desc="$1" pattern="$2"
       shift 2
-      if "$@" > "$out/fail-match.log" 2>&1; then
+      if "$@" > "$WORK/fail-match.log" 2>&1; then
         echo "FAIL - $desc (expected non-zero exit, got 0)" >&2
         exit 1
       fi
-      if ! grep -q '^ERROR: ' "$out/fail-match.log"; then
+      if ! grep -q '^ERROR: ' "$WORK/fail-match.log"; then
         echo "FAIL - $desc (expected an 'ERROR: ' line on stderr)" >&2
-        cat "$out/fail-match.log" >&2
+        cat "$WORK/fail-match.log" >&2
         exit 1
       fi
-      if ! grep -q "$pattern" "$out/fail-match.log"; then
+      if ! grep -q "$pattern" "$WORK/fail-match.log"; then
         echo "FAIL - $desc (expected the failure to match '$pattern')" >&2
-        cat "$out/fail-match.log" >&2
+        cat "$WORK/fail-match.log" >&2
         exit 1
       fi
       pass_count=$((pass_count + 1))
@@ -342,27 +340,38 @@ let
 
     # Missing external .so: the same binary in an empty package root can no
     # longer resolve libgglmock.so.1 anywhere inside the root.
-    mkdir -p "$out/empty-root"
-    cp "$PU_BIN" "$out/empty-root/mock-engine"
+    mkdir -p "$WORK/empty-root"
+    cp "$PU_BIN" "$WORK/empty-root/mock-engine"
     expect_fail "prebuilt-upstream: missing local .so FAIL" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$PU_GLIBC_MAX" \
-      --package-root "$out/empty-root" "$out/empty-root/mock-engine"
+      --package-root "$WORK/empty-root" "$WORK/empty-root/mock-engine"
 
     # Absolute RUNPATH entry: $ORIGIN-relative only.
-    cp "$PU_BIN" "$out/abs-rpath-engine"
-    chmod +w "$out/abs-rpath-engine"
-    patchelf --set-rpath /usr/local/lib "$out/abs-rpath-engine"
+    cp "$PU_BIN" "$WORK/abs-rpath-engine"
+    chmod +w "$WORK/abs-rpath-engine"
+    patchelf --set-rpath /usr/local/lib "$WORK/abs-rpath-engine"
     expect_fail "prebuilt-upstream: absolute RUNPATH FAIL" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$PU_GLIBC_MAX" \
-      "$out/abs-rpath-engine"
+      "$WORK/abs-rpath-engine"
+
+    # Trailing-colon RUNPATH entry ($ORIGIN/lib:): empty trailing entry means CWD.
+    mkdir -p "$WORK/trail-root"
+    cp -a "$PU_ROOT/lib" "$WORK/trail-root/"
+    cp "$PU_BIN" "$WORK/trail-root/mock-engine"
+    chmod +w "$WORK/trail-root/mock-engine"
+    patchelf --set-rpath '$ORIGIN/lib:' "$WORK/trail-root/mock-engine"
+    expect_fail_matching "prebuilt-upstream: trailing-colon RUNPATH FAIL (CWD)" \
+      "empty entry" \
+      verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$PU_GLIBC_MAX" \
+      --package-root "$WORK/trail-root" "$WORK/trail-root/mock-engine"
 
     # libpython* DT_NEEDED: always rejected.
-    cp "$PU_BIN" "$out/py-engine"
-    chmod +w "$out/py-engine"
-    patchelf --add-needed libpython3.0.so "$out/py-engine"
+    cp "$PU_BIN" "$WORK/py-engine"
+    chmod +w "$WORK/py-engine"
+    patchelf --add-needed libpython3.0.so "$WORK/py-engine"
     expect_fail "prebuilt-upstream: libpython* DT_NEEDED FAIL" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$PU_GLIBC_MAX" \
-      "$out/py-engine"
+      "$WORK/py-engine"
 
     # (d) Transitive bundled-.so GLIBC ceiling (regression from the
     #     upstream llama.cpp b13467 CUDA bundle: the executable fit the
@@ -416,40 +425,40 @@ let
 
     # A ".." entry resolving OUTSIDE the package root must still FAIL,
     # with the containment error named.
-    mkdir -p "$out/escape-root/bin"
-    cp "$SIB_BIN" "$out/escape-root/bin/mock-engine"
-    chmod +w "$out/escape-root/bin/mock-engine"
-    patchelf --set-rpath '$ORIGIN/../../outside' "$out/escape-root/bin/mock-engine"
+    mkdir -p "$WORK/escape-root/bin"
+    cp "$SIB_BIN" "$WORK/escape-root/bin/mock-engine"
+    chmod +w "$WORK/escape-root/bin/mock-engine"
+    patchelf --set-rpath '$ORIGIN/../../outside' "$WORK/escape-root/bin/mock-engine"
     expect_fail_matching "prebuilt-upstream: '..' outside the package root FAIL (names containment)" \
       "resolves outside the package root" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
-      --package-root "$out/escape-root" "$out/escape-root/bin/mock-engine"
+      --package-root "$WORK/escape-root" "$WORK/escape-root/bin/mock-engine"
 
     # A "." component goes through the same containment proof: with
     # $ORIGIN/./../lib and $ORIGIN/. both resolving inside the declared
     # package root, the sibling-lib layout must still PASS.
-    mkdir -p "$out/dot-root/bin"
-    cp "$SIB_BIN" "$out/dot-root/bin/mock-engine"
-    cp -a "$SIB_ROOT/lib" "$out/dot-root/"
-    chmod +w "$out/dot-root/bin/mock-engine"
-    patchelf --set-rpath '$ORIGIN/./../lib:$ORIGIN/.' "$out/dot-root/bin/mock-engine"
+    mkdir -p "$WORK/dot-root/bin"
+    cp "$SIB_BIN" "$WORK/dot-root/bin/mock-engine"
+    cp -a "$SIB_ROOT/lib" "$WORK/dot-root/"
+    chmod +w "$WORK/dot-root/bin/mock-engine"
+    patchelf --set-rpath '$ORIGIN/./../lib:$ORIGIN/.' "$WORK/dot-root/bin/mock-engine"
     expect_pass "prebuilt-upstream: '.' component (\$ORIGIN/./../lib) PASS" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
-      --package-root "$out/dot-root" "$out/dot-root/bin/mock-engine"
+      --package-root "$WORK/dot-root" "$WORK/dot-root/bin/mock-engine"
 
     # A RUNPATH entry that escapes the package root through a SYMLINK
     # (no ".." involved) must FAIL too: $ORIGIN/escape points outside the
     # declared root, proving the realpath -m containment check closes
     # symlink escapes for every $ORIGIN-relative entry.
-    mkdir -p "$out/symlink-escape-root/bin" "$out/outside-lib"
-    ln -s "$out/outside-lib" "$out/symlink-escape-root/bin/escape"
-    cp "$SIB_BIN" "$out/symlink-escape-root/bin/mock-engine"
-    chmod +w "$out/symlink-escape-root/bin/mock-engine"
-    patchelf --set-rpath '$ORIGIN/escape' "$out/symlink-escape-root/bin/mock-engine"
+    mkdir -p "$WORK/symlink-escape-root/bin" "$WORK/outside-lib"
+    ln -s "$WORK/outside-lib" "$WORK/symlink-escape-root/bin/escape"
+    cp "$SIB_BIN" "$WORK/symlink-escape-root/bin/mock-engine"
+    chmod +w "$WORK/symlink-escape-root/bin/mock-engine"
+    patchelf --set-rpath '$ORIGIN/escape' "$WORK/symlink-escape-root/bin/mock-engine"
     expect_fail_matching "prebuilt-upstream: escaping-symlink RUNPATH FAIL (names containment)" \
       "resolves outside the package root" \
       verify-elf --class prebuilt-upstream --backend cpu --glibc-max "$SIB_GLIBC_MAX" \
-      --package-root "$out/symlink-escape-root" "$out/symlink-escape-root/bin/mock-engine"
+      --package-root "$WORK/symlink-escape-root" "$WORK/symlink-escape-root/bin/mock-engine"
 
     # Usage errors must fail with an ERROR: line as well.
     expect_fail "missing --class fails" verify-elf "$STATIC"
@@ -462,7 +471,7 @@ let
     expect_fail "invalid --glibc-max fails" \
       verify-elf --class driver-dependent --backend cuda --glibc-max abc "$STATIC"
     expect_fail "nonexistent binary fails" \
-      verify-elf --class fully-static "$out/does-not-exist"
+      verify-elf --class fully-static "$WORK/does-not-exist"
 
     echo "verify-elf-unit: all $pass_count cases passed"
     touch "$out"

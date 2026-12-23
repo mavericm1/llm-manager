@@ -35,6 +35,10 @@ permissions:
   id-token: write # actions/attest-build-provenance (OIDC)
   attestations: write # actions/attest-build-provenance
 
+concurrency:
+  group: release-llmmgr-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     name: package + attest + publish llmmgr
@@ -53,15 +57,24 @@ jobs:
 
       - name: Magic Nix Cache
         uses: DeterminateSystems/magic-nix-cache-action@v8
+        with:
+          use-flakehub: false
 
       - name: Resolve release tag
         id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::invalid release tag format: $TAG" >&2
+            exit 1
           fi
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -72,7 +85,9 @@ jobs:
         run: nix flake check
 
       - name: Package deterministic release assets (all platforms)
-        run: nix develop --command ./scripts/package-llmmgr.sh --version "${{ steps.tag.outputs.tag }}" --target all --out-dir dist/release
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: nix develop --command ./scripts/package-llmmgr.sh --version "$TAG" --target all --out-dir dist/release
 
       - name: Verify SHA256SUMS.txt
         run: |
@@ -148,6 +163,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Attest container build provenance
         uses: actions/attest-build-provenance@v2
@@ -199,6 +216,11 @@ jobs:
           contain the llmmgr binary, README.md and LICENSE; the raw file is
           the bare executable.
           EOF
+          prerelease_args=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_args+=(--prerelease)
+          fi
           gh release create "$TAG" dist/release/* \
             --title "llmmgr $TAG" \
-            --notes-file release-notes.md
+            --notes-file release-notes.md \
+            "${prerelease_args[@]}"

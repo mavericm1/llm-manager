@@ -29,9 +29,12 @@ Environment variables consumed by `llmmgr`:
 | Variable | Purpose |
 | --- | --- |
 | `HF_TOKEN` | Hugging Face token for gated repos (name configurable via `download.token_env`) |
-| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`) |
+| `HF_ENDPOINT` | Fallback Hugging Face Hub base URL override |
+| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`, fallback `LLMMGR_ROUTER_API_KEY`) |
+| `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key file or inline key (same as `--pubkey`) |
 | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME` | XDG base overrides (all honored) |
 | `LLMMGR_REPO_ROOT` | Default repo root for `engine build` (`scripts/build-engine.sh` lookup) |
+| `NIX_LD` / `NIX_GLIBC_LIB` / `NIX_GCC_LIB` / `NIX_VULKAN_LIB` | Optional NixOS compatibility-patch library hints |
 
 ## Top-level commands
 
@@ -120,7 +123,7 @@ Subcommands: `list`, `recipes`, `install`, `install-prebuilt`, `update`,
 | Invocation | Key flags |
 | --- | --- |
 | `engine list` | `--json` (name, variant, version, digest, origin, active, pinned, last_known_good, revoked, backend, linkage, install_dir) |
-| `engine recipes` | `--mode all\|prebuilt\|build` (default `all`), `--recipes-dir <dir>`, `--no-sync` (skip `knownRecipes.json` upsert; sync is the default), `--json`. Prints per-recipe HOST COMPAT verdict (`yes` / `no: <reason>`) probed from THIS machine. Catalog is embedded in the binary (zero checkout). |
+| `engine recipes` | `--mode all\|prebuilt\|build` (default `all`), `--recipes-dir <dir>`, `--sync` (default true) / `--no-sync` (skip `knownRecipes.json` upsert), `--json`. Prints per-recipe HOST COMPAT verdict (`yes` / `no: <reason>`) probed from THIS machine. Catalog is embedded in the binary (zero checkout). |
 | `engine install <name>/<variant>` | `--digest` (required when the channel lists several), `--variant` (alternative to the slash form), `--force` (activate despite a pin), plus registry flags `--registry-url`, `--channel stable\|experimental`, `--pubkey` (repeatable) |
 | `engine install-prebuilt <recipe.toml \| name/variant>` | `--activate`, `--force`, `--asset <file>` (offline local upstream asset, must hash to the recipe pin), `--companion <file>` (repeatable, recipe order), `--no-nixos-patch`, `--recipes-dir <dir>`, `--json`. Short names resolve against the embedded catalog; `mode = "build"` short names are refused with a pointer to `engine build`. |
 | `engine update` | `--engine <family>`, `--variant`, `--force` (update pinned families too), registry flags. Never silently replaces a working engine. |
@@ -132,8 +135,8 @@ Subcommands: `list`, `recipes`, `install`, `install-prebuilt`, `update`,
 | `engine rollback <name> <variant>` | Promote the family's last-known-good digest back to active |
 | `engine prune` | Remove installs no pointer, pin or live lease references; reconciles stale leases |
 | `engine build [<recipe.toml>]` | `--staged-dir <dir>` (ingest a pre-staged build), `--repo-root` (default `$LLMMGR_REPO_ROOT` or `.`), `--source-dir` (local git checkout as pinned source), `--prebuilt-file`, `--activate`, `--force`, `--json` |
-| `engine export --output <bundle.tar.zst>` | `--engine`, `--variant`, `--digest`, `--archive` (repeatable local verified archives), `--snapshot`, `--sig`, `--json` — signed offline bundle |
-| `engine import <bundle.tar.zst>` | `--activate`, `--force`, `--engine`, `--variant`, `--digest`, `--json` — zero network I/O |
+| `engine export --output <bundle.tar.zst>` | `--engine`, `--variant`, `--digest`, `--archive` (repeatable local verified archives), `--snapshot`, `--sig`, `--json`, plus registry flags (`--registry-url`, `--channel`, `--pubkey`) — signed offline bundle (includes companions) |
+| `engine import <bundle.tar.zst>` | `--activate`, `--force`, `--engine`, `--variant`, `--digest`, `--json`, plus `--registry-url`, `--pubkey` — zero network I/O |
 
 ## Router catalog — `llmmgr catalog <sub>`
 
@@ -193,7 +196,7 @@ foreground. Ctrl-C / SIGINT / SIGTERM shut the engine down cleanly.
 | --- | --- |
 | `--engine` | Family: `auto` (default) or explicit name (e.g. `llama.cpp`) |
 | `--variant` | Explicit variant filter (e.g. `cpu-avx2`) |
-| `--backend` | `cpu` \| `cuda` \| `vulkan` \| `metal` |
+| `--backend` | `cpu` \| `cuda` \| `vulkan` \| `sycl` \| `rocm` (alias `hip`) \| `metal` |
 | `--engine-bin <path>` | External engine binary (absolute path); bypasses registry selection |
 | `--explain` | Deterministic engine-selection report (hardware evidence, every rejected recipe + reason, selected recipe) |
 | `--quant` | Quantization override for the pull fallback |
@@ -258,10 +261,11 @@ persisted to the local benchmark cache):
 
 | Flag | Meaning |
 | --- | --- |
-| `--engine` / `--variant` / `--backend` / `--engine-bin` | Engine selection (same semantics as `run`) |
+| `--engine` / `--variant` / `--backend` / `--engine-bin` | Engine selection (same semantics as `run`; supports `cpu`, `cuda`, `vulkan`, `sycl`, `rocm`/`hip`, `metal`) |
 | `--profile` | Named runtime profile |
-| `--prompt-tokens` / `--gen-tokens` | Synthetic prompt / completion size |
-| `--runs` / `--warmup` | Measured iterations (median) / unrecorded warmups |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--extra-arg` |
+| `--prompt-tokens` / `--gen-tokens` | Synthetic prompt / completion size (defaults `64` / `32`) |
+| `--runs` / `--warmup` | Measured iterations (median) / unrecorded warmups (defaults `3` / `1`) |
 | `--llama-bench <path>` | Measure kernel throughput via llama-bench JSON instead |
 | `--no-save` | Do not persist the record |
 | `--json` | The benchmark record as JSON |
@@ -275,8 +279,8 @@ model ref substring or set digest.
 ### `llmmgr bench import-community <bundle.json>`
 
 Verifies a signed community benchmark bundle (`--sig <file>`, default
-`<bundle>.minisig`; `--json`) and caches verified submissions as trusted
-secondary ranking evidence.
+`<bundle>.minisig`; `--registry-url`, `--pubkey` repeatable; `--json`) and
+caches verified submissions as trusted secondary ranking evidence.
 
 ### `llmmgr optimize <model>`
 

@@ -571,7 +571,7 @@ func TestSanitizedEnv(t *testing.T) {
 	t.Setenv("HF_TOKEN", "secret")
 	t.Setenv("LD_PRELOAD", "/evil.so")
 
-	env := sanitizedEnv()
+	env := adapters.SanitizedEnv("HF_HUB_OFFLINE=1")
 	if !hasEnv(env, "HF_HUB_OFFLINE=1") {
 		t.Errorf("env missing HF_HUB_OFFLINE=1: %v", env)
 	}

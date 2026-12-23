@@ -8,7 +8,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 )
@@ -61,8 +60,15 @@ func NewBodyLimiter(perRequest, global int64) *BodyLimiter {
 	return &BodyLimiter{perRequest: perRequest, global: global}
 }
 
+var bodyChunkPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, bodyChunkSize)
+		return &b
+	},
+}
+
 // Read reads r.Body under both limits and returns the exact bounded body
-// bytes plus the release function for the reserved global budget. It
+// bytes plus an idempotent release function for the reserved global budget. It
 // rejects an oversized declared Content-Length without reading the body,
 // and stops (releasing its reservation) as soon as a chunked body grows
 // past either limit. Read errors other than the size limits are propagated.
@@ -79,29 +85,58 @@ func (bl *BodyLimiter) Read(r *http.Request) ([]byte, func(), error) {
 			return nil, nil, ErrBodyTooLarge
 		}
 		reserved = r.ContentLength
+
+		// Known-length fast path: read directly into the destination slice
+		// without an intermediate chunk buffer or double copy. Probe 1 extra
+		// byte after ContentLength to reject bodies that exceed the declared
+		// size (e.g. forged requests without net/http server capping).
+		buf := make([]byte, r.ContentLength)
+		n, err := io.ReadFull(r.Body, buf)
+		switch {
+		case err == nil:
+			// Check for trailing bytes beyond ContentLength.
+			var extra [1]byte
+			en, eerr := r.Body.Read(extra[:])
+			if en > 0 {
+				// Body exceeded declared Content-Length; enforce limits.
+				buf = append(buf, extra[:en]...)
+				if int64(len(buf)) > bl.perRequest || !bl.reserve(int64(en)) {
+					bl.release(reserved)
+					return nil, nil, ErrBodyTooLarge
+				}
+				reserved += int64(en)
+				return bl.readChunkedTail(r.Body, buf, reserved)
+			}
+			if eerr != nil && !errors.Is(eerr, io.EOF) {
+				bl.release(reserved)
+				return nil, nil, eerr
+			}
+			return buf, bl.makeRelease(reserved), nil
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+			buf = buf[:n]
+			return buf, bl.makeRelease(reserved), nil
+		default:
+			bl.release(reserved)
+			return nil, nil, err
+		}
 	}
 
-	capHint := int64(bodyChunkSize)
-	if r.ContentLength > 0 {
-		capHint = r.ContentLength
-	}
-	buf := make([]byte, 0, capHint)
-	tmp := make([]byte, bodyChunkSize)
+	buf := make([]byte, 0, bodyChunkSize)
+	return bl.readChunkedTail(r.Body, buf, reserved)
+}
+
+func (bl *BodyLimiter) readChunkedTail(body io.Reader, buf []byte, reserved int64) ([]byte, func(), error) {
+	tmpPtr := bodyChunkPool.Get().(*[]byte)
+	tmp := *tmpPtr
+	defer bodyChunkPool.Put(tmpPtr)
 
 	for {
-		n, err := r.Body.Read(tmp)
+		n, err := body.Read(tmp)
 		if n > 0 {
-			// Per-request limit (chunked bodies only; a declared-length
-			// body is capped by the HTTP server at ContentLength).
 			if int64(len(buf))+int64(n) > bl.perRequest {
 				bl.release(reserved)
 				return nil, nil, ErrBodyTooLarge
 			}
-			// Extend the global reservation for bytes beyond what is
-			// already reserved. The reservation is MONOTONIC: a body
-			// whose declared Content-Length was reserved up front never
-			// shrinks its reservation as smaller chunks arrive (a
-			// shrinking reservation would leak the difference).
 			target := int64(len(buf)) + int64(n)
 			if target > reserved {
 				if !bl.reserve(target - reserved) {
@@ -121,8 +156,17 @@ func (bl *BodyLimiter) Read(r *http.Request) ([]byte, func(), error) {
 		}
 	}
 
-	release := func() { bl.release(reserved) }
-	return buf, release, nil
+	return buf, bl.makeRelease(reserved), nil
+}
+
+// makeRelease returns an idempotent release closure so callers can release
+// the body budget eagerly (e.g. when upstream finishes reading the request
+// body) while keeping a deferred fallback release safe.
+func (bl *BodyLimiter) makeRelease(reserved int64) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() { bl.release(reserved) })
+	}
 }
 
 // reserve atomically adds n bytes to the global budget, reporting false
@@ -274,13 +318,18 @@ func scanJSONString(body []byte, i int) (contentEnd, next int, err error) {
 
 // decodeJSONString decodes the quoted JSON string span [start, end).
 // Unescaped values are decoded without any intermediate copy beyond the
-// returned string itself.
+// returned string itself. Escaped JSON strings use encoding/json so RFC 8259
+// escapes like "\/" and UTF-16 surrogate pairs decode accurately.
 func decodeJSONString(body []byte, start, end int) (string, error) {
 	raw := body[start+1 : end-1]
 	if bytes.IndexByte(raw, '\\') < 0 {
 		return string(raw), nil
 	}
-	return strconv.Unquote(string(body[start:end]))
+	var s string
+	if err := json.Unmarshal(body[start:end], &s); err != nil {
+		return "", ErrModelMissing
+	}
+	return s, nil
 }
 
 // rewriteModelID returns body with the top-level "model" value replaced by
@@ -297,6 +346,24 @@ func rewriteModelID(body []byte, m modelSpan, translated string) []byte {
 	out = append(out, quoted...)
 	out = append(out, body[m.spanEnd:]...)
 	return out
+}
+
+// rewriteModelReader returns an io.Reader and exact Content-Length for body
+// with the top-level "model" value replaced by translated without allocating
+// a second copy of the full request body (preserving large base64 vision
+// payloads zero-copy).
+func rewriteModelReader(body []byte, m modelSpan, translated string) (io.Reader, int64) {
+	quoted, err := json.Marshal(translated)
+	if err != nil {
+		return bytes.NewReader(body), int64(len(body))
+	}
+	length := int64(len(body) - (m.spanEnd - m.spanStart) + len(quoted))
+	r := io.MultiReader(
+		bytes.NewReader(body[:m.spanStart]),
+		bytes.NewReader(quoted),
+		bytes.NewReader(body[m.spanEnd:]),
+	)
+	return r, length
 }
 
 // ---------------------------------------------------------------------------

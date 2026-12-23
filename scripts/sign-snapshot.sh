@@ -56,7 +56,7 @@ command -v python3 >/dev/null 2>&1 ||
 needs_minisign=0
 for arg in "$@"; do
   case "$arg" in
-    --secret-key | --pubkey) needs_minisign=1 ;;
+    --secret-key | --secret-key=* | --pubkey | --pubkey=*) needs_minisign=1 ;;
   esac
 done
 if [ "$needs_minisign" -eq 1 ]; then

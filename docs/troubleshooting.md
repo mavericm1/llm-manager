@@ -9,7 +9,7 @@
 | Engine exits before readiness | Use `llmmgr logs` to find the failed instance and `llmmgr logs <instance>` to read stderr. Check memory, context size and required libraries. |
 | Router returns 404 | Match the public catalog ID exactly, check router exposure and reload the catalog. |
 | Router returns 503 | Check provisioning, hardware fit and startup logs. Serving never downloads a missing engine or model. |
-| Router returns 429 or 504 | Check queue pressure and cold-load duration. Retry after current streams finish. Review [timeouts](configuration.md) before increasing concurrency. |
+| Router returns 429 or 504 | Check queue pressure and cold-load duration. Retry after current streams finish. Review [timeouts](configuration.md#configtoml) before increasing concurrency. |
 | Removal refused | Stop the active workload. Check `llmmgr ps` for remaining leases. |
 
 For a bug report include the version, platform, engine variant, selected quantization and relevant redacted log lines. Omit tokens, signed URLs and private prompts.

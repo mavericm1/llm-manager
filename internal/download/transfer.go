@@ -236,7 +236,9 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 	// Live transfer registry (optional): register on start under a
 	// dedicated cancellable context (Tracker.Stop/Cancel abort through it)
 	// and uninstall on return. The gate blocks the streaming loop between
-	// chunk writes while the transfer is paused.
+	// chunk writes while the transfer is paused (lock-free fast path). If
+	// Cancel discarded the transfer mid-stream, clean up .partial and
+	// bookkeeping once the file handle is closed so no raced files survive.
 	if c.Tracker != nil {
 		label := strings.TrimSpace(req.Label)
 		if label == "" {
@@ -251,8 +253,14 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 			BookkeepingPath: bkPath,
 			Cancel:          cancel,
 		})
-		defer c.Tracker.Unregister(trackID)
-		ts.gate = func() error { return c.Tracker.wait(trackID, ctx) }
+		tr := c.Tracker.lookupTransfer(trackID)
+		defer func() {
+			c.Tracker.Unregister(trackID)
+			if tr != nil && tr.discarded.Load() {
+				ts.discard()
+			}
+		}()
+		ts.gate = func() error { return waitTransfer(tr, ctx) }
 	}
 
 	for mi := 0; mi < len(req.URLs); mi++ {
@@ -361,13 +369,14 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 			ts.offset = partialSize(ts.partial)
 			return Result{}, outcomeRetry, nil
 		}
-		return verifyAndPromote(ts, rawURL)
+		return verifyAndPromote(ctx, ts, rawURL)
 
 	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
 		// 416: the stale .partial cannot be resumed — discard it and retry
 		// from byte 0.
 		_ = os.Remove(ts.partial)
 		ts.offset = 0
+		ts.resumedFrom = 0
 		ts.lastErr = fmt.Errorf("download: %s: 416 Range Not Satisfiable; discarded .partial, restarting from byte 0", RedactURL(rawURL))
 		return Result{}, outcomeRetry, nil
 
@@ -405,7 +414,7 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 // directory, and bookkeeping cleanup. On ANY mismatch the corrupt .partial
 // and bookkeeping entry are deleted, DestPath is never touched, and the
 // typed ErrDigestMismatch / ErrSizeMismatch is returned.
-func verifyAndPromote(ts *transferState, rawURL string) (Result, outcome, error) {
+func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Result, outcome, error) {
 	sizeNow := partialSize(ts.partial)
 	ts.emit(ProgressEvent{
 		Phase:            PhaseVerifying,
@@ -415,8 +424,11 @@ func verifyAndPromote(ts *transferState, rawURL string) (Result, outcome, error)
 		TotalBytes:       ts.req.ExpectedSize,
 	})
 
-	hash, size, err := hashFile(ts.partial)
+	hash, size, err := hashFileCtx(ctx, ts.partial)
 	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}, outcomeFatal, ctx.Err()
+		}
 		ts.lastErr = fmt.Errorf("download: hash %s: %w", ts.partial, err)
 		return Result{}, outcomeRetry, nil
 	}
@@ -487,7 +499,7 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 	redacted := RedactURL(rawURL)
 	lastEmit := int64(-progressEmitInterval) // force an emit on the first chunk
 	var written int64
-	buf := make([]byte, 32*1024)
+	buf := make([]byte, 256*1024)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -503,11 +515,6 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 				return fmt.Errorf("download: write %s: %w", partialPath, werr)
 			}
 			written += int64(n)
-			if gate != nil {
-				if err := gate(); err != nil {
-					return err
-				}
-			}
 			if written-lastEmit >= progressEmitInterval {
 				lastEmit = written
 				emit(ProgressEvent{
@@ -623,20 +630,35 @@ func redirectedCrossOrigin(requestedURL string, resp *http.Response) bool {
 	return origin(resp.Request.URL) != origin(u)
 }
 
-// hashFile SHA-256 hashes the ENTIRE file at path from byte 0 and returns the
-// lowercase hex digest and the exact byte count.
-func hashFile(path string) (string, int64, error) {
+// hashFileCtx SHA-256 hashes the ENTIRE file at path from byte 0 with a
+// 256 KiB read buffer while checking ctx cancellation between chunks, and
+// returns the lowercase hex digest and the exact byte count.
+func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	size, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, err
+	buf := make([]byte, 256*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+			total += int64(n)
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return "", 0, rerr
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), size, nil
+	return hex.EncodeToString(h.Sum(nil)), total, nil
 }
 
 // promoteFile atomically promotes the staged .partial to dest: fsync the

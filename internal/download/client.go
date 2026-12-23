@@ -121,13 +121,32 @@ func (c *Client) Do(ctx context.Context, method, rawURL string, header http.Head
 	return resp, nil
 }
 
+// defaultDownloadTransport is shared by download.Clients when HTTPClient is
+// nil: it leaves overall body streaming unbounded (for multi-GB models) while
+// bounding TCP dial, TLS handshake, and response-header stalls so a hung CDN
+// socket fails cleanly instead of blocking indefinitely.
+var defaultDownloadTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	ForceAttemptHTTP2:     true,
+	MaxIdleConns:          64,
+	MaxIdleConnsPerHost:   16,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   15 * time.Second,
+	ResponseHeaderTimeout: 30 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
 // effectiveClient returns a shallow copy of the configured HTTP client with
 // the mandatory redirect policy enforced: bounded redirect count, HTTPS
 // enforcement on every hop, and explicit Authorization handling per origin.
 func (c *Client) effectiveClient(trusted string) *http.Client {
 	base := c.HTTPClient
 	if base == nil {
-		base = &http.Client{}
+		base = &http.Client{Transport: defaultDownloadTransport}
 	}
 	cc := *base // shallow copy: shares the Transport, isolates CheckRedirect
 	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {

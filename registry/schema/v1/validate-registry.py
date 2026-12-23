@@ -729,7 +729,7 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
     )
 
     formats = check_str_list(
-        artifact, "formats", where, errors, nonempty=True, pattern=RE_FORMAT
+        artifact, "formats", where, errors, nonempty=True, pattern=RE_FORMAT, dedupe=True
     )
 
     # supported_architectures: OPTIONAL/nullable. Omitted or explicit null =
@@ -1357,12 +1357,7 @@ def main(argv: list[str]) -> int:
     known_revoked: list[str] = []
     if args.state is not None:
         state_path = Path(args.state)
-        try:
-            state_bytes = state_path.read_bytes()
-        except OSError as exc:
-            raise ValidatorError(
-                "IO_ERROR", f"cannot read state file '{state_path}': {exc}"
-            )
+        state_bytes = read_bounded(state_path, MAX_INDEX_BYTES, "SIZE_EXCEEDED", "state")
         try:
             state = strict_json_loads(state_bytes, "state")
         except ValueError as exc:

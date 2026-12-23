@@ -5,21 +5,23 @@
 | `llama.cpp/cpu-generic` | GGUF | `fully-static` (musl, Nix `pkgsStatic`) | none | any x86_64 Linux |
 | `llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU (resolver filters on `cpu_features`) | any x86_64 Linux |
 | `llama.cpp/cuda12` | GGUF | `driver-dependent` (CUDA 12.8.1 statically linked, glibc ≥ 2.35, standard loader) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/vulkan` | GGUF | `driver-dependent` (source build, glibc ≥ 2.35) | Vulkan loader + driver (`libvulkan.so.1`, API ≥ 1.2) | Ubuntu 22.04-class distros |
 | `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
 | `llama.cpp/prebuilt-sycl-fp16`, `prebuilt-sycl-fp32` | GGUF | `prebuilt-upstream` | Intel Level Zero, oneAPI 2026.2, OpenSSL 3 | Linux x86_64, glibc ≥ 2.39 |
 | `llama.cpp/rocm` | GGUF | `driver-dependent` | ROCm 6.4.4, RDNA 3/3.5/4 targets listed in the recipe | Linux x86_64, glibc ≥ 2.35 |
 | `prism-llama.cpp/prebuilt-sycl-fp16-b12389`, `prebuilt-sycl-fp32-b12389` | GGUF | `prebuilt-upstream` | Intel Level Zero and oneAPI 2025.3.3 | Linux x86_64, glibc ≥ 2.39 |
 | `prism-llama.cpp/prebuilt-rocm-b12389` | GGUF | `prebuilt-upstream` | ROCm 7.2 and OpenSSL 3 | Linux x86_64, glibc ≥ 2.39 |
 | `prism-llama.cpp/prebuilt-cuda124-b12389`, `prebuilt-cuda128-b12389`, `prebuilt-cuda133-b12389` | GGUF | `prebuilt-upstream` | Host CUDA 12.4, 12.8 or 13.3 runtime, cuBLAS, cuBLASLt and OpenSSL 3 | Linux x86_64, glibc ≥ 2.35 |
-| `stable-diffusion.cpp/prebuilt-rocm-master-1288` | GGUF, safetensors | `prebuilt-upstream` | ROCm 10.1.0 including hipBLASLt | Linux x86_64, glibc ≥ 2.39 |
+| `stable-diffusion.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-metal` | GGUF, safetensors | `prebuilt-upstream` (`sd-server`, `/v1/images/*`) | none (CPU) / Vulkan loader (`libvulkan.so.1`) / Apple Silicon Metal | Linux x86_64 (glibc ≥ 2.38), Apple Silicon macOS |
+| `stable-diffusion.cpp/prebuilt-rocm-master-1288` | GGUF, safetensors | `prebuilt-upstream` (`sd-server`, `/v1/images/*`) | ROCm 10.1.0 including hipBLASLt | Linux x86_64, glibc ≥ 2.39 |
 | `mistral.rs/prebuilt-cuda132-sm*`, `prebuilt-cuda133-sm90` | GGUF, safetensors | `prebuilt-upstream` | Driver ≥ 580.65.06, CUDA 13.2 for SM 80/86/89/100/120 or 13.3 for SM 90 | Linux x86_64, glibc ≥ 2.35 |
-| `seppia/prebuilt-cuda13-v0.8.3` | GGUF, safetensors | `prebuilt-upstream` | Driver ≥ 580.65.06, CUDA 13.4 | Linux x86_64, glibc ≥ 2.35 |
+| `seppia/prebuilt-cuda12`, `prebuilt-cuda13-v0.8.3` | GGUF, safetensors | `prebuilt-upstream` | NVIDIA driver + CUDA 12 (SM 80+) or CUDA 13.4 (driver ≥ 580.65.06) | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/vulkan`, `cuda12`, `rocm` | GGUF | Experimental `driver-dependent` source builds | AVX2, F16C, FMA and a matching GPU runtime | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
 | `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |
 | `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
 | `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
-| `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official release + cudart companion, glibc ≥ 2.38) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 24.04-class distros |
 | `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
 | `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official release, glibc ≥ 2.35) | none | any x86_64 Linux |
 | `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
@@ -57,17 +59,18 @@ the embedded catalog now ships upstream recipes that need no
 compilation:
 
 - `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12`,
-  `prebuilt-metal` plus the Tier-1 additions
-  `prebuilt-cpu-aarch64`, `prebuilt-vulkan-aarch64`, `prebuilt-cuda13` and
-  `prebuilt-cuda13-aarch64` (CUDA 13.5, driver floor 580.65.06);
-  `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86`
-  plus `prebuilt-metal`, `prebuilt-cpu-aarch64` and the SM fan-out
-  `prebuilt-cuda128-sm80/sm89/sm90/sm100/sm120` +
-  `prebuilt-cuda129-sm121-aarch64`; `llamAmpere/prebuilt-cuda12-sm86`
-  (the RTX 30-series / Ampere SM
-  86-specialized llama.cpp fork); the `prism-llama.cpp` family (CPU /
-  Vulkan / Metal, x86_64 + ARM64); and
-  the `llama-cpp-turboquant` family (CPU / Vulkan)
+  `prebuilt-metal`, `prebuilt-sycl-fp16`, `prebuilt-sycl-fp32`, plus the
+  Tier-1 additions `prebuilt-cpu-aarch64`, `prebuilt-vulkan-aarch64`,
+  `prebuilt-cuda13` and `prebuilt-cuda13-aarch64` (CUDA 13.5, driver floor
+  580.65.06); `mistral.rs/prebuilt-cpu`, `prebuilt-metal`,
+  `prebuilt-cpu-aarch64`, CUDA 12.8/12.9/13.2/13.3 SM fan-outs
+  (`prebuilt-cuda128-sm80..sm120`, `prebuilt-cuda129-sm121-aarch64`,
+  `prebuilt-cuda132-sm80..sm120`, `prebuilt-cuda133-sm90`);
+  `llamAmpere/prebuilt-cuda12-sm86` (RTX 30-series / Ampere SM 86);
+  `prism-llama.cpp` (CPU / Vulkan / Metal / CUDA / ROCm / SYCL);
+  `llama-cpp-turboquant` (CPU / Vulkan); `seppia` (CUDA 12 / CUDA 13); and
+  `stable-diffusion.cpp` (`sd-server`, CPU / Vulkan / Metal / ROCm for
+  image generation and editing)
   — install with `llmmgr engine install-prebuilt <recipe.toml>` or
   the embedded-catalog short name `llmmgr engine install-prebuilt
   llama.cpp/prebuilt-cpu --activate` (see below).
@@ -113,13 +116,14 @@ clarification](licensing/redistribution-review.md)).
 
 The recipe catalog is **embedded in the binary** (`//go:embed
 recipes/*/*.toml`, single source of truth — zero duplicated recipe
-files). The one static `llmmgr` binary therefore carries all shipped
-recipes and the super-clean short-name UX works from ANY working directory
-on ANY Linux host with **no repository checkout at all**:
+files). The one `llmmgr` binary therefore carries all shipped recipes and the
+short-name UX works from ANY working directory on Linux (`x86_64`/`aarch64`)
+and Apple Silicon macOS (`darwin/aarch64`) with **no repository checkout at
+all**:
 
 ```sh
 # See the whole catalog with a per-recipe verdict for THIS machine
-# (OS/arch, CPU features, glibc, NVIDIA driver/SM, Vulkan):
+# (OS/arch, CPU features, glibc, NVIDIA CUDA, Vulkan, Intel SYCL, AMD ROCm, Metal):
 llmmgr engine recipes
 llmmgr engine recipes --mode prebuilt     # only the installable prebuilt recipes
 

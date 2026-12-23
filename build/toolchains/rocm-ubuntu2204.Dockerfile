@@ -50,7 +50,8 @@
 #   API; the amd64 manifest it selects is what this baseline builds on).
 #   0H release work re-pins the FINAL image (this Dockerfile's build output)
 #   by digest in the recipe, exactly like cuda12.
-FROM rocm/dev-ubuntu-22.04:6.4.4@sha256:af175a51072a2ea8d501c4b0fae5b5628d5138e6142ec49b830a87a459b488cd
+ARG ROCM_BASE_IMAGE=rocm/dev-ubuntu-22.04:6.4.4@sha256:af175a51072a2ea8d501c4b0fae5b5628d5138e6142ec49b830a87a459b488cd
+FROM ${ROCM_BASE_IMAGE}
 
 ENTRYPOINT []
 
@@ -70,6 +71,7 @@ RUN apt-get update \
       ca-certificates \
       curl \
       python3 \
+      zstd \
       rocblas-dev \
       hipblas-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -87,3 +89,5 @@ RUN set -eux; \
     ldd --version | head -n1; \
     hipconfig --version; \
     hipcc --version | head -n1
+
+CMD ["/bin/bash"]

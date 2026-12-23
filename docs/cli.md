@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from built-in help. Run `llmmgr <command> --help` for individual flags.
+Generated from built-in help. Run `llmmgr <command> --help` for live usage.
 
 ## llmmgr
 
@@ -128,4 +128,528 @@ Usage:
 
 Run "llmmgr bench list --help" or "llmmgr bench import-community --help"
 for subcommand-specific options.
+```
+
+## Leaf command options
+
+### llmmgr run
+
+```text
+usage: llmmgr run [options] <model-ref>
+
+options:
+  -alias string
+    	router-facing public model ID served under GET /v1/models (default: derived from the model reference)
+  -backend string
+    	explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal
+  -batch int
+    	logical batch size (0 = engine default)
+  -channel string
+    	registry channel: stable (default) or experimental
+  -ctx int
+    	context window in tokens (0 = engine default)
+  -embeddings
+    	request an embeddings-capable workload
+  -engine string
+    	engine family: auto (default) or an explicit name (e.g. llama.cpp) (default "auto")
+  -engine-bin string
+    	external engine binary (absolute path); bypasses registry selection
+  -explain
+    	print the deterministic engine selection report
+  -extra-arg value
+    	additional engine argument, appended verbatim (repeatable)
+  -flash-attention
+    	flash attention: on/off (default: engine)
+  -gpu-layers value
+    	GPU layer offload count (-1 = all, 0 = CPU only)
+  -kv-cache-type-k string
+    	K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+  -kv-cache-type-v string
+    	V-cache type (same vocabulary as --kv-cache-type-k)
+  -profile string
+    	named runtime profile from profiles.toml (explicit flags override it)
+  -pubkey value
+    	trusted Minisign public key file or inline key (repeatable)
+  -quant string
+    	quantization override for the pull fallback
+  -registry-url string
+    	registry base URL (overrides config engine.registry_url)
+  -slots int
+    	parallel request slots (0 = engine default)
+  -startup-timeout duration
+    	bound engine startup readiness timeout (default 5m)
+  -threads int
+    	CPU thread count (0 = engine default)
+  -variant string
+    	explicit engine variant filter (e.g. cpu-avx2)
+  -vision
+    	request a vision workload (requires an mmproj member)
+```
+
+### llmmgr serve
+
+```text
+usage: llmmgr serve [options]
+
+options:
+  -api-key string
+    	bearer API key (else LLMMGR_API_KEY, else the configured key env)
+  -channel string
+    	registry channel: stable (default) or experimental
+  -host string
+    	bind host (default: config router.bind host)
+  -idle-ttl duration
+    	unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)
+  -load-timeout duration
+    	bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
+  -max-body-mb int
+    	per-request body limit in MiB; 413 beyond (default: config router.max_body_mb, else 16)
+  -max-loaded int
+    	number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)
+  -max-queue int
+    	maximum queued waiters; 429 beyond (default: config router.max_queue, else 32)
+  -min-residency duration
+    	minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)
+  -orphan-load-grace duration
+    	keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)
+  -placement-policy string
+    	multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)
+  -port int
+    	bind port; 0 selects an ephemeral port (default: config router.bind port) (default -1)
+  -pubkey value
+    	trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    	registry base URL (overrides config engine.registry_url)
+  -startup-timeout duration
+    	bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))
+```
+
+### llmmgr pull
+
+```text
+usage: llmmgr pull [options] <model-ref>
+
+options:
+  -include-vision
+    	include the vision projector (mmproj) member
+  -mmproj string
+    	projector disambiguator when the repository has several
+  -quant string
+    	quantization override (merged with the reference quant)
+  -refresh
+    	force the full pipeline even when a pinned set is already on disk
+```
+
+### llmmgr import
+
+```text
+usage: llmmgr import [options] <file.gguf|snapshot-dir>
+       llmmgr import --scan [options] <dir>
+
+options:
+  -alias value
+    	record a user-chosen lookup alias on the set (repeatable)
+  -catalog
+    	also register each imported set as a router-exposed catalog entry (downloadableModels.json)
+  -copy
+    	copy the content into the model directory (default: symlink)
+  -dry-run
+    	with --scan: print the discovered models without hashing or modifying any store
+  -json
+    	print structured JSON output (progress goes to stderr)
+  -mmproj string
+    	companion vision projector file to import alongside (GGUF file imports only)
+  -name string
+    	display repo name (default: sanitized filename stem)
+  -quant string
+    	quantization label
+  -scan
+    	scan <dir> recursively for GGUF & safetensors models instead of importing a single file/snapshot
+  -symlink
+    	create a managed symlink to the file (default)
+```
+
+### llmmgr search
+
+```text
+usage: llmmgr search [options] <query>
+
+  <query> is the free-text Hugging Face model search term.
+  Results carry the canonical "hf:<org>/<repo>" pull reference.
+
+options:
+  -format string
+    	format filter: gguf (default), safetensors or all (default "gguf")
+  -json
+    	print the results as a JSON array
+  -limit int
+    	maximum results (1-100, default 15) (default 15)
+  -sort string
+    	ordering: downloads (default), likes, trending or lastModified (default "downloads")
+```
+
+### llmmgr quants
+
+```text
+usage: llmmgr quants [options] <hf-ref-or-alias>
+
+  <hf-ref-or-alias> is an aliases.toml name or
+  "hf:<org>/<repo>[:<quant>][@<rev>]". An explicit :<quant> still
+  lists EVERY quant of the repository (with a note).
+
+options:
+  -json
+    	print the quant report as JSON
+```
+
+### llmmgr list
+
+```text
+Usage of list:
+  -json
+    	print the model sets as a JSON array
+```
+
+### llmmgr inspect
+
+```text
+Usage of inspect:
+  -json
+    	print the full inspection report as JSON
+```
+
+### llmmgr rm
+
+```text
+Usage of rm:
+  -yes
+    	skip the confirmation prompt
+```
+
+### llmmgr ps
+
+```text
+Usage of ps:
+  -json
+    	print the process leases as a JSON array
+```
+
+### llmmgr tui
+
+```text
+usage: llmmgr tui [options]
+
+Start the interactive terminal user interface.
+
+options:
+  --tab             initial tab (default "dashboard")
+  --no-mouse        disable mouse support (clicks and wheel scrolling)
+  --registry-url    registry base URL (overrides config engine.registry_url)
+  --channel         registry channel: stable (default) or experimental
+  --pubkey          trusted Minisign public key file or inline key (repeatable)
+  -h                print this help
+```
+
+### llmmgr optimize
+
+```text
+usage: llmmgr optimize [options] <model-query>
+
+options:
+  -engine string
+    	engine family: auto (all installed engines) or an explicit name (e.g. llama.cpp) (default "auto")
+  -engine-bin string
+    	external engine binary (absolute path); bypasses registry selection
+  -force
+    	re-measure every candidate instead of reusing cached matching records
+  -gen-tokens int
+    	generated tokens per completion (default 32)
+  -goal string
+    	optimization goal: balanced (default), throughput, latency or memory (default "balanced")
+  -json
+    	print the optimize report as JSON
+  -profiles string
+    	comma-separated named profiles from profiles.toml to evaluate (default: conservative built-in candidates)
+  -prompt-tokens int
+    	synthetic prompt size in tokens (default 32)
+  -runs int
+    	measured iterations (median aggregation) (default 2)
+  -save-profile string
+    	save the winning options as this named profile in profiles.toml
+  -warmup int
+    	unrecorded warmup completions (default 1)
+```
+
+### llmmgr catalog add
+
+```text
+usage: llmmgr catalog add [options] <id> <ref>
+
+<ref> is one of:
+  hf:<org>/<repo>[:<quant>][@<rev>]     canonical Hub reference
+  local:<repo>[:<quant>][@<rev>]        locally imported model set
+  sha256:<64-hex>                       exact model set digest
+  <alias|digest-prefix>                 an imported local model (resolved to its canonical ref)
+
+options:
+  -batch int
+    	logical batch size (0 = engine default)
+  -capabilities string
+    	comma-separated capability slugs (e.g. chat,completions,embeddings,vision,multimodal,image_generation)
+  -ctx int
+    	context window in tokens (0 = engine default)
+  -description string
+    	human-readable description
+  -embeddings
+    	request an embeddings-capable workload
+  -engine-policy string
+    	engine selection policy: auto or an explicit family (default "auto")
+  -extra-arg value
+    	additional engine argument, appended verbatim (repeatable)
+  -flash-attention
+    	flash attention: on/off (default: engine)
+  -gpu-layers value
+    	GPU layer offload count (-1 = all, 0 = CPU only)
+  -kv-cache-type-k string
+    	K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+  -kv-cache-type-v string
+    	V-cache type (same vocabulary as --kv-cache-type-k)
+  -no-router
+    	register the model without exposing it on the router
+  -profile string
+    	named runtime profile from profiles.toml persisted with the entry (explicit flags override it)
+  -quant string
+    	quantization (normalized to lowercase)
+  -revision string
+    	pinned revision or ref (default: main)
+  -slots int
+    	parallel request slots (0 = engine default)
+  -threads int
+    	CPU thread count (0 = engine default)
+  -vision
+    	request a vision workload (requires an mmproj member)
+```
+
+### llmmgr profile set
+
+```text
+usage: llmmgr profile set <name> [options]
+
+options:
+  -batch int
+    	logical batch size (0 = engine default)
+  -ctx int
+    	context window in tokens (0 = engine default)
+  -description string
+    	human-readable profile description
+  -embeddings
+    	request an embeddings-capable workload
+  -extra-arg value
+    	additional engine argument, appended verbatim (repeatable)
+  -flash-attention
+    	flash attention: on/off (default: engine)
+  -gpu-layers value
+    	GPU layer offload count (-1 = all, 0 = CPU only)
+  -kv-cache-type-k string
+    	K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+  -kv-cache-type-v string
+    	V-cache type (same vocabulary as --kv-cache-type-k)
+  -slots int
+    	parallel request slots (0 = engine default)
+  -threads int
+    	CPU thread count (0 = engine default)
+  -vision
+    	request a vision workload (requires an mmproj member)
+```
+
+### llmmgr engine recipes
+
+```text
+usage: llmmgr engine recipes [options]
+
+List the Recipe Schema v1 recipe catalog embedded in this binary (or a
+--recipes-dir override) with a per-recipe host-compatibility verdict
+(OS/arch, CPU features, glibc, NVIDIA driver/SM, Vulkan):
+
+  llmmgr engine recipes
+  llmmgr engine recipes --mode prebuilt
+  llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+
+Unless --no-sync is given, the catalog is synced into knownRecipes.json
+(~/.local/state/llm-manager/) so it stays populated and inspectable.
+
+options:
+  -json
+    	print the recipe catalog as a JSON array
+  -mode string
+    	filter the catalog: all (default), prebuilt or build (default "all")
+  -no-sync
+    	skip the knownRecipes.json sync
+  -recipes-dir string
+    	discover the catalog from this recipe directory instead of the recipes embedded in this binary
+  -sync
+    	upsert the discovered catalog into knownRecipes.json (the default; kept for explicitness)
+```
+
+### llmmgr engine install
+
+```text
+usage: llmmgr engine install [options] <name>/<variant>
+
+options:
+  -channel string
+    	registry channel: stable (default) or experimental
+  -digest string
+    	install this exact artifact digest (required when the channel lists several)
+  -force
+    	activate even when the family is pinned to another digest
+  -pubkey value
+    	trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    	registry base URL (overrides config engine.registry_url)
+  -variant string
+    	explicit variant (e.g. cpu-avx2); alternative to the <name>/<variant> form
+```
+
+### llmmgr engine install-prebuilt
+
+```text
+usage: llmmgr engine install-prebuilt <recipe.toml | name/variant> [options]
+
+Install a Recipe Schema v1 mode = "prebuilt" recipe directly: the pinned
+official upstream release asset is SHA-256-verified, safely extracted
+(in-root symlinks allowed for linkage "prebuilt-upstream") and installed
+under engines/<name>/<variant>/<version>/<digest>/ with origin
+"prebuilt-upstream".
+
+  # Short name from the recipes embedded in this binary (zero checkout):
+  llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+  llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
+
+  # Or a recipe file on disk (verbatim historical form):
+  llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-vulkan.toml
+  llmmgr engine install-prebuilt recipe.toml --asset ./llama-bin.tar.gz --activate
+
+options:
+  -activate
+    	promote the new install to its family's active pointer
+  -asset string
+    	use this local file as the pinned upstream asset (offline install; must hash to the recipe's pinned sha256)
+  -companion value
+    	local file for one companion archive (repeatable, in recipe order)
+  -force
+    	activate even when the family is pinned to another digest
+  -json
+    	print the install result as JSON
+  -no-nixos-patch
+    	skip the NixOS interpreter/RUNPATH compatibility patch for prebuilt-upstream executables
+  -recipes-dir string
+    	resolve a <name>/<variant> short name from this recipe directory instead of the recipes embedded in this binary
+```
+
+### llmmgr engine update
+
+```text
+usage: llmmgr engine update [options]
+
+options:
+  -channel string
+    	registry channel: stable (default) or experimental
+  -engine string
+    	restrict the update to one engine family
+  -force
+    	update pinned families too (overrides the pin during activation)
+  -pubkey value
+    	trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    	registry base URL (overrides config engine.registry_url)
+  -variant string
+    	restrict the update to one variant
+```
+
+### llmmgr engine build
+
+```text
+usage: llmmgr engine build [<recipe.toml>] [options]
+
+Build an engine package from a Recipe Schema v1 recipe (or ingest an
+already-staged build directory) and install it as a local-build:
+
+  llmmgr engine build recipes/llama.cpp/cpu-avx2.toml
+  llmmgr engine build --staged-dir build/out/llama.cpp/cpu-avx2/b13449-r1
+
+The build runs scripts/build-engine.sh with explicit arguments (never a
+shell); the staged package is verified, installed under
+engines/<name>/<variant>/<version>/<local-digest>/ with origin
+"local-build", and the temp build output is removed.
+
+options:
+  -activate
+    	promote the new build to its family's active pointer
+  -force
+    	activate even when the family is pinned to another digest
+  -json
+    	print the build result as JSON (build output is streamed to stderr)
+  -prebuilt-file string
+    	use this local file as the prebuilt upstream asset (prebuilt recipes only)
+  -repo-root string
+    	repository root containing scripts/build-engine.sh (default: $LLMMGR_REPO_ROOT or ".")
+  -source-dir string
+    	use this local git checkout as the pinned source (recipe builds only)
+  -staged-dir string
+    	ingest an already-staged build directory (recipe-schema.md §10) instead of building from a recipe
+```
+
+### llmmgr engine export
+
+```text
+usage: llmmgr engine export --output <bundle.tar.zst> [options]
+
+options:
+  -archive value
+    	local verified archive file to include (repeatable); fetched from the registry when omitted
+  -channel string
+    	registry channel: stable (default) or experimental
+  -digest string
+    	restrict the export to one exact artifact digest
+  -engine string
+    	restrict the export to one engine family
+  -json
+    	print the export result as JSON
+  -output string
+    	write the signed offline bundle to this path (required)
+  -pubkey value
+    	trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    	registry base URL (overrides config engine.registry_url)
+  -sig string
+    	snapshot.json.minisig path (default: the cached signature for the channel)
+  -snapshot string
+    	snapshot.json path (default: the verified cached snapshot for the channel)
+  -variant string
+    	restrict the export to one variant
+```
+
+### llmmgr engine import
+
+```text
+usage: llmmgr engine import <bundle.tar.zst> [options]
+
+options:
+  -activate
+    	promote each installed engine to its family's active pointer
+  -digest string
+    	install only this exact artifact digest
+  -engine string
+    	install only this engine family
+  -force
+    	activate even when the family is pinned to another digest
+  -json
+    	print the import result as JSON
+  -pubkey value
+    	trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    	registry base URL (overrides config engine.registry_url)
+  -variant string
+    	install only this variant
 ```

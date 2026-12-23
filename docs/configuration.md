@@ -61,8 +61,52 @@ The timeout and capacity overrides below use zero to select defaults.
 | `max_queue` | 32 | Waiting requests |
 | `max_body_mb` | 16 MiB | Individual request limit |
 
-Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. Both remote URLs require HTTPS. The token and API key fields name environment variables. Keep their values outside TOML.
+Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. Both remote URLs require HTTPS. The token and API key fields name environment variables (note that the historical default `router.api_key_env` is `LLMGR_ROUTER_API_KEY` with one `M`, while the direct CLI fallback is `LLMMGR_API_KEY` with two `M`s; `LLMMGR_ROUTER_API_KEY` is also accepted when `api_key_env` is left at its default). Keep secret values outside TOML.
 
 Optional absolute directory overrides are `data_dir`, `models_dir`, `engines_dir`, `cache_dir`, `state_dir` and `logs_dir`. Changing a path does not migrate files. Stop the manager and move the corresponding data before switching paths.
 
-Use [profiles](quickstart.md) for per-workload settings. Explicit run flags override the selected profile. See the [store contract](contracts/store-layout.md) for JSON field definitions.
+## aliases.toml & profiles.toml
+
+Both optional files live beside `config.toml` under `$XDG_CONFIG_HOME/llm-manager/` and require `schema = 1`:
+
+```toml
+# aliases.toml — short names expanded before HF ref parsing
+schema = 1
+
+[aliases."qwen3:8b"]
+hf_ref = "hf:Qwen/Qwen3-8B-GGUF"
+quant = "Q4_K_M"
+description = "Qwen3 8B Q4_K_M"
+```
+
+```toml
+# profiles.toml — named runtime profiles (manage with `llmmgr profile set/show/list/rm`)
+schema = 1
+
+[profiles.gpu-8k]
+context_size = 8192
+gpu_layers = -1        # -1 = all layers, 0 = CPU only, N > 0 = N layers
+flash_attention = true
+kv_cache_type_k = "q8_0" # f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1
+kv_cache_type_v = "q8_0"
+parallel_slots = 2
+batch_size = 512
+# threads = 8
+# embeddings = false
+# vision = false
+# extra_args = []
+```
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `HF_TOKEN` | Hugging Face bearer token for gated repos (variable name configurable via `download.token_env`) |
+| `HF_ENDPOINT` | Override Hugging Face Hub base URL when `download.hf_endpoint` is not set explicitly |
+| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → `router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY`) |
+| `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key path or inline key (same as `--pubkey`) |
+| `LLMMGR_REPO_ROOT` | Default repository checkout root for `llmmgr engine build` (`scripts/build-engine.sh`) |
+| `NIX_LD`, `NIX_GLIBC_LIB`, `NIX_GCC_LIB`, `NIX_VULKAN_LIB` | Optional NixOS runtime-library hints used by the automatic `prebuilt-upstream` compatibility patch |
+| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Standard XDG base directory overrides |
+
+Use [profiles](quickstart.md#6-profiles-benchmarking--optimization) for per-workload settings. Explicit run flags override the selected profile. See the [store contract](contracts/store-layout.md) for JSON field definitions.

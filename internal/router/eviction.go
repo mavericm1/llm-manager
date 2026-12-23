@@ -209,35 +209,57 @@ func (s *scheduler) releaseInFlight(key string, h adapters.ProcessHandle) {
 	}
 }
 
-// idleMonitor evaluates idle unloading periodically AND whenever a slot's
-// in-flight count drops to zero (idleReset). The per-slot decision lives in
-// checkIdle (per-slot idleSince vs IdleTTL); the monitor only paces the
-// evaluations — resetting a shared timer per event would make every slot
-// expire in lockstep instead of independently.
+// idleMonitor schedules exact per-slot idle-TTL expirations: it wakes only
+// when an idle slot becomes due or when idleReset signals a newly idle slot,
+// avoiding both periodic wakeups when idle and up to 2× IdleTTL ticker lag.
 func (s *scheduler) idleMonitor() {
-	ticker := time.NewTicker(s.cfg.IdleTTL)
-	defer ticker.Stop()
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer = nil
+			timerCh = nil
+		}
+	}
+	defer stopTimer()
+
 	for {
+		nextDelay, hasIdle := s.checkIdle()
+		stopTimer()
+		if hasIdle {
+			if nextDelay <= 0 {
+				nextDelay = time.Millisecond
+			}
+			timer = time.NewTimer(nextDelay)
+			timerCh = timer.C
+		}
 		select {
 		case <-s.closeCh:
 			return
 		case <-s.idleReset:
-			s.checkIdle()
-		case <-ticker.C:
-			s.checkIdle()
+		case <-timerCh:
 		}
 	}
 }
 
 // checkIdle performs one per-slot idle-unload evaluation: every idle slot
 // independently unloads after IdleTTL without touching other active
-// resident slots.
-func (s *scheduler) checkIdle() {
+// resident slots. It returns the shortest remaining wait until the next idle
+// slot expires (and whether any idle slot is pending).
+func (s *scheduler) checkIdle() (time.Duration, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return 0, false
 	}
+	var minRemaining time.Duration
+	hasIdle := false
 	for _, slot := range s.slots {
 		if slot.state != slotReady || slot.draining || slot.inFlight > 0 {
 			continue
@@ -245,9 +267,19 @@ func (s *scheduler) checkIdle() {
 		if _, waiting := s.groupByKey[slot.key]; waiting {
 			continue
 		}
-		if slot.idleSince.IsZero() || time.Since(slot.idleSince) < s.cfg.IdleTTL {
+		if slot.idleSince.IsZero() {
 			continue
 		}
-		s.beginStopLocked(slot)
+		elapsed := time.Since(slot.idleSince)
+		if elapsed >= s.cfg.IdleTTL {
+			s.beginStopLocked(slot)
+			continue
+		}
+		remaining := s.cfg.IdleTTL - elapsed
+		if !hasIdle || remaining < minRemaining {
+			minRemaining = remaining
+			hasIdle = true
+		}
 	}
+	return minRemaining, hasIdle
 }

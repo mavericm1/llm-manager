@@ -98,10 +98,10 @@ import check_upstream as cu  # noqa: E402  (path set up above)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VALIDATOR = REPO_ROOT / "recipes" / "schema" / "v1" / "validate-recipe.py"
 
-# All temporary archive downloads live under /tmp/opencode and are removed
-# unconditionally in a finally/cleanup path: ZERO temp tarballs may remain
-# after a run (disk hygiene rule for this workstream).
-TMP_BASE = Path("/tmp/opencode")
+# All temporary archive downloads live under a private temp base (honoring
+# RUNNER_TEMP / TMPDIR) and are removed unconditionally in a finally/cleanup
+# path: ZERO temp tarballs may remain after a run.
+TMP_BASE = Path(os.environ.get("RUNNER_TEMP") or os.environ.get("TMPDIR") or "/tmp/opencode")
 
 DOWNLOAD_TIMEOUT_SECONDS = 300
 CHUNK_SIZE = 1024 * 1024
@@ -472,22 +472,59 @@ def _extract_tar(archive: Path, dest: Path, mode: str, allow_in_root_symlinks: b
         tf.extractall(dest, filter="data")
 
 
-def _extract_zip(archive: Path, dest: Path) -> None:
+def _extract_zip(archive: Path, dest: Path, *, allow_in_root_symlinks: bool = False) -> None:
+    dest_real = dest.resolve()
+    seen: set[str] = set()
+    symlinks: list[tuple[Path, str]] = []
     with zipfile.ZipFile(archive) as zf:
         for info in zf.infolist():
-            name = info.filename.replace("\\", "/")
-            if not name or name.startswith("/"):
-                raise UpdateError(f"unsafe zip entry (absolute path): {info.filename!r}")
+            raw = info.filename
+            if "\\" in raw:
+                raise UpdateError(f"unsafe zip entry (backslash): {raw!r}")
+            if not raw or raw.startswith("/"):
+                raise UpdateError(f"unsafe zip entry (absolute path): {raw!r}")
+            is_dir = info.is_dir() or raw.endswith("/")
+            name = raw.rstrip("/") if is_dir else raw
+            if is_dir and name in ("", "."):
+                continue
             parts = name.split("/")
-            if any(part in ("", "..") for part in parts):
-                raise UpdateError(f"unsafe zip entry (traversal): {info.filename!r}")
+            if any(part in ("", ".", "..") for part in parts):
+                raise UpdateError(f"unsafe zip entry (traversal): {raw!r}")
+            if name in seen:
+                raise UpdateError(f"duplicate zip entry rejected: {raw!r}")
+            seen.add(name)
             mode_bits = (info.external_attr >> 16) & 0o170000
-            if mode_bits in (0, 0o100000, 0o040000):
-                continue  # unknown / regular file / directory
             if mode_bits == 0o120000:
-                raise UpdateError(f"symlink zip entry rejected: {info.filename!r}")
-            raise UpdateError(f"unexpected zip entry type rejected: {info.filename!r}")
-        zf.extractall(dest)
+                if not allow_in_root_symlinks:
+                    raise UpdateError(f"symlink zip entry rejected: {raw!r}")
+                link_target = zf.read(info).decode("utf-8")
+                if not link_target or link_target.startswith("/") or "\\" in link_target:
+                    raise UpdateError(
+                        f"unsafe zip symlink target {link_target!r} for {raw!r}"
+                    )
+                link_path = dest_real / name
+                resolved = (link_path.parent / link_target).resolve()
+                if resolved != dest_real and dest_real not in resolved.parents:
+                    raise UpdateError(
+                        f"escaping zip symlink {raw!r} -> {link_target!r} rejected"
+                    )
+                symlinks.append((link_path, link_target))
+                continue
+            if mode_bits not in (0, 0o100000, 0o040000):
+                raise UpdateError(f"unexpected zip entry type rejected: {raw!r}")
+        for info in zf.infolist():
+            mode_bits = (info.external_attr >> 16) & 0o170000
+            if mode_bits == 0o120000:
+                continue
+            raw = info.filename
+            is_dir = info.is_dir() or raw.endswith("/")
+            name = raw.rstrip("/") if is_dir else raw
+            if is_dir and name in ("", "."):
+                continue
+            zf.extract(info, dest)
+        for link_path, link_target in symlinks:
+            link_path.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(link_target, link_path)
 
 
 def _safe_extract(
@@ -519,7 +556,7 @@ def _safe_extract(
         finally:
             plain.unlink(missing_ok=True)
     elif archive_format == "zip":
-        _extract_zip(archive, dest)
+        _extract_zip(archive, dest, allow_in_root_symlinks=allow_in_root_symlinks)
     elif archive_format == "raw":
         raise UpdateError("raw assets are not archives; the caller handles them directly")
     else:
@@ -541,9 +578,31 @@ def _kv_re(key: str) -> re.Pattern[str]:
 _REVISION_RE = re.compile(r"^(?P<prefix>\s*revision\s*=\s*)(?P<value>\d+)(?P<suffix>.*)$")
 _URL_ENTRY_RE = re.compile(r'^(?P<prefix>\s*)"(?P<value>[^"]*)"(?P<suffix>,?.*)$')
 _URLS_OPEN_RE = re.compile(r"^(?P<prefix>\s*urls\s*=\s*\[)(?P<rest>\s*(?:#.*)?)$")
+_URLS_INLINE_RE = re.compile(
+    r"^(?P<prefix>\s*urls\s*=\s*)\[(?P<body>[^\]]*)\](?P<suffix>\s*(?:#.*)?)$"
+)
 _LICENSE_OPEN_RE = re.compile(
     r"^(?P<prefix>\s*license_files\s*=\s*\[)(?P<rest>\s*(?:#.*)?)$"
 )
+_LICENSE_INLINE_RE = re.compile(
+    r"^(?P<prefix>\s*license_files\s*=\s*)\[(?P<body>[^\]]*)\](?P<suffix>\s*(?:#.*)?)$"
+)
+
+
+def _strip_header_comment(stripped: str) -> str:
+    return stripped.split("#", 1)[0].strip()
+
+
+def _format_inline_strings(values: list[str]) -> str:
+    return ", ".join(f'"{v}"' for v in values)
+
+
+def _substitute_inline_strings(body: str, old_tag: str, new_tag: str) -> str:
+    return re.sub(
+        r'"([^"]*)"',
+        lambda m: '"' + m.group(1).replace(old_tag, new_tag) + '"',
+        body,
+    )
 
 
 def _check_array_open(rest: str, label: str) -> None:
@@ -566,7 +625,7 @@ def _update_source_toml(
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("["):
-            section = "source" if stripped == "[source]" else "other"
+            section = "source" if _strip_header_comment(stripped) == "[source]" else "other"
             out.append(line)
             continue
         if section == "source":
@@ -643,12 +702,13 @@ def _update_variant_toml(
         stripped = line.strip()
         if stripped.startswith("["):
             array_mode = None  # a table header can never sit inside an array
-            if stripped == "[prebuilt]":
+            header = _strip_header_comment(stripped)
+            if header == "[prebuilt]":
                 section = "prebuilt"
-            elif stripped == "[[prebuilt.companions]]":
+            elif header == "[[prebuilt.companions]]":
                 companion_idx += 1
                 section = "companion" if companion_idx < len(companion_plans) else "other"
-            elif stripped == "[package]":
+            elif header == "[package]":
                 section = "package"
             else:
                 section = "other"
@@ -688,6 +748,13 @@ def _update_variant_toml(
             continue
 
         if section == "prebuilt":
+            match = _URLS_INLINE_RE.match(line)
+            if match and not applied["urls"]:
+                applied["urls"] = True
+                out.append(
+                    f'{match.group("prefix")}[{_format_inline_strings(prebuilt_plan["urls"])}]{match.group("suffix")}'
+                )
+                continue
             match = _URLS_OPEN_RE.match(line)
             if match and not applied["urls"]:
                 _check_array_open(match.group("rest"), label)
@@ -713,6 +780,13 @@ def _update_variant_toml(
         if section == "companion":
             plan = companion_plans[companion_idx]
             flags = companion_applied[companion_idx]
+            match = _URLS_INLINE_RE.match(line)
+            if match and not flags["urls"]:
+                flags["urls"] = True
+                out.append(
+                    f'{match.group("prefix")}[{_format_inline_strings(plan["urls"])}]{match.group("suffix")}'
+                )
+                continue
             match = _URLS_OPEN_RE.match(line)
             if match and not flags["urls"]:
                 _check_array_open(match.group("rest"), label)
@@ -730,6 +804,11 @@ def _update_variant_toml(
             continue
 
         if section == "package":
+            match = _LICENSE_INLINE_RE.match(line)
+            if match and array_mode is None:
+                body = _substitute_inline_strings(match.group("body"), old_tag, new_tag)
+                out.append(f'{match.group("prefix")}[{body}]{match.group("suffix")}')
+                continue
             match = _LICENSE_OPEN_RE.match(line)
             if match and array_mode is None:
                 _check_array_open(match.group("rest"), label)
@@ -915,7 +994,9 @@ def _has_arm64_executable(path: Path) -> bool:
                 and commands_size <= size - header.size)
 
 
-def _run_verify_elf(plan_entry: dict, exe_full: Path, pkg_root: Path) -> str:
+def _run_verify_elf(
+    plan_entry: dict, exe_full: Path, pkg_root: Path, *, engine: str | None = None
+) -> str:
     """Verify Darwin ARM64 executable headers or run the Linux ELF linkage gate."""
     compat = plan_entry["doc"].get("compatibility") or {}
     if compat.get("os") == "darwin":
@@ -935,6 +1016,8 @@ def _run_verify_elf(plan_entry: dict, exe_full: Path, pkg_root: Path) -> str:
         argv += ["--backend", str(backend), "--glibc-max", str(glibc_min)]
     if linkage == "prebuilt-upstream":
         argv += ["--package-root", str(pkg_root)]
+        if engine:
+            argv += ["--engine", str(engine)]
     argv.append(str(exe_full))
     try:
         proc = subprocess.run(argv, capture_output=True, text=True)
@@ -1220,7 +1303,7 @@ def update_family(
             # --- verify-elf gate (refuses the whole family on failure) ---
             verify_result = "skipped"
             if verify_elf:
-                _run_verify_elf(plan_entry, exe_full, pkg_root)
+                _run_verify_elf(plan_entry, exe_full, pkg_root, engine=family.get("engine"))
                 verify_result = "pass"
                 sys.stderr.write(
                     f"update-prebuilt: variant '{variant}': verify-elf PASS "

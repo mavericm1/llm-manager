@@ -17,9 +17,11 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -34,11 +36,12 @@ import (
 // POST /v1/images/generations / POST /v1/images/edits, protected by
 // bearer authentication when an API key is configured.
 type Router struct {
-	catalog *Catalog
-	sched   *scheduler
-	limiter *BodyLimiter
-	apiKey  string
-	mux     *http.ServeMux
+	catalog   *Catalog
+	sched     *scheduler
+	limiter   *BodyLimiter
+	transport *http.Transport
+	apiKey    string
+	mux       *http.ServeMux
 	// metrics is the shared thread-safe counter set (read by
 	// MetricsSnapshot, incremented by the request handlers and the
 	// scheduler).
@@ -68,12 +71,13 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 		return nil, err
 	}
 	rt := &Router{
-		catalog: catalog,
-		sched:   sched,
-		limiter: NewBodyLimiter(cfg.MaxRequestBodyBytes, cfg.MaxConcurrentBodyBytes),
-		apiKey:  cfg.APIKey,
-		mux:     http.NewServeMux(),
-		metrics: metrics,
+		catalog:   catalog,
+		sched:     sched,
+		limiter:   NewBodyLimiter(cfg.MaxRequestBodyBytes, cfg.MaxConcurrentBodyBytes),
+		transport: newProxyTransport(),
+		apiKey:    cfg.APIKey,
+		mux:       http.NewServeMux(),
+		metrics:   metrics,
 	}
 	// /healthz stays accessible independently of cold model state and is
 	// never bearer-protected (ARCHITECTURE.md §9).
@@ -110,7 +114,11 @@ func (rt *Router) Handler() http.Handler { return rt.mux }
 // stops the background timers (ARCHITECTURE.md §9). It honors ctx
 // cancellation.
 func (rt *Router) Close(ctx context.Context) error {
-	return rt.sched.Close(ctx)
+	err := rt.sched.Close(ctx)
+	if rt.transport != nil {
+		rt.transport.CloseIdleConnections()
+	}
+	return err
 }
 
 // ReloadCatalog atomically hot-reloads the catalog (SIGHUP workflow): every
@@ -367,18 +375,20 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		// 6. Translate the public model ID only when the adapter requires
 		//    a different engine-side identifier; the bounded body bytes
 		//    are otherwise preserved verbatim for proxying. Translation
-		//    rewrites JSON bodies only: a multipart/form-data body
-		//    (image edits) is preserved verbatim, never rewritten.
-		outBody := body
+		//    splices JSON bodies zero-copy via io.MultiReader; a
+		//    multipart/form-data body (image edits) is preserved verbatim.
+		var outBody io.Reader = bytes.NewReader(body)
+		outLen := int64(len(body))
 		if entry.Adapter != nil && m.json {
 			if translated := entry.Adapter.TranslateModelID(entry.PublicID, lease.workload); translated != m.id {
-				outBody = rewriteModelID(body, m, translated)
+				outBody, outLen = rewriteModelReader(body, m, translated)
 			}
 		}
 
 		// 7. Unbuffered reverse proxy with client-cancellation
-		//    propagation.
-		rt.proxyTo(rec, r, lease, outBody)
+		//    propagation. release is called as soon as the request body
+		//    has been transmitted upstream (and guarded by defer release()).
+		rt.proxyTo(rec, r, lease, outBody, outLen, release)
 	})
 }
 

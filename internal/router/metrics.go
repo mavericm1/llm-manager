@@ -199,6 +199,14 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Write records an implicit 200 OK if WriteHeader has not been called yet.
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.ResponseWriter.Write(p)
+}
+
 // Flush delegates to the underlying writer when it supports flushing (the
 // SSE streaming path: ARCHITECTURE.md §9 "Stream SSE without response
 // buffering").

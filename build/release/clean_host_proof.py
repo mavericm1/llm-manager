@@ -636,7 +636,10 @@ def run_clean_env_inference(exe: Path, model: Path, run_dir: Path) -> dict:
             )
             if status != 200:
                 fail(f"streaming /v1/chat/completions returned HTTP {status}")
-            ctype = headers.get("Content-Type", "")
+            ctype = next(
+                (v for k, v in headers.items() if k.lower() == "content-type"),
+                "",
+            )
             if not ctype.startswith("text/event-stream"):
                 fail(f"streaming response Content-Type is {ctype!r}, not text/event-stream")
             data_lines = [
@@ -662,11 +665,17 @@ def run_clean_env_inference(exe: Path, model: Path, run_dir: Path) -> dict:
 
             # --- clean SIGTERM shutdown ---------------------------------------
             t1 = time.monotonic()
-            os.kill(proc.pid, signal.SIGTERM)
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except OSError:
+                os.kill(proc.pid, signal.SIGTERM)
             try:
                 rc = proc.wait(timeout=SHUTDOWN_GRACE)
             except subprocess.TimeoutExpired:
-                os.kill(proc.pid, signal.SIGKILL)
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    os.kill(proc.pid, signal.SIGKILL)
                 proc.wait()
                 fail(f"server hung on SIGTERM; SIGKILL required (grace {SHUTDOWN_GRACE}s)")
             metrics["shutdown_ms"] = int((time.monotonic() - t1) * 1000)
@@ -677,9 +686,12 @@ def run_clean_env_inference(exe: Path, model: Path, run_dir: Path) -> dict:
         finally:
             if proc.poll() is None:
                 try:
-                    os.kill(proc.pid, signal.SIGKILL)
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                 except OSError:
-                    pass
+                    try:
+                        os.kill(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
                 proc.wait()
     return metrics
 
