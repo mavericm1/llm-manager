@@ -175,7 +175,52 @@ binaries that pass our exact linkage/runtime gates, we verify and use them
 directly (`mode = "prebuilt"`, zero self-compilation, zero re-hosting)
 instead of recompiling. From-source recipes remain the pinned fallback.
 
-Workflow for adding/updating a recipe family:
+### Rotate the prebuilt catalog
+
+On the default branch, open **Actions → Update prebuilt engines → Run workflow**.
+Leave **dry_run** checked to verify new archives and see the proposed changes
+in the run summary. Clear it to open a review PR. Scheduled runs at 00:17
+and 12:17 UTC also propose changes. While a bot update PR is open, automatic
+updates wait for it to be merged or closed. Dry runs still work.
+
+The [retention policy](../build/release/prebuilt-retention.toml) keeps the
+two newest stable releases and ten newest nightly builds **per engine**, by
+publication date. GitHub prereleases and tags matching the default or engine
+nightly pattern count as nightly. Drafts and releases missing any configured
+asset or companion are skipped. To retain an additional existing tag, add
+it to the engine's `pins` list, for example `pins = ["b13581"]` under
+`[engines."llama.cpp"]`. The short variant names track the newest eligible
+stable release, falling back to the latest nightly. Other releases use
+versioned variant names. Existing versioned recipes participate in rotation
+unless pinned. Retirement affects future catalogs and snapshots only.
+
+New versions reuse the approved variant set. The updater verifies new
+downloads, checks Linux ELF linkage or the Darwin ARM64 Mach-O header, and
+validates the candidate recipes. It separates prebuilt variants from any
+shared source build before changing the pin. A failed engine stays unchanged.
+Other verified changes can still get a PR, and the run reports failure.
+Review the compatibility metadata, licenses and proposed prebuilt
+`PUBLISH` entries before merging. An existing HOLD or missing approval on
+the template blocks rotation.
+
+Enable **Allow GitHub Actions to create and approve pull requests** in the
+repository's Actions settings. Approve the PR's CI run if prompted. Merging
+the bot's PR dispatches **release engines** on the default branch with
+`source=prebuilt`, `channel=stable` and `snapshot=auto`. Approve the existing
+`release-signing` environment to publish. Automatic numbering advances past
+both the channel's Pages snapshot and existing release tags. If dispatch or
+publication fails, run **release engines** manually with those same inputs.
+
+For local verification, use a GitHub API token via `GITHUB_TOKEN` for large
+histories. The first run can download tens of GiB. Omit `--apply` for a
+dry run. Use a clean checkout for writes.
+
+```sh
+nix develop --command python3 build/release/rotate_prebuilt.py
+nix develop --command python3 build/release/rotate_prebuilt.py --apply
+```
+
+### Update a single family manually
 
 1. **Check for drift / new upstream releases:**
 

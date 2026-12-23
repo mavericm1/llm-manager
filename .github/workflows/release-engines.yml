@@ -55,7 +55,8 @@ on:
           - experimental
         default: stable
       snapshot:
-        description: Monotonic per-channel snapshot number (>= 1; must strictly increase — rollback is rejected)
+        description: Next snapshot number (auto or a strictly increasing positive integer)
+        default: "auto"
         type: string
         required: true
       source:
@@ -131,8 +132,8 @@ jobs:
             echo "::error::registry/keys/release-trusted.pub is missing. The project owner must provision the trusted Minisign Ed25519 public key (ARCHITECTURE.md §6) before the first release; refusing to sign unverified." >&2
             exit 1
           fi
-          if ! [[ "$SNAPSHOT" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::snapshot must be a positive integer >= 1, got '$SNAPSHOT'" >&2
+          if [[ "$SNAPSHOT" != auto && ! "$SNAPSHOT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::snapshot must be auto or a positive integer >= 1, got '$SNAPSHOT'" >&2
             exit 1
           fi
           if [ "$SOURCE" != "prebuilt" ] && [ -z "$BUILD_RUN_ID" ]; then
@@ -226,8 +227,13 @@ jobs:
         run: |
           set -euo pipefail
           rm -f prior-state.json prior-revokes.txt
-          if git fetch --depth=1 origin gh-pages 2>/dev/null; then
-            if git show "FETCH_HEAD:registry/v1/${CHANNEL}/snapshot.json" > prior-snapshot.json 2>/dev/null; then
+          pages_ref=$(git ls-remote --heads origin refs/heads/gh-pages)
+          if [[ -n "$pages_ref" ]]; then
+            git fetch --depth=1 origin gh-pages
+            path="registry/v1/${CHANNEL}/snapshot.json"
+            prior_path=$(git ls-tree --name-only FETCH_HEAD -- "$path")
+            if [[ -n "$prior_path" ]]; then
+              git show "FETCH_HEAD:$path" > prior-snapshot.json
               python3 - "$CHANNEL" <<'PY'
           import hashlib, json, sys
           from pathlib import Path
@@ -261,15 +267,44 @@ jobs:
             echo "gh-pages branch does not exist yet (first registry publish)"
           fi
 
+      # Allocate under release-engines concurrency, including releases whose
+      # Pages push failed or was intentionally disabled.
+      - name: Resolve snapshot number
+        id: number
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          REQUESTED: ${{ inputs.snapshot }}
+        run: |
+          set -euo pipefail
+          number="$REQUESTED"
+          if [[ "$number" == auto ]]; then
+            git ls-remote --tags --refs origin "refs/tags/engines-$CHANNEL-s*" > release-tags.txt
+            number=$(python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          channel = os.environ["CHANNEL"]
+          prior = Path("prior-state.json")
+          last = json.loads(prior.read_text())["channels"][channel]["last_snapshot"] if prior.exists() else 0
+          for line in Path("release-tags.txt").read_text().splitlines():
+              match = re.fullmatch(rf"refs/tags/engines-{channel}-s([0-9]+)", line.split()[1])
+              if match:
+                  last = max(last, int(match[1]))
+          print(last + 1)
+          PY
+            )
+          fi
+          echo "snapshot=$number" >> "$GITHUB_OUTPUT"
+
       - name: Assemble, sign & validate the channel snapshot
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           CHANNEL: ${{ inputs.channel }}
-          SNAPSHOT: ${{ inputs.snapshot }}
+          SNAPSHOT: ${{ steps.number.outputs.snapshot }}
           URL_BASE: ${{ inputs.url_base }}
           TTL_DAYS: ${{ inputs.ttl_days }}
           REVOKE: ${{ inputs.revoke }}
-          TAG: engines-${{ inputs.channel }}-s${{ inputs.snapshot }}
+          TAG: engines-${{ inputs.channel }}-s${{ steps.number.outputs.snapshot }}
         run: |
           set -euo pipefail
 
@@ -351,9 +386,9 @@ jobs:
       - name: Publish immutable GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: engines-${{ inputs.channel }}-s${{ inputs.snapshot }}
+          TAG: engines-${{ inputs.channel }}-s${{ steps.number.outputs.snapshot }}
           CHANNEL: ${{ inputs.channel }}
-          SNAPSHOT: ${{ inputs.snapshot }}
+          SNAPSHOT: ${{ steps.number.outputs.snapshot }}
         run: |
           set -euo pipefail
           # Immutability: refuse to overwrite an existing release. Snapshot
@@ -376,9 +411,9 @@ jobs:
       - name: Publish static snapshot to GitHub Pages (gh-pages branch)
         if: inputs.publish_pages
         env:
-          TAG: engines-${{ inputs.channel }}-s${{ inputs.snapshot }}
+          TAG: engines-${{ inputs.channel }}-s${{ steps.number.outputs.snapshot }}
           CHANNEL: ${{ inputs.channel }}
-          SNAPSHOT: ${{ inputs.snapshot }}
+          SNAPSHOT: ${{ steps.number.outputs.snapshot }}
         run: |
           set -euo pipefail
           pages_dir=$(mktemp -d "${TMPDIR:-/tmp}/gh-pages-publish.XXXXXX")

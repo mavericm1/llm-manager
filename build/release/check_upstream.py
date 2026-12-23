@@ -321,6 +321,15 @@ def _basename(url: str) -> str:
     return url.rsplit("/", 1)[-1]
 
 
+def asset_template(name: str, pinned_tag: str) -> str:
+    # stable-diffusion.cpp uses master-<build>-<sha> in the release
+    # URL, but sd-master-<sha>-bin-... in the asset basename.
+    match = re.fullmatch(r"master-\d+-([0-9a-f]+)", pinned_tag)
+    if match and name.startswith(f"sd-master-{match[1]}-bin-"):
+        return name.replace(f"master-{match[1]}", TAG_PLACEHOLDER, 1)
+    return name.replace(pinned_tag, TAG_PLACEHOLDER, 1)
+
+
 def build_asset_plan(family: dict) -> list[dict]:
     """Expected candidate assets: every prebuilt variant's main + companion
     asset filename templates (pinned tag replaced by a placeholder)."""
@@ -332,7 +341,7 @@ def build_asset_plan(family: dict) -> list[dict]:
         for role, urls in (("main", variant["main_urls"]), ("companion", variant["companion_urls"])):
             for url in urls:
                 name = _basename(url)
-                template = name.replace(pinned_tag, TAG_PLACEHOLDER, 1)
+                template = asset_template(name, pinned_tag)
                 plan.append(
                     {"variant": variant["name"], "role": role, "url": url, "template": template}
                 )
@@ -340,7 +349,10 @@ def build_asset_plan(family: dict) -> list[dict]:
 
 
 def expected_name(plan_entry: dict, tag: str) -> str:
-    return plan_entry["template"].replace(TAG_PLACEHOLDER, tag)
+    template = plan_entry["template"]
+    if template.startswith(f"sd-{TAG_PLACEHOLDER}-bin-"):
+        tag = re.sub(r"^master-\d+-", "master-", tag)
+    return template.replace(TAG_PLACEHOLDER, tag)
 
 
 def _asset_names(release: dict) -> set[str]:

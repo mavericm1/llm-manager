@@ -6,11 +6,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -19,10 +22,25 @@ import (
 // `llmmgr engine install-prebuilt <name>/<variant>`.
 // ---------------------------------------------------------------------------
 
+func embeddedRecipeCount(t *testing.T) int {
+	t.Helper()
+	files, err := fs.Glob(llmmanager.EmbeddedRecipes, "recipes/*/*.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, file := range files {
+		if filepath.Base(file) != "source.toml" {
+			count++
+		}
+	}
+	return count
+}
+
 // TestEngineRecipesJSONEmbedded runs `engine recipes --json` from an
 // ARBITRARY temp working directory — proving the embedded catalog works
 // with ZERO repository checkout — and verifies knownRecipes.json is
-// populated with all 52 shipped recipes.
+// populated with all shipped recipes.
 func TestEngineRecipesJSONEmbedded(t *testing.T) {
 	app := newTestApp(t)
 	t.Chdir(t.TempDir())
@@ -36,8 +54,8 @@ func TestEngineRecipesJSONEmbedded(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
 		t.Fatalf("parse JSON output %q: %v", stdout, err)
 	}
-	if len(rows) != 53 {
-		t.Fatalf("listed %d recipes, want 53", len(rows))
+	if want := embeddedRecipeCount(t); len(rows) != want {
+		t.Fatalf("listed %d recipes, want %d", len(rows), want)
 	}
 	prebuilt, build := 0, 0
 	seen := map[string]bool{}
@@ -63,8 +81,8 @@ func TestEngineRecipesJSONEmbedded(t *testing.T) {
 			t.Errorf("recipe %q is incompatible without a reason", key)
 		}
 	}
-	if prebuilt != 47 || build != 6 {
-		t.Errorf("prebuilt/build = %d/%d, want 47/6", prebuilt, build)
+	if prebuilt != len(rows)-6 || build != 6 {
+		t.Errorf("prebuilt/build = %d/%d, want %d/6", prebuilt, build, len(rows)-6)
 	}
 	if !seen["llama.cpp/prebuilt-cpu"] || !seen["llama.cpp/prebuilt-metal"] || !seen["llamAmpere/prebuilt-cuda12-sm86"] || !seen["mistral.rs/prebuilt-cpu"] || !seen["seppia/prebuilt-cuda12"] {
 		t.Errorf("real shipped recipes missing from the catalog: %v", seen)
@@ -75,8 +93,8 @@ func TestEngineRecipesJSONEmbedded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read knownRecipes: %v", err)
 	}
-	if doc.Schema != 1 || len(doc.Recipes) != 53 {
-		t.Fatalf("knownRecipes = schema %d, %d recipes; want schema 1, 53 recipes", doc.Schema, len(doc.Recipes))
+	if doc.Schema != 1 || len(doc.Recipes) != len(rows) {
+		t.Fatalf("knownRecipes = schema %d, %d recipes; want schema 1, %d recipes", doc.Schema, len(doc.Recipes), len(rows))
 	}
 	if _, ok := doc.Recipes["llama.cpp/prebuilt-cpu"]; !ok {
 		t.Error("knownRecipes missing llama.cpp/prebuilt-cpu")
@@ -95,7 +113,7 @@ func TestEngineRecipesTable(t *testing.T) {
 		t.Fatalf("engine recipes = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
 	}
 	out := app.Stdout.(*safeBuffer).String()
-	for _, want := range []string{"RECIPE", "MODE", "BACKEND", "LINKAGE", "VERSION", "HOST COMPAT", "llama.cpp/prebuilt-cpu", "llama.cpp/prebuilt-metal", "seppia/prebuilt-cuda12", "synced 53 recipe(s) into knownRecipes.json"} {
+	for _, want := range []string{"RECIPE", "MODE", "BACKEND", "LINKAGE", "VERSION", "HOST COMPAT", "llama.cpp/prebuilt-cpu", "llama.cpp/prebuilt-metal", "seppia/prebuilt-cuda12", fmt.Sprintf("synced %d recipe(s) into knownRecipes.json", embeddedRecipeCount(t))} {
 		if !strings.Contains(out, want) {
 			t.Errorf("table output missing %q:\n%s", want, out)
 		}
@@ -116,8 +134,8 @@ func TestEngineRecipesModeFilter(t *testing.T) {
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &prebuilt); err != nil {
 		t.Fatal(err)
 	}
-	if len(prebuilt) != 47 {
-		t.Errorf("--mode prebuilt listed %d recipes, want 47", len(prebuilt))
+	if want := embeddedRecipeCount(t) - 6; len(prebuilt) != want {
+		t.Errorf("--mode prebuilt listed %d recipes, want %d", len(prebuilt), want)
 	}
 
 	app.Stdout = &safeBuffer{}
