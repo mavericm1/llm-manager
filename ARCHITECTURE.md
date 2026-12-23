@@ -4,9 +4,11 @@
 
 **Status:** Proposed design · **CLI:** `llmmgr` · **Targets:** Linux x86_64 + Apple Silicon macOS (`darwin/aarch64`, Metal)
 
-> **Owner-approved managed Python amendment (§1, §3–§7).** Linux x86_64 Basalt and Strata may use a separate `managed-python` linkage class for direct, pinned prebuilt recipes. A private Python HTTP server and native worker share a supervised process group and loopback endpoint. Strata bundles its interpreter and backend libraries. Its Linux x86_64 variants support NVIDIA CUDA, AMD HIP and Intel SYCL. HIP and SYCL recipes declare GPU targets and require matching hardware evidence at selection. The sole managed Python exception on Darwin is Strata on Apple Silicon with Metal, a pinned bundled interpreter and native worker under the Darwin supervisor. Basalt requires host uv at install time, locked dependencies and host CUDA libraries. These installs carry no static portability guarantee and are excluded from signed release publishing. Local single-file Basalt v2 and self-contained Strata pack directories use the existing hashed model-set, lease and inventory contracts. Only the matching adapter may serve each pack. All other linkage policies remain unchanged.
+> **Owner-approved model portability and managed Python amendment (§1, §3–§7).** Engines must load standard model files directly, including GGUF and Hugging Face safetensors snapshots. Users must be able to reuse the same compatible model set across engines. An engine may build disposable internal caches. An integration that requires users or llmmgr to download, convert, or maintain engine-specific model packs is out of scope.
+>
+> A direct, pinned prebuilt recipe may use the separate `managed-python` linkage on Linux x86_64 or Apple Silicon macOS with Metal. Use a private bundled interpreter or an isolated environment with locked dependencies. Check prerequisites such as uv before downloading. Verify the runtime and entry point, supervise the server and any workers as one process group, and serve only on loopback. Managed Python installs carry no static portability guarantee and remain excluded from signed release publishing. All native linkage and platform rules remain unchanged.
 
-> **Owner-approved Darwin/Metal amendment:** `os = "darwin"` (`arch = "aarch64"`) and `backend = "metal"` are supported alongside Linux x86_64 under the same subprocess isolation and Python-free policy except for the Strata amendment above. Prebuilt macOS Metal engines (`mode = "prebuilt"`, `linkage = "prebuilt-upstream"`, no `glibc_min`) consume verified official upstream Mach-O bundles with bundled `@rpath` dylibs and macOS system frameworks only. Because Darwin lacks Linux `Pdeathsig`, the Darwin process supervisor pairs `Setpgid` with a pipe-monitored crash-cleanup watchdog so abrupt manager death terminates the engine process group cleanly.
+> **Owner-approved Darwin/Metal amendment:** `os = "darwin"` (`arch = "aarch64"`) and `backend = "metal"` are supported alongside Linux x86_64 with the same subprocess isolation and managed Python requirements as Linux. Prebuilt macOS Metal engines (`mode = "prebuilt"`, `linkage = "prebuilt-upstream"`, no `glibc_min`) consume verified official upstream Mach-O bundles with bundled `@rpath` dylibs and macOS system frameworks only. Because Darwin lacks Linux `Pdeathsig`, the Darwin process supervisor pairs `Setpgid` with a pipe-monitored crash-cleanup watchdog so abrupt manager death terminates the engine process group cleanly.
 
 > Users choose what they want to run. The manager determines how to run it well, while keeping every important decision inspectable and overridable.
 
@@ -46,7 +48,8 @@ still follow the strict `fully-static` / `driver-dependent` rules. See
 - **Control plane:** one statically built Go binary (`CGO_ENABLED=0`), built via
   Nix (`buildGoModule`). It owns the CLI, configuration, the five JSON state
   stores, downloads, process lifecycle and HTTP routing.
-- **Inference:** one compiled engine executable per resident workload. It serves
+- **Inference:** one supervised engine per resident workload, either a compiled
+  executable or an isolated managed Python server as defined above. It serves
   HTTP on an ephemeral loopback port. No engine is linked into the manager,
   loaded via `dlopen`, or called through an FFI.
 - **Build plane:** Nix is the authoritative, hermetic build, verification and
@@ -379,6 +382,7 @@ the linkage class in engine listings and selection explanations.
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
 | `driver-dependent` | Host glibc runtime and GPU driver interface only: `libcuda` or Vulkan loader and its system driver stack | Official GPU builds |
+| `managed-python` | Private verified runtime and locked dependencies, with direct standard model loading | Pinned prebuilt recipes only, outside signed releases |
 | `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
