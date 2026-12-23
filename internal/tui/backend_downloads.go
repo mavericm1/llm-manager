@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -355,6 +356,41 @@ func (s *Service) partialBookkeepingIndex() (map[string]string, map[string]int64
 	return byDest, sizes
 }
 
+// Recheck every selected member after confirmation, before removing any files.
+// A pull may have resumed in another terminal while the picker was open.
+func (s *Service) discardPartials(ctx context.Context, files []PartialTransfer) error {
+	active := make(map[string]bool)
+	for _, tr := range s.DownloadTracker().Snapshot() {
+		active[partialFamily(tr.DestPath)] = true
+	}
+	for _, rec := range s.ListExternalDownloads() {
+		if rec.Status == download.ActivityActive {
+			active[partialFamily(rec.DestPath)] = true
+			for _, dest := range rec.DestPaths {
+				active[partialFamily(dest)] = true
+			}
+		}
+	}
+	for _, pt := range files {
+		if active[partialFamily(pt.DestPath)] {
+			return fmt.Errorf("download is active, stop it before discarding files")
+		}
+		info, err := os.Lstat(pt.PartialPath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != pt.Size || !info.ModTime().Equal(pt.ModifiedAt) {
+			return fmt.Errorf("%s changed, refresh and try again", filepath.Base(pt.PartialPath))
+		}
+	}
+	for i, pt := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.DiscardPartialTransfer(pt.PartialPath); err != nil {
+			return fmt.Errorf("discarded %d of %d files: %w", i, len(files), err)
+		}
+	}
+	return nil
+}
+
 // DiscardPartialTransfer deletes one staged .partial file and its resume-
 // bookkeeping entry (the final destination is NEVER touched). The path must
 // be a .partial file inside the model store directory.
@@ -364,34 +400,18 @@ func (s *Service) DiscardPartialTransfer(partialPath string) error {
 		return fmt.Errorf("tui: discard: %q is not a .partial file", partialPath)
 	}
 	modelsDir := s.effPaths().ModelsDir()
-	rel, err := filepath.Rel(modelsDir, partialPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("tui: discard: %q is outside the model store", partialPath)
+	if _, err := config.EnsureWithinRoot(modelsDir, partialPath); err != nil {
+		return fmt.Errorf("tui: discard: %w", err)
 	}
 	if err := os.Remove(partialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("tui: discard %s: %w", partialPath, err)
 	}
-	// Remove the matching bookkeeping entry (keyed by the destination path).
+	// Use the same destination key as the downloader instead of rescanning
+	// the entire cache for every shard.
 	dest := strings.TrimSuffix(partialPath, ".partial")
-	dir := s.effPaths().DownloadsCacheDir()
-	entries, rerr := os.ReadDir(dir)
-	if rerr != nil {
-		return nil
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		data, rerr := os.ReadFile(path)
-		if rerr != nil {
-			continue
-		}
-		var bk partialBookkeeping
-		if json.Unmarshal(data, &bk) != nil || bk.DestPath != dest {
-			continue
-		}
-		_ = os.Remove(path)
+	bk := bookkeepingPathFor(s.effPaths().DownloadsCacheDir(), dest)
+	if err := os.Remove(bk); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("tui: discard resume data for %s: %w", dest, err)
 	}
 	return nil
 }

@@ -252,7 +252,9 @@ After restart, files from one interrupted model pull share a resumable row.
 Press Enter for individual paths, sizes and the saved vision projector.
 Press `p` to reopen the pull form with the pinned revision, quant and
 original projector path. For a paused job still running in this TUI,
-`p` resumes it directly. Press `D` to choose a single partial file to discard.
+`p` resumes it directly. Press `D` to discard an individual file or
+choose **Discard all** for this model. Review the paths and total size before
+confirming. Completed files and other downloads stay in place.
 
 The percentage covers the entire model, including shards, companion files,
 reused files and resumed bytes. When a file size is unknown, the percentage
@@ -267,7 +269,7 @@ verification or model validation may still be running.
 | `x` | stop the selected active download (cancels the job; re-pull resumes from the `.partial`) |
 | `Space` | pause / resume the selected active download — the tracker pauses **all files** in the selected pull between chunks, including queued transfers; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
 | `Enter` | detail viewer (bytes, resumed-from, phase, elapsed, bookkeeping path) |
-| `D` | discard the selected partial (confirm; deletes the `.partial` **and** its bookkeeping — the next pull starts from byte 0; the final destination is never touched) |
+| `D` | discard one or all partial files for the selected model and their resume data after confirmation |
 | `U` / `u` | check the selected model / **all** local models for a newer Hub revision (see below) |
 | `d` | remove a finished row from the recent list (files untouched) |
 | `r` | refresh the partial scan |

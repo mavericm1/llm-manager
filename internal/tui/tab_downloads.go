@@ -592,16 +592,22 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if len(row.Partials) == 1 {
-			return m, m.confirmDiscardPartial(row.Partials[0])
+			return m, m.confirmDiscardPartials(row.Label, row.Partials)
 		}
-		var actions []paletteAction
+		actions := []paletteAction{{
+			Title: fmt.Sprintf("Discard all %d partial files", len(row.Partials)),
+			Hint:  HumanBytes(row.Size),
+			Run:   func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, row.Partials) },
+		}}
 		for _, pt := range row.Partials {
 			actions = append(actions, paletteAction{
 				Title: filepath.Base(pt.DestPath), Hint: HumanBytes(pt.Size),
-				Run: func(m *Model) tea.Cmd { return m.confirmDiscardPartial(pt) },
+				Run: func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, []PartialTransfer{pt}) },
 			})
 		}
-		return m, m.openModal(newPickerModal("Choose one partial file to discard", actions))
+		picker := newPickerModal("Discard partial files for this model", actions)
+		picker.cursor = 1 // Keep the first individual file selected by default.
+		return m, m.openModal(picker)
 	case "U": // check the selected model for a newer revision
 		if row.Org == "" || row.Repo == "" {
 			m.setStatusErr("no model selected for a revision check")
@@ -642,32 +648,32 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) confirmDiscardPartial(pt PartialTransfer) tea.Cmd {
-	if m.svc != nil {
-		for _, tr := range m.svc.DownloadTracker().Snapshot() {
-			if filepath.Clean(tr.DestPath) == filepath.Clean(pt.DestPath) {
-				m.setStatusErr("cannot discard a partial while its download is active — stop it first (x)")
-				return nil
-			}
-		}
-	}
+func (m *Model) confirmDiscardPartials(label string, files []PartialTransfer) tea.Cmd {
 	svc := m.svc
-	partialPath := pt.PartialPath
+	var total int64
+	var listing strings.Builder
+	for _, pt := range files {
+		total += pt.Size
+		fmt.Fprintf(&listing, "\n%s", pt.PartialPath)
+	}
+	target := filepath.Base(files[0].PartialPath)
+	if len(files) > 1 {
+		target = fmt.Sprintf("all %d partial files", len(files))
+	}
 	return m.openModal(&confirmModal{
-		title: "Discard partial transfer",
-		body: fmt.Sprintf("Discard the staged partial transfer?\n\n%s\n\n"+
-			"The .partial file and its resume bookkeeping are deleted;\n"+
-			"the next pull of %s starts over from byte 0.",
-			partialPath, orDash(pt.DestPath)),
+		title: "Discard partial files",
+		body: fmt.Sprintf("Discard %s (%s) for %s?\n\n"+
+			"These files will restart from zero. Completed files will be kept.\n%s",
+			target, HumanBytes(total), label, listing.String()),
 		onConfirm: func(m *Model) tea.Cmd {
-			return m.startJob("discard partial", func(ctx context.Context, _ jobEmitter) (any, error) {
-				return nil, svc.DiscardPartialTransfer(partialPath)
+			return m.startJob("discard partials", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return nil, svc.discardPartials(ctx, files)
 			}, func(_ any, err error) tea.Cmd {
 				if err != nil {
 					m.setStatusErr("discard: %v", err)
-					return nil
+				} else {
+					m.setStatus("discarded %s (%s)", target, HumanBytes(total))
 				}
-				m.setStatus("discarded %s", filepath.Base(partialPath))
 				return m.refreshDownloads()
 			})
 		},

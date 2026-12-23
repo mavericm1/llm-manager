@@ -959,3 +959,90 @@ func TestResumeVisionProjector(t *testing.T) {
 	next.Finalize(download.ActivityFailed, "", context.Canceled)
 	check("other/mmproj-BF16.gguf")
 }
+
+func TestDiscardAllPartialsForSelectedModel(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	dir := filepath.Join(paths.ModelsDir(), "org", "repo", strings.Repeat("c", 40))
+	for _, d := range []string{dir, paths.DownloadsCacheDir()} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var selected, kept []string
+	for _, name := range []string{"model-00001-of-00003.gguf", "model-00002-of-00003.gguf", "other.gguf"} {
+		dest := filepath.Join(dir, name)
+		bk := bookkeepingPathFor(paths.DownloadsCacheDir(), dest)
+		if err := os.WriteFile(bk, []byte(`{"dest_path":"`+dest+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "other.gguf" {
+			kept = append(kept, dest+".partial", bk)
+		} else {
+			selected = append(selected, dest+".partial", bk)
+		}
+	}
+	complete := filepath.Join(dir, "model-00003-of-00003.gguf")
+	if err := os.WriteFile(complete, []byte("complete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, complete)
+	m.Update(m.refreshDownloads()())
+	m.downloads.filter = "model-00001"
+	openAll := func() {
+		t.Helper()
+		m.Update(key('D'))
+		picker, ok := m.modal.(*paletteModal)
+		if !ok || len(picker.actions) != 3 {
+			t.Fatalf("want both shards and Discard all, got %T", m.modal)
+		}
+		for _, r := range "all" {
+			m.Update(key(r))
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		c, ok := m.modal.(*confirmModal)
+		if !ok || !strings.Contains(c.body, "00001") || !strings.Contains(c.body, "00002") || strings.Contains(c.body, "other.gguf") {
+			t.Fatalf("wrong discard confirmation: %+v", m.modal)
+		}
+	}
+	openAll()
+	m.Update(key('n'))
+	openAll()
+	// A resume while the confirmation is open must protect the whole group.
+	tr := m.svc.DownloadTracker()
+	id := tr.Register(download.TransferMeta{DestPath: strings.TrimSuffix(selected[2], ".partial")})
+	_, cmd := m.Update(key('y'))
+	_, refresh := m.Update(cmd())
+	if !m.statusIsErr {
+		t.Fatal("expected active transfer to block discard")
+	}
+	tr.Unregister(id)
+	if refresh != nil {
+		m.Update(refresh())
+	}
+	for _, path := range selected {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openAll()
+	_, cmd = m.Update(key('y'))
+	_, refresh = m.Update(cmd())
+	m.Update(refresh())
+	if rows := m.downloadsRows(); len(rows) != 0 {
+		t.Fatalf("discarded row still visible: %+v", rows)
+	}
+	for _, path := range selected {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %q to be discarded, stat error %v", path, err)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+	}
+}
