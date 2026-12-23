@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -15,6 +16,8 @@ import (
 // plus its local install record when already installed locally.
 type candidate struct {
 	artifact store.RegistryArtifact
+	// retainedVariant is the versioned registry alias of an installed variant.
+	retainedVariant string
 	// install is the local install record keyed by artifact digest; nil
 	// when the engine is not installed.
 	install *store.EngineInstall
@@ -49,6 +52,13 @@ func buildPool(req Request) []candidate {
 		if in, ok := req.Inventory.Installs[a.SHA256]; ok {
 			install := in
 			c.install = &install
+			if release.Retained(a, in) {
+				// Pins and active pointers belong to the installed name. Use
+				// that key for policy and ranking, retaining the signed host
+				// constraints and accepting the registry name as a selector.
+				c.retainedVariant = a.Variant
+				c.artifact.Variant = in.Variant
+			}
 		}
 		pool = append(pool, c)
 	}
@@ -143,7 +153,7 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	if req.EngineFamily != "" && req.EngineFamily != EngineFamilyAuto && a.Name != req.EngineFamily {
 		return fail(StagePolicy, "engine family filter %q does not match candidate %q", req.EngineFamily, a.Name)
 	}
-	if req.Variant != "" && a.Variant != req.Variant {
+	if req.Variant != "" && a.Variant != req.Variant && c.retainedVariant != req.Variant {
 		return fail(StagePolicy, "variant filter %q does not match candidate %q", req.Variant, a.Variant)
 	}
 	if req.Backend != "" && a.Backend != req.Backend {
@@ -152,8 +162,13 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 
 	// Pin policy (ARCHITECTURE.md §6 & §8): a pinned variant only accepts
 	// the pinned digest.
-	if ptr, ok := req.Inventory.Pointers[a.Name+"/"+a.Variant]; ok && ptr.PinnedDigest != "" && ptr.PinnedDigest != a.SHA256 {
-		return fail(StagePolicy, "variant is pinned to %s", ptr.PinnedDigest)
+	for _, variant := range []string{a.Variant, c.retainedVariant} {
+		if variant == "" {
+			continue
+		}
+		if pin := req.Inventory.Pointers[a.Name+"/"+variant].PinnedDigest; pin != "" && pin != a.SHA256 {
+			return fail(StagePolicy, "variant is pinned to %s", pin)
+		}
 	}
 
 	// Expired index (ARCHITECTURE.md §6 step 3): an expired index cannot
