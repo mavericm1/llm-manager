@@ -164,6 +164,17 @@ func (m *Model) recordDownloadHistory(entry downloadHistory) {
 	}
 }
 
+// downloadPercent uses the same model-wide counters for local and CLI pulls.
+func downloadPercent(done, total int64, filesDone, filesTotal int) float64 {
+	if total <= 0 {
+		done, total = int64(filesDone), int64(filesTotal)
+	}
+	if total <= 0 {
+		return -1
+	}
+	return min(100, float64(done)*100/float64(total))
+}
+
 // downloadsRows returns the combined, filter-narrowed Downloads table rows:
 // active pull jobs (live), then interrupted partials, then recent
 // completions/failures (newest first).
@@ -201,9 +212,6 @@ func (m *Model) downloadsRows() []downloadRow {
 			if info, ok := m.svc.DownloadTracker().FindByLabel(ref); ok {
 				row.Paused = info.Paused
 				row.ResumedFrom = info.ResumedFrom
-				if row.TotalBytes == 0 {
-					row.TotalBytes = info.TotalBytes
-				}
 			}
 			rows = append(rows, row)
 		}
@@ -252,16 +260,7 @@ func (m *Model) downloadsRows() []downloadRow {
 			PID:          rec.PID,
 			ActivityPath: rec.Path,
 		}
-		if row.TotalBytes > 0 {
-			row.Percent = float64(row.BytesDone) * 100 / float64(row.TotalBytes)
-			if row.Percent > 100 {
-				row.Percent = 100
-			}
-		} else if rec.MembersTotal > 0 {
-			row.Percent = float64(rec.MembersDone) * 100 / float64(rec.MembersTotal)
-		} else {
-			row.Percent = -1
-		}
+		row.Percent = downloadPercent(row.BytesDone, row.TotalBytes, rec.MembersDone, rec.MembersTotal)
 		row.Org, row.Repo = hfRefOrgRepo(rec.CanonicalRef)
 		if row.Org == "" {
 			row.Org, row.Repo = hfRefOrgRepo(rec.Ref)
@@ -722,7 +721,11 @@ func (m *Model) viewDownloads() string {
 	if !m.downloads.loaded {
 		return pane("Hub · Downloads", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
-	return pane("Hub · Downloads (transfers · partials · recent · Esc back)", true, header+renderTable(
+	title := "Hub · Downloads (transfers · partials · recent · Esc back)"
+	if m.width < 64 {
+		title = "Hub · Downloads"
+	}
+	return pane(title, true, header+renderTable(
 		[]string{"kind", "label", "phase / status", "progress", "size", "age"},
 		cells, m.downloads.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }
@@ -731,30 +734,24 @@ func (m *Model) viewDownloads() string {
 func (m *Model) downloadRowCells(row downloadRow) []string {
 	var kindCell, phaseCell, progressCell, sizeCell, ageCell string
 	switch row.Kind {
-	case downloadKindActive:
+	case downloadKindActive, downloadKindExternal:
+		kindCell = badge("active", row.Kind)
 		if row.Paused {
 			kindCell = badge("warn", "paused")
-		} else {
-			kindCell = badge("active", "active")
 		}
 		phaseCell = orDash(row.Phase)
-		progressCell = progressBar(row.Percent, 12)
+		progressCell = "  — "
+		if row.Percent >= 0 {
+			progressCell = fmt.Sprintf("%3d%%", int(row.Percent))
+		}
+		if m.width >= 80 {
+			progressCell += " " + progressBar(row.Percent, min(12, (m.width-50)/5))
+		}
+		sizeCell = HumanBytes(row.BytesDone)
 		if row.TotalBytes > 0 {
-			sizeCell = HumanBytes(row.BytesDone) + " / " + HumanBytes(row.TotalBytes)
-		} else {
-			sizeCell = HumanBytes(row.BytesDone)
+			sizeCell += " / " + HumanBytes(row.TotalBytes)
 		}
 		ageCell = time.Since(row.StartedAt).Round(time.Second).String()
-	case downloadKindExternal:
-		phaseCell = orDash(row.Phase)
-		progressCell = progressBar(row.Percent, 12)
-		if row.TotalBytes > 0 {
-			sizeCell = HumanBytes(row.BytesDone) + " / " + HumanBytes(row.TotalBytes)
-		} else {
-			sizeCell = HumanBytes(row.BytesDone)
-		}
-		ageCell = time.Since(row.StartedAt).Round(time.Second).String()
-		kindCell = badge("active", "external")
 	case downloadKindPartial:
 		kindCell = badge("warn", "partial")
 		phaseCell = "resumable"

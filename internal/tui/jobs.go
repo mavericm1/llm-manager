@@ -217,7 +217,7 @@ func (m *Model) viewProgress(now time.Time) string {
 func formatProgress(j jobProgress, width int) string {
 	percent := ""
 	if j.Percent >= 0 {
-		percent = fmt.Sprintf("%.0f%%", j.Percent)
+		percent = fmt.Sprintf("%d%%", int(j.Percent))
 	}
 	barWidth := min(16, max(1, width/5))
 	prefix := progressBar(j.Percent, barWidth)

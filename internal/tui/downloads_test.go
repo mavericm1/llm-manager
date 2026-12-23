@@ -19,6 +19,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -780,4 +781,47 @@ func TestResumePartialRestoresJournalQuantAtPinnedCommit(t *testing.T) {
 	if data, err := os.ReadFile(dest + ".partial"); err != nil || string(data) != "saved prefix" {
 		t.Fatalf("partial changed: %s %v", data, err)
 	}
+}
+
+func TestDownloadsVisibleProgress(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.loaded = true
+	m.downloads.external = []download.ActivityRecord{{
+		Ref: "hf:example/" + strings.Repeat("long-model-", 6), Status: download.ActivityActive,
+		Phase: "downloading", BytesDone: 3 << 30, TotalBytes: 4 << 30, StartedAt: time.Now(),
+	}}
+	for _, width := range []int{60, 80, 120} {
+		m.width = width
+		frame := ansiSGR.ReplaceAllString(m.viewDownloads(), "")
+		if !strings.Contains(frame, "75%") || (width >= 80 && !strings.Contains(frame, "░")) {
+			t.Errorf("missing progress at %d columns: %s", width, strings.Split(frame, "\n")[3])
+		}
+	}
+}
+
+func TestConcurrentPullProgressMatchesFooter(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.loaded = true
+	m.width = 80
+	_, cmd := m.jobs.start("pull example", func(_ context.Context, emit jobEmitter) (any, error) {
+		report := pullProgressEmitter(emit)
+		for _, event := range []modelstore.PullProgress{
+			{Phase: modelstore.PullPhaseComplete, RelativePath: "small", BytesTransferred: 10, TotalBytes: 10, SetBytesTransferred: 300, SetTotalBytes: 1000, MembersDone: 1, MembersTotal: 2},
+			{Phase: modelstore.PullPhaseDownloading, RelativePath: "large", BytesTransferred: 989, TotalBytes: 990, SetBytesTransferred: 999, SetTotalBytes: 1000, MembersDone: 1, MembersTotal: 2},
+		} {
+			report(event)
+			want := "30%"
+			if event.RelativePath == "large" {
+				want = "99%"
+			}
+			if !strings.Contains(m.viewDownloads(), want) || !strings.Contains(m.viewProgress(time.Now()), want) {
+				t.Errorf("expected %s on both rows: %s", want, m.View())
+			}
+			if row := m.downloadsRows()[0]; row.TotalBytes != 1000 || row.Phase != "downloading" {
+				t.Errorf("unexpected progress: %+v", row)
+			}
+		}
+		return nil, nil
+	})
+	cmd()
 }

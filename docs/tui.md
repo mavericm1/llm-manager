@@ -61,8 +61,8 @@ llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running
   below any open dialog. When several TUI jobs are running, the row
   cycles through them every three seconds. `[2/3]` means the second of
   three active jobs. The meter and percentage precede long names and
-  paths so they stay visible on narrow terminals. Transfers use bytes when the total is known and
-  fall back to member counts when available.
+  paths so they stay visible on narrow terminals. Transfers use bytes when
+  the total is known and fall back to member counts when available.
 - **Footer** — the last status (`✓`/`✗`) or contextual key hints, plus the
   clickable `[? Help]` and `[: Palette]` quick buttons; while a `/` filter
   is active the footer becomes the inline filter bar.
@@ -241,6 +241,11 @@ tracked via the cross-process activity journal), **interrupted/resumable**
 resume bookkeeping — dest, size and age), and **recent** completions/failures
 (a bounded in-session/journaled list). Pulls resume natively: re-pulling a
 reference resumes its `.partial` mid-file.
+
+The percentage covers the entire model, including shards, companion files,
+reused files and resumed bytes. When a file size is unknown, the percentage
+uses the number of verified files. At 100% the transfer is complete, and
+verification or model validation may still be running.
 
 | Key | Action |
 | --- | --- |

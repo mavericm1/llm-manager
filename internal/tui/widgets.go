@@ -659,6 +659,18 @@ func (m *Model) openMMProjPicker(ref string, opts PullOpts, projectors []aliases
 	return m.openModal(newPickerModal("Select Vision Projector (mmproj)", actions))
 }
 
+// Keep the row stable as multiple files report progress in parallel.
+func pullProgressEmitter(emit jobEmitter) func(modelstore.PullProgress) {
+	return func(p modelstore.PullProgress) {
+		detail := p.RelativePath
+		if p.MembersTotal > 1 {
+			detail = fmt.Sprintf("%d/%d files verified", p.MembersDone, p.MembersTotal)
+		}
+		percent := downloadPercent(p.SetBytesTransferred, p.SetTotalBytes, p.MembersDone, p.MembersTotal)
+		emit(string(p.OverallPhase()), detail, percent, p.SetBytesTransferred, p.SetTotalBytes)
+	}
+}
+
 // startPullJob executes a model pull in the background with live progress,
 // recent-history recording, and automatic multi-mmproj picker fallback when
 // include-vision hits an ambiguous projector repository.
@@ -668,27 +680,7 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		opts.Label = ref
 	}
 	return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
-		opts.OnProgress = func(p modelstore.PullProgress) {
-			detail := p.RelativePath
-			if p.MembersTotal > 0 {
-				detail = fmt.Sprintf("%s (%d/%d)", detail, p.MembersDone, p.MembersTotal)
-			}
-			if p.Phase != "" {
-				detail = string(p.Phase) + " " + detail
-			}
-			// Byte-based percentage when the total is known,
-			// member-count fallback otherwise.
-			percent := -1.0
-			if p.TotalBytes > 0 {
-				percent = float64(p.BytesTransferred) / float64(p.TotalBytes) * 100
-				if percent > 100 {
-					percent = 100
-				}
-			} else if p.MembersTotal > 0 {
-				percent = float64(p.MembersDone) / float64(p.MembersTotal) * 100
-			}
-			emit("download", detail, percent, p.BytesTransferred, p.TotalBytes)
-		}
+		opts.OnProgress = pullProgressEmitter(emit)
 		return svc.PullModel(ctx, ref, opts)
 	}, func(value any, err error) tea.Cmd {
 		// When include-vision was requested on a repo with multiple mmproj
