@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -32,9 +33,14 @@ func TestPullModelUpdateCatalog(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/models/org/repo/revision/main":
 			_, _ = fmt.Fprintf(w, `{"sha":%q}`, rev)
+		case "/api/models/org/repo/tree/" + oldRev:
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Replace(file("model-Q4_K_M.gguf"), sum, strings.Repeat("1", 64), 1))
 		case "/api/models/org/repo/tree/" + rev:
-			_, _ = fmt.Fprintf(w, "[%s,%s,%s]", file("model-Q4_K_M.gguf"), file("mmproj-F16.gguf"), file("mmproj-Q8.gguf"))
-		case "/org/repo/resolve/" + rev + "/model-Q4_K_M.gguf", "/org/repo/resolve/" + rev + "/mmproj-F16.gguf":
+			// The original set remains in the tree with its installed SHA.
+			old := strings.Replace(file("model-Q4_K_M.gguf"), sum, strings.Repeat("1", 64), 1)
+			proj := file("mmproj-F16.gguf")
+			_, _ = fmt.Fprintf(w, "[%s,%s,%s,%s]", old, file("v2/model-Q4_K_M.gguf"), proj, file("mmproj-Q8.gguf"))
+		case "/org/repo/resolve/" + rev + "/v2/model-Q4_K_M.gguf", "/org/repo/resolve/" + rev + "/mmproj-F16.gguf":
 			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
 			w.Header().Set("X-Linked-Etag", sum)
 			_, _ = w.Write(data)
@@ -71,7 +77,7 @@ func TestPullModelUpdateCatalog(t *testing.T) {
 	}
 	m.Update(key('p'))
 	c := m.modal.(*confirmModal)
-	if !strings.Contains(c.body, rev) || !strings.Contains(c.body, entry.ID) || strings.Contains(c.body, pinned.ID) {
+	if !strings.Contains(c.body, "v2/model-Q4_K_M.gguf") || !strings.Contains(c.body, rev) || !strings.Contains(c.body, entry.ID) || strings.Contains(c.body, pinned.ID) {
 		t.Fatal(c.body)
 	}
 	m.Update(key('n'))
@@ -164,7 +170,7 @@ func TestResumeModelUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(download.ActivityUpdate{DestPath: dest, UpdateFrom: old.SetDigest})
+	w.Update(download.ActivityUpdate{DestPath: dest, UpdateFrom: old.SetDigest, GGUFFile: filepath.Base(dest)})
 	w.Finalize(download.ActivityStopped, "", nil)
 	entry := store.DownloadableModel{ID: "added-after-stop", HFRef: "hf:org/repo", Revision: oldRev}
 	if err := m.svc.UpsertCatalogEntry(context.Background(), entry); err != nil {
@@ -174,7 +180,47 @@ func TestResumeModelUpdate(t *testing.T) {
 	_, cmd := m.Update(key('p'))
 	m.Update(cmd())
 	c, ok := m.modal.(*confirmModal)
-	if !ok || !strings.Contains(c.body, ref) || !strings.Contains(c.body, entry.ID) {
+	if !ok || !strings.Contains(c.body, filepath.Base(dest)) || !strings.Contains(c.body, ref) || !strings.Contains(c.body, entry.ID) {
 		t.Fatalf("missing update confirmation: %+v", m.modal)
+	}
+}
+
+func TestGGUFUpdateChoices(t *testing.T) {
+	file := func(path, digest string) aliases.TreeEntry {
+		return aliases.TreeEntry{Path: path, Type: aliases.TreeTypeFile, Size: 100, LFS: &aliases.TreeLFS{OID: strings.Repeat(digest, 64), Size: 100}}
+	}
+	old := file("step90000-BF16.gguf", "1")
+	sibling := file("other-BF16.gguf", "2")
+	omni := file("omni_v0.2/new-BF16.gguf", "3")
+	tree := []aliases.TreeEntry{old, sibling}
+	prior := treeHashes(tree)
+	r := ModelUpdateReport{Newer: true, LocalSet: store.ModelSet{Quant: "BF16", Members: []store.FileMember{{Role: "model", RelativePath: old.Path, SHA256: old.LFS.OID}}}}
+	if got := ggufUpdates(r, tree, prior, nil); len(got) != 1 || got[0].Newer || !got[0].Unchanged {
+		t.Fatalf("metadata-only change: %+v", got)
+	}
+	tree = append(tree, omni)
+	if got := ggufUpdates(r, tree, prior, nil); len(got) != 1 || got[0].GGUFFile != omni.Path {
+		t.Fatalf("wanted only new Omni weights: %+v", got)
+	}
+	tree = append(tree, file("another-BF16.gguf", "4"))
+	if got := ggufUpdates(r, tree, prior, nil); len(got) != 2 || got[0].GGUFFile == got[1].GGUFFile {
+		t.Fatalf("wanted distinct choices: %+v", got)
+	}
+}
+
+func TestHubQuantPullPinsFile(t *testing.T) {
+	m := newTestModel(t, TabHub)
+	ref := "hf:org/repo:BF16"
+	rev := strings.Repeat("b", 40)
+	m.hub.inQuants = true
+	m.hub.quants = &QuantListing{Report: aliases.RepoQuantsReport{ResolvedCommit: rev, Quants: []aliases.QuantSummary{
+		{Format: "gguf", PullRef: ref, Files: []string{"old-BF16.gguf"}},
+		{Format: "gguf", PullRef: ref, Files: []string{"v2/new-BF16.gguf"}},
+	}}}
+	m.hub.quantCursor = 1
+	m.Update(key('p'))
+	f := m.modal.(*formModal)
+	if formTextField(t, f, "gguf-file") != "v2/new-BF16.gguf" || formTextField(t, f, "model ref") != ref+"@"+rev {
+		t.Fatal("selected GGUF file or revision was lost")
 	}
 }

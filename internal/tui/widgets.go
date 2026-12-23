@@ -582,10 +582,10 @@ func (m *Model) openPullForm(prefillRef string) tea.Cmd {
 // known, the mmproj field is a selectable choice (plus an option to open the
 // vertical projector list on submit) so the user never has to type a filename.
 func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []aliases.ProjectorSummary) tea.Cmd {
-	return m.pullForm(prefillRef, projectors, "")
+	return m.pullForm(prefillRef, projectors, "", "")
 }
 
-func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector string) tea.Cmd {
+func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string) tea.Cmd {
 	var mmprojField formField
 	multiProjector := len(projectors) > 1
 	switch {
@@ -606,6 +606,7 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 		fields: []formField{
 			newRequiredTextField("model ref", prefillRef, "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
 			newTextField("quant", "", "quantization override (merged with the reference quant)"),
+			newTextField("gguf-file", ggufFile, "exact GGUF path within the repository (optional)"),
 			newBoolField("include-vision", savedProjector != ""),
 			mmprojField,
 			newBoolField("refresh", false),
@@ -617,6 +618,7 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 				return nil
 			}
 			opts := PullOpts{
+				GGUFFile:      strings.TrimSpace(values["gguf-file"]),
 				Quant:         strings.TrimSpace(values["quant"]),
 				IncludeVision: checks["include-vision"],
 				Refresh:       checks["refresh"],
@@ -717,7 +719,7 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		// Record the terminal outcome in the Downloads tab's
 		// bounded recent list (state mutations happen here, in
 		// Update — never in the job goroutine).
-		entry := downloadHistory{Ref: ref, At: time.Now()}
+		entry := downloadHistory{Ref: ref, GGUFFile: opts.GGUFFile, At: time.Now()}
 		if opts.IncludeVision {
 			entry.MMProj = opts.MMProj
 		}

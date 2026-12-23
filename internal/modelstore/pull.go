@@ -126,6 +126,8 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 
 // PullOptions controls one pull.
 type PullOptions struct {
+	// GGUFFile selects a specific weight set when a quant is shared.
+	GGUFFile string
 	// UpdateFrom is the original set digest for the activity journal only.
 	UpdateFrom string
 	// Quant is an explicit CLI quantization override (merged with the
@@ -205,6 +207,7 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
 				UpdateFrom:   opts.UpdateFrom,
+				GGUFFile:     opts.GGUFFile,
 				MMProj:       p.MMProj,
 				Phase:        string(p.OverallPhase()),
 				Detail:       p.RelativePath,
@@ -293,6 +296,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Step 1: resolve the reference (Hub queries; no locks held).
 	emit(PullProgress{Phase: PullPhaseResolving})
 	plan, err := m.resolver.Resolve(ctx, input, opts.Quant, aliases.PlanOptions{
+		GGUFFile:       opts.GGUFFile,
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProjSelector,
 	})
@@ -726,12 +730,16 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 			continue
 		}
 		projector := ""
+		matchesFile := opts.GGUFFile == ""
 		for _, mem := range s.Members {
+			if mem.Role == aliases.RoleModel && s.Format == aliases.FormatGGUF && mem.RelativePath == opts.GGUFFile {
+				matchesFile = true
+			}
 			if mem.Role == aliases.RoleMMProj {
 				projector = mem.RelativePath
 			}
 		}
-		if (projector != "") != opts.IncludeVision {
+		if !matchesFile || (projector != "") != opts.IncludeVision {
 			continue
 		}
 		if sel := opts.MMProjSelector; opts.IncludeVision && sel != "" && projector != sel {

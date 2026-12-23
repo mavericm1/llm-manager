@@ -60,6 +60,7 @@ type ActivityRecord struct {
 	MMProj string `json:"mmproj,omitempty"`
 	// UpdateFrom identifies the previous local set for a resumable update.
 	UpdateFrom string `json:"update_from,omitempty"`
+	GGUFFile   string `json:"gguf_file,omitempty"`
 	// Phase / Detail / DestPath describe the latest progress event.
 	Phase    string `json:"phase,omitempty"`
 	Detail   string `json:"detail,omitempty"`
@@ -97,6 +98,7 @@ func ActivityDir(cacheHome string) string {
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
 type ActivityUpdate struct {
+	GGUFFile     string
 	UpdateFrom   string
 	MMProj       string
 	CanonicalRef string
@@ -173,6 +175,9 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
 		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
+	if u.GGUFFile != "" {
+		w.rec.GGUFFile = u.GGUFFile
+	}
 	if u.UpdateFrom != "" {
 		w.rec.UpdateFrom = u.UpdateFrom
 	}

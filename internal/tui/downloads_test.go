@@ -285,6 +285,8 @@ func TestCheckModelUpdatesStubHub(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/models/testorg/newer-repo/revision/main":
 			_, _ = w.Write([]byte(`{"sha":"` + newerSHA + `"}`))
+		case "/api/models/testorg/newer-repo/tree/" + newerSHA:
+			_, _ = w.Write([]byte(`[{"type":"file","path":"model-Q4_K_M.gguf","size":10}]`))
 		case "/api/models/testorg/same-repo/revision/main":
 			_, _ = w.Write([]byte(`{"sha":"` + localSHA + `"}`))
 		default:

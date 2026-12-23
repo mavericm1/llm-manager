@@ -230,6 +230,8 @@ options:
 usage: llmmgr pull [options] <model-ref>
 
 options:
+  -gguf-file string
+    	exact repository path to a GGUF weight or shard when several sets share a quant
   -include-vision
     	include the vision projector (mmproj) member
   -mmproj string

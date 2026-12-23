@@ -278,7 +278,14 @@ verification or model validation may still be running.
 Press `u` to check all installed Hub models or `U` to check the selected
 repository. In the report, press `p` or click **Pull update**. If several
 updates are available, choose one from the searchable list. Review the
-revision, vision projector and affected catalog IDs before confirming.
+revision, GGUF path, vision projector and affected catalog IDs before confirming.
+
+For GGUF updates, the check compares published SHA-256 hashes with the
+installed weights. When several files share a quant, it also checks the
+previous revision to exclude unchanged variants. If several candidates
+remain, pick the desired path. Selecting any shard pulls the complete set.
+The same path is saved for resume. The CLI accepts the equivalent
+`llmmgr pull --gguf-file <repository-path> <model-ref>` option.
 
 The pull uses the exact commit from the check and keeps the older files.
 After verification, the listed Hub entries switch to the new revision.

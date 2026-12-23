@@ -24,6 +24,7 @@ func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // PullOpts controls one PullModel call.
 type PullOpts struct {
+	GGUFFile      string
 	update        *ModelUpdateReport
 	Quant         string
 	IncludeVision bool
@@ -66,6 +67,7 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 	}
 	return models.Pull(ctx, ref, modelstore.PullOptions{
 		UpdateFrom:     updateFrom,
+		GGUFFile:       opts.GGUFFile,
 		Quant:          opts.Quant,
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProj,

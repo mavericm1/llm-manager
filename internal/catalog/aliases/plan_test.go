@@ -293,6 +293,28 @@ func TestBuildMemberPlanAmbiguousQuant(t *testing.T) {
 	}
 }
 
+func TestExactGGUFSelection(t *testing.T) {
+	entries := []TreeEntry{
+		ggufFile("old-BF16.gguf", 100, testLFSOID),
+		ggufFile("v2/new-BF16-00001-of-00002.gguf", 50, testLFSOID2),
+		ggufFile("v2/new-BF16-00002-of-00002.gguf", 50, testLFSOID),
+		ggufFile("mmproj-BF16.gguf", 100, testLFSOID),
+		ggufFile("other-Q8_0.gguf", 100, testLFSOID),
+	}
+	req := planReq("BF16")
+	req.Options.GGUFFile = entries[2].Path
+	plan, err := BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 2 || plan.Members[0].RelativePath != entries[1].Path {
+		t.Fatalf("exact selection must preserve the complete shard group: %+v %v", plan, err)
+	}
+	for _, file := range []string{entries[3].Path, entries[4].Path, "missing.gguf", "../old-BF16.gguf"} {
+		req.Options.GGUFFile = file
+		if _, err := BuildMemberPlan(req, entries); !errors.Is(err, ErrNoMatchingQuant) {
+			t.Errorf("accepted %q or wrong error: %v", file, err)
+		}
+	}
+}
+
 func TestBuildMemberPlanNoMatchingQuant(t *testing.T) {
 	t.Parallel()
 	entries := []TreeEntry{

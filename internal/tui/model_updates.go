@@ -71,11 +71,18 @@ func (m *Model) showModelUpdates(reports []ModelUpdateReport) tea.Cmd {
 			continue
 		}
 		label := r.DisplayID
+		if r.GGUFFile != "" {
+			label = r.GGUFFile
+		}
 		if r.MMProj != "" {
 			label += " · " + r.MMProj
 		}
+		hint := "→ " + r.RemoteRev
+		if r.GGUFFile != "" {
+			hint = r.DisplayID + " " + hint
+		}
 		choices = append(choices, paletteAction{
-			Title: label, Hint: "→ " + r.RemoteRev,
+			Title: label, Hint: hint,
 			Run: func(m *Model) tea.Cmd { return m.confirmModelUpdate(r) },
 		})
 	}
@@ -119,14 +126,14 @@ func (m *Model) resumeModelUpdate(row downloadRow) tea.Cmd {
 		}
 		return ModelUpdateReport{
 			Org: old.Org, Repo: old.Repo, LocalSet: old, LocalRev: shortRev(old.Revision),
-			PullRef: row.Ref, RemoteRev: shortRev(ref.Rev), MMProj: row.MMProj, Catalog: linked[old.SetDigest],
+			PullRef: row.Ref, GGUFFile: row.GGUFFile, RemoteRev: shortRev(ref.Rev), MMProj: row.MMProj, Catalog: linked[old.SetDigest],
 		}, nil
 	}, func(value any, err error) tea.Cmd {
 		if err != nil {
 			return nil
 		}
 		if value == nil {
-			return m.pullForm(row.Ref, nil, row.MMProj)
+			return m.pullForm(row.Ref, nil, row.MMProj, row.GGUFFile)
 		}
 		return m.confirmModelUpdate(value.(ModelUpdateReport))
 	})
@@ -135,6 +142,9 @@ func (m *Model) resumeModelUpdate(row downloadRow) tea.Cmd {
 func (m *Model) confirmModelUpdate(r ModelUpdateReport) tea.Cmd {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Pull %s?\nCurrent revision: %s (kept on disk)\n", r.PullRef, r.LocalRev)
+	if r.GGUFFile != "" {
+		fmt.Fprintf(&b, "GGUF: %s\n", r.GGUFFile)
+	}
 	if r.MMProj != "" {
 		fmt.Fprintf(&b, "Vision projector: %s\n", r.MMProj)
 	}
@@ -149,7 +159,7 @@ func (m *Model) confirmModelUpdate(r ModelUpdateReport) tea.Cmd {
 	return m.openModal(&confirmModal{
 		title: "Pull model update", body: b.String(),
 		onConfirm: func(m *Model) tea.Cmd {
-			return m.startPullJob(r.PullRef, PullOpts{IncludeVision: r.MMProj != "", MMProj: r.MMProj, update: &r})
+			return m.startPullJob(r.PullRef, PullOpts{GGUFFile: r.GGUFFile, IncludeVision: r.MMProj != "", MMProj: r.MMProj, update: &r})
 		},
 	})
 }
@@ -238,4 +248,98 @@ func (s *Service) applyModelUpdate(ctx context.Context, r ModelUpdateReport, set
 		}
 		return nil
 	})
+}
+
+func treeHashes(tree []aliases.TreeEntry) map[string]string {
+	hashes := make(map[string]string)
+	for _, file := range tree {
+		if file.LFS != nil {
+			hashes[file.Path] = file.LFS.OID
+		}
+	}
+	return hashes
+}
+
+// ggufUpdates compares full weight groups rather than assuming a new Hub
+// commit replaces every quant. Different paths can share a quant and size.
+func ggufUpdates(r ModelUpdateReport, tree []aliases.TreeEntry, previous map[string]string, local []store.ModelSet) []ModelUpdateReport {
+	choices, err := aliases.GGUFChoices(tree, r.LocalSet.Quant)
+	if err != nil || len(choices) == 0 {
+		r.Newer = false
+		r.Err = "no complete GGUF set for the installed quant"
+		if err != nil {
+			r.Err = err.Error()
+		}
+		return []ModelUpdateReport{r}
+	}
+	projectorChanged := false
+	if r.MMProj != "" {
+		hashes := treeHashes(tree)
+		for _, member := range r.LocalSet.Members {
+			if member.Role == aliases.RoleMMProj && hashes[member.RelativePath] != member.SHA256 {
+				projectorChanged = true
+			}
+		}
+	}
+	var updates []ModelUpdateReport
+	var projectorOnly []ModelUpdateReport
+	for _, group := range choices {
+		unchanged := sameWeights(group, r.LocalSet)
+		if unchanged && !projectorChanged {
+			continue
+		}
+		if !unchanged && previous != nil {
+			changed := false
+			for _, file := range group {
+				if file.LFS == nil || previous[file.Path] != file.LFS.OID {
+					changed = true
+					break
+				}
+			}
+			if !changed {
+				continue
+			}
+		}
+		candidate := r
+		candidate.Newer = true
+		candidate.GGUFFile = group[0].Path
+		candidate.Installed = false
+		for _, set := range local {
+			if set.Org == r.Org && set.Repo == r.Repo && setProjector(set) == r.MMProj &&
+				updateRef(set, set.Revision) == r.PullRef && sameWeights(group, set) {
+				candidate.Installed = true
+				break
+			}
+		}
+		if !candidate.Installed || len(r.Catalog) != 0 {
+			if unchanged {
+				projectorOnly = append(projectorOnly, candidate)
+			} else {
+				updates = append(updates, candidate)
+			}
+		}
+	}
+	if len(updates) == 0 && len(projectorOnly) > 0 && !r.Installed {
+		return projectorOnly
+	}
+	if len(updates) == 0 {
+		r.Newer = false
+		r.Unchanged = !r.Installed
+		return []ModelUpdateReport{r}
+	}
+	return updates
+}
+
+func sameWeights(group []aliases.TreeEntry, set store.ModelSet) bool {
+	var i int
+	for _, member := range set.Members {
+		if member.Role != aliases.RoleModel {
+			continue
+		}
+		if i >= len(group) || group[i].LFS == nil || group[i].LFS.OID != member.SHA256 {
+			return false
+		}
+		i++
+	}
+	return i > 0 && i == len(group)
 }

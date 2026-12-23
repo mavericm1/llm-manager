@@ -48,6 +48,8 @@ type ModelUpdateReport struct {
 	RemoteRev string
 	// PullRef keeps the complete checked commit, not the display abbreviation.
 	PullRef   string
+	GGUFFile  string
+	Unchanged bool
 	MMProj    string
 	LocalSet  store.ModelSet
 	Catalog   []store.DownloadableModel
@@ -91,6 +93,8 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 
 	// Resolve every repository's main commit with bounded concurrency.
 	remote := make(map[repoTarget]string, len(targets))
+	trees := make(map[repoTarget][]aliases.TreeEntry)
+	previous := make(map[repoTarget]map[string]map[string]string)
 	remoteErr := make(map[repoTarget]string, len(targets))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -102,11 +106,42 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			sha, rerr := hub.ResolveCommit(ctx, t.org, t.repo, "main")
+			var tree []aliases.TreeEntry
+			prior := make(map[string]map[string]string)
+			for _, set := range sets {
+				if rerr != nil || !isPinnedHubSet(set) || set.Org != t.org || set.Repo != t.repo ||
+					set.Format != aliases.FormatGGUF || set.Revision == sha {
+					continue
+				}
+				if tree == nil {
+					tree, rerr = hub.ListTree(ctx, t.org, t.repo, sha)
+					if rerr != nil {
+						break
+					}
+				}
+				// A different variant may already have existed at the local
+				// revision. Do not advertise it as an upgrade on a README edit.
+				choices, err := aliases.GGUFChoices(tree, set.Quant)
+				if err != nil {
+					rerr = err
+					break
+				}
+				if len(choices) > 1 && prior[set.Revision] == nil {
+					old, err := hub.ListTree(ctx, t.org, t.repo, set.Revision)
+					if err != nil {
+						rerr = err
+						break
+					}
+					prior[set.Revision] = treeHashes(old)
+				}
+			}
 			mu.Lock()
 			if rerr != nil {
 				remoteErr[t] = rerr.Error()
 			} else {
 				remote[t] = sha
+				trees[t] = tree
+				previous[t] = prior
 			}
 			mu.Unlock()
 		}(t)
@@ -123,7 +158,7 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 			installed[updateRef(set, set.Revision)+"|"+setProjector(set)] = true
 		}
 	}
-	// One report row per pinned set (deterministic display-ID order).
+	// Distinct changed variants can share one pinned set and quant.
 	sort.Slice(sets, func(i, j int) bool { return ModelDisplayID(sets[i]) < ModelDisplayID(sets[j]) })
 	reports := make([]ModelUpdateReport, 0, len(sets))
 	for _, set := range sets {
@@ -148,6 +183,10 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 				r.Catalog = linked[set.SetDigest]
 				r.Installed = installed[r.PullRef+"|"+r.MMProj]
 				r.Newer = !r.Installed || len(r.Catalog) > 0
+				if set.Format == aliases.FormatGGUF {
+					reports = append(reports, ggufUpdates(r, trees[t], previous[t][set.Revision], sets)...)
+					continue
+				}
 			}
 		}
 		reports = append(reports, r)
@@ -182,6 +221,8 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 		switch {
 		case r.Err != "":
 			status = "check failed: " + r.Err
+		case r.Unchanged:
+			status = "model files unchanged"
 		case r.Installed:
 			status = "latest already installed (" + r.RemoteRev + ")"
 			if r.Newer {
@@ -191,6 +232,9 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 		case r.Newer:
 			status = "NEWER — remote main is at " + r.RemoteRev
 			newer++
+		}
+		if r.GGUFFile != "" {
+			fmt.Fprintf(&b, "GGUF: %s\n", r.GGUFFile)
 		}
 		fmt.Fprintf(&b, "%s\n  local %s → remote %s · %s\n", r.DisplayID, orDash(r.LocalRev), orDash(r.RemoteRev), status)
 	}
@@ -218,6 +262,7 @@ func partialFamily(dest string) string {
 // disk: a <dest>.partial file, optionally with its resume-identity
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
+	GGUFFile   string
 	UpdateFrom string
 	// Quant is the original selection for this exact destination, when known.
 	Quant  string
@@ -283,6 +328,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 		ref        aliases.Ref
 		journal    string
 		updateFrom string
+		ggufFile   string
 		mmproj     string
 	}
 	byFamily := make(map[string]selection)
@@ -301,7 +347,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 		if len(dests) == 0 {
 			dests = []string{rec.DestPath}
 		}
-		sel := selection{ref: ref, journal: rec.Path, updateFrom: rec.UpdateFrom, mmproj: journalProjector(rec, paths.ModelsDir())}
+		sel := selection{ref: ref, journal: rec.Path, updateFrom: rec.UpdateFrom, ggufFile: rec.GGUFFile, mmproj: journalProjector(rec, paths.ModelsDir())}
 		for _, dest := range dests {
 			key := partialFamily(dest)
 			if _, ok := byFamily[key]; !ok {
@@ -333,6 +379,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 				pt.Quant = ref.Quant
 				pt.MMProj = sel.mmproj
 				pt.UpdateFrom = sel.updateFrom
+				pt.GGUFFile = sel.ggufFile
 				pt.JournalPath = sel.journal
 			}
 		}
