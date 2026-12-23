@@ -118,6 +118,22 @@ type uiButton struct {
 	// Key is the key action dispatched on click, parsed by
 	// keyMsgFromString ("" = no-op).
 	Key string
+	// slot reserves space after shorter labels without making the gap clickable.
+	slot int
+}
+
+// modeButtons keeps each column anchored to its widest label across modes.
+// Put shared actions in matching columns and mode-specific extras at the end.
+func modeButtons(active int, modes ...[]uiButton) []uiButton {
+	buttons := modes[active]
+	for i := range buttons {
+		for _, mode := range modes {
+			if i < len(mode) {
+				buttons[i].slot = max(buttons[i].slot, lipglossWidth(mode[i].Label))
+			}
+		}
+	}
+	return buttons
 }
 
 // buttonSpan is one laid-out button with its exact absolute span.
@@ -143,23 +159,23 @@ func layoutButtonBar(buttons []uiButton, maxWidth, startX int) []buttonSpan {
 		if len(spans) > 0 {
 			sep = 1
 		}
-		if x+sep+w > maxWidth {
+		if x+sep+max(w, b.slot) > maxWidth {
 			break // stay strictly on one line
 		}
 		x += sep
 		spans = append(spans, buttonSpan{uiButton: b, startX: x, endX: x + w})
-		x += w
+		x += max(w, b.slot)
 	}
 	return spans
 }
 
-// renderButtonSpans renders the laid-out buttons with single-space
+// renderButtonSpans renders the laid-out buttons with measured
 // separators (exactly the strings layoutButtonBar measured).
 func renderButtonSpans(spans []buttonSpan) string {
 	var b strings.Builder
 	for i, s := range spans {
 		if i > 0 {
-			b.WriteString(" ")
+			b.WriteString(strings.Repeat(" ", s.startX-spans[i-1].endX))
 		}
 		b.WriteString(buttonStyle.Render(s.Label))
 	}
@@ -219,23 +235,22 @@ func (m *Model) clickButtonBar(x, row int) (tea.Cmd, bool) {
 func tabButtons(m *Model) []uiButton {
 	switch m.tab {
 	case TabDashboard:
-		var buttons []uiButton
+		buttons := []uiButton{
+			{Label: "[s Start]", Key: "s", slot: 9},
+			{Label: "[S Configure]", Key: "S"},
+			{Label: "[n Run]", Key: "n"},
+			{Label: "[X Stop Inst]", Key: "X"},
+			{Label: "[l Logs]", Key: "l"},
+		}
 		if m.server.Running {
+			buttons[0] = uiButton{Label: "[x Stop]", Key: "x", slot: 9}
 			buttons = append(buttons,
-				uiButton{Label: "[x Stop]", Key: "x"},
 				uiButton{Label: "[R Reload]", Key: "R"},
 				uiButton{Label: "[t Probe]", Key: "t"},
 				uiButton{Label: "[m Metrics]", Key: "m"},
 			)
-		} else {
-			buttons = append(buttons, uiButton{Label: "[s Start]", Key: "s"})
 		}
-		return append(buttons,
-			uiButton{Label: "[S Configure]", Key: "S"},
-			uiButton{Label: "[n Run]", Key: "n"},
-			uiButton{Label: "[X Stop Inst]", Key: "X"},
-			uiButton{Label: "[l Logs]", Key: "l"},
-		)
+		return buttons
 	case TabModels:
 		// Acquisition buttons FIRST: [p Pull], [i Import] and [I Scan]
 		// stay visible on 80-column terminals (and with an empty model
@@ -255,43 +270,44 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[/ Filter]", Key: "/"},
 		}
 	case TabHub:
+		mode := 0
 		if m.hub.inDownloads {
-			return []uiButton{
-				{Label: "[Esc Hub]", Key: "esc"},
-				{Label: "[p Pull/Resume]", Key: "p"},
-				{Label: "[x Stop]", Key: "x"},
-				{Label: "[Space Pause]", Key: " "},
-				{Label: "[Enter Detail]", Key: "enter"},
-				{Label: "[D Discard]", Key: "D"},
-				{Label: "[U Check]", Key: "U"},
-				{Label: "[u Check All]", Key: "u"},
-				{Label: "[/ Filter]", Key: "/"},
-				{Label: "[r Refresh]", Key: "r"},
-				{Label: "[d Drop]", Key: "d"},
-			}
+			mode = 2
+		} else if m.hub.inQuants {
+			mode = 1
 		}
-		if m.hub.inQuants {
-			return []uiButton{
-				{Label: "[Esc Back]", Key: "esc"},
-				{Label: "[D Downloads]", Key: "D"},
-				{Label: "[p Pull]", Key: "p"},
-				{Label: "[a Alias]", Key: "a"},
-				{Label: "[c Catalog]", Key: "c"},
-				{Label: "[q Other]", Key: "q"},
-				{Label: "[r Reload]", Key: "r"},
-			}
-		}
-		return []uiButton{
+		return modeButtons(mode, []uiButton{
 			{Label: "[s Search]", Key: "s"},
 			{Label: "[D Downloads]", Key: "D"},
-			{Label: "[f Format]", Key: "f"},
-			{Label: "[o Sort]", Key: "o"},
-			{Label: "[Enter Quants]", Key: "enter"},
-			{Label: "[q Ref]", Key: "q"},
 			{Label: "[p Pull]", Key: "p"},
+			{Label: "[Enter Quants]", Key: "enter"},
 			{Label: "[a Alias]", Key: "a"},
 			{Label: "[c Catalog]", Key: "c"},
-		}
+			{Label: "[q Ref]", Key: "q"},
+			{Label: "[f Format]", Key: "f"},
+			{Label: "[o Sort]", Key: "o"},
+		}, []uiButton{
+			{Label: "[Esc Back]", Key: "esc"},
+			{Label: "[D Downloads]", Key: "D"},
+			{Label: "[p Pull]", Key: "p"},
+			{Label: "[Enter Pull]", Key: "enter"},
+			{Label: "[a Alias]", Key: "a"},
+			{Label: "[c Catalog]", Key: "c"},
+			{Label: "[q Other]", Key: "q"},
+			{Label: "[r Refresh]", Key: "r"},
+		}, []uiButton{
+			{Label: "[Esc Hub]", Key: "esc"},
+			{Label: "[Space Pause]", Key: " "},
+			{Label: "[p Pull/Resume]", Key: "p"},
+			{Label: "[Enter Detail]", Key: "enter"},
+			{Label: "[x Stop]", Key: "x"},
+			{Label: "[u Check All]", Key: "u"},
+			{Label: "[U Check]", Key: "U"},
+			{Label: "[r Refresh]", Key: "r"},
+			{Label: "[/ Filter]", Key: "/"},
+			{Label: "[D Discard]", Key: "D"},
+			{Label: "[d Drop]", Key: "d"},
+		})
 	case TabInfer:
 		return []uiButton{
 			{Label: "[i Prompt]", Key: "i"},
@@ -303,32 +319,7 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[r Refresh]", Key: "r"},
 		}
 	case TabEngines:
-		actions := m.engineActions()
-		buttons := make([]uiButton, len(actions))
-		split := (len(actions) + 1) / 2
-		var widths [2]int
-		for i, a := range actions {
-			buttons[i] = uiButton{Label: "[" + a.key + " " + a.label + "]", Key: a.key}
-			widths[i/split] += lipglossWidth(buttons[i].Label) + 1
-		}
-		// Shorten both rows together, keeping hotkeys visually distinct
-		// without spending two columns per command on brackets.
-		if max(widths[0], widths[1])-1 > m.width {
-			// Drop the brackets first. Shorten lower-priority labels
-			// from the end of each row only while it still overflows.
-			widths[0] -= 2*split + 1
-			widths[1] -= 2*(len(actions)-split) + 1
-			for i := len(actions) - 1; i >= 0; i-- {
-				a := actions[i]
-				label := a.label
-				if a.short != "" && widths[i/split] > m.width {
-					widths[i/split] -= lipglossWidth(label) - lipglossWidth(a.short)
-					label = a.short
-				}
-				buttons[i].Label = buttonStyle.Bold(true).Reverse(true).Render(a.key) + " " + buttonStyle.Render(label)
-			}
-		}
-		return buttons
+		return m.engineButtons()
 	case TabCatalog:
 		return []uiButton{
 			{Label: "[Enter Details]", Key: "enter"},
@@ -343,34 +334,31 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[/ Filter]", Key: "/"},
 		}
 	case TabAliasesProfiles:
-		if m.aliasesProfiles.view == 0 {
-			return []uiButton{
-				{Label: "[v Profiles]", Key: "v"},
-				{Label: "[f Source]", Key: "f"},
-				{Label: "[/ Filter]", Key: "/"},
-				{Label: "[Enter Detail]", Key: "enter"},
-				{Label: "[r Run]", Key: "r"},
-				{Label: "[e Edit]", Key: "e"},
-				{Label: "[n +Global]", Key: "n"},
-				{Label: "[C +Catalog]", Key: "C"},
-				{Label: "[d Delete]", Key: "d"},
-			}
-		}
-		return []uiButton{
+		return modeButtons(m.aliasesProfiles.view, []uiButton{
+			{Label: "[v Profiles]", Key: "v"},
+			{Label: "[Enter Detail]", Key: "enter"},
+			{Label: "[n +Global]", Key: "n"},
+			{Label: "[e Edit]", Key: "e"},
+			{Label: "[d Delete]", Key: "d"},
+			{Label: "[f Source]", Key: "f"},
+			{Label: "[/ Filter]", Key: "/"},
+			{Label: "[r Run]", Key: "r"},
+			{Label: "[C +Catalog]", Key: "C"},
+		}, []uiButton{
 			{Label: "[v Aliases]", Key: "v"},
 			{Label: "[Enter Show]", Key: "enter"},
 			{Label: "[n Add]", Key: "n"},
 			{Label: "[e Edit]", Key: "e"},
 			{Label: "[d Delete]", Key: "d"},
-		}
+		})
 	case TabLogs:
 		liveBtn := uiButton{Label: "[a Live Only]", Key: "a"}
 		if m.logs.liveOnly {
-			liveBtn = uiButton{Label: "[a All Logs]", Key: "a"}
+			liveBtn = uiButton{Label: "[a All Logs]", Key: "a", slot: 13}
 		}
 		viewBtn := uiButton{Label: "[v Activity]", Key: "v"}
 		if m.logs.showActivity {
-			viewBtn = uiButton{Label: "[v Preview]", Key: "v"}
+			viewBtn = uiButton{Label: "[v Preview]", Key: "v", slot: 12}
 		}
 		buttons := []uiButton{
 			{Label: "[Enter Open]", Key: "enter"},

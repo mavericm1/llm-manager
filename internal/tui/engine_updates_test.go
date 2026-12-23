@@ -292,3 +292,39 @@ func TestEngineActionRows(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogShowsInstalledVersionWhenVulkanProbeUnavailable(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	m := newTestModel(t, TabCatalog)
+	ctx := t.Context()
+	host, err := m.svc.DetectHardware(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLocalModelSet(t, m, "org", "repo", strings.Repeat("a", 40), "q4_k_m", "", false, nil)
+	const policy = "llama.cpp/prebuilt-vulkan"
+	if err := m.svc.UpsertCatalogEntry(ctx, store.DownloadableModel{ID: "chat", HFRef: "hf:org/repo", Quant: "q4_k_m", EnginePolicy: policy}); err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("b", 64)
+	if err := m.svc.Stores().EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		doc.Installs[digest] = store.EngineInstall{Name: "llama.cpp", Variant: "prebuilt-vulkan", Backend: "vulkan", Digest: digest, Version: "b12-r1", Origin: "registry"}
+		doc.Pointers[policy] = store.EnginePointer{ActiveDigest: digest}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.svc.Stores().EngineList().Update(ctx, func(doc *store.EngineListDoc) error {
+		doc.Channels["stable"] = store.ChannelState{LastSnapshot: 1, Expires: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Artifacts: []store.RegistryArtifact{
+			{Name: "llama.cpp", Variant: "prebuilt-vulkan", Mode: store.ModePrebuilt, Backend: "vulkan", SHA256: digest, OS: host.OS, Arch: host.Arch, Formats: []string{"gguf"}},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(m.refreshCatalog()())
+	row, ok := m.selectedCatalogRow()
+	if !ok || row.Provisioned || row.Version != "b12-r1" || !strings.HasPrefix(row.Status, "Vulkan check") || !strings.Contains(row.Status, "vulkaninfo") {
+		t.Fatalf("catalog row: %+v, status %s", row, m.statusMsg)
+	}
+}

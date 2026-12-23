@@ -938,9 +938,9 @@ func (m *Model) tabHint() string {
 		return "i/Enter prompt · t target · m model · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
-			return "h actions · v installed · Enter/a install+activate · i stage · I advanced · B build · D details · m mode · f compat · S sync recipes"
+			return "v installed · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
 		}
-		return "h actions · R check only · U update selected · W update all · v recipes · r reload local"
+		return "v recipes · h actions · I registry · R check · U update selected · W update all · r reload local"
 	case TabCatalog:
 		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:

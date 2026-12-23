@@ -2,7 +2,7 @@ package tui
 
 // Engines tab: the full `llmmgr engine` surface — list, recipes (mode +
 // compat filters, --recipes-dir, knownRecipes sync, HOST COMPAT),
-// install (registry, --digest/--force), install-prebuilt (short name or
+// install (registry selection by digest), install-prebuilt (short name or
 // recipe file, --activate/--force/--asset/--companion/--no-nixos-patch/
 // --recipes-dir), update (--engine/--variant/--force), pin, unpin,
 // rollback, prune, build (staged-dir AND recipe Mode B with --repo-root/
@@ -152,45 +152,76 @@ type engineAction struct {
 	key, label, short, hint string
 }
 
-// Each view splits after the first half (rounded up). Keep related
-// commands together and put the menu early for very narrow terminals.
-func (m *Model) engineActions() []engineAction {
-	if m.engines.view == 1 {
-		return []engineAction{
-			{"v", "Installed", "", "Manage local engines"},
-			{"h", "Actions", "", ""},
-			{"a", "Install + activate", "", "Use selected prebuilt now"},
-			{"i", "Stage", "", "Install without activating"},
-			{"I", "Advanced", "", "Set prebuilt install options"},
-			{"B", "Build", "", "Build the selected recipe"},
+// Choose compact labels once for both views. Each row has its own
+// columns because the two views have different numbers of actions.
+func (m *Model) engineButtons() []uiButton {
+	installed, recipes := engineActionsForView(0), engineActionsForView(1)
+	first, second := (len(installed)+1)/2, (len(recipes)+1)/2
+	var widths [2]int
+	for i, a := range installed {
+		widths[i/first] += lipglossWidth(a.key+" "+a.label) + 3
+	}
+	compact := max(widths[0], widths[1])-1 > m.width
+	buttons := func(actions []engineAction) []uiButton {
+		out := make([]uiButton, len(actions))
+		for i, a := range actions {
+			label := "[" + a.key + " " + a.label + "]"
+			if compact {
+				title := a.label
+				if a.short != "" {
+					title = a.short
+				}
+				label = buttonStyle.Bold(true).Reverse(true).Render(a.key) + " " + buttonStyle.Render(title)
+			}
+			out[i] = uiButton{Label: label, Key: a.key}
+		}
+		return out
+	}
+	return append(modeButtons(m.engines.view, buttons(installed[:first]), buttons(recipes[:second])),
+		modeButtons(m.engines.view, buttons(installed[first:]), buttons(recipes[second:]))...)
+}
 
+func (m *Model) engineActions() []engineAction {
+	return engineActionsForView(m.engines.view)
+}
+
+func engineActionsForView(view int) []engineAction {
+	if view == 1 {
+		return []engineAction{
+			{"v", "Installed", "Engines", "Manage local engines"},
+			{"h", "Actions", "Menu", ""},
+			{"B", "Build", "", "Build the selected recipe"},
+			{"r", "Reload", "", "Reread local recipes"},
+			{"S", "Sync recipes", "Sync", "Write local recipe catalog"},
+			{"I", "Advanced", "Options", "Set prebuilt install options"},
+
+			{"a", "Install", "", "Install and activate selected prebuilt"},
 			{"D", "Details", "", "Inspect selected recipe"},
+			{"i", "Stage", "", "Install without activating"},
 			{"m", "Mode", "", "Filter by build or prebuilt"},
 			{"f", "Compat", "", "Toggle compatible recipes only"},
-			{"S", "Sync recipes", "", "Write local recipe catalog"},
-			{"r", "Reload", "", "Reread local recipes"},
 		}
 	}
 	return []engineAction{
+		{"v", "Recipes", "", "Browse local recipes"},
+		{"h", "Actions", "Menu", ""},
+		{"B", "Build", "", "Build or ingest local files"},
+		{"r", "Reload", "", "Reread inventory and cache"},
+		{"S", "Sync recipes", "Sync", "Write local recipe catalog"},
+		{"I", "Registry install", "Install", "Select compatible engines to install and activate"},
 		{"R", "Check registry", "Check", "Refresh signed index only"},
 		{"U", "Update selected", "Update", "Refresh + upgrade one variant"},
 		{"W", "Update all", "", "Refresh + upgrade all variants"},
-		{"h", "Actions", "Menu", ""},
-		{"v", "Recipes", "", "Browse local recipes"},
-		{"I", "Registry install", "Install", "Install and activate by name"},
-		{"B", "Build", "", "Build or ingest local files"},
-		{"r", "Reload local", "Reload", "Reread inventory and cache"},
-		{"S", "Sync recipes", "Sync", "Write local recipe catalog"},
 
 		{"A", "Activate", "", "Use selected version"},
 		{"D", "Deactivate", "", "Clear variant's active version"},
-		{"d", "Delete", "Del", "Remove selected version"},
+		{"b", "Rollback", "", "Restore last known good"},
+		{"m", "Import", "", "Install from offline bundle"},
+		{"x", "Export", "", "Create offline bundle"},
 		{"p", "Pin", "", "Lock variant to this version"},
 		{"u", "Unpin", "", "Unlock selected variant"},
-		{"b", "Rollback", "", "Restore last known good"},
+		{"d", "Delete", "Del", "Remove selected version"},
 		{"P", "Prune", "", "Remove all unused installs"},
-		{"x", "Export", "", "Create offline bundle"},
-		{"m", "Import", "", "Install from offline bundle"},
 	}
 }
 
@@ -389,7 +420,7 @@ func (m *Model) updateEnginesInstalled(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "m": // import bundle
 		return m, m.openImportBundleForm()
 	case "I": // install from the signed registry
-		return m, m.openRegistryInstallForm()
+		return m, m.openRegistryPicker()
 	case "B": // build
 		return m, m.openBuildForm("")
 	}
@@ -575,46 +606,8 @@ func prebuiltDone(m *Model) func(value any, err error) tea.Cmd {
 		m.setStatus("installed %s %s (%s)", install.Name, install.Variant, ShortDigest(install.Digest))
 		m.engines.view = 0
 		m.engines.cursor = 0
-		return m.refreshEngines()
+		return m.refreshEngineCatalog()
 	}
-}
-
-// openRegistryInstallForm installs one registry artifact (engine install).
-func (m *Model) openRegistryInstallForm() tea.Cmd {
-	f := &formModal{
-		title: "Install from signed registry (engine install)",
-		fields: []formField{
-			newRequiredTextField("engine", "", "engine family name (e.g. llama.cpp)"),
-			newRequiredTextField("variant", "", "explicit variant (e.g. cpu-avx2)"),
-			newTextField("digest", "", "exact artifact digest (required when the channel lists several)"),
-			newBoolField("force", false),
-		},
-		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
-			name := strings.TrimSpace(values["engine"])
-			variant := strings.TrimSpace(values["variant"])
-			if name == "" || variant == "" {
-				m.setStatusErr("install: engine and variant are required")
-				return nil
-			}
-			svc := m.svc
-			digest := strings.TrimSpace(values["digest"])
-			force := checks["force"]
-			return m.startJob("install "+name+"/"+variant, func(ctx context.Context, emit jobEmitter) (any, error) {
-				return svc.InstallRegistryEngine(ctx, name, variant, digest, force, downloadEmitter(emit))
-			}, func(value any, err error) tea.Cmd {
-				if err != nil {
-					m.setStatusErr("install: %v", err)
-					return nil
-				}
-				install, _ := value.(store.EngineInstall)
-				m.setStatus("installed %s %s (%s)", install.Name, install.Variant, ShortDigest(install.Digest))
-				m.engines.view = 0
-				m.engines.cursor = 0
-				return m.refreshEngines()
-			})
-		},
-	}
-	return m.openModal(f)
 }
 
 // Capture the selected family before opening the modal. Only the separate
@@ -839,7 +832,7 @@ func (m *Model) openImportBundleForm() tea.Cmd {
 				}
 				res, _ := value.(installer.ImportBundleResult)
 				m.setStatus("imported %d engine(s) from bundle (snapshot %d)", len(res.Installed), res.Snapshot)
-				return m.refreshEngines()
+				return m.refreshEngineCatalog()
 			})
 		},
 	}
@@ -887,7 +880,7 @@ func (m *Model) openBuildForm(prefillRecipe string) tea.Cmd {
 				m.setStatus("built and installed %s %s (%s)", install.Name, install.Variant, ShortDigest(install.Digest))
 				m.engines.view = 0
 				m.engines.cursor = 0
-				return m.refreshEngines()
+				return m.refreshEngineCatalog()
 			})
 		},
 	}

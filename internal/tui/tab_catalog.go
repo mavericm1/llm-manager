@@ -200,7 +200,7 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
-		detail := formatCatalogEntryDetail(row.Model, row.Status)
+		detail := formatCatalogEntryDetail(row.Model, strings.Join(wrapModalLines(row.Status, m.width-24), "\n                "))
 		if row.Engine != "" {
 			detail = fmt.Sprintf("resolved engine: %s %s\n", row.Engine, row.Version) + detail
 		}
@@ -895,7 +895,11 @@ func (m *Model) viewCatalog() string {
 		}
 		status := badge("ok", "provisioned")
 		if !row.Provisioned {
-			status = badge("missing", row.Status)
+			class := "warn"
+			if strings.HasPrefix(row.Status, "Choose engine") || strings.HasPrefix(row.Status, "Missing model") {
+				class = "missing"
+			}
+			status = badge(class, row.Status)
 		}
 		rows = append(rows, []string{
 			row.Model.ID, row.Model.HFRef, orDash(row.Model.Quant),

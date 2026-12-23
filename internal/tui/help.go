@@ -100,7 +100,7 @@ func helpText() string {
 	b.WriteString("  S           save local recipes to knownRecipes.json\n")
 	b.WriteString("  installed:  A activate/promote · D deactivate · d delete · p pin · u unpin · b rollback\n")
 	b.WriteString("              x export offline bundle · m import offline bundle\n")
-	b.WriteString("              I install from the signed registry · B build / ingest --staged-dir\n")
+	b.WriteString("              I browse registry · Space select multiple · Enter install and activate\n              B build / ingest --staged-dir\n")
 	b.WriteString("  recipes:    enter/a install prebuilt (activate) · i install prebuilt (staged)\n")
 	b.WriteString("              I advanced install-prebuilt form (every flag)\n")
 	b.WriteString("              B build from recipe file · D recipe details\n")

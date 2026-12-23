@@ -259,7 +259,8 @@ reference re-resolves to main).
 
 ### 5. Engines — installed packages & recipes
 
-Both views use two rows of clickable commands. At 80 columns, shorter labels
+Both views use two rows of clickable commands. Shared controls stay in the
+same positions when you switch views. At 80 columns, shorter labels
 keep every command visible. Press `h` for full descriptions or to reach
 hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
 Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
@@ -271,6 +272,19 @@ and number of variants with updates. An absent or expired snapshot needs a
 fresh check. The **update** column shows the newest available version for each
 name/variant, including pinned variants. All local versions count, even staged
 ones. Use `A` to switch to a version you already have.
+
+Press `I` in **Installed engines** to browse the signed registry. The picker
+uses the cached snapshot and refreshes it if absent or expired. For a new
+check at any time, press `R` before opening the picker. Compatible builds
+appear first. **Local** shows an active or installed copy of that release,
+or the version already present for that variant. Highlight a row to see
+why it cannot be selected. Use `A` for an existing install or `u` to unpin
+a variant before switching versions.
+
+Use Space or click a row to toggle selection. Choose up to one release per
+variant, then press Enter to install and activate all checked engines.
+Escape closes the picker without installing. If one install fails, the
+remaining selections still run and the results identify the failures.
 
 Both update actions refresh the registry before installing and activating
 newer releases. They skip pinned variants unless you select **Move existing
@@ -292,7 +306,7 @@ under a different digest does not.
 | `D` / `d` | deactivate the variant / delete the selected version |
 | `P` | prune unreferenced engines |
 | `x` / `m` | export / import an offline bundle |
-| `I` | install from the signed registry (engine + variant form) |
+| `I` | browse the signed registry and select engines to install |
 | `B` | build from a recipe file or ingest `--staged-dir` |
 
 **Recipes:**
@@ -325,9 +339,11 @@ including `auto`, and model settings stay intact.
 
 - **Choose engine** means the selected variant is no longer installed. Press
   `e` to choose a replacement or reinstall it from Engines.
-- **Blocked** means resolution failed. Press `Enter` for the reason. On Linux,
-  Vulkan detection requires `vulkaninfo`, included by `nix run . -- tui`
-  and the Nix development shell.
+- **Vulkan check** or **CUDA check** means the GPU probe failed. The table
+  still shows the active version. On Linux, `nix run . -- tui` and the Nix
+  development shell include `vulkaninfo`. CUDA detection uses `nvidia-smi`.
+- **Blocked** means the engine could not run this model with its current
+  settings. Press `Enter` for the full reason.
 - **Provisioned** means the model and engine resolved locally. Actual memory
   allocation happens at startup. An explicit `gpu_layers=-1` keeps the
   all-layers request even when the VRAM estimate is uncertain.
