@@ -226,11 +226,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ -e "$DEST" ]; then
-  info "replacing existing re-staging at $DEST"
-  rm -rf "$DEST"
-fi
-
 info "copying package to the staging directory"
 cp "$SRC_EXEC" "$STAGING/$EXECUTABLE"
 cp -a "$SRC_DIR/licenses" "$STAGING/licenses"
@@ -246,12 +241,12 @@ chmod 0755 "$STAGING/$EXECUTABLE"
 
 STAGED_EXEC="$STAGING/$EXECUTABLE"
 
-GOT_INTERP="$(readelf -l "$STAGED_EXEC" |
+GOT_INTERP="$(LC_ALL=C readelf -l "$STAGED_EXEC" |
   sed -n 's/.*Requesting program interpreter: \([^]]*\)\].*/\1/p' |
   head -n 1)"
 [ "$GOT_INTERP" = "$NIX_LD" ] || die "PT_INTERP is '$GOT_INTERP', want '$NIX_LD'"
 
-DUMP="$(readelf -d "$STAGED_EXEC")"
+DUMP="$(LC_ALL=C readelf -d "$STAGED_EXEC")"
 
 RUNPATH="$(echo "$DUMP" | sed -n 's/.*(RUNPATH).*\[\(.*\)\]/\1/p' | head -n 1)"
 [ -n "$RUNPATH" ] || RUNPATH="$(echo "$DUMP" | sed -n 's/.*(RPATH).*\[\(.*\)\]/\1/p' | head -n 1)"
@@ -269,6 +264,7 @@ esac
 # the loader itself. libcublas/libcudart/libstdc++ are statically linked
 # into the portable build and must never appear.
 ALLOWLIST=" libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 ld-linux-x86-64.so.2 libcuda.so.1 "
+NEEDED_LINES="$(echo "$DUMP" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
 NEEDED_COUNT=0
 while IFS= read -r needed; do
   [ -n "$needed" ] || continue
@@ -277,10 +273,10 @@ while IFS= read -r needed; do
   *" $needed "*) ;;
   *) die "DT_NEEDED '$needed' is not on the frozen allowlist" ;;
   esac
-done < <(echo "$DUMP" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
+done <<<"$NEEDED_LINES"
 [ "$NEEDED_COUNT" -ge 1 ] || die "the rewritten executable carries no DT_NEEDED entries"
 for forbidden in libcublas libcudart libstdc++; do
-  if echo "$DUMP" | grep -q "$forbidden"; then
+  if printf '%s\n' "$NEEDED_LINES" | grep -q "$forbidden"; then
     die "the rewritten executable must not reference $forbidden (statically linked by design)"
   fi
 done
@@ -327,8 +323,12 @@ META_SHA="$(jq -r '.outputs[0].sha256' "$STAGING/meta.json")"
 MANIFEST_SHA_NEW="$(jq -r '.executable_sha256' "$STAGING/manifest.unsigned.json")"
 [ "$META_SHA" = "$MANIFEST_SHA_NEW" ] || die "internal error: meta/manifest executable digests disagree"
 
-# Atomic promote: the staging directory is a sibling of the destination, so
-# the rename never crosses filesystems.
+# Promote only AFTER staging, patching and verification succeeded so an
+# earlier error never leaves $DEST destroyed.
+if [ -e "$DEST" ]; then
+  info "replacing existing re-staging at $DEST"
+  rm -rf "$DEST"
+fi
 mv "$STAGING" "$DEST"
 STAGING=""
 

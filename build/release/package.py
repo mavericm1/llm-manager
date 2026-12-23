@@ -586,7 +586,7 @@ def build_sbom(
         "SPDXID": "SPDXRef-DOCUMENT",
         "name": f"llm-manager-{name}-{variant}-{version}",
         "documentNamespace": (
-            f"https://github.com/llm-manager/llm-manager/sbom/"
+            f"https://github.com/mavericm1/llm-manager/sbom/"
             f"{name}/{variant}/{version}/{exe_sha}"
         ),
         "creationInfo": {
@@ -721,7 +721,9 @@ def package(staged: Path, gate_report: Path, out_dir: Path,
         "executable_sha256": exe_sha,
         "provenance": {"recipe_sha256": str(meta.get("recipe_sha256")), "sbom_sha256": sbom_sha},
     }
-    if manifest["linkage"] == "driver-dependent":
+    if manifest["linkage"] == "driver-dependent" or (
+        manifest["linkage"] == "prebuilt-upstream" and manifest.get("os") != "darwin" and manifest.get("glibc_min")
+    ):
         artifact["glibc_min"] = manifest["glibc_min"]
     backend = manifest["backend"]
     if backend in ("cuda", "vulkan", "sycl", "rocm"):
@@ -771,6 +773,8 @@ def package(staged: Path, gate_report: Path, out_dir: Path,
         artifact["executable_path"] = str(prebuilt["executable_path"])
         artifact["sha256"] = str(prebuilt["sha256"])
         artifact["urls"] = list(urls)
+        if prebuilt.get("companions"):
+            artifact["companions"] = list(prebuilt["companions"])
         # The 0C prebuilt driver records the exact byte size of the upstream
         # asset (prebuilt.asset_size). Present => use it verbatim (fail closed
         # on a malformed value). Absent => legacy staged fragment: fall back to

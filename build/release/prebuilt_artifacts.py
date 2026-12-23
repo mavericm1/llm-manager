@@ -115,9 +115,11 @@ def probe_https_size(url: str, timeout: int = HTTP_TIMEOUT_SECONDS) -> int | Non
                 if size >= 1:
                     return size
     except urllib.error.HTTPError as exc:
-        if exc.code not in (405, 501):
+        # Signed S3/Azure CDN URLs often return 403/400 on HEAD while
+        # allowing GET with Range: bytes=0-0.
+        if exc.code not in (400, 403, 405, 501):
             return None
-    except urllib.error.URLError:
+    except (urllib.error.URLError, TimeoutError, OSError):
         return None
 
     # 2. Fallback: GET with Range: bytes=0-0 and parse Content-Range total size.
@@ -140,27 +142,27 @@ def probe_https_size(url: str, timeout: int = HTTP_TIMEOUT_SECONDS) -> int | Non
                 size = int(cl.strip())
                 if size >= 1:
                     return size
-    except (urllib.error.HTTPError, urllib.error.URLError):
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
         return None
     return None
 
 
 def resolve_urls_size(
     urls: list[str],
-    sizes_map: dict[str, int],
+    sizes_map: dict[str, int] | None,
     cache: dict[str, int],
     label: str,
 ) -> int:
     for url in urls:
         if url in cache:
             return cache[url]
-        if url in sizes_map:
+        if sizes_map is not None and url in sizes_map:
             val = sizes_map[url]
             if type(val) is not int or val < 1:
                 fail(f"{label}: --sizes-json entry for '{url}' must be an integer >= 1, got {val!r}")
             cache[url] = val
             return val
-    if sizes_map:
+    if sizes_map is not None:
         # Offline map was provided; fail closed if any URL is missing from it.
         fail(f"{label}: no URL found in --sizes-json: {urls}")
     for url in urls:
@@ -184,7 +186,7 @@ def matches_filters(recipe_dir_name: str, name: str, variant: str, filters: list
 def build_artifact(
     merged: dict,
     recipe_sha: str,
-    sizes_map: dict[str, int],
+    sizes_map: dict[str, int] | None,
     size_cache: dict[str, int],
 ) -> dict:
     name = str(merged["name"])
@@ -264,7 +266,7 @@ def emit_prebuilt_artifacts(
     out_dir: Path,
     publish_status_path: Path,
     filters: list[str],
-    sizes_map: dict[str, int],
+    sizes_map: dict[str, int] | None,
 ) -> list[Path]:
     if not recipes_dir.is_dir():
         fail(f"recipes directory not found: {recipes_dir}")
@@ -351,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    sizes_map: dict[str, int] = {}
+    sizes_map: dict[str, int] | None = None
     if args.sizes_json:
         try:
             loaded = json.loads(Path(args.sizes_json).read_text(encoding="utf-8"))

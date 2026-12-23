@@ -66,8 +66,11 @@ def select(group, policy, transport):
     defaults = policy["defaults"]
     options = policy.get("engines", {}).get(base["engine"], {})
     limits = [options.get(k, defaults[k]) for k in ("keep_stable", "keep_nightly")]
-    if any(type(n) is not int or n < 1 for n in limits):
-        raise ValueError("retention counts must be positive integers")
+    if any(type(n) is not int or n < 0 for n in limits) or sum(limits) < 1:
+        raise ValueError("retention counts must be non-negative integers with at least one retained release")
+    max_pages = options.get("max_pages", defaults.get("max_pages", 5))
+    if type(max_pages) is not int or max_pages < 1:
+        raise ValueError("max_pages must be a positive integer")
     pins = set(options.get("pins", []))
     if pins - group.keys():
         raise ValueError(f"pins must be existing recipe tags: {sorted(pins - group.keys())}")
@@ -77,16 +80,19 @@ def select(group, policy, transport):
     url = f"{upstream.API_BASE}/repos/{owner}/{repo}/releases?per_page={upstream.RELEASES_PAGE_SIZE}"
     releases = {}
     buckets = [[], []]
-    # Stable releases may be many pages behind nightly builds. Keep only
-    # the selected payloads in memory while looking for both windows.
+    # Stable releases may be pages behind nightly builds; bound pagination to
+    # max_pages so nightly-only or stable-only repos never exhaustively page
+    # their entire multi-year release history on every cron run.
     seen = set()
     for page in itertools.count(1):
         batch = transport.get_json(url if page == 1 else f"{url}&page={page}")
         if not isinstance(batch, list):
             raise ValueError("invalid releases response")
         for release in batch:
-            tag = release["tag_name"]
-            if release.get("draft") or not TAG.fullmatch(tag):
+            if not isinstance(release, dict):
+                continue
+            tag = release.get("tag_name")
+            if not isinstance(tag, str) or release.get("draft") or not TAG.fullmatch(tag):
                 continue
             if tag in group:
                 seen.add(tag)
@@ -94,13 +100,20 @@ def select(group, policy, transport):
             if all(upstream.expected_name(a, tag) in names for a in plan):
                 releases[tag] = release
         buckets = [[], []]
-        for tag in sorted(releases, key=lambda t: releases[t].get("published_at")
-                          or releases[t]["created_at"], reverse=True):
+        for tag in sorted(
+            releases,
+            key=lambda t: releases[t].get("published_at") or releases[t].get("created_at") or "",
+            reverse=True,
+        ):
             nightly = bool(releases[tag].get("prerelease") or any(p.search(tag) for p in patterns))
             if len(buckets[nightly]) < limits[nightly]:
                 buckets[nightly].append(tag)
         releases = {tag: releases[tag] for bucket in buckets for tag in bucket}
-        if len(batch) < upstream.RELEASES_PAGE_SIZE or list(map(len, buckets)) == limits:
+        if (
+            len(batch) < upstream.RELEASES_PAGE_SIZE
+            or list(map(len, buckets)) == limits
+            or page >= max_pages
+        ):
             break
     if not releases:
         raise ValueError("no releases with the complete configured asset set")
@@ -242,13 +255,19 @@ def main():
             for path in real.glob("*/*.toml"):
                 if not (root / path.relative_to(real)).exists():
                     path.unlink()
+            for entry in list(real.iterdir()):
+                if entry.is_dir() and not any(entry.iterdir()):
+                    entry.rmdir()
             for path in root.glob("*/*.toml"):
                 dest = real / path.relative_to(root)
                 dest.parent.mkdir(exist_ok=True)
                 if not dest.exists() or path.read_bytes() != dest.read_bytes():
                     shutil.copyfile(path, dest)
-            if doc != json.loads(status.read_text()):
-                status.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+            if doc != json.loads(status.read_text(encoding="utf-8")):
+                artifacts.atomic_write_bytes(
+                    status,
+                    (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+                )
     summary = "\n".join(lines) + "\n"
     print(summary)
     if args.summary:

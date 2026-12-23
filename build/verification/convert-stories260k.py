@@ -73,7 +73,10 @@ EXPECTED_HEADER = (64, 172, 5, 8, 4, 512, 512)
 ROPE_CACHE_FLOATS = 512 * 8  # max_seq_len x head_dim, excluded from GGUF
 
 
-def fail(msg: str) -> "sys.NoReturn":
+from typing import NoReturn
+
+
+def fail(msg: str) -> NoReturn:
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(1)
 

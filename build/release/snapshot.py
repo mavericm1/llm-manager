@@ -530,31 +530,39 @@ def main(argv: list[str] | None = None) -> int:
 
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        data = canonical_bytes(snapshot)
-        tmp = out_path.with_name(out_path.name + ".tmp")
-        with tmp.open("wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        tmp.replace(out_path)
-
         sig_path = out_path.with_name(out_path.name + ".minisig")
+        data = canonical_bytes(snapshot)
+        tmp_out = out_path.with_name(out_path.name + ".tmp")
+        tmp_sig = sig_path.with_name(sig_path.name + ".tmp")
         signed = False
-        if args.secret_key:
-            minisign_sign(Path(args.secret_key), out_path, sig_path)
-            signed = True
-            print(f"snapshot: signed {out_path} -> {sig_path}", file=sys.stderr)
-        if args.pubkey:
-            summary = validate_snapshot(
-                out_path,
-                sig_path,
-                [Path(p) for p in args.pubkey],
-                args.channel,
-                args.now,
-                Path(args.state) if args.state else None,
-            )
-            sys.stdout.write(summary)
-            print(f"snapshot: validated with validate-registry.py (exit 0)", file=sys.stderr)
+        try:
+            with tmp_out.open("wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if args.secret_key:
+                minisign_sign(Path(args.secret_key), tmp_out, tmp_sig)
+                signed = True
+                print(f"snapshot: signed {out_path} -> {sig_path}", file=sys.stderr)
+            if args.pubkey:
+                val_sig = tmp_sig if signed else sig_path
+                summary = validate_snapshot(
+                    tmp_out,
+                    val_sig,
+                    [Path(p) for p in args.pubkey],
+                    args.channel,
+                    args.now,
+                    Path(args.state) if args.state else None,
+                )
+                sys.stdout.write(summary)
+                print("snapshot: validated with validate-registry.py (exit 0)", file=sys.stderr)
+            tmp_out.replace(out_path)
+            if signed:
+                tmp_sig.replace(sig_path)
+        except Exception:
+            tmp_out.unlink(missing_ok=True)
+            tmp_sig.unlink(missing_ok=True)
+            raise
 
         snapshot_sha = hashlib.sha256(data).hexdigest()
         print(
