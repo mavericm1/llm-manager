@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.5 (unreleased)
 
 - Optimized router proxying (shared loopback transport, zero-copy model-ID rewriting, eager body-budget release, RFC 8259 JSON escape decoding, lock-free aborted-load teardown, exact idle-TTL timer scheduling, unified Apple Silicon Metal and `sd-server` multi-model placement, and SSE-safe graceful shutdown).
 - Accelerated GGUF header parsing with buffered reads, parallelized hardware probes, shared `hwdetect.Prober` caching across CLI commands, deduplicated catalog resolution & installer revocation checks, wired `download.concurrent` into sharded pulls, switched `import --copy` to single-pass hash+copy, parsed ELF headers in-process via `debug/elf` during NixOS compat patching, and streamed offline bundles with companion archive support.
