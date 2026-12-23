@@ -216,6 +216,9 @@ func TestUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
 	if env.Error.Type != errTypeInvalidRequest {
 		t.Errorf("error type = %q, want %q", env.Error.Type, errTypeInvalidRequest)
 	}
+	if !strings.Contains(env.Error.Message, "/v1/models") || !strings.Contains(env.Error.Message, "catalog ID") {
+		t.Errorf("missing catalog ID guidance: %s", env.Error.Message)
+	}
 	if env.Error.Code == nil || *env.Error.Code != "model_not_found" {
 		t.Errorf("error code = %v, want model_not_found", env.Error.Code)
 	}

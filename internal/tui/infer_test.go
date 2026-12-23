@@ -180,3 +180,23 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 		t.Errorf("'c' did not clear messages: len=%d", len(m.infer.messages))
 	}
 }
+
+func TestInferSwitchToRouterClearsDirectAlias(t *testing.T) {
+	m := &Model{}
+	m.applyInferTarget(inferTargetOption{Endpoint: "direct", Model: "local-alias"})
+	m.infer.models = []inferModelInfo{{ID: "local-alias"}}
+	m.applyInferTarget(inferTargetOption{Endpoint: "router", UseServerKey: true})
+	m.handleInferModelsMsg(inferModelsMsg{endpoint: "direct", models: []inferModelInfo{{ID: "local-alias"}}})
+	if m.infer.model != "" || len(m.infer.models) != 0 || m.sendInferPrompt("hello") != nil {
+		t.Fatal("direct alias crossed over to router")
+	}
+	missing := inferModelInfo{ID: "strata-copy", Status: "missing"}
+	m.handleInferModelsMsg(inferModelsMsg{endpoint: "router", models: []inferModelInfo{missing, {ID: "catalog-id", Status: "unloaded"}}})
+	if m.infer.model != "catalog-id" {
+		t.Fatalf("selected %q", m.infer.model)
+	}
+	m.handleInferModelsMsg(inferModelsMsg{endpoint: "router", models: []inferModelInfo{missing}})
+	if m.infer.model != "" {
+		t.Fatalf("picked unavailable entry %q", m.infer.model)
+	}
+}
