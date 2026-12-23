@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.5.6 (unreleased)
+## v0.5.6
 
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
 - Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart. Resuming a vision model restores the selected projector, even when several share a filename.
