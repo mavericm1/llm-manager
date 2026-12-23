@@ -33,6 +33,8 @@ func TestDetectLiveSmoke(t *testing.T) {
 		"glibc":  snap.Glibc.Confidence,
 		"cuda":   snap.CUDA.Confidence,
 		"vulkan": snap.Vulkan.Confidence,
+		"sycl":   snap.SYCL.Confidence,
+		"rocm":   snap.ROCM.Confidence,
 		"metal":  snap.Metal.Confidence,
 	} {
 		switch c {
@@ -47,6 +49,12 @@ func TestDetectLiveSmoke(t *testing.T) {
 	}
 	if snap.Vulkan.Available && len(snap.Vulkan.Devices) == 0 {
 		t.Error("Vulkan available but no devices parsed")
+	}
+	if snap.SYCL.Available && len(snap.SYCL.Devices) == 0 {
+		t.Error("SYCL available but no devices parsed")
+	}
+	if snap.ROCM.Available && len(snap.ROCM.GPUs) == 0 {
+		t.Error("ROCm available but no GPUs parsed")
 	}
 	// A second Detect within TTL must be a cache hit (no panic, same
 	// CapturedAt).
@@ -124,6 +132,34 @@ func TestProbeLiveToolsNeverAssumed(t *testing.T) {
 		}
 	default:
 		t.Errorf("unexpected Vulkan confidence %q", vk.Confidence)
+	}
+
+	sy := ProbeSYCL(ctx, runner, nil)
+	switch sy.Confidence {
+	case ConfidenceVerified:
+		if sy.Available && len(sy.Devices) == 0 {
+			t.Error("verified SYCL with devices required when available")
+		}
+	case ConfidenceUnknown:
+		if len(sy.Notes) == 0 {
+			t.Error("unknown SYCL must carry explanatory notes")
+		}
+	default:
+		t.Errorf("unexpected SYCL confidence %q", sy.Confidence)
+	}
+
+	roc := ProbeROCm(ctx, runner, nil)
+	switch roc.Confidence {
+	case ConfidenceVerified:
+		if roc.Available && len(roc.GPUs) == 0 {
+			t.Error("verified ROCm with GPUs required when available")
+		}
+	case ConfidenceUnknown:
+		if len(roc.Notes) == 0 {
+			t.Error("unknown ROCm must carry explanatory notes")
+		}
+	default:
+		t.Errorf("unexpected ROCm confidence %q", roc.Confidence)
 	}
 
 	glibc := ProbeGlibc(ctx, runner)

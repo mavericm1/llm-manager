@@ -1,0 +1,35 @@
+revision = 1
+variant = "prebuilt-sycl-fp16"
+mode = "prebuilt"
+patches = []
+
+# Fixture mirror of recipes/llama.cpp-prebuilt/prebuilt-sycl-fp16.toml:
+# the official upstream llama.cpp b13494 SYCL (Intel Arc / Level Zero)
+# release bundle under linkage "prebuilt-upstream".
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-sycl-fp16-x64.tar.gz",
+]
+sha256 = "f5d288a207eb89e4ba9322e095778eb6510d78f53aed2d8b5f44f35646b6c4d9"
+archive_format = "tar.gz"
+executable_path = "llama-b13494/llama-server"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "sycl"
+cpu_features = []
+linkage = "prebuilt-upstream"
+formats = ["gguf"]
+glibc_min = "2.39"
+
+[compatibility.sycl]
+runtime_version = "2026.2"
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["llama-b13494/LICENSE"]

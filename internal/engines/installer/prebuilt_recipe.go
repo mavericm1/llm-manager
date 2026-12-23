@@ -172,6 +172,9 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		return store.EngineInstall{}, err
 	}
 	artifact := recipe.artifact
+	if artifact.Linkage == store.LinkageManagedPython {
+		return store.EngineInstall{}, errNoPythonAdapter
+	}
 	if len(opts.LocalCompanionPaths) > len(recipe.companions) {
 		return store.EngineInstall{}, fmt.Errorf("installer: %d companion file(s) given but the recipe declares %d companion(s)", len(opts.LocalCompanionPaths), len(recipe.companions))
 	}
@@ -554,18 +557,8 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 			UpstreamVersion: artifact.UpstreamVersion,
 			Commit:          artifact.Commit,
 			RecipeSHA256:    recipe.recipeSHA256,
-			Compatibility: store.CompatibilitySummary{
-				OS:          artifact.OS,
-				Arch:        artifact.Arch,
-				Backend:     artifact.Backend,
-				Linkage:     artifact.Linkage,
-				CPUFeatures: artifact.CPUFeatures,
-				Formats:     artifact.Formats,
-				GlibcMin:    artifact.GlibcMin,
-				CUDA:        artifact.CUDA,
-				Vulkan:      artifact.Vulkan,
-			},
-			UpdatedAt: now.Format(time.RFC3339),
+			Compatibility:   artifactCompatibility(artifact),
+			UpdatedAt:       now.Format(time.RFC3339),
 		}
 		return nil
 	})
@@ -574,7 +567,9 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 	}
 
 	// 2. engineInventory: immutable install record + pointer rules.
+	compat := artifactCompatibility(artifact)
 	record := store.EngineInstall{
+		Compatibility:    &compat,
 		Digest:           digest,
 		ExecutableSHA256: execSHA,
 		Name:             artifact.Name,

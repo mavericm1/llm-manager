@@ -1,0 +1,30 @@
+revision = 1
+variant = "prebuilt-rocm-master-1288"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1288-addada6/sd-master-addada6-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip"]
+sha256 = "d0230098257a0fb399923788e11649d49fa5e48a26ff28d2fcf9d35d5cf0189e"
+archive_format = "zip"
+executable_path = "build/bin/sd-server"
+executable_sha256 = "e98f3064dfc1ce59984923c66bda68af971db715f3e3acc6b39e3e3398c5ec53"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "rocm"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.39"
+formats = ["gguf", "safetensors"]
+
+[compatibility.rocm]
+gfx_targets = ["gfx900", "gfx906", "gfx908", "gfx90a", "gfx90c", "gfx942", "gfx950", "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201", "gfx1152", "gfx1153"]
+runtime_version = "10.1.0"
+
+[package]
+executable = "sd-server"
+adapter = "sd-server"
+adapter_version = 1
+license_files = ["build/bin/ggml.txt", "build/bin/libwebm.txt", "build/bin/libwebp.txt", "build/bin/openssl.txt", "build/bin/stable-diffusion.cpp.txt"]

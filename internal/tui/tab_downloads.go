@@ -280,7 +280,7 @@ func (m *Model) downloadsRows() []downloadRow {
 		if org != "" && repo != "" {
 			ref = store.RefPrefixHub + org + "/" + repo
 			if aliases.IsCommitSHA(rev) {
-				ref += "@" + rev
+				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
 			}
 		}
 		row := downloadRow{
@@ -490,6 +490,9 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key.String() {
 	case "p": // pull / resume the selected ref (resumes .partial mid-file)
+		if row.Kind == downloadKindPartial && aliases.IsPLETable(row.DestPath) {
+			m.setStatus(aliases.PLETableWarning)
+		}
 		return m, m.openPullForm(row.Ref)
 	case "x": // stop the selected active download (cancel its job)
 		if row.Kind == downloadKindExternal {
@@ -690,6 +693,9 @@ func (m *Model) formatDownloadDetail(row downloadRow) string {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "age:     %s since the last write\n", row.Age.Round(time.Second))
 		fmt.Fprintf(&b, "bookkeeping: %s\n", orDash(row.BookkeepingPath))
+		if aliases.IsPLETable(row.DestPath) {
+			b.WriteString(aliases.PLETableWarning + "\n")
+		}
 		b.WriteString("re-pull (p) resumes this transfer mid-file.\n")
 	case downloadKindRecent:
 		if row.Err != "" {
@@ -752,6 +758,9 @@ func (m *Model) downloadRowCells(row downloadRow) []string {
 	case downloadKindPartial:
 		kindCell = badge("warn", "partial")
 		phaseCell = "resumable"
+		if aliases.IsPLETable(row.DestPath) {
+			phaseCell = "resumable · PLE only"
+		}
 		sizeCell = HumanBytes(row.Size)
 		if row.ExpectedSize > 0 {
 			sizeCell += " / " + HumanBytes(row.ExpectedSize)

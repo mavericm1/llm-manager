@@ -723,10 +723,9 @@ def package(staged: Path, gate_report: Path, out_dir: Path,
     }
     if manifest["linkage"] == "driver-dependent":
         artifact["glibc_min"] = manifest["glibc_min"]
-    if manifest["backend"] == "cuda":
-        artifact["cuda"] = manifest["cuda"]
-    if manifest["backend"] == "vulkan":
-        artifact["vulkan"] = manifest["vulkan"]
+    backend = manifest["backend"]
+    if backend in ("cuda", "vulkan", "sycl", "rocm"):
+        artifact[backend] = manifest[backend]
 
     if manifest["mode"] == "build":
         # Notices: staged licenses + 0F toolchain notices for musl+GCC builds.

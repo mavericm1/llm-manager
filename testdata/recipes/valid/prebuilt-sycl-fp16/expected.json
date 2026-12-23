@@ -1,0 +1,48 @@
+{
+  "build": null,
+  "compatibility": {
+    "arch": "x86_64",
+    "backend": "sycl",
+    "cpu_features": [],
+    "formats": [
+      "gguf"
+    ],
+    "glibc_min": "2.39",
+    "linkage": "prebuilt-upstream",
+    "os": "linux",
+    "sycl": {
+      "loader_discovery": "linked",
+      "runtime_version": "2026.2"
+    }
+  },
+  "mode": "prebuilt",
+  "name": "llama.cpp",
+  "package": {
+    "adapter": "llama-server",
+    "adapter_version": 1,
+    "executable": "llama-server",
+    "license_files": [
+      "llama-b13494/LICENSE"
+    ]
+  },
+  "patches": [],
+  "prebuilt": {
+    "archive_format": "tar.gz",
+    "companions": [],
+    "executable_path": "llama-b13494/llama-server",
+    "sha256": "f5d288a207eb89e4ba9322e095778eb6510d78f53aed2d8b5f44f35646b6c4d9",
+    "urls": [
+      "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-sycl-fp16-x64.tar.gz"
+    ]
+  },
+  "revision": 1,
+  "schema": 1,
+  "source": {
+    "commit": "22089e2be17c78565b3a63f3d3a2285ff008f83e",
+    "dep": [],
+    "repo": "https://github.com/ggml-org/llama.cpp.git",
+    "submodules": [],
+    "upstream_version": "b13494"
+  },
+  "variant": "prebuilt-sycl-fp16"
+}

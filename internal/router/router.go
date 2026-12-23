@@ -264,15 +264,18 @@ func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// handleModel returns the single GET /v1/models/{id} entry, or an
-// OpenAI-shaped 404 for an ID outside the catalog.
+func unknownModelMessage(id string) string {
+	return "Unknown catalog ID " + id + ". Use an exact ID from GET /v1/models. Local import aliases require a router-exposed catalog entry with that ID."
+}
+
+// handleModel returns the single GET /v1/models/{id} entry, or an OpenAI-shaped 404.
 func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	entry, ok := rt.catalog.Get(id)
 	if !ok {
 		WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest,
 			"model_not_found", "model",
-			"the model "+id+" is not in the provisioned catalog; configure it in downloadableModels.json")
+			unknownModelMessage(id))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -327,7 +330,7 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		if !ok {
 			WriteOpenAIError(rec, http.StatusNotFound, errTypeInvalidRequest,
 				"model_not_found", "model",
-				"the model "+m.id+" is not in the provisioned catalog; configure it in downloadableModels.json")
+				unknownModelMessage(m.id))
 			return
 		}
 
@@ -356,7 +359,7 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 		//    error or client disconnect.
 		lease, err := rt.sched.Acquire(r.Context(), entry)
 		if err != nil {
-			rt.writeAcquireError(rec, entry.PublicID, err)
+			rt.writeAcquireError(rec, entry, err)
 			return
 		}
 		defer lease.Release()
@@ -382,7 +385,9 @@ func (rt *Router) makeInferenceHandler(endpoint adapters.Endpoint) http.Handler 
 // writeAcquireError maps scheduler acquisition errors to OpenAI-shaped
 // responses: 400 validation, 429 queue full, 503 startup/unavailable/
 // placement-impossible, 504 wait/load timeout.
-func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err error) {
+func (rt *Router) writeAcquireError(w http.ResponseWriter, entry CatalogEntry, err error) {
+	publicID := entry.PublicID
+	var classified interface{ ErrorClass() adapters.ErrorClass }
 	switch {
 	case errors.Is(err, ErrQueueFull):
 		WriteOpenAIError(w, http.StatusTooManyRequests, errTypeServer, "queue_full", "",
@@ -403,6 +408,11 @@ func (rt *Router) writeAcquireError(w http.ResponseWriter, publicID string, err 
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		// The client disconnected; there is nobody left to answer.
 		return
+	case errors.As(err, &classified) && classified.ErrorClass() == adapters.ErrClassIncompatibleWeights:
+		// Only use catalog metadata. Stderr may include local paths or secrets.
+		hint := adapters.ModelFileHint(entry.Workload.Engine.Name, entry.Capabilities.Formats)
+		WriteOpenAIError(w, http.StatusServiceUnavailable, errTypeServer, "engine_start_failed", "model",
+			"The engine could not load the weights for "+publicID+". Check that all model files are complete. "+hint)
 	default:
 		// Engine startup failure (spawn/readiness): actionable 503. The
 		// loader error text may contain filesystem paths, so it stays in

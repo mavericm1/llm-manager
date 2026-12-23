@@ -94,6 +94,15 @@ class RotationTests(unittest.TestCase):
                                                            "master-15-123abcd")},
             "master-16-00aabbc"), "sd-master-00aabbc-bin-linux.zip")
 
+    def test_manual_gpu_families_stay_outside_general_rotation(self):
+        root = rotation.artifacts.DEFAULT_RECIPES_DIR
+        rotated = {f["dir"] for group in rotation.discover(root).values() for f in group.values()}
+        for name in self.policy["manual_families"]:
+            family = rotation.upstream.load_family(root / name)
+            self.assertNotIn(name, rotated)
+            self.assertTrue(rotation.variants(family))
+            self.assertEqual(family["mode"], "prebuilt")
+
     def test_mixed_build_source_is_never_bumped(self):
         build = self.path / "cpu-generic.toml"
         build.write_text('variant = "cpu-generic"\nmode = "build"\n')

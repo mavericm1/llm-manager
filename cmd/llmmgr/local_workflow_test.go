@@ -117,9 +117,8 @@ func TestLocalOnlyNoRegistryWorkflow(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // writeStagedFixtureWith writes a schema-valid synthetic staged output
-// directory (recipe-schema.md §10) for an arbitrary engine identity — the
-// same strict layout writeStagedFixture produces, parameterized by engine
-// name, variant, executable file name and adapter.
+// directory (recipe-schema.md §10) for the test host. The offline resolver
+// checks the installed manifest against the live OS and architecture.
 func writeStagedFixtureWith(t *testing.T, dir string, executable []byte, name, variant, executableName, adapter string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(dir, "licenses"), 0o755); err != nil {
@@ -134,6 +133,7 @@ func writeStagedFixtureWith(t *testing.T, dir string, executable []byte, name, v
 	if err := os.WriteFile(filepath.Join(dir, "licenses", "LICENSE-jsonhpp"), []byte("CC0-1.0\n"), 0o644); err != nil {
 		t.Fatalf("write LICENSE-jsonhpp: %v", err)
 	}
+	hostOS, hostArch := testHostOSArch()
 	execDigest := sha256Bytes(executable)
 	manifest := map[string]any{
 		"schema":            1,
@@ -146,8 +146,8 @@ func writeStagedFixtureWith(t *testing.T, dir string, executable []byte, name, v
 		"adapter":           adapter,
 		"adapter_version":   1,
 		"executable":        executableName,
-		"os":                "linux",
-		"arch":              "x86_64",
+		"os":                hostOS,
+		"arch":              hostArch,
 		"backend":           "cpu",
 		"linkage":           "fully-static",
 		"cpu_features":      []string{},
@@ -212,7 +212,7 @@ func TestServeMultiEngineAdapterAndRouterExposed(t *testing.T) {
 	staged := writeStagedFixtureWith(t,
 		filepath.Join(t.TempDir(), "staged-ik"),
 		[]byte("#!/bin/sh\n# local ik_llama.cpp build\nexit 0\n"),
-		"ik_llama.cpp", "cpu-avx2", "ik-llama-server", "ik-llama-server")
+		"ik_llama.cpp", "cpu-generic", "ik-llama-server", "ik-llama-server")
 	if code := dispatchCLI(app, "engine", "build", "--staged-dir", staged, "--activate"); code != 0 {
 		t.Fatalf("engine build --staged-dir (ik) = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
 	}

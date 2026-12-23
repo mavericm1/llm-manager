@@ -84,18 +84,19 @@ RE_NATIVE_ON = re.compile(r"GGML_NATIVE\s*=\s*(?:ON|TRUE|YES|Y|1)\b", re.IGNOREC
 
 OS_VALUES = ("linux", "darwin")
 ARCH_VALUES = ("x86_64", "aarch64")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal", "hip", "sycl", "rocm")
 DRIVER_VALUES = ("cmake", "cargo")
+SYCL_LOADER_VALUES = ("linked",)
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 # v1 recipes only build official artifacts; "external" is an import-side
 # classification (ARCHITECTURE.md §5) and is rejected here.
 # "prebuilt-upstream" (owner-approved Option 1 amendment, ARCHITECTURE.md
 # §5) classifies a verified official upstream Linux release binary and is
 # only valid with mode = "prebuilt" (enforced cross-field below).
-LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream", "managed-python")
 # Linkage classes that run against the host glibc runtime and therefore
 # require an explicit glibc_min floor.
-GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream", "managed-python")
 TOOLCHAIN_VALUE = "nix:pkgsStatic"
 # How the executable is produced (owner-approved prebuilt-first amendment,
 # ARCHITECTURE.md §1/§4): "build" compiles from pinned source, "prebuilt"
@@ -125,10 +126,12 @@ PREBUILT_KEYS = {
 COMPANION_KEYS = {"urls", "sha256", "archive_format"}
 COMPATIBILITY_KEYS = {
     "os", "arch", "backend", "cpu_features", "linkage", "formats",
-    "glibc_min", "cuda", "vulkan",
+    "glibc_min", "cuda", "vulkan", "gpu_targets", "sycl", "rocm",
 }
 CUDA_KEYS = {"toolkit_version", "min_driver_version", "sm_targets", "ptx_targets"}
 VULKAN_KEYS = {"min_api_version", "loader_discovery"}
+SYCL_KEYS = {"runtime_version", "loader_discovery"}
+ROCM_KEYS = {"runtime_version", "gfx_targets"}
 PACKAGE_KEYS = {"executable", "adapter", "adapter_version", "license_files", "upstream_license"}
 
 
@@ -925,10 +928,10 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
     # Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the
     # "prebuilt-upstream" class classifies a verified official upstream
     # Linux release binary and is only valid with mode = "prebuilt".
-    if linkage == "prebuilt-upstream" and mode != "prebuilt":
+    if linkage in ("prebuilt-upstream", "managed-python") and mode != "prebuilt":
         fail(
             errors,
-            f"{where}: linkage 'prebuilt-upstream' is only valid with "
+            f"{where}: linkage '{linkage}' is only valid with "
             "mode = \"prebuilt\" (it classifies a verified official "
             "upstream release binary; mode = \"build\" artifacts must be "
             "'fully-static' or 'driver-dependent')",
@@ -946,6 +949,29 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
         "linkage": linkage,
         "formats": formats,
     }
+
+    if linkage == "managed-python":
+        linux = os_value == "linux" and arch == "x86_64"
+        mac = os_value == "darwin" and arch == "aarch64" and backend == "metal"
+        if not (linux or mac):
+            fail(errors, f"{where}: unsupported managed Python platform")
+        if any(fmt not in ("gguf", "safetensors") for fmt in formats or []):
+            fail(errors, f"{where}: managed Python requires direct GGUF or safetensors support")
+    native_sycl = backend == "sycl" and linkage != "managed-python"
+    if native_sycl or backend == "rocm":
+        if os_value != "linux" or arch != "x86_64" or not (
+            linkage == "prebuilt-upstream" or (backend == "rocm" and linkage == "driver-dependent")
+        ):
+            fail(errors, f"{where}: native {backend} requires Linux x86_64 and supported GPU linkage")
+    if backend == "hip" or (backend == "sycl" and not native_sycl):
+        if linkage != "managed-python":
+            fail(errors, f"{where}: {backend} requires managed-python linkage")
+        pattern = re.compile(r"^gfx[0-9a-f]+$" if backend == "hip" else r"^intel-arc$")
+        result["gpu_targets"] = check_str_list(
+            compat, "gpu_targets", where, errors, nonempty=True, pattern=pattern, dedupe=True
+        )
+    elif "gpu_targets" in compat:
+        fail(errors, f"{where}: gpu_targets requires hip or sycl")
 
     # glibc_min: REQUIRED on Linux iff linkage is "driver-dependent" or
     # "prebuilt-upstream" (both run against the host glibc runtime);
@@ -1071,6 +1097,78 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
             errors,
             f"{where}: backend 'vulkan' requires a '[compatibility.vulkan]' "
             "table { min_api_version, loader_discovery }",
+        )
+
+    # sycl: REQUIRED iff backend == "sycl"; MUST BE ABSENT otherwise.
+    if "sycl" in compat:
+        if not native_sycl:
+            fail(
+                errors,
+                f"{where}: '[compatibility.sycl]' must be omitted unless "
+                f"backend == \"sycl\" (backend is '{backend}')",
+            )
+        else:
+            sycl = compat["sycl"]
+            sycl_where = f"{where}: sycl"
+            if not isinstance(sycl, dict):
+                fail(errors, f"{sycl_where}: must be a table")
+            else:
+                check_unknown_keys(sycl, SYCL_KEYS, sycl_where, errors)
+                runtime_version = require_nonempty_str(
+                    sycl, "runtime_version", sycl_where, errors
+                )
+                discovery = require_nonempty_str(
+                    sycl, "loader_discovery", sycl_where, errors
+                )
+                if discovery is not None and discovery not in SYCL_LOADER_VALUES:
+                    fail(
+                        errors,
+                        f"{sycl_where}: 'loader_discovery' must be one of "
+                        f"{', '.join(repr(v) for v in SYCL_LOADER_VALUES)}, "
+                        f"got '{discovery}'",
+                    )
+                if runtime_version is not None and discovery in SYCL_LOADER_VALUES:
+                    result["sycl"] = {
+                        "runtime_version": runtime_version,
+                        "loader_discovery": discovery,
+                    }
+    elif native_sycl:
+        fail(
+            errors,
+            f"{where}: backend 'sycl' requires a '[compatibility.sycl]' "
+            "table { runtime_version, loader_discovery }",
+        )
+
+    # rocm: REQUIRED iff backend == "rocm"; MUST BE ABSENT otherwise.
+    if "rocm" in compat:
+        if backend != "rocm":
+            fail(
+                errors,
+                f"{where}: '[compatibility.rocm]' must be omitted unless "
+                f"backend == \"rocm\" (backend is '{backend}')",
+            )
+        else:
+            rocm = compat["rocm"]
+            rocm_where = f"{where}: rocm"
+            if not isinstance(rocm, dict):
+                fail(errors, f"{rocm_where}: must be a table")
+            else:
+                check_unknown_keys(rocm, ROCM_KEYS, rocm_where, errors)
+                runtime_version = require_nonempty_str(
+                    rocm, "runtime_version", rocm_where, errors
+                )
+                if runtime_version is not None:
+                    result["rocm"] = {"runtime_version": runtime_version}
+                    if "gfx_targets" in rocm:
+                        result["rocm"]["gfx_targets"] = check_str_list(
+                            rocm, "gfx_targets", rocm_where, errors, nonempty=True,
+                            pattern=re.compile(r"^gfx[0-9a-f]+$"), dedupe=True
+                        )
+    elif backend == "rocm":
+        fail(
+            errors,
+            f"{where}: backend 'rocm' requires a '[compatibility.rocm]' "
+            "table { runtime_version }",
         )
 
     if result.get("formats") is None:

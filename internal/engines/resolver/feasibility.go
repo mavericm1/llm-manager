@@ -53,6 +53,10 @@ func checkFeasibility(req Request, s survivor) (feasible, *Rejection) {
 		return f.cudaFit(req, weights)
 	case "vulkan":
 		return f.vulkanFit(req, weights)
+	case "sycl":
+		return f.syclFit(req, weights)
+	case "rocm":
+		return f.rocmFit(req, weights)
 	case "metal":
 		return f.metalFit(req, weights)
 	default:
@@ -228,6 +232,45 @@ func (f *feasible) vulkanFit(req Request, weights uint64) (feasible, *Rejection)
 	}
 	f.fit = FitUncertain
 	f.notes = append(f.notes, "vulkaninfo --summary does not reliably report free VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
+	return *f, nil
+}
+
+// syclFit classifies an Intel SYCL candidate. sycl-ls does not report device
+// VRAM (unlike nvidia-smi for CUDA), so the fit is FitUncertain with an
+// explicit advisory note — mirroring vulkanFit; only demonstrable
+// impossibility (weights exceed verified host RAM and no VRAM is known)
+// rejects, never falsely hard-block.
+func (f *feasible) syclFit(req Request, weights uint64) (feasible, *Rejection) {
+	mem := req.Host.Memory
+	if mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0 && weights > mem.TotalBytes {
+		f.fit = FitImpossible
+		return *f, &Rejection{
+			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
+			Stage:  StageFeasibility,
+			Reason: fmt.Sprintf("model weights %s exceed host memory %s and no SYCL device VRAM is reported", humanBytes(weights), humanBytes(mem.TotalBytes)),
+		}
+	}
+	f.fit = FitUncertain
+	f.notes = append(f.notes, "sycl-ls does not report device VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
+	return *f, nil
+}
+
+// rocmFit classifies an AMD ROCm candidate. The hwdetect ROCm probe does not
+// report device VRAM, so the fit is FitUncertain with an explicit advisory
+// note — mirroring vulkanFit; only demonstrable impossibility (weights
+// exceed verified host RAM) rejects, never falsely hard-block.
+func (f *feasible) rocmFit(req Request, weights uint64) (feasible, *Rejection) {
+	mem := req.Host.Memory
+	if mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0 && weights > mem.TotalBytes {
+		f.fit = FitImpossible
+		return *f, &Rejection{
+			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
+			Stage:  StageFeasibility,
+			Reason: fmt.Sprintf("model weights %s exceed host memory %s and no ROCm device VRAM is reported", humanBytes(weights), humanBytes(mem.TotalBytes)),
+		}
+	}
+	f.fit = FitUncertain
+	f.notes = append(f.notes, "the ROCm probe does not report device VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
 	return *f, nil
 }
 

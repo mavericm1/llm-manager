@@ -154,7 +154,10 @@ required. Field names below are the exact JSON keys.
 - `compatibility` uses the frozen shared vocabulary (recipe-schema.md §8 /
   registry-schema.md §4.2): `glibc_min` present iff `linkage ==
   "driver-dependent"`; `cuda` present iff `backend == "cuda"`; `vulkan`
-  present iff `backend == "vulkan"`. `Validate()` enforces this.
+  present iff `backend == "vulkan"`. Native Linux x86_64 `sycl` and `rocm`
+  records carry their matching runtime block, including any ROCm `gfx_targets`.
+  Installed engines preserve these requirements in `compatibility` for offline
+  checks. Older records without this field remain readable.
 - `recipe_sha256` is the digest of the canonical merged recipe JSON
   (recipe-schema.md §9) — a stable identity for the merged recipe.
 

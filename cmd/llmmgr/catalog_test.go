@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // TestCatalogAddListRm exercises the full catalog round-trip: add registers
@@ -200,5 +202,34 @@ func TestCatalogAddNoRouter(t *testing.T) {
 	}
 	if doc.Models["local-only"].RouterExposed {
 		t.Errorf("router_exposed = true, want false with --no-router")
+	}
+}
+
+func TestCatalogWarnsOnKnownModelMismatch(t *testing.T) {
+	app := newTestApp(t)
+	if code := dispatchCLI(app, "import", realModelFixture(t), "--copy", "--alias", "tiny"); code != 0 {
+		t.Fatal(app.Stderr.(*safeBuffer).String())
+	}
+	t.Setenv("PATH", t.TempDir())
+	host, err := app.workloads().Prober.Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("9", 64)
+	if err := app.Stores().EngineInventory().Update(t.Context(), func(inv *store.EngineInventoryDoc) error {
+		inv.Installs[digest] = store.EngineInstall{Name: "test-engine", Variant: "cpu", Backend: "cpu", Origin: store.OriginRegistry, Digest: digest, Compatibility: &store.CompatibilitySummary{OS: host.OS, Arch: host.Arch, Backend: "cpu", Formats: []string{"safetensors"}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := dispatchCLI(app, "catalog", "add", "tiny-api", "tiny", "--engine-policy", "test-engine"); code != 0 {
+		t.Fatal(app.Stderr.(*safeBuffer).String())
+	}
+	if msg := app.Stderr.(*safeBuffer).String(); !strings.Contains(msg, "model mismatch") || !strings.Contains(msg, "Safetensors") {
+		t.Fatal(msg)
+	}
+	doc, err := app.Stores().DownloadableModels().Read(t.Context())
+	if err != nil || doc.Models["tiny-api"].EnginePolicy != "test-engine" {
+		t.Fatalf("mismatched entry lost: %v", err)
 	}
 }

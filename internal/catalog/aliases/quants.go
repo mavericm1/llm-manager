@@ -24,6 +24,16 @@ import (
 // weight files nor safetensors weight files.
 var ErrNoRepoWeights = errors.New("aliases: repository has no GGUF or safetensors weights")
 
+// PLETableWarning explains why pulling this GGUF alone cannot serve a model.
+const PLETableWarning = "PLE table only. This file cannot run on its own. Choose compatible model weights."
+
+// IsPLETable recognizes separately distributed Qwen4 PLE tables. Keep
+// interrupted transfers resumable even for these auxiliary files.
+func IsPLETable(name string) bool {
+	base := strings.ToLower(path.Base(name))
+	return strings.HasSuffix(base, "-ple-q4.gguf") || strings.HasSuffix(base, "-ple-q8_0.gguf")
+}
+
 // QuantSummary is one quantizable weight set of a repository: a single GGUF
 // file, a complete split-shard GGUF group, or the safetensors snapshot
 // summary of a safetensors repository.
@@ -195,6 +205,9 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 						"excluded incomplete shard set [%s]: %v", candidateList([]weightSet{set}), err))
 					continue
 				}
+			}
+			if len(set.members) == 1 && IsPLETable(set.members[0].Path) {
+				report.Notes = append(report.Notes, set.members[0].Path+" — "+PLETableWarning)
 			}
 			quant := detectSetQuantLabel(set)
 			summary := QuantSummary{

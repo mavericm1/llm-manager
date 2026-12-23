@@ -437,11 +437,15 @@ func (m *Model) viewHubQuants() string {
 		if i < len(l.HostFit) {
 			fit = l.HostFit[i]
 		}
+		fitLabel := badge(fitClass(fit), "HOST FIT "+orDash(fit))
+		if len(q.Files) == 1 && aliases.IsPLETable(q.Files[0]) {
+			fitLabel = badge("warn", "PLE table only")
+		}
 		rows = append(rows, []string{
 			orDash(q.Quant),
 			HumanBytes(q.TotalBytes),
 			fmt.Sprintf("%d", q.ShardCount),
-			badge(fitClass(fit), "HOST FIT "+orDash(fit)),
+			fitLabel,
 		})
 	}
 	table := renderTable([]string{"quant", "size", "shards", "fit"}, rows, m.hub.quantCursor, m.height-16, innerW)

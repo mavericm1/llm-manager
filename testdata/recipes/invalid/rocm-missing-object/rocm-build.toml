@@ -1,0 +1,25 @@
+revision = 1
+variant = "rocm-build"
+mode = "build"
+patches = []
+
+[build]
+driver = "cmake"
+image = "ghcr.io/llm-manager/toolchain@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+args = ["-DGGML_NATIVE=OFF"]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "rocm"
+cpu_features = []
+linkage = "driver-dependent"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

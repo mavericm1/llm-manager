@@ -237,10 +237,20 @@ func TestProberConcurrentDetectRace(t *testing.T) {
 	if runner.callCount() == 0 {
 		t.Error("no probes ran at all")
 	}
-	// Fixed clock + TTL: every Detect after the first probe is a cache
-	// hit, so the probe count must stay far below total call count.
-	if total := goroutines * iterations; runner.callCount() >= total {
-		t.Errorf("probe count %d suggests no coalescing (total calls %d)", runner.callCount(), total)
+	// Coalescing invariant, measured deterministically: with the fixed
+	// clock every Detect within the TTL is a cache hit, so a burst of
+	// cached Detect calls must add ZERO runner invocations — regardless of
+	// how many commands one probe cycle runs (the count changes as
+	// backends are added; the invariant does not). The concurrent phase
+	// above exercises the contended path under -race.
+	before := runner.callCount()
+	for i := 0; i < 32; i++ {
+		if _, err := p.Detect(ctx); err != nil {
+			t.Fatalf("Detect: %v", err)
+		}
+	}
+	if after := runner.callCount(); after != before {
+		t.Errorf("cached Detect burst ran %d extra probes (before=%d after=%d); coalescing broken", after-before, before, after)
 	}
 }
 

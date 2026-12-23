@@ -151,6 +151,26 @@
         "loader_discovery": { "enum": ["volk", "linked"] }
       }
     },
+    "sycl": {
+      "type": "object",
+      "description": "Intel SYCL / Level Zero requirement block. runtime_version is the oneAPI release the engine was built and linked against; loader_discovery is 'linked' when the engine DT_NEEDEDs libze_loader.so.1 directly.",
+      "required": ["runtime_version", "loader_discovery"],
+      "additionalProperties": false,
+      "properties": {
+        "runtime_version": { "type": "string", "pattern": "^\\S+$" },
+        "loader_discovery": { "const": "linked" }
+      }
+    },
+    "rocm": {
+      "type": "object",
+      "description": "AMD ROCm / HIP requirement block. runtime_version is the ROCm release the engine was built against (the HIP runtime ABI is forward-compatible within the major line).",
+      "required": ["runtime_version"],
+      "additionalProperties": false,
+      "properties": {
+        "gfx_targets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^gfx[0-9a-f]+$" } },
+        "runtime_version": { "type": "string", "pattern": "^\\S+$" }
+      }
+    },
     "provenance": {
       "type": "object",
       "description": "Provenance references (ARCHITECTURE.md section 4/6: rebuildable releases, SBOM and provenance published alongside the archive). recipe_sha256 (REQUIRED in both modes) is the digest of the canonical merged recipe JSON (recipe schema v1 section 9). sbom_sha256 is REQUIRED for mode == 'build'; OPTIONAL for mode == 'prebuilt' (owner-approved Option 1 amendment): omitted or explicit null when the artifact is not re-hosted by this project — the verified upstream binary is consumed directly. flake_lock_sha256 is REQUIRED iff mode == 'build' and MUST BE ABSENT for mode == 'prebuilt'; attestation_url is OPTIONAL (SLSA-style attestation).",
@@ -248,7 +268,7 @@
         "executable": { "$ref": "#/$defs/executableName" },
         "os": { "enum": ["linux", "darwin"] },
         "arch": { "enum": ["x86_64", "aarch64"] },
-        "backend": { "enum": ["cpu", "cuda", "vulkan", "metal"] },
+        "backend": { "enum": ["cpu", "cuda", "vulkan", "sycl", "rocm", "metal"] },
         "linkage": {
           "enum": ["fully-static", "driver-dependent", "prebuilt-upstream"],
           "description": "'external' is rejected: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md section 5). 'prebuilt-upstream' (owner-approved Option 1 amendment) classifies a verified official upstream Linux release binary: only valid with mode == 'prebuilt' and requires glibc_min; mode == 'build' artifacts must be 'fully-static' or 'driver-dependent' (enforced by the validator)."
@@ -280,6 +300,8 @@
         "glibc_min": { "$ref": "#/$defs/glibcVersion" },
         "cuda": { "$ref": "#/$defs/cuda" },
         "vulkan": { "$ref": "#/$defs/vulkan" },
+        "sycl": { "$ref": "#/$defs/sycl" },
+        "rocm": { "$ref": "#/$defs/rocm" },
         "archive_format": {
           "enum": ["tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw"],
           "description": "'raw' means the asset is the bare executable (no archive); executable_path must then equal 'executable' (enforced by the validator)."
@@ -376,35 +398,34 @@
           }
         },
         {
-          "if": {
-            "required": ["backend"],
-            "properties": { "backend": { "const": "cuda" } }
+          "if": { "properties": { "backend": { "const": "cuda" } } },
+          "then": {
+            "required": ["cuda"]
           },
-          "then": { "required": ["cuda"] }
+          "else": { "not": { "required": ["cuda"] } }
         },
         {
-          "if": {
-            "required": ["backend"],
-            "properties": { "backend": { "const": "cpu" } }
-          },
+          "if": { "properties": { "backend": { "const": "vulkan" } } },
           "then": {
-            "allOf": [
-              { "not": { "required": ["cuda"] } },
-              { "not": { "required": ["vulkan"] } }
-            ]
-          }
+            "required": ["vulkan"]
+          },
+          "else": { "not": { "required": ["vulkan"] } }
         },
         {
-          "if": {
-            "required": ["backend"],
-            "properties": { "backend": { "const": "vulkan" } }
-          },
+          "if": { "properties": { "backend": { "const": "sycl" } } },
           "then": {
-            "allOf": [
-              { "required": ["vulkan"] },
-              { "not": { "required": ["cuda"] } }
-            ]
-          }
+            "required": ["sycl"],
+            "properties": { "os": { "const": "linux" }, "arch": { "const": "x86_64" }, "linkage": { "const": "prebuilt-upstream" } }
+          },
+          "else": { "not": { "required": ["sycl"] } }
+        },
+        {
+          "if": { "properties": { "backend": { "const": "rocm" } } },
+          "then": {
+            "required": ["rocm"],
+            "properties": { "os": { "const": "linux" }, "arch": { "const": "x86_64" }, "linkage": { "enum": ["prebuilt-upstream", "driver-dependent"] } }
+          },
+          "else": { "not": { "required": ["rocm"] } }
         },
         {
           "if": {

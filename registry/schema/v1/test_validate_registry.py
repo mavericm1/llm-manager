@@ -357,6 +357,15 @@ class TestPrebuiltUpstream(unittest.TestCase):
                 "sm_targets": ["75", "80", "86", "89", "90"],
                 "ptx_targets": [],
             }
+        elif backend == "sycl":
+            artifact["sycl"] = {
+                "runtime_version": "2026.2",
+                "loader_discovery": "linked",
+            }
+        elif backend == "rocm":
+            artifact["rocm"] = {
+                "runtime_version": "6.4.4",
+            }
         return artifact
 
     @staticmethod
@@ -470,6 +479,36 @@ class TestPrebuiltUpstream(unittest.TestCase):
         summary = parse_summary(result.stdout)
         self.assertEqual(summary["artifact_count"], 1)
 
+    def test_valid_prebuilt_upstream_sycl(self):
+        """mode=prebuilt + linkage=prebuilt-upstream + backend=sycl with a
+        sycl block (official upstream SYCL release shape)."""
+        artifact = self._base_artifact("sycl")
+        artifact["variant"] = "prebuilt-sycl-fp16"
+        artifact["glibc_min"] = "2.39"
+        artifact["executable_path"] = "llama-b13494/llama-server"
+        result = self._run_snapshot(self._snapshot(artifact))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = parse_summary(result.stdout)
+        self.assertEqual(summary["artifact_count"], 1)
+
+    def test_valid_build_mode_rocm(self):
+        """mode=build + linkage=driver-dependent + backend=rocm with a rocm
+        block (from-source HIP build shape)."""
+        artifact = self._base_artifact("rocm")
+        artifact["variant"] = "rocm"
+        artifact["mode"] = "build"
+        artifact["linkage"] = "driver-dependent"
+        artifact["executable_path"] = "llama-server"
+        artifact["urls"] = [
+            "https://example.org/llama-rocm.tar.zst"
+        ]
+        artifact["provenance"]["flake_lock_sha256"] = self._digest(
+            "0b-test:pu:flake"
+        )
+        artifact["provenance"]["sbom_sha256"] = self._digest("0b-test:pu:sbom")
+        result = self._run_snapshot(self._snapshot(artifact))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     # -- invalid cases -------------------------------------------------------
 
     def _expect_schema_invalid(self, doc: dict) -> None:
@@ -490,6 +529,31 @@ class TestPrebuiltUpstream(unittest.TestCase):
     def test_prebuilt_upstream_missing_glibc_rejected(self):
         artifact = self._base_artifact("vulkan")
         del artifact["glibc_min"]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_sycl_backend_missing_block_rejected(self):
+        artifact = self._base_artifact("sycl")
+        del artifact["sycl"]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_rocm_backend_missing_block_rejected(self):
+        artifact = self._base_artifact("rocm")
+        del artifact["rocm"]
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_sycl_block_on_vulkan_backend_rejected(self):
+        artifact = self._base_artifact("vulkan")
+        artifact["sycl"] = {"runtime_version": "2026.2", "loader_discovery": "linked"}
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_sycl_bad_loader_discovery_rejected(self):
+        artifact = self._base_artifact("sycl")
+        artifact["sycl"]["loader_discovery"] = "dlopen"
+        self._expect_schema_invalid(self._snapshot(artifact))
+
+    def test_rocm_empty_runtime_version_rejected(self):
+        artifact = self._base_artifact("rocm")
+        artifact["rocm"]["runtime_version"] = ""
         self._expect_schema_invalid(self._snapshot(artifact))
 
     def test_companions_on_build_mode_rejected(self):

@@ -1,8 +1,8 @@
 // Package hwdetect implements the bounded host capability snapshot of
 // ARCHITECTURE.md §8 (workstream 1I): CPU topology and ISA features, system
-// memory, glibc version, CUDA and Vulkan capability — each with an explicit
-// confidence level — plus the advisory memory / KV-cache estimator consumed
-// by the 1J engine-selection resolver.
+// memory, glibc version, CUDA, Vulkan, SYCL and ROCm capability — each with
+// an explicit confidence level — plus the advisory memory / KV-cache
+// estimator consumed by the 1J engine-selection resolver.
 //
 // Core rule (ARCHITECTURE.md §8): missing probe tools mean UNKNOWN
 // capability, never fabricated absence and never fabricated support. Every
@@ -63,6 +63,13 @@ type Snapshot struct {
 	CUDA CUDAInfo `json:"cuda"`
 	// Vulkan is the Vulkan loader / device capability.
 	Vulkan VulkanInfo `json:"vulkan"`
+	// SYCL is the Intel SYCL / Level Zero GPU capability.
+	SYCL SYCLInfo `json:"sycl"`
+	// ROCm is the AMD ROCm / HIP GPU capability.
+	ROCM ROCmInfo `json:"rocm"`
+
+	// GPULibraries lists the verified host runtime sonames for native backends.
+	GPULibraries []string `json:"gpu_libraries,omitempty"`
 	// Metal is the Apple Metal GPU capability (macOS).
 	Metal MetalInfo `json:"metal"`
 }
@@ -76,6 +83,9 @@ func (s Snapshot) clone() Snapshot {
 	out.Glibc.Notes = cloneStrings(s.Glibc.Notes)
 	out.CUDA = s.CUDA.clone()
 	out.Vulkan = s.Vulkan.clone()
+	out.SYCL = s.SYCL.clone()
+	out.ROCM = s.ROCM.clone()
+	out.GPULibraries = cloneStrings(s.GPULibraries)
 	out.Metal = s.Metal.clone()
 	return out
 }
@@ -251,6 +261,92 @@ func (v VulkanInfo) clone() VulkanInfo {
 		copy(out.Devices, v.Devices)
 	}
 	out.Notes = cloneStrings(v.Notes)
+	return out
+}
+
+// SYCLDevice is one Level Zero GPU device enumerated by sycl-ls.
+type SYCLDevice struct {
+	// Backend is the sycl-ls backend token: "ext_oneapi_level_zero" in the
+	// current output format, "level_zero" in older ones.
+	Backend string `json:"backend"`
+	// Type is the device type token ("gpu").
+	Type string `json:"type"`
+	// Index is the device index within its backend.
+	Index int `json:"index"`
+	// Name is the device name as reported by sycl-ls (e.g. "Intel(R) Arc(TM)
+	// Graphics"); trailing version tokens are stripped when parsable.
+	Name string `json:"name"`
+	// DriverVersion is the trailing driver version token from the "[...]"
+	// suffix of the sycl-ls line; empty when the line carries none.
+	DriverVersion string `json:"driver_version"`
+}
+
+// SYCLInfo is the Intel SYCL / Level Zero GPU capability section.
+type SYCLInfo struct {
+	// Available reports verified SYCL (Level Zero) device availability. It
+	// is false both for verified absence (sycl-ls ran cleanly, no Level Zero
+	// GPU devices) and for unknown capability — check Confidence to
+	// distinguish.
+	Available bool `json:"available"`
+	// LoaderPresent reports whether the Level Zero loader stack was found at
+	// one of the standard paths, or was proven functional by a clean sycl-ls
+	// run that enumerated Level Zero GPU devices (the tool cannot enumerate
+	// them without a working loader + driver).
+	LoaderPresent bool `json:"loader_present"`
+	// Confidence reports how the SYCL section was established.
+	Confidence Confidence `json:"confidence"`
+	// Devices are the parsed Level Zero GPU devices, bounded in count.
+	Devices []SYCLDevice `json:"devices"`
+	// Notes records probe caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (s SYCLInfo) clone() SYCLInfo {
+	out := s
+	if s.Devices != nil {
+		out.Devices = make([]SYCLDevice, len(s.Devices))
+		copy(out.Devices, s.Devices)
+	}
+	out.Notes = cloneStrings(s.Notes)
+	return out
+}
+
+// ROCmGPU is one AMD GPU agent reported by rocminfo.
+type ROCmGPU struct {
+	// Name is the GPU target name (e.g. "gfx1151").
+	Name string `json:"name"`
+	// MarketingName is the rocminfo marketing name (e.g. "AMD Radeon(TM)
+	// 890M"); empty when the agent reports none.
+	MarketingName string `json:"marketing_name"`
+}
+
+// ROCmInfo is the AMD ROCm / HIP GPU capability section.
+type ROCmInfo struct {
+	// Available reports verified ROCm GPU availability. It is false both for
+	// verified absence (rocminfo ran cleanly, no GPU agents) and for unknown
+	// capability — check Confidence to distinguish.
+	Available bool `json:"available"`
+	// KernelInterfacePresent reports whether /dev/kfd (the AMD kfd kernel
+	// driver interface) exists on the host.
+	KernelInterfacePresent bool `json:"kernel_interface_present"`
+	// RuntimePresent reports whether the HIP runtime library
+	// (libamdhip64.so.6 or .7) was found at one of the standard paths.
+	RuntimePresent bool `json:"runtime_present"`
+	// Confidence reports how the ROCm section was established.
+	Confidence Confidence `json:"confidence"`
+	// GPUs are the parsed rocminfo GPU agents, bounded in count.
+	GPUs []ROCmGPU `json:"gpus"`
+	// Notes records probe caveats and fallbacks.
+	Notes []string `json:"notes,omitempty"`
+}
+
+func (r ROCmInfo) clone() ROCmInfo {
+	out := r
+	if r.GPUs != nil {
+		out.GPUs = make([]ROCmGPU, len(r.GPUs))
+		copy(out.GPUs, r.GPUs)
+	}
+	out.Notes = cloneStrings(r.Notes)
 	return out
 }
 

@@ -81,8 +81,8 @@ func TestEngineRecipesJSONEmbedded(t *testing.T) {
 			t.Errorf("recipe %q is incompatible without a reason", key)
 		}
 	}
-	if prebuilt != len(rows)-6 || build != 6 {
-		t.Errorf("prebuilt/build = %d/%d, want %d/6", prebuilt, build, len(rows)-6)
+	if prebuilt != len(rows)-10 || build != 10 {
+		t.Errorf("prebuilt/build = %d/%d, want %d/10", prebuilt, build, len(rows)-10)
 	}
 	if !seen["llama.cpp/prebuilt-cpu"] || !seen["llama.cpp/prebuilt-metal"] || !seen["llamAmpere/prebuilt-cuda12-sm86"] || !seen["mistral.rs/prebuilt-cpu"] || !seen["seppia/prebuilt-cuda12"] {
 		t.Errorf("real shipped recipes missing from the catalog: %v", seen)
@@ -134,7 +134,7 @@ func TestEngineRecipesModeFilter(t *testing.T) {
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &prebuilt); err != nil {
 		t.Fatal(err)
 	}
-	if want := embeddedRecipeCount(t) - 6; len(prebuilt) != want {
+	if want := embeddedRecipeCount(t) - 10; len(prebuilt) != want {
 		t.Errorf("--mode prebuilt listed %d recipes, want %d", len(prebuilt), want)
 	}
 
@@ -146,8 +146,8 @@ func TestEngineRecipesModeFilter(t *testing.T) {
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &build); err != nil {
 		t.Fatal(err)
 	}
-	if len(build) != 6 {
-		t.Errorf("--mode build listed %d recipes, want 6", len(build))
+	if len(build) != 10 {
+		t.Errorf("--mode build listed %d recipes, want 10", len(build))
 	}
 
 	if code := dispatchCLI(app, "engine", "recipes", "--mode", "sideways"); code == 0 {

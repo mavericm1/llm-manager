@@ -1,0 +1,19 @@
+diff --git a/ggml/src/CMakeLists.txt b/ggml/src/CMakeLists.txt
+--- a/ggml/src/CMakeLists.txt
++++ b/ggml/src/CMakeLists.txt
+@@ -649,0 +650,15 @@
++    # The pinned offline builder includes the complete Shaderc source tree.
++    if (NOT Vulkan_GLSLC_EXECUTABLE)
++        set(shaderc_build "${CMAKE_BINARY_DIR}/shaderc")
++        execute_process(
++            COMMAND ${CMAKE_COMMAND} -S /opt/vk-shaderc/shaderc -B "${shaderc_build}" -G Ninja
++                    -DCMAKE_BUILD_TYPE=Release -DSHADERC_SKIP_TESTS=ON
++                    -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON
++                    -DSHADERC_SKIP_INSTALL=OFF -DSPIRV_SKIP_TESTS=ON
++                    -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=OFF
++            COMMAND_ERROR_IS_FATAL ANY)
++        execute_process(
++            COMMAND ${CMAKE_COMMAND} --build "${shaderc_build}" --target glslc_exe -j 10
++            COMMAND_ERROR_IS_FATAL ANY)
++        set(Vulkan_GLSLC_EXECUTABLE "${shaderc_build}/glslc/glslc")
++    endif()

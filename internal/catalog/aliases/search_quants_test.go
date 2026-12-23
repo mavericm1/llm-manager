@@ -616,3 +616,25 @@ func TestListRepoQuantsNilHub(t *testing.T) {
 		t.Fatalf("error = %v, want a nil hub client failure", err)
 	}
 }
+
+func TestPLETableGuidance(t *testing.T) {
+	tree := []TreeEntry{{Type: TreeTypeFile, Path: "Qwen4-35B-A3B-PLE-Q4.gguf"}, {Type: TreeTypeFile, Path: "Qwen4-35B-A3B-PLE-Q8_0.gguf"}, {Type: TreeTypeFile, Path: "Qwen4-35B-A3B-Balanced.strata"}}
+	ref := Ref{Org: "org", Repo: "repo"}
+	rev := strings.Repeat("c", 40)
+	report, err := SummarizeRepoQuants(ref, rev, tree)
+	if err != nil || len(report.Notes) != 2 || !strings.Contains(report.Notes[0], PLETableWarning) {
+		t.Fatalf("expected PLE guidance, got %+v %v", report, err)
+	}
+	req := PlanRequest{InputSpelling: ref.String(), Ref: ref, ResolvedCommit: rev, BaseURL: "https://example.org"}
+	if _, err := BuildMemberPlan(req, tree); !errors.Is(err, ErrAmbiguousQuant) {
+		t.Fatalf("expected ambiguous unqualified pull: %v", err)
+	}
+	req.Ref.Quant = "Q8_0"
+	plan, err := BuildMemberPlan(req, tree)
+	if err != nil || len(plan.Members) != 1 || plan.Members[0].RelativePath != tree[1].Path {
+		t.Fatalf("expected selected PLE member: %+v %v", plan, err)
+	}
+	if IsPLETable("Qwen4-35B-A3B-Q8_0.gguf") {
+		t.Error("ordinary weights marked PLE")
+	}
+}

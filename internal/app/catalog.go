@@ -154,12 +154,32 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	if err != nil {
 		// For explicit policies, explain the selected engine's rejection
 		// instead of listing unrelated variants rejected by the filter.
+		var mismatch *adapters.ModelMismatchError
+		if errors.As(err, &mismatch) {
+			entry := unprovisioned(fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason))
+			entry.ModelMismatch = true
+			return entry
+		}
 		var noFit *resolver.NoFitError
-		if variant != "" && errors.As(err, &noFit) {
-			for _, r := range noFit.Rejections {
-				if r.Name == family && r.Variant == variant {
-					return unprovisioned(fmt.Sprintf("engine for %s: %s · %s", m.ID, r.Stage, r.Reason))
+		if family != "" && family != resolver.EngineFamilyAuto && errors.As(err, &noFit) {
+			var match *resolver.Rejection
+			for i := range noFit.Rejections {
+				r := &noFit.Rejections[i]
+				if r.Name != family || (variant != "" && r.Variant != variant) {
+					continue
 				}
+				// A family-only policy can span variants with different
+				// constraints. Only summarize when the verdict is shared.
+				if match != nil && match.Reason != r.Reason {
+					match = nil
+					break
+				}
+				match = r
+			}
+			if match != nil {
+				entry := unprovisioned(fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason))
+				entry.ModelMismatch = match.ModelMismatch
+				return entry
 			}
 		}
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, err))

@@ -20,8 +20,7 @@
 # (official upstream release tarballs carry versioned .so chains like
 # libggml.so -> libggml.so.1 -> libggml.so.1.3.0); the rules match
 # internal/engines/installer/extract.go (ExtractLimits.AllowInRootSymlinks)
-# entry for entry. Zip symlink entries stay rejected (upstream Linux
-# release assets are tar archives).
+# for tar archives. ZIP links are limited to same-directory library names.
 #
 # For linkage "prebuilt-upstream" the ENTIRE extracted package tree is
 # copied into the staged root (a single top-level wrapper directory such
@@ -334,26 +333,42 @@ with tarfile.open(asset, mode) as tf:
 PY
     ;;
   zip)
-    python3 - "$ASSET" "$EXTRACT_DIR" <<'PY'
+    python3 - "$ASSET" "$EXTRACT_DIR" "$ALLOW_SYMLINKS" <<'PY'
+import os
 import sys
 import zipfile
 
-asset, dest = sys.argv[1:3]
+asset, dest, allow_links = sys.argv[1:4]
 with zipfile.ZipFile(asset) as zf:
+    files = []
+    links = {}
+    seen = set()
     for info in zf.infolist():
-        name = info.filename.replace("\\", "/")
-        if not name or name.startswith("/"):
-            sys.exit(f"prebuilt driver: ERROR: unsafe zip entry (absolute path): {info.filename!r}")
-        parts = name.split("/")
-        if any(part in ("", "..") for part in parts):
-            sys.exit(f"prebuilt driver: ERROR: unsafe zip entry (traversal/empty component): {info.filename!r}")
+        name = info.filename.removesuffix("/")
+        if (not name or "\\" in name or name.startswith("/") or name in seen
+                or any(part in ("", ".", "..") for part in name.split("/"))):
+            sys.exit(f"prebuilt driver: ERROR: unsafe zip entry: {info.filename!r}")
+        seen.add(name)
         mode_bits = (info.external_attr >> 16) & 0o170000
         if mode_bits in (0, 0o100000, 0o040000):
-            continue  # unknown / regular file / directory
-        if mode_bits == 0o120000:
-            sys.exit(f"prebuilt driver: ERROR: symlink zip entry rejected: {info.filename!r}")
-        sys.exit(f"prebuilt driver: ERROR: unexpected zip entry type rejected: {info.filename!r}")
-    zf.extractall(dest)
+            files.append(info)
+        elif mode_bits == 0o120000 and allow_links == "1" and info.file_size <= 4096:
+            target = zf.read(info).decode("utf-8")
+            if not target or target in (".", "..") or any(c in target for c in "/\\\x00"):
+                sys.exit(f"prebuilt driver: ERROR: unsafe zip symlink: {name!r}")
+            links[name] = target
+        else:
+            sys.exit(f"prebuilt driver: ERROR: unexpected zip entry type rejected: {name!r}")
+    # No archive write can follow a link. Only create sibling links after
+    # all files are in place. Reject cycles, directory aliases and dangling links.
+    zf.extractall(dest, files)
+    for name, target in links.items():
+        path = os.path.join(dest, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path)
+    for name in links:
+        if not os.path.isfile(os.path.join(dest, name)):
+            sys.exit(f"prebuilt driver: ERROR: unresolved zip symlink: {name!r}")
 PY
     ;;
   raw)

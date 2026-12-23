@@ -1,0 +1,9 @@
+schema = 1
+name = "prism-llama.cpp"
+
+[source]
+repo = "https://github.com/PrismML-Eng/llama.cpp.git"
+commit = "d9963a723f05424ff5608f6484d07d3b9f70c1c1"
+upstream_version = "prism-b12389-d9963a7"
+submodules = []
+dep = []

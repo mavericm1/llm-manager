@@ -1,0 +1,30 @@
+revision = 1
+variant = "prebuilt-sycl-fp16-b12389"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12389-d9963a7/llama-prism-b12389-d9963a7-bin-ubuntu-sycl-fp16-x64.tar.gz"]
+sha256 = "13629c4d027b9ba894c4253eb39c51cf76b7b69696e023abef68564125e74f07"
+archive_format = "tar.gz"
+executable_path = "llama-prism-b12389-d9963a7/llama-server"
+executable_sha256 = "470fefe2fb71f8631070cb8f518d85da3e794357812e9783332a8e17243dc8f1"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "sycl"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.39"
+formats = ["gguf"]
+
+[compatibility.sycl]
+runtime_version = "2025.3.3"
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["llama-prism-b12389-d9963a7/LICENSE"]

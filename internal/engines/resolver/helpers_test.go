@@ -66,6 +66,14 @@ func baseArtifact(name, variant, backend string) store.RegistryArtifact {
 		a.Linkage = adapters.LinkageDriverDependent
 		a.GlibcMin = "2.35"
 		a.Vulkan = &store.VulkanInfo{MinAPIVersion: "1.3.0", LoaderDiscovery: "volk"}
+	case "sycl":
+		a.Linkage = adapters.LinkagePrebuiltUpstream
+		a.GlibcMin = "2.39"
+		a.SYCL = &store.SYCLInfo{RuntimeVersion: "2026.2", LoaderDiscovery: "linked"}
+	case "rocm":
+		a.Linkage = adapters.LinkageDriverDependent
+		a.GlibcMin = "2.35"
+		a.ROCM = &store.ROCmInfo{RuntimeVersion: "6.4.4"}
 	}
 	return a
 }
@@ -164,6 +172,38 @@ func withVulkanDevice(s hwdetect.Snapshot) hwdetect.Snapshot {
 		Confidence:    hwdetect.ConfidenceVerified,
 		Devices: []hwdetect.VulkanDevice{{
 			Name: "NVIDIA GeForce RTX 3090", DeviceType: "DISCRETE_GPU", APIVersion: "1.3.281",
+		}},
+	}
+	return s
+}
+
+// withArcDevice adds a verified Intel Arc SYCL (Level Zero) device to the
+// snapshot (the probe ran cleanly, loader present).
+func withArcDevice(s hwdetect.Snapshot) hwdetect.Snapshot {
+	s.GPULibraries = []string{"libdnnl.so.3", "libtbb.so.12", "libiomp5.so", "libimf.so", "libsvml.so", "libirng.so", "libintlc.so.5", "libsycl.so.9", "libmkl_sycl_blas.so.6", "libmkl_intel_ilp64.so.3", "libmkl_intel_thread.so.3", "libmkl_core.so.3", "libssl.so.3", "libcrypto.so.3"}
+	s.SYCL = hwdetect.SYCLInfo{
+		Available:     true,
+		LoaderPresent: true,
+		Confidence:    hwdetect.ConfidenceVerified,
+		Devices: []hwdetect.SYCLDevice{{
+			Backend: "ext_oneapi_level_zero", Type: "gpu", Index: 0,
+			Name: "Intel(R) Arc(TM) Graphics", DriverVersion: "1.3.30931",
+		}},
+	}
+	return s
+}
+
+// withStrixHalo adds a verified AMD Strix Halo ROCm GPU (gfx1151) with the
+// kfd kernel interface and HIP runtime present.
+func withStrixHalo(s hwdetect.Snapshot) hwdetect.Snapshot {
+	s.GPULibraries = []string{"libamdhip64.so.6", "libhipblas.so.2"}
+	s.ROCM = hwdetect.ROCmInfo{
+		Available:              true,
+		KernelInterfacePresent: true,
+		RuntimePresent:         true,
+		Confidence:             hwdetect.ConfidenceVerified,
+		GPUs: []hwdetect.ROCmGPU{{
+			Name: "gfx1151", MarketingName: "AMD Radeon(TM) 8060S Graphics",
 		}},
 	}
 	return s

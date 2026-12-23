@@ -1,0 +1,63 @@
+# The fork nests the server under LLAMA_BUILD_EXAMPLES and requires AVX2.
+revision = 1
+variant = "vulkan"
+mode = "build"
+
+[[patches]]
+file = "patches/build-info.patch"
+sha256 = "11b655b69d34995d5dc59ad51ca7e0f70f222cf7add9800590d61c8d0af00662"
+purpose = "Generate build information in the writable build directory."
+upstream_issue = "The source tree is read-only inside the builder."
+removal_condition = "Upstream supports out-of-tree generation."
+
+[[patches]]
+file = "patches/glslc.patch"
+sha256 = "f2bb7aaf0ba93167ff35183679f4047e9be1a1b015857d71dfab809b5fcb3361"
+purpose = "Build glslc offline using the builder's pinned Shaderc sources."
+upstream_issue = "The fork invokes glslc even when the old CMake Vulkan finder cannot find it."
+removal_condition = "The pinned builder provides glslc or upstream embeds shaders."
+
+[build]
+driver = "cmake"
+image = "llm-manager-vulkan-builder@sha256:6c3a742ebcc2f52574df3c7a79aa7a0066b5bcf0fb29522edb6e0428127a6f1b"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_CCACHE=OFF",
+  "-DGGML_AVX=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_AVX512=OFF",
+  "-DGGML_RPC=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=ON",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_CURL=OFF",
+  "-DLLAMA_SERVER_SSL=OFF",
+  "-DLLAMA_SERVER_SQLITE3=OFF",
+  "-DGGML_OPENMP=OFF",
+  "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+  "-DGGML_VULKAN=ON",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "vulkan"
+cpu_features = ["avx2", "fma", "f16c"]
+linkage = "driver-dependent"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.vulkan]
+min_api_version = "1.2.0"
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "ik-llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

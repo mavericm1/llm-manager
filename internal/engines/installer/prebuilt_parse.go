@@ -71,6 +71,7 @@ type recipeCompanionTF struct {
 
 // recipeCompatTF is the [compatibility] table (§8, shared vocabulary).
 type recipeCompatTF struct {
+	GPUTargets  []string        `toml:"gpu_targets"`
 	OS          string          `toml:"os"`
 	Arch        string          `toml:"arch"`
 	Backend     string          `toml:"backend"`
@@ -80,6 +81,8 @@ type recipeCompatTF struct {
 	GlibcMin    string          `toml:"glibc_min"`
 	CUDA        *recipeCudaTF   `toml:"cuda"`
 	Vulkan      *recipeVulkanTF `toml:"vulkan"`
+	SYCL        *recipeSYCLTF   `toml:"sycl"`
+	ROCM        *recipeROCMTF   `toml:"rocm"`
 }
 
 // recipeCudaTF is the [compatibility.cuda] table.
@@ -94,6 +97,18 @@ type recipeCudaTF struct {
 type recipeVulkanTF struct {
 	MinAPIVersion   string `toml:"min_api_version"`
 	LoaderDiscovery string `toml:"loader_discovery"`
+}
+
+// recipeSYCLTF is the [compatibility.sycl] table.
+type recipeSYCLTF struct {
+	RuntimeVersion  string `toml:"runtime_version"`
+	LoaderDiscovery string `toml:"loader_discovery"`
+}
+
+// recipeROCMTF is the [compatibility.rocm] table.
+type recipeROCMTF struct {
+	GFXTargets     []string `toml:"gfx_targets"`
+	RuntimeVersion string   `toml:"runtime_version"`
 }
 
 // recipePackageTF is the [package] table (§5.4).
@@ -211,6 +226,8 @@ func parsePrebuiltRecipe(variantTOMLPath string) (*parsedPrebuiltRecipe, error) 
 			GlibcMin:         compat.GlibcMin,
 			CUDA:             compat.CUDA,
 			Vulkan:           compat.Vulkan,
+			SYCL:             compat.SYCL,
+			ROCM:             compat.ROCM,
 			ArchiveFormat:    v.Prebuilt.ArchiveFormat,
 			ExecutablePath:   v.Prebuilt.ExecutablePath,
 			SHA256:           v.Prebuilt.SHA256,
@@ -360,6 +377,7 @@ func validateRecipeVariant(v *recipeVariantDoc, md toml.MetaData, path string) (
 		Backend:     v.Compatibility.Backend,
 		Linkage:     v.Compatibility.Linkage,
 		CPUFeatures: v.Compatibility.CPUFeatures,
+		GPUTargets:  v.Compatibility.GPUTargets,
 		Formats:     v.Compatibility.Formats,
 		GlibcMin:    v.Compatibility.GlibcMin,
 	}
@@ -377,6 +395,19 @@ func validateRecipeVariant(v *recipeVariantDoc, md toml.MetaData, path string) (
 		compat.Vulkan = &store.VulkanInfo{
 			MinAPIVersion:   vk.MinAPIVersion,
 			LoaderDiscovery: vk.LoaderDiscovery,
+		}
+	}
+	if v.Compatibility.SYCL != nil {
+		sy := v.Compatibility.SYCL
+		compat.SYCL = &store.SYCLInfo{
+			RuntimeVersion:  sy.RuntimeVersion,
+			LoaderDiscovery: sy.LoaderDiscovery,
+		}
+	}
+	if v.Compatibility.ROCM != nil {
+		roc := v.Compatibility.ROCM
+		compat.ROCM = &store.ROCmInfo{
+			RuntimeVersion: roc.RuntimeVersion, GFXTargets: roc.GFXTargets,
 		}
 	}
 	if err := compat.Validate(); err != nil {

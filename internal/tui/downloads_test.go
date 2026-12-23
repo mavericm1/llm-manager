@@ -736,3 +736,48 @@ func TestRefreshDownloadsCoalesces(t *testing.T) {
 		t.Fatal("refreshDownloads during an in-flight rescan returned a command, want nil")
 	}
 }
+
+func TestResumePartialRestoresJournalQuantAtPinnedCommit(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	rev := strings.Repeat("a", 40)
+	dir, err := paths.ModelDir("org", "repo", rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	const name = "Qwen4-35B-A3B-PLE-Q8_0.gguf"
+	dest := filepath.Join(dir, name)
+	if err = os.WriteFile(dest+".partial", []byte("saved prefix"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "local-alias", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(canonical, want string) {
+		t.Helper()
+		record.Update(download.ActivityUpdate{CanonicalRef: canonical, DestPath: dest, Detail: canonical})
+		partials, err := m.svc.ListPartialTransfers()
+		if err != nil || len(partials) != 1 {
+			t.Fatalf("partials %+v: %v", partials, err)
+		}
+		m.downloads.partials = partials
+		row := m.downloadsRows()[0]
+		if row.Ref != want || !strings.Contains(m.formatDownloadDetail(row), "PLE table only") {
+			t.Fatalf("row: %+v", row)
+		}
+		m.updateDownloads(key('p'))
+		if got := formTextField(t, m.modal.(*formModal), "model ref"); got != want {
+			t.Fatalf("resume ref %q, want %q", got, want)
+		}
+	}
+	check("hf:org/repo:Q8_0@main", "hf:org/repo:Q8_0@"+rev)
+	check("hf:other/repo:Q4@main", "hf:org/repo@"+rev)
+	check("hf:org/repo:Q4@"+strings.Repeat("b", 40), "hf:org/repo@"+rev)
+	if data, err := os.ReadFile(dest + ".partial"); err != nil || string(data) != "saved prefix" {
+		t.Fatalf("partial changed: %s %v", data, err)
+	}
+}

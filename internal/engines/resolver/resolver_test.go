@@ -812,3 +812,48 @@ func TestExplicitAllLayersOverBudgetIsAdvisory(t *testing.T) {
 		t.Fatalf("expected advisory fit with all layers preserved: %+v", dec.Selected)
 	}
 }
+
+func TestRetiredPacksCannotBeSelectedOffline(t *testing.T) {
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.AuthorizesNewInstalls = false
+	old := installRecord(baseArtifact("strata", "prebuilt-cuda12", "cuda"))
+	old.Linkage = store.LinkageManagedPython
+	req.Inventory.Installs[old.Digest] = old
+	if _, err := Resolve(req); err == nil {
+		t.Fatal("selected retired engine")
+	}
+	native := installRecord(baseArtifact("llama.cpp", "cpu", "cpu"))
+	req.Inventory.Installs[native.Digest] = native
+	if dec, err := Resolve(req); err != nil || dec.Selected.Artifact.Name != native.Name {
+		t.Fatalf("expected compatible native engine, got %+v, %v", dec.Selected, err)
+	}
+	for _, format := range []string{"basalt", "strata"} {
+		req.Model.Format = format
+		if _, err := Resolve(req); err == nil {
+			t.Errorf("routed %s to an engine without format metadata", format)
+		}
+	}
+}
+
+func TestOfflineLocalBuildChecksSavedPlatform(t *testing.T) {
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.AuthorizesNewInstalls = false
+	req.Host.OS, req.Host.Arch = "darwin", "aarch64"
+	a := mustCPU()
+	in := installRecord(a)
+	in.Origin = store.OriginLocalBuild
+	in.Compatibility = &store.CompatibilitySummary{
+		OS: a.OS, Arch: a.Arch, Backend: a.Backend, Linkage: a.Linkage, Formats: a.Formats,
+	}
+	req.Inventory.Installs[in.Digest] = in
+
+	dec, err := Resolve(req)
+	if err == nil || len(dec.Rejections) != 1 || !strings.Contains(dec.Rejections[0].Reason, "linux/x86_64 but the host is darwin/aarch64") {
+		t.Fatalf("expected a platform mismatch, got %+v, %v", dec, err)
+	}
+
+	in.Compatibility.OS, in.Compatibility.Arch = req.Host.OS, req.Host.Arch
+	if dec, err := Resolve(req); err != nil || dec.Selected == nil || dec.Selected.Artifact.SHA256 != in.Digest {
+		t.Fatalf("matching local build: %+v, %v", dec, err)
+	}
+}

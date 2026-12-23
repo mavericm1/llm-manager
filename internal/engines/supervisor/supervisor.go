@@ -100,6 +100,9 @@ func (e *StartError) Error() string {
 		e.InstanceID, e.Attempt, e.Classified.Class, e.Classified.Summary)
 }
 
+// ErrorClass lets callers report the category without exposing worker logs.
+func (e *StartError) ErrorClass() adapters.ErrorClass { return e.Classified.Class }
+
 // Unwrap exposes the underlying wait/health error.
 func (e *StartError) Unwrap() error { return e.Err }
 
@@ -260,6 +263,10 @@ func (s *Supervisor) Start(ctx context.Context, w adapters.Workload) (adapters.P
 			continue
 		default:
 			_ = lw.Close()
+			if res.classified.Class == adapters.ErrClassIncompatibleWeights {
+				hint := adapters.ModelFileHint(w.Engine.Name, adapter.Capabilities(w.Engine).Formats)
+				res.err = fmt.Errorf("%w. %s", res.err, hint)
+			}
 			s.emitEvent(adapters.StateEvent{
 				InstanceID: instanceID,
 				State:      adapters.StateCrashed,

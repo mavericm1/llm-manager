@@ -25,12 +25,12 @@
 #   --out            the built package.executable, copied, mode 0755
 #   --meta-out       JSON provenance fragment consumed by build-engine.sh:
 #                    {"compiler", "cmake_version", "cuda_version",
-#                     "container_digest"}
+#                     "rocm_version", "container_digest"}
 #
 # Usage:
 #   cmake.sh --src DIR --build DIR --out FILE --executable NAME
 #            --linkage <fully-static|driver-dependent>
-#            [--image REF] [--backend cpu|cuda|vulkan] [--meta-out FILE]
+#            [--image REF] [--backend cpu|cuda|vulkan|rocm] [--meta-out FILE]
 #            [--source-date-epoch INT] [--target NAME]... [--cmake-arg ARG]...
 
 set -euo pipefail
@@ -44,7 +44,7 @@ usage() {
   cat <<'EOF'
 Usage: build/drivers/cmake.sh --src DIR --build DIR --out FILE --executable NAME
        --linkage <fully-static|driver-dependent>
-       [--image <ref@sha256:...>] [--backend <cpu|cuda|vulkan>]
+       [--image <ref@sha256:...>] [--backend <cpu|cuda|vulkan|rocm>]
        [--meta-out FILE] [--source-date-epoch INT]
        [--target NAME]... [--cmake-arg ARG]...
 EOF
@@ -145,8 +145,8 @@ case "$LINKAGE" in
 esac
 [ "${#TARGETS[@]}" -gt 0 ] || die "at least one --target is required"
 case "$BACKEND" in
-  cpu | cuda | vulkan) ;;
-  *) die "--backend must be cpu, cuda or vulkan, got '$BACKEND'" ;;
+  cpu | cuda | vulkan | rocm) ;;
+  *) die "--backend must be cpu, cuda, vulkan or rocm, got '$BACKEND'" ;;
 esac
 
 ABS_SELF=$(readlink -f "${BASH_SOURCE[0]}")
@@ -233,17 +233,18 @@ locate_and_stage_executable() {
 
 write_meta_fragment() {
   # $1 = compiler line, $2 = cmake line, $3 = cuda version (may be empty),
-  # $4 = container digest (may be empty).
+  # $4 = rocm version (may be empty), $5 = container digest (may be empty).
   [ -n "$META_OUT" ] || return 0
-  python3 - "$META_OUT" "$1" "$2" "$3" "$4" <<'PY'
+  python3 - "$META_OUT" "$1" "$2" "$3" "$4" "$5" <<'PY'
 import json
 import sys
 
-out_path, compiler, cmake_version, cuda_version, container_digest = sys.argv[1:6]
+out_path, compiler, cmake_version, cuda_version, rocm_version, container_digest = sys.argv[1:7]
 fragment = {
     "compiler": compiler,
     "cmake_version": cmake_version,
     "cuda_version": cuda_version if cuda_version else None,
+    "rocm_version": rocm_version if rocm_version else None,
     "container_digest": container_digest if container_digest else None,
 }
 with open(out_path, "w", encoding="utf-8") as fh:
@@ -300,7 +301,7 @@ if [ "$LINKAGE" = "fully-static" ]; then
 
   compiler_line=$("$CXX_BIN" --version | head -n 1)
   cmake_line=$(cmake --version | head -n 1)
-  write_meta_fragment "$compiler_line" "$cmake_line" "" ""
+  write_meta_fragment "$compiler_line" "$cmake_line" "" "" ""
 else
   # driver-dependent: pinned container, network disabled during compilation.
   command -v docker >/dev/null 2>&1 ||
@@ -367,5 +368,15 @@ else
     [ -n "$cuda_version" ] ||
       die "could not determine the CUDA toolkit version from the container (backend is cuda)"
   fi
-  write_meta_fragment "$compiler_line" "$cmake_line" "$cuda_version" "$IMAGE"
+  rocm_version=""
+  if [ "$BACKEND" = "rocm" ]; then
+    # /opt/rocm/.info/version is the ROCm release the container ships
+    # (e.g. "6.4.4-129"); the meta fragment records it as build provenance.
+    rocm_version=$(docker run --rm --network=none "$IMAGE" \
+      bash -ec 'cat /opt/rocm/.info/version 2>/dev/null' 2>/dev/null |
+      head -n 1 || true)
+    [ -n "$rocm_version" ] ||
+      die "could not determine the ROCm version from the container (backend is rocm)"
+  fi
+  write_meta_fragment "$compiler_line" "$cmake_line" "$cuda_version" "$rocm_version" "$IMAGE"
 fi

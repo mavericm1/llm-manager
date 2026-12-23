@@ -75,7 +75,7 @@ MODE_VALUES = ("build", "prebuilt")
 OS_VALUES = ("linux", "darwin")
 LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
 GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "sycl", "rocm", "metal")
 COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
 COMPANION_KEYS = {"urls", "sha256", "size", "archive_format"}
 
@@ -184,14 +184,11 @@ def load_artifact(path: Path) -> dict:
             f"{where}: linkage '{artifact['linkage']}' on linux requires 'glibc_min' "
             "(the minimum host glibc symbol version requirement)"
         )
-    if artifact["backend"] == "cuda" and "cuda" not in artifact:
-        fail(f"{where}: backend 'cuda' requires a 'cuda' object")
-    if artifact["backend"] != "cuda" and "cuda" in artifact:
-        fail(f"{where}: 'cuda' must be absent unless backend == 'cuda'")
-    if artifact["backend"] == "vulkan" and "vulkan" not in artifact:
-        fail(f"{where}: backend 'vulkan' requires a 'vulkan' object")
-    if artifact["backend"] != "vulkan" and "vulkan" in artifact:
-        fail(f"{where}: 'vulkan' must be absent unless backend == 'vulkan'")
+    for key in ("cuda", "vulkan", "sycl", "rocm"):
+        if artifact["backend"] == key and key not in artifact:
+            fail(f"{where}: backend '{key}' requires a '{key}' object")
+        if artifact["backend"] != key and key in artifact:
+            fail(f"{where}: '{key}' must be absent unless backend == '{key}'")
 
     provenance = artifact["provenance"]
     if not isinstance(provenance, dict):
@@ -450,10 +447,9 @@ def assemble(artifact_paths: list[Path], channel: str, snapshot_number: int,
         }
         if "glibc_min" in artifact:
             entry["glibc_min"] = artifact["glibc_min"]
-        if "cuda" in artifact:
-            entry["cuda"] = artifact["cuda"]
-        if "vulkan" in artifact:
-            entry["vulkan"] = artifact["vulkan"]
+        for key in ("cuda", "vulkan", "sycl", "rocm"):
+            if key in artifact:
+                entry[key] = artifact[key]
         if artifact.get("companions"):
             entry["companions"] = [
                 {

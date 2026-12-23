@@ -11,6 +11,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 )
 
 func TestCatalogValidationAndListing(t *testing.T) {
@@ -216,6 +217,9 @@ func TestUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
 	if env.Error.Type != errTypeInvalidRequest {
 		t.Errorf("error type = %q, want %q", env.Error.Type, errTypeInvalidRequest)
 	}
+	if !strings.Contains(env.Error.Message, "/v1/models") || !strings.Contains(env.Error.Message, "catalog ID") {
+		t.Errorf("missing catalog ID guidance: %s", env.Error.Message)
+	}
 	if env.Error.Code == nil || *env.Error.Code != "model_not_found" {
 		t.Errorf("error code = %v, want model_not_found", env.Error.Code)
 	}
@@ -386,5 +390,24 @@ func TestUnprovisionedEntryIs503(t *testing.T) {
 	}
 	if got := loader.startCount(); got != 0 {
 		t.Errorf("loader starts = %d, want 0 for unprovisioned model", got)
+	}
+}
+
+func TestIncompatibleWeightsClientGuidance(t *testing.T) {
+	for _, class := range []adapters.ErrorClass{adapters.ErrClassIncompatibleWeights, adapters.ErrClassInsufficientMemory} {
+		t.Run(string(class), func(t *testing.T) {
+			const private = "/private/path/to/worker"
+			boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: class, Summary: private}, StderrTail: private}
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartErr: boom})
+			w := newTestWorkload(t, "model", "model")
+			w.Engine.Name = "llama.cpp"
+			_, srv := testRouter(t, Config{}, loader, CatalogEntry{PublicID: "model", Workload: w, Capabilities: fake.DefaultCapabilities(), Provisioned: true})
+			res := postJSON(t, srv, "/v1/chat/completions", chatBody("model", false))
+			body, _ := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != 503 || strings.Contains(string(body), private) || strings.Contains(string(body), "compatible GGUF model") != (class == adapters.ErrClassIncompatibleWeights) {
+				t.Errorf("unexpected %d: %s", res.StatusCode, body)
+			}
+		})
 	}
 }

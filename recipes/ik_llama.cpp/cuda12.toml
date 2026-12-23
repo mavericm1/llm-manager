@@ -1,0 +1,62 @@
+# The fork nests the server under LLAMA_BUILD_EXAMPLES and requires AVX2.
+revision = 1
+variant = "cuda12"
+mode = "build"
+
+[[patches]]
+file = "patches/build-info.patch"
+sha256 = "11b655b69d34995d5dc59ad51ca7e0f70f222cf7add9800590d61c8d0af00662"
+purpose = "Generate build information in the writable build directory."
+upstream_issue = "The source tree is read-only inside the builder."
+removal_condition = "Upstream supports out-of-tree generation."
+
+[build]
+driver = "cmake"
+image = "llm-manager-cuda12-builder@sha256:4acbda100889f0e68e19772420193e28e7824f2c5e7a5a639e201d4b88ae843f"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_CCACHE=OFF",
+  "-DGGML_AVX=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_AVX512=OFF",
+  "-DGGML_RPC=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=ON",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_CURL=OFF",
+  "-DLLAMA_SERVER_SSL=OFF",
+  "-DLLAMA_SERVER_SQLITE3=OFF",
+  "-DGGML_OPENMP=OFF",
+  "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+  "-DGGML_CUDA=ON",
+  "-DCMAKE_CUDA_STANDARD=17",
+  "-DGGML_STATIC=ON",
+  "-DCMAKE_CUDA_ARCHITECTURES=75;80;86;89;90",
+  "-DCMAKE_CUDA_RUNTIME_LIBRARY=Static",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = ["avx2", "fma", "f16c"]
+linkage = "driver-dependent"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.cuda]
+toolkit_version = "12.8.1"
+min_driver_version = "525.60.13"
+sm_targets = ["75", "80", "86", "89", "90"]
+ptx_targets = ["75", "80", "86", "89", "90"]
+
+[package]
+executable = "llama-server"
+adapter = "ik-llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]
