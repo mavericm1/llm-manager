@@ -202,26 +202,34 @@ func (in *Installer) downloadCompanions(ctx context.Context, artifact store.Regi
 	}
 	paths := make([]string, 0, len(artifact.Companions))
 	for i, comp := range artifact.Companions {
-		destDir := in.Paths.DownloadsCacheDir()
-		if err := os.MkdirAll(destDir, 0o755); err != nil {
-			return nil, fmt.Errorf("installer: create downloads cache dir: %w", err)
-		}
-		dest := filepath.Join(destDir, fmt.Sprintf("engine-companion-%s-%d.%s", artifact.SHA256, i, comp.ArchiveFormat))
-		res, err := in.Downloads.Download(ctx, download.Request{
-			URLs:           comp.URLs,
-			DestPath:       dest,
-			BookkeepingDir: destDir,
-			ExpectedSHA256: comp.SHA256,
-			ExpectedSize:   comp.Size,
-			RequireSHA256:  true,
-			OnProgress:     onProgress,
-		})
+		p, err := in.downloadCompanion(ctx, artifact, i, comp, onProgress)
 		if err != nil {
-			return nil, fmt.Errorf("installer: download companion %d of %s/%s %s: %w", i, artifact.Name, artifact.Variant, artifact.SHA256, err)
+			return nil, err
 		}
-		paths = append(paths, res.DestPath)
+		paths = append(paths, p)
 	}
 	return paths, nil
+}
+
+func (in *Installer) downloadCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive, onProgress func(download.ProgressEvent)) (string, error) {
+	destDir := in.Paths.DownloadsCacheDir()
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", fmt.Errorf("installer: create downloads cache dir: %w", err)
+	}
+	dest := filepath.Join(destDir, fmt.Sprintf("engine-companion-%s-%d.%s", artifact.SHA256, index, comp.ArchiveFormat))
+	res, err := in.Downloads.Download(ctx, download.Request{
+		URLs:           comp.URLs,
+		DestPath:       dest,
+		BookkeepingDir: destDir,
+		ExpectedSHA256: comp.SHA256,
+		ExpectedSize:   comp.Size,
+		RequireSHA256:  true,
+		OnProgress:     onProgress,
+	})
+	if err != nil {
+		return "", fmt.Errorf("installer: download companion %d of %s/%s %s: %w", index, artifact.Name, artifact.Variant, artifact.SHA256, err)
+	}
+	return res.DestPath, nil
 }
 
 // preInstallGate runs the pin fast-fail and the idempotent-reuse check
@@ -652,18 +660,25 @@ func (in *Installer) activateDigest(ctx context.Context, name, variant, digest s
 	return nil
 }
 
-// checkNotRevoked refuses when either digest is revoked (ARCHITECTURE.md
-// §6 step 3; registry-schema.md §8 step 7).
+// checkNotRevoked refuses when any digest is revoked (ARCHITECTURE.md
+// §6 step 3; registry-schema.md §8 step 7), reading engineList.json once.
 func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) error {
+	hasAny := false
 	for _, d := range digests {
-		if d == "" {
-			continue
+		if d != "" {
+			hasAny = true
+			break
 		}
-		revoked, err := in.Index.IsDigestRevoked(ctx, d)
-		if err != nil {
-			return fmt.Errorf("installer: revocation check for %s: %w", d, err)
-		}
-		if revoked {
+	}
+	if !hasAny {
+		return nil
+	}
+	revokedSet, err := in.Index.RevokedDigests(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: revocation check: %w", err)
+	}
+	for _, d := range digests {
+		if d != "" && revokedSet[d] {
 			return fmt.Errorf("%w: %s", ErrArtifactRevoked, d)
 		}
 	}

@@ -61,13 +61,17 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	items := make([]store.DownloadableModel, len(ids))
+	for i, id := range ids {
+		items[i] = doc.Models[id]
+	}
+	entries := s.workloads().ResolveCatalogBatch(ctx, models, items)
 	var installed map[string]bool
 	var active map[string]string
 	rows := make([]CatalogRow, 0, len(ids))
-	for _, id := range ids {
-		m := doc.Models[id]
+	for i, m := range items {
 		row := CatalogRow{Model: m, Status: "provisioned"}
-		entry := s.workloads().ResolveCatalogEntry(ctx, models, m)
+		entry := entries[i]
 		row.Provisioned = entry.Provisioned
 		if entry.Provisioned {
 			engine := entry.Workload.Engine

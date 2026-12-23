@@ -7,13 +7,12 @@ import (
 	"github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 type workloadRequest = app.Request
 
 func (a *App) workloads() *app.Service {
-	return &app.Service{Backend: a, Paths: a.Paths, Prober: hwdetect.NewProber(), RecipesFS: a.RecipesFS, RecipesRoot: a.RecipesRoot,
+	return &app.Service{Backend: a, Paths: a.Paths, Prober: a.Prober(), RecipesFS: a.RecipesFS, RecipesRoot: a.RecipesRoot,
 		DisableEmbeddedAutoInstall: a.DisableEmbeddedAutoInstall, Stdout: a.Stdout,
 		ProfileWarning: func(w string) { _, _ = fmt.Fprintf(a.Stdout, "llmmgr: warning: %s\n", w) },
 		Warn:           func(format string, args ...any) { _, _ = fmt.Fprintf(a.Stderr, "llmmgr: "+format+"\n", args...) },

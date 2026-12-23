@@ -44,6 +44,7 @@ func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, 
 		return nil, 0, err
 	}
 
+	batched := s.withBatch()
 	out := make([]CatalogEntryStatus, 0, len(ids))
 	provisioned := 0
 	for _, id := range ids {
@@ -51,13 +52,25 @@ func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, 
 		if !m.RouterExposed {
 			continue
 		}
-		entry := s.ResolveCatalogEntry(ctx, models, m)
+		entry := batched.ResolveCatalogEntry(ctx, models, m)
 		if entry.Provisioned {
 			provisioned++
 		}
 		out = append(out, CatalogEntryStatus{Entry: entry, Model: m})
 	}
 	return out, provisioned, nil
+}
+
+// ResolveCatalogBatch resolves every catalog model in items using one shared
+// batch cache (reading stores, benchmarks, hardware snapshot and verifying
+// each distinct installed engine binary once instead of N times).
+func (s *Service) ResolveCatalogBatch(ctx context.Context, models *modelstore.Manager, items []store.DownloadableModel) []router.CatalogEntry {
+	batched := s.withBatch()
+	out := make([]router.CatalogEntry, len(items))
+	for i, m := range items {
+		out[i] = batched.ResolveCatalogEntry(ctx, models, m)
+	}
+	return out
 }
 
 // CatalogModelRef builds the canonical modelstore query for one catalog
@@ -189,7 +202,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	// or mistralrs — ARCHITECTURE.md §7: adapters resolve by
 	// (name, version)), never a hardcoded one, so every engine family in
 	// the catalog gets its real adapter and Capabilities(engine).
-	adapter, aerr := a.AdapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	adapter, aerr := a.adapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
 	if aerr != nil {
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
 	}

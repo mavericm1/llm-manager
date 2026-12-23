@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 	"github.com/mavericm1/llm-manager/internal/tui"
@@ -195,7 +194,7 @@ func serveCommand(app *App, args []string) int {
 	// targets such a backend, fall back to slot-count scheduling with a
 	// clear warning rather than failing every inference request with 503.
 	if resolvedMaxLoaded > 1 {
-		snap, err := hwdetect.NewProber().Detect(ctx)
+		snap, err := app.Prober().Detect(ctx)
 		if err != nil {
 			return fail(app, fmt.Errorf("hardware probe for multi-model residency (max-loaded %d): %w", resolvedMaxLoaded, err))
 		}

@@ -146,7 +146,7 @@ func quantsCommand(app *App, args []string) int {
 	// Advisory host fit (ARCHITECTURE.md §8): probe the host once; a probe
 	// failure aborts (it only fails on context cancellation), while
 	// unknown memory degrades to the "unknown" fit tag — never guessed.
-	snap, err := hwdetect.NewProber().Detect(ctx)
+	snap, err := app.Prober().Detect(ctx)
 	if err != nil {
 		return fail(app, fmt.Errorf("quants: hardware probe: %w", err))
 	}

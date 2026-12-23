@@ -493,7 +493,7 @@ func TestSanitizedEnv(t *testing.T) {
 	t.Setenv("HF_TOKEN", "secret")
 	t.Setenv("LD_PRELOAD", "/evil.so")
 
-	env := sanitizedEnv()
+	env := adapters.SanitizedEnv()
 	if !hasEnv(env, "HOME=/root") || !hasEnv(env, "TMPDIR=/tmp/llmmgr") {
 		t.Errorf("env missing HOME/TMPDIR passthrough: %v", env)
 	}

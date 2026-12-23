@@ -35,7 +35,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -144,7 +143,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	if err := w.Validate(); err != nil {
 		return adapters.CmdSpec{}, fmt.Errorf("seppia adapter: invalid workload: %w", err)
 	}
-	if err := validateHost(host); err != nil {
+	if err := adapters.ValidateHost(host); err != nil {
 		return adapters.CmdSpec{}, fmt.Errorf("seppia adapter: %w", err)
 	}
 	if port < 1 || port > 65535 {
@@ -234,7 +233,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	return adapters.CmdSpec{
 		Executable: w.Engine.ExecutablePath,
 		Args:       args,
-		Env:        sanitizedEnv(),
+		Env:        adapters.SanitizedEnv("HF_HUB_OFFLINE=1", "NO_COLOR=1"),
 		WorkDir:    workDir,
 	}, nil
 }
@@ -250,18 +249,6 @@ func snapshotDirFor(w adapters.Workload) (string, error) {
 	return "", fmt.Errorf("workload %q: safetensors workload has no config.json member", w.ID)
 }
 
-func validateHost(host string) error {
-	if host == "" {
-		return errors.New("host is empty")
-	}
-	for i := 0; i < len(host); i++ {
-		if host[i] <= 0x20 || host[i] == 0x7f {
-			return fmt.Errorf("host %q contains whitespace or control characters", host)
-		}
-	}
-	return nil
-}
-
 func validatePublicModelID(id string) error {
 	for i := 0; i < len(id); i++ {
 		if id[i] < 0x20 || id[i] == 0x7f {
@@ -269,20 +256,6 @@ func validatePublicModelID(id string) error {
 		}
 	}
 	return nil
-}
-
-// sanitizedEnv builds the explicit minimal environment for seppia
-// (ARCHITECTURE.md §7 step 3): no LD_* overrides, no HF_TOKEN or bearer
-// keys. HF_HUB_OFFLINE=1 prevents runtime Hub fetches and NO_COLOR=1 keeps
-// stderr logs plain text.
-func sanitizedEnv() []string {
-	env := []string{"HF_HUB_OFFLINE=1", "NO_COLOR=1"}
-	for _, key := range []string{"HOME", "TMPDIR"} {
-		if v, ok := os.LookupEnv(key); ok && v != "" {
-			env = append(env, key+"="+v)
-		}
-	}
-	return env
 }
 
 // HealthCheck implements adapters.Adapter: probes GET <endpoint>/readyz

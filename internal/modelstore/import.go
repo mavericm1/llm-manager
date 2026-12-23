@@ -176,11 +176,43 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 	}
 	repo = sanitizeRepoName(repo)
 
-	// Hash EVERY shard (index order) and the optional mmproj.
+	// Hash EVERY shard (index order) and the optional mmproj. In --copy
+	// mode, stream each source ONCE into a staging directory on the same
+	// filesystem while computing its SHA-256 in the same pass, avoiding
+	// reading multi-GB weights from disk twice.
 	sizes := make([]int64, len(shardPaths))
 	shas := make([]string, len(shardPaths))
+	var (
+		stageDir   string
+		stagedFile map[string]string // member RelativePath -> staged file path
+	)
+	if opts.Copy {
+		if err := os.MkdirAll(m.paths.ModelsDir(), 0o755); err != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: create models dir: %w", canon, err)
+		}
+		stageDir, err = os.MkdirTemp(m.paths.ModelsDir(), ".import-stage-*")
+		if err != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: create staging dir: %w", canon, err)
+		}
+		defer func() { _ = os.RemoveAll(stageDir) }()
+		stagedFile = make(map[string]string, len(shardPaths)+1)
+	}
 	for i, p := range shardPaths {
-		sha, size, herr := hashFile(p)
+		var (
+			sha  string
+			size int64
+			herr error
+		)
+		if opts.Copy {
+			rel := filepath.Base(p)
+			staged := filepath.Join(stageDir, rel)
+			sha, size, herr = stageCopyAndHash(ctx, p, staged)
+			if herr == nil {
+				stagedFile[rel] = staged
+			}
+		} else {
+			sha, size, herr = hashFileCtx(ctx, p)
+		}
 		if herr != nil {
 			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: hash: %w", p, herr)
 		}
@@ -189,7 +221,16 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 
 	mmSHA, mmSize := "", int64(0)
 	if mmprojCanon != "" {
-		mmSHA, mmSize, derr = hashFile(mmprojCanon)
+		if opts.Copy {
+			rel := filepath.Base(mmprojCanon)
+			staged := filepath.Join(stageDir, rel)
+			mmSHA, mmSize, derr = stageCopyAndHash(ctx, mmprojCanon, staged)
+			if derr == nil {
+				stagedFile[rel] = staged
+			}
+		} else {
+			mmSHA, mmSize, derr = hashFileCtx(ctx, mmprojCanon)
+		}
 		if derr != nil {
 			return store.ModelSet{}, fmt.Errorf("modelstore: import mmproj %q: hash: %w", mmprojCanon, derr)
 		}
@@ -264,12 +305,28 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: create %q: %w", canon, baseAbs, derr)
 	}
 
-	// Materialize the managed files: copies or managed symlinks — every
-	// shard and the optional mmproj.
+	// Materialize the managed files: promote staged copies (single-pass
+	// hash+copy) or create managed symlinks — every shard and the optional
+	// mmproj.
+	promotedAny := false
 	for i, mem := range members {
 		dest := filepath.Join(baseAbs, mem.RelativePath)
+		if origin == store.OriginImportCopy && stagedFile != nil {
+			if staged, ok := stagedFile[mem.RelativePath]; ok {
+				if perr := promoteStagedCopy(ctx, staged, dest, mem); perr != nil {
+					return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, perr)
+				}
+				promotedAny = true
+				continue
+			}
+		}
 		if merr := m.materializeImportMember(ctx, sources[i], dest, mem, origin); merr != nil {
 			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, merr)
+		}
+	}
+	if promotedAny {
+		if ferr := fsyncDir(baseAbs); ferr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, ferr)
 		}
 	}
 
@@ -346,6 +403,87 @@ func (m *Manager) materializeImportMember(ctx context.Context, src, dest string,
 	return nil
 }
 
+// stageCopyAndHash streams src into dest (inside a staging directory on the
+// target filesystem) using a 256 KiB buffer while computing its SHA-256 in
+// the same pass, then fsyncs and chmods the staged file.
+func stageCopyAndHash(ctx context.Context, src, dest string) (string, int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", 0, fmt.Errorf("modelstore: open %s: %w", src, err)
+	}
+	defer func() { _ = in.Close() }()
+	fi, err := in.Stat()
+	if err != nil {
+		return "", 0, fmt.Errorf("modelstore: stat %s: %w", src, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("modelstore: %s is not a regular file", src)
+	}
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", 0, fmt.Errorf("modelstore: create staged file %s: %w", dest, err)
+	}
+	h := sha256.New()
+	buf := make([]byte, 256*1024)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = out.Close()
+			_ = os.Remove(dest)
+			return "", 0, err
+		}
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				_ = out.Close()
+				_ = os.Remove(dest)
+				return "", 0, fmt.Errorf("modelstore: write staged %s: %w", dest, werr)
+			}
+			_, _ = h.Write(buf[:n])
+			total += int64(n)
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			_ = out.Close()
+			_ = os.Remove(dest)
+			return "", 0, fmt.Errorf("modelstore: read %s: %w", src, rerr)
+		}
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dest)
+		return "", 0, fmt.Errorf("modelstore: fsync staged %s: %w", dest, err)
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dest)
+		return "", 0, fmt.Errorf("modelstore: close staged %s: %w", dest, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), total, nil
+}
+
+// promoteStagedCopy atomically renames a pre-hashed, fsynced staged file into
+// dest, reusing an identical already-present managed copy idempotently.
+func promoteStagedCopy(ctx context.Context, staged, dest string, mem store.FileMember) error {
+	if fi, serr := os.Lstat(dest); serr == nil {
+		if fi.Mode().IsRegular() {
+			sha, size, herr := hashFileCtx(ctx, dest)
+			if herr == nil && sha == mem.SHA256 && size == mem.Size {
+				_ = os.Remove(staged)
+				return nil
+			}
+		}
+		return fmt.Errorf("managed path %s already exists with different content", dest)
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return fmt.Errorf("stat %s: %w", dest, serr)
+	}
+	if err := os.Rename(staged, dest); err != nil {
+		return fmt.Errorf("promote staged copy %s -> %s: %w", staged, dest, err)
+	}
+	return nil
+}
+
 // copyFileAtomic streams src into a sibling temporary file in dest's
 // directory, hashes the full content in the same pass, then publishes
 // atomically: fsync the temp file, rename over dest, fsync the directory.
@@ -377,7 +515,8 @@ func copyFileAtomic(src, dest string) (string, int64, error) {
 		_ = os.Remove(tmpPath)
 	}
 	h := sha256.New()
-	size, cerr := io.Copy(tmp, io.TeeReader(in, h))
+	buf := make([]byte, 256*1024)
+	size, cerr := io.CopyBuffer(tmp, io.TeeReader(in, h), buf)
 	if cerr == nil {
 		cerr = tmp.Sync()
 	}

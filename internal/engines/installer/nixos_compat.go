@@ -1,10 +1,13 @@
 package installer
 
 import (
+	"bytes"
 	"context"
+	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -185,23 +188,22 @@ func discoverNixGLibcLinker(ctx context.Context) (string, error) {
 }
 
 // elfProgramInterpreter returns the PT_INTERP path of an ELF executable
-// by parsing "readelf -l" output. The command runs with explicit argv —
-// never through a shell (AGENTGUIDE.md §4).
-func elfProgramInterpreter(ctx context.Context, path string) (string, error) {
-	out, err := exec.CommandContext(ctx, "readelf", "-l", path).Output()
+// directly via Go's stdlib debug/elf (zero subprocess forks).
+func elfProgramInterpreter(_ context.Context, path string) (string, error) {
+	ef, err := elf.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("installer: readelf -l %s: %w", path, err)
+		return "", fmt.Errorf("installer: open elf %s: %w", path, err)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		_, rest, ok := strings.Cut(line, "[Requesting program interpreter:")
-		if !ok {
+	defer func() { _ = ef.Close() }()
+	for _, p := range ef.Progs {
+		if p.Type != elf.PT_INTERP {
 			continue
 		}
-		interp, _, ok := strings.Cut(rest, "]")
-		if !ok {
-			continue
+		raw, rerr := io.ReadAll(io.LimitReader(p.Open(), 4096))
+		if rerr != nil {
+			return "", fmt.Errorf("installer: read PT_INTERP of %s: %w", path, rerr)
 		}
-		interp = strings.TrimSpace(interp)
+		interp := strings.TrimSpace(string(bytes.TrimRight(raw, "\x00")))
 		if interp != "" {
 			return interp, nil
 		}
@@ -209,31 +211,33 @@ func elfProgramInterpreter(ctx context.Context, path string) (string, error) {
 	return "", fmt.Errorf("installer: %s has no PT_INTERP", path)
 }
 
+// elfDynamicInfo parses DT_NEEDED and RUNPATH/RPATH of one ELF file in a
+// single debug/elf open (zero readelf subprocess forks).
+func elfDynamicInfo(path string) (needed []string, runpath string, err error) {
+	ef, err := elf.Open(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("installer: open elf %s: %w", path, err)
+	}
+	defer func() { _ = ef.Close() }()
+	needed, err = ef.DynString(elf.DT_NEEDED)
+	if err != nil && !errors.Is(err, elf.ErrNoSymbols) {
+		return nil, "", fmt.Errorf("installer: read DT_NEEDED of %s: %w", path, err)
+	}
+	if rp, rerr := ef.DynString(elf.DT_RUNPATH); rerr == nil && len(rp) > 0 {
+		return needed, strings.Join(rp, ":"), nil
+	}
+	if rp, rerr := ef.DynString(elf.DT_RPATH); rerr == nil && len(rp) > 0 {
+		return needed, strings.Join(rp, ":"), nil
+	}
+	return needed, "", nil
+}
+
 // elfRunPath returns the current RUNPATH of an ELF executable (falling
 // back to RPATH when no RUNPATH tag is present), or "" when neither tag
 // exists. The value keeps its original colon-separated form.
-func elfRunPath(ctx context.Context, path string) (string, error) {
-	out, err := exec.CommandContext(ctx, "readelf", "-d", path).Output()
-	if err != nil {
-		return "", fmt.Errorf("installer: readelf -d %s: %w", path, err)
-	}
-	runpath, rpath := "", ""
-	for _, line := range strings.Split(string(out), "\n") {
-		value, ok := bracketedValue(line)
-		if !ok {
-			continue
-		}
-		switch {
-		case strings.Contains(line, "(RUNPATH)"):
-			runpath = value
-		case strings.Contains(line, "(RPATH)"):
-			rpath = value
-		}
-	}
-	if runpath != "" {
-		return runpath, nil
-	}
-	return rpath, nil
+func elfRunPath(_ context.Context, path string) (string, error) {
+	_, rp, err := elfDynamicInfo(path)
+	return rp, err
 }
 
 // openglDriverLib is the NixOS graphics-driver interface directory: it
@@ -347,28 +351,6 @@ const maxDependencyProbes = 512
 // carries several versions of the same library.
 const maxStoreLibMatches = 8
 
-// elfNeededLibraries returns the DT_NEEDED entries of one ELF file by
-// parsing "readelf -d" output. The command runs with explicit argv —
-// never through a shell (AGENTGUIDE.md §4).
-func elfNeededLibraries(ctx context.Context, path string) ([]string, error) {
-	out, err := exec.CommandContext(ctx, "readelf", "-d", path).Output()
-	if err != nil {
-		return nil, fmt.Errorf("installer: readelf -d %s: %w", path, err)
-	}
-	var needed []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, "(NEEDED)") {
-			continue
-		}
-		value, ok := bracketedValue(line)
-		if !ok || value == "" {
-			continue
-		}
-		needed = append(needed, value)
-	}
-	return needed, nil
-}
-
 // packageELF is one parseable ELF file found in a staged package tree.
 type packageELF struct {
 	path   string   // absolute path on disk
@@ -380,8 +362,8 @@ type packageELF struct {
 // scanPackageELFs scans the staged package tree of one install: the
 // executable itself plus every file whose name contains ".so". For every
 // parseable ELF it records the DT_NEEDED entries and the current
-// rpath; symlinks, non-ELF files and readelf failures are skipped (best
-// effort — the version-chain symlinks of upstream bundles point at real
+// rpath in a single debug/elf pass; symlinks and non-ELF files are skipped
+// (best effort — the version-chain symlinks of upstream bundles point at real
 // files that are scanned themselves), and at most maxDependencyProbes
 // files are probed. The second return value is the set of base names the
 // tree provides locally. root is the immutable package root (falling back
@@ -389,7 +371,7 @@ type packageELF struct {
 // layouts (mistral.rs CUDA), and bin/ + sibling lib/ layouts (seppia) are
 // all covered — companion libraries extracted into the tree are present
 // when the patch runs.
-func scanPackageELFs(ctx context.Context, root, execPath string) ([]packageELF, map[string]bool, error) {
+func scanPackageELFs(_ context.Context, root, execPath string) ([]packageELF, map[string]bool, error) {
 	if root == "" {
 		root = filepath.Dir(execPath)
 	}
@@ -416,11 +398,10 @@ func scanPackageELFs(ctx context.Context, root, execPath string) ([]packageELF, 
 			return nil // never patched: patchelf would replace the symlink
 		}
 		probes++
-		needed, rerr := elfNeededLibraries(ctx, path)
+		needed, rpath, rerr := elfDynamicInfo(path)
 		if rerr != nil {
-			return nil // not an ELF this readelf can parse: skip
+			return nil // not a parseable ELF: skip
 		}
-		rpath, _ := elfRunPath(ctx, path) // best effort: "" when neither tag
 		rel, relErr := filepath.Rel(root, path)
 		if relErr != nil {
 			rel = name
@@ -478,42 +459,101 @@ func unresolvedDependencyNames(needed []string, local map[string]bool, coveredDi
 	return out
 }
 
-// discoverNixStoreLibraries finds the /nix/store lib directories that
-// provide the named libraries — the generic last resort for transitive
-// host dependencies no fixed discovery covers (OpenSSL's libssl.so.3 /
-// libcrypto.so.3 for the upstream llama.cpp release bundles, for
-// example). ONE bounded readdir of /nix/store probes every store path's
-// lib/ and lib64/ against every name at once; matches are sorted and
-// capped per library (maxStoreLibMatches) so the DT_RPATH stays bounded.
-// A missing or unreadable /nix/store yields an empty result (best effort:
-// the patch proceeds and a genuinely missing library fails loudly at
-// engine start with the loader's own error).
+// discoverNixStoreLibraries finds the /nix/store (and Nix profile) lib
+// directories that provide the named libraries — the generic last resort for
+// transitive host dependencies no fixed discovery covers (OpenSSL's
+// libssl.so.3 / libcrypto.so.3 for the upstream llama.cpp release bundles,
+// for example). Fast known Nix library directories are probed first; only
+// still-unresolved names fall back to scanning directory entries in
+// /nix/store (skipping non-directory .drv/file entries with zero extra stat
+// syscalls and stopping once every remaining name reaches maxStoreLibMatches).
 func discoverNixStoreLibraries(names []string) map[string][]string {
 	found := map[string][]string{}
 	if len(names) == 0 {
 		return found
 	}
-	entries, err := os.ReadDir("/nix/store")
-	if err != nil {
-		return found
-	}
-	matches := map[string][]string{}
-	for _, e := range entries {
-		base := filepath.Join("/nix/store", e.Name())
-		for _, sub := range []string{"lib", "lib64"} {
-			dir := filepath.Join(base, sub)
-			fi, serr := os.Stat(dir)
-			if serr != nil || !fi.IsDir() {
-				continue
-			}
-			for _, name := range names {
-				if _, nerr := os.Stat(filepath.Join(dir, name)); nerr != nil {
-					continue
-				}
-				matches[name] = append(matches[name], dir)
+
+	// Fast path: check active Nix profile and loader env directories first.
+	var fastDirs []string
+	for _, envName := range []string{"NIX_LD_LIBRARY_PATH", "LD_LIBRARY_PATH"} {
+		for _, d := range strings.Split(os.Getenv(envName), ":") {
+			if d = strings.TrimSpace(d); d != "" {
+				fastDirs = append(fastDirs, d)
 			}
 		}
 	}
+	fastDirs = append(fastDirs, "/run/current-system/sw/lib", "/nix/var/nix/profiles/default/lib")
+
+	matches := map[string][]string{}
+	seenDir := map[string]map[string]bool{}
+	addMatch := func(name, dir string) {
+		if seenDir[name] == nil {
+			seenDir[name] = map[string]bool{}
+		}
+		if seenDir[name][dir] {
+			return
+		}
+		seenDir[name][dir] = true
+		matches[name] = append(matches[name], dir)
+	}
+	for _, dir := range fastDirs {
+		fi, err := os.Stat(dir)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		for _, name := range names {
+			if _, serr := os.Stat(filepath.Join(dir, name)); serr == nil {
+				addMatch(name, dir)
+			}
+		}
+	}
+
+	// Only scan /nix/store for libraries not yet found in the fast paths.
+	var pending []string
+	for _, name := range names {
+		if len(matches[name]) == 0 {
+			pending = append(pending, name)
+		}
+	}
+	if len(pending) > 0 {
+		if entries, err := os.ReadDir("/nix/store"); err == nil {
+			for _, e := range entries {
+				// Skip .drv files and regular store files without a stat syscall.
+				if !e.IsDir() {
+					continue
+				}
+				base := filepath.Join("/nix/store", e.Name())
+				for _, sub := range []string{"lib", "lib64"} {
+					dir := filepath.Join(base, sub)
+					fi, serr := os.Stat(dir)
+					if serr != nil || !fi.IsDir() {
+						continue
+					}
+					for _, name := range pending {
+						if len(matches[name]) >= maxStoreLibMatches {
+							continue
+						}
+						if _, nerr := os.Stat(filepath.Join(dir, name)); nerr != nil {
+							continue
+						}
+						addMatch(name, dir)
+					}
+				}
+				// Stop scanning once every pending library has hit its match cap.
+				allFull := true
+				for _, name := range pending {
+					if len(matches[name]) < maxStoreLibMatches {
+						allFull = false
+						break
+					}
+				}
+				if allFull {
+					break
+				}
+			}
+		}
+	}
+
 	for name, dirs := range matches {
 		sort.Strings(dirs)
 		if len(dirs) > maxStoreLibMatches {
@@ -549,17 +589,6 @@ func combineRunPath(current string, extras ...string) string {
 		out = append(out, part)
 	}
 	return strings.Join(out, ":")
-}
-
-// bracketedValue extracts the content between the first "[" and the last
-// "]" of a readelf -d line (the library runpath value).
-func bracketedValue(line string) (string, bool) {
-	start := strings.IndexByte(line, '[')
-	end := strings.LastIndexByte(line, ']')
-	if start < 0 || end <= start {
-		return "", false
-	}
-	return line[start+1 : end], true
 }
 
 // applyNixOSCompat patches one staged prebuilt-upstream executable for
@@ -607,9 +636,6 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 	if _, err := exec.LookPath("patchelf"); err != nil {
 		return NixOSCompatRecord{}, false, errors.New("installer: NixOS stub-ld detected: patchelf is required to make prebuilt-upstream executables runnable on this host (install patchelf, or pass --no-nixos-patch to skip)")
 	}
-	if _, err := exec.LookPath("readelf"); err != nil {
-		return NixOSCompatRecord{}, false, errors.New("installer: NixOS stub-ld detected: readelf is required to inspect prebuilt-upstream executables on this host (install binutils, or pass --no-nixos-patch to skip)")
-	}
 	original, err := hashFileSHA256(execPath)
 	if err != nil {
 		return NixOSCompatRecord{}, false, fmt.Errorf("installer: hash executable before NixOS patch: %w", err)
@@ -636,7 +662,7 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 	if backend == "vulkan" {
 		extras = append(extras, nixVulkanLib)
 	}
-	if dirContainsAny(openglDriverLib, "libcuda.so.1", "libvulkan.so.1", "libGL.so.1") {
+	if dirContainsAny(openglDriverLib, "libcuda.so.1", "libvulkan.so.1", "libGL.so.1", "libze_loader.so.1") {
 		extras = append(extras, openglDriverLib)
 	}
 	// Generic transitive host-dependency resolution. An rpath tag applies

@@ -264,23 +264,34 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 	return view, nil
 }
 
+// RevokedDigests returns the set of all known_revoked_sha256 digests across
+// ALL channels of engineList.json in a single store read.
+func (c *Client) RevokedDigests(ctx context.Context) (map[string]bool, error) {
+	doc, err := c.Stores.EngineList().Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("index: read engineList for revocation check: %w", err)
+	}
+	revoked := make(map[string]bool)
+	for _, ch := range doc.Channels {
+		for _, d := range ch.KnownRevokedSHA256 {
+			if d != "" {
+				revoked[d] = true
+			}
+		}
+	}
+	return revoked, nil
+}
+
 // IsDigestRevoked reports whether digest appears in known_revoked_sha256
 // across ALL channels of engineList.json. 1H/1J/1L must consult it before
 // selection, installation, rollback, launch and pinned installs — known
 // revocations are preserved across refresh failures and keep applying.
 func (c *Client) IsDigestRevoked(ctx context.Context, digest string) (bool, error) {
-	doc, err := c.Stores.EngineList().Read(ctx)
+	revoked, err := c.RevokedDigests(ctx)
 	if err != nil {
-		return false, fmt.Errorf("index: read engineList for revocation check: %w", err)
+		return false, err
 	}
-	for _, ch := range doc.Channels {
-		for _, d := range ch.KnownRevokedSHA256 {
-			if d == digest {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return revoked[digest], nil
 }
 
 // channelState returns the persisted ChannelState for channel, or nil when

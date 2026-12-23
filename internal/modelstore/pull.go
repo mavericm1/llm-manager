@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -274,39 +275,91 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 
 	// Step 2: resolve missing trusted metadata via 1D probe (Hub queries;
 	// no locks held). A Git object ID or generic ETag is never a SHA-256.
+	// When multiple members require probing, run bounded concurrent probes
+	// capped by m.concurrency().
+	var probeIdx []int
 	for i, mem := range plan.Members {
-		needsSHA := !isSHA256Hex(mem.ExpectedSHA256)
-		needsSize := mem.ExpectedSize <= 0
-		if !needsSHA && !needsSize {
-			continue
+		if !isSHA256Hex(mem.ExpectedSHA256) || mem.ExpectedSize <= 0 {
+			probeIdx = append(probeIdx, i)
 		}
-		emit(PullProgress{Phase: PullPhaseProbing, RelativePath: mem.RelativePath})
-		meta, perr := m.download.ProbeMetadata(ctx, mem.ResolveURL)
-		if perr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: probe %q: %w", input, mem.RelativePath, perr)
-		}
-		if needsSHA && isSHA256Hex(meta.SHA256) {
-			plan.Members[i].ExpectedSHA256 = meta.SHA256
-		}
-		if needsSize && meta.Size >= 0 {
-			plan.Members[i].ExpectedSize = meta.Size
-		}
-		if !isSHA256Hex(plan.Members[i].ExpectedSHA256) {
-			if plainBlobMember(plan, plan.Members[i]) {
-				// A small safetensors config/tokenizer file served as a
-				// plain Git blob: no trusted SHA-256 exists anywhere. The
-				// transfer verifies the expected size and records the actual
-				// SHA-256 after download. Weight members NEVER take this
-				// path — they always require a trusted digest.
-				continue
-			}
-			return store.ModelSet{}, fmt.Errorf(
-				"%w: member %q of %s/%s@%s has no trusted 64-hex SHA-256 (a Git object ID or generic ETag is not a SHA-256)",
-				ErrMissingTrustedDigest, mem.RelativePath, plan.Org, plan.Repo, plan.ResolvedCommit)
+	}
+	if len(probeIdx) > 0 {
+		if err := m.probeMissingMetadata(ctx, input, &plan, probeIdx, emit); err != nil {
+			return store.ModelSet{}, err
 		}
 	}
 
 	return m.pullPlanned(ctx, input, plan, dests, emit, opts.Label)
+}
+
+func (m *Manager) probeMissingMetadata(ctx context.Context, input string, plan *aliases.MemberPlan, indices []int, emit func(PullProgress)) error {
+	workers := m.concurrency()
+	if workers > len(indices) {
+		workers = len(indices)
+	}
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		firstErr error
+		emitMu   sync.Mutex
+	)
+	jobs := make(chan int, len(indices))
+	for _, idx := range indices {
+		jobs <- idx
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if probeCtx.Err() != nil {
+					return
+				}
+				mem := plan.Members[i]
+				needsSHA := !isSHA256Hex(mem.ExpectedSHA256)
+				needsSize := mem.ExpectedSize <= 0
+				emitMu.Lock()
+				emit(PullProgress{Phase: PullPhaseProbing, RelativePath: mem.RelativePath})
+				emitMu.Unlock()
+
+				meta, perr := m.download.ProbeMetadata(probeCtx, mem.ResolveURL)
+				if perr != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("modelstore: pull %q: probe %q: %w", input, mem.RelativePath, perr)
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				if needsSHA && isSHA256Hex(meta.SHA256) {
+					mem.ExpectedSHA256 = meta.SHA256
+				}
+				if needsSize && meta.Size >= 0 {
+					mem.ExpectedSize = meta.Size
+				}
+				if !isSHA256Hex(mem.ExpectedSHA256) && !plainBlobMember(*plan, mem) {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf(
+							"%w: member %q of %s/%s@%s has no trusted 64-hex SHA-256 (a Git object ID or generic ETag is not a SHA-256)",
+							ErrMissingTrustedDigest, mem.RelativePath, plan.Org, plan.Repo, plan.ResolvedCommit)
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				plan.Members[i] = mem
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 // pullPlanned runs transaction steps 3–6 under the per-model flock.
@@ -323,7 +376,8 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 
 	// Step 3: check existing files on disk — idempotent re-pull AND
 	// recovery after an interrupted pull. Valid members are kept (no
-	// download); corrupt/mismatched members are removed and re-downloaded.
+	// download); corrupt/mismatched members are removed and queued for
+	// download.
 	type memberState struct {
 		sha256 string
 		size   int64
@@ -331,12 +385,14 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 	}
 	states := make([]memberState, total)
 	done := 0
+	var missing []int
+	var missingBytes int64
 	for i, mem := range plan.Members {
 		dest := dests[i]
 		emit(PullProgress{Phase: PullPhaseChecking, RelativePath: mem.RelativePath, MembersDone: done, MembersTotal: total})
 		if fi, lerr := os.Lstat(dest); lerr == nil {
 			if fi.Mode().IsRegular() {
-				sha, size, herr := hashFile(dest)
+				sha, size, herr := hashFileCtx(ctx, dest)
 				if herr != nil {
 					return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: hash existing %q: %w", input, mem.RelativePath, herr)
 				}
@@ -387,52 +443,113 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: stat %q: %w", input, mem.RelativePath, lerr)
 		}
 
-		// Step 4: download the missing member (1D, verified, resumable).
 		if derr := os.MkdirAll(filepath.Dir(dest), 0o755); derr != nil {
 			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: create dir for %q: %w", input, mem.RelativePath, derr)
 		}
-		// Weight members ALWAYS require the trusted expected SHA-256. Only
-		// small plain-Git-blob config/tokenizer members without any trusted
-		// digest relax it: the transfer verifies the expected size and the
-		// actual SHA-256 is computed and recorded after download.
-		requireSHA := true
-		if plainBlobMember(plan, mem) && mem.ExpectedSHA256 == "" {
-			requireSHA = false
+		missing = append(missing, i)
+		if mem.ExpectedSize > 0 {
+			rem := mem.ExpectedSize
+			if pfi, perr := os.Stat(dest + ".partial"); perr == nil && pfi.Size() > 0 && pfi.Size() < rem {
+				rem -= pfi.Size()
+			}
+			missingBytes += rem
 		}
-		res, derr := m.download.Download(ctx, download.Request{
-			URLs:           []string{mem.ResolveURL},
-			DestPath:       dest,
-			BookkeepingDir: m.paths.DownloadsCacheDir(),
-			ExpectedSHA256: mem.ExpectedSHA256,
-			ExpectedSize:   mem.ExpectedSize,
-			RequireSHA256:  requireSHA,
-			Label:          label,
-			OnProgress: func(ev download.ProgressEvent) {
-				emit(PullProgress{
-					Phase:            mapPullPhase(ev.Phase),
-					RelativePath:     mem.RelativePath,
-					BytesTransferred: ev.BytesTransferred,
-					ResumedFrom:      ev.ResumedFrom,
-					TotalBytes:       ev.TotalBytes,
-					MembersDone:      done,
-					MembersTotal:     total,
-				})
-			},
-		})
-		if derr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: download %q: %w", input, mem.RelativePath, derr)
+	}
+
+	// Step 4: download missing members (1D, verified, resumable) with
+	// bounded concurrency honored from config.Download.Concurrent. When
+	// multiple shards are queued, check aggregate free space up front so
+	// concurrent workers cannot collectively overcommit the filesystem.
+	if len(missing) > 0 {
+		if len(missing) > 1 && missingBytes > 0 {
+			if serr := download.CheckDiskSpace(dests[missing[0]], missingBytes); serr != nil {
+				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: %w", input, serr)
+			}
 		}
-		states[i] = memberState{sha256: res.SHA256, size: res.Size}
-		done++
-		emit(PullProgress{
-			Phase:            PullPhaseComplete,
-			RelativePath:     mem.RelativePath,
-			BytesTransferred: res.Size,
-			ResumedFrom:      res.ResumedFrom,
-			TotalBytes:       mem.ExpectedSize,
-			MembersDone:      done,
-			MembersTotal:     total,
-		})
+		workers := m.concurrency()
+		if workers > len(missing) {
+			workers = len(missing)
+		}
+		dlCtx, cancelDL := context.WithCancel(ctx)
+		defer cancelDL()
+
+		var (
+			mu       sync.Mutex
+			firstErr error
+		)
+		jobs := make(chan int, len(missing))
+		for _, idx := range missing {
+			jobs <- idx
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					if dlCtx.Err() != nil {
+						return
+					}
+					mem := plan.Members[i]
+					dest := dests[i]
+					requireSHA := true
+					if plainBlobMember(plan, mem) && mem.ExpectedSHA256 == "" {
+						requireSHA = false
+					}
+					res, derr := m.download.Download(dlCtx, download.Request{
+						URLs:           []string{mem.ResolveURL},
+						DestPath:       dest,
+						BookkeepingDir: m.paths.DownloadsCacheDir(),
+						ExpectedSHA256: mem.ExpectedSHA256,
+						ExpectedSize:   mem.ExpectedSize,
+						RequireSHA256:  requireSHA,
+						Label:          label,
+						OnProgress: func(ev download.ProgressEvent) {
+							mu.Lock()
+							curDone := done
+							emit(PullProgress{
+								Phase:            mapPullPhase(ev.Phase),
+								RelativePath:     mem.RelativePath,
+								BytesTransferred: ev.BytesTransferred,
+								ResumedFrom:      ev.ResumedFrom,
+								TotalBytes:       ev.TotalBytes,
+								MembersDone:      curDone,
+								MembersTotal:     total,
+							})
+							mu.Unlock()
+						},
+					})
+					if derr != nil {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = fmt.Errorf("modelstore: pull %q: download %q: %w", input, mem.RelativePath, derr)
+							cancelDL()
+						}
+						mu.Unlock()
+						return
+					}
+					mu.Lock()
+					states[i] = memberState{sha256: res.SHA256, size: res.Size}
+					done++
+					emit(PullProgress{
+						Phase:            PullPhaseComplete,
+						RelativePath:     mem.RelativePath,
+						BytesTransferred: res.Size,
+						ResumedFrom:      res.ResumedFrom,
+						TotalBytes:       mem.ExpectedSize,
+						MembersDone:      done,
+						MembersTotal:     total,
+					})
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return store.ModelSet{}, firstErr
+		}
 	}
 
 	// Step 5: format-specific content validation BEFORE touching

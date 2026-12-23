@@ -40,12 +40,16 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("installer: read engineInventory: %w", err)
 	}
+	var revokedSet map[string]bool
+	if len(doc.Installs) > 0 {
+		revokedSet, err = in.Index.RevokedDigests(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("installer: revocation check: %w", err)
+		}
+	}
 	views := make([]InstalledView, 0, len(doc.Installs))
 	for digest, install := range doc.Installs {
-		revoked, err := in.checkRevokedPair(ctx, digest, install.ExecutableSHA256)
-		if err != nil {
-			return nil, err
-		}
+		revoked := revokedSet[digest] || (install.ExecutableSHA256 != "" && revokedSet[install.ExecutableSHA256])
 		view := InstalledView{Install: install, Revoked: revoked}
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			view.Active = ptr.ActiveDigest == digest
@@ -455,17 +459,25 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	return install, nil
 }
 
-// checkRevokedPair reports whether either digest is revoked.
+// checkRevokedPair reports whether any non-empty digest in digests is revoked,
+// reading engineList.json once.
 func (in *Installer) checkRevokedPair(ctx context.Context, digests ...string) (bool, error) {
+	hasAny := false
 	for _, d := range digests {
-		if d == "" {
-			continue
+		if d != "" {
+			hasAny = true
+			break
 		}
-		revoked, err := in.Index.IsDigestRevoked(ctx, d)
-		if err != nil {
-			return false, fmt.Errorf("installer: revocation check for %s: %w", d, err)
-		}
-		if revoked {
+	}
+	if !hasAny {
+		return false, nil
+	}
+	revokedSet, err := in.Index.RevokedDigests(ctx)
+	if err != nil {
+		return false, fmt.Errorf("installer: revocation check: %w", err)
+	}
+	for _, d := range digests {
+		if d != "" && revokedSet[d] {
 			return true, nil
 		}
 	}
