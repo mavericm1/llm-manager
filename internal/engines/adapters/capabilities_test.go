@@ -223,7 +223,7 @@ func TestModelMismatchGuidance(t *testing.T) {
 		engine, format, arch string
 		allowed, want        []string
 	}{
-		{"strata", "gguf", "qwen4exp", []string{"strata"}, []string{"gguf", "strata-q4-lite", "full Strata pack", "ple.gguf", "tokenizer/"}},
+		{"strata", "gguf", "qwen4exp", []string{"strata"}, []string{"gguf", "strata-q4-lite package", "model preparation", "full Strata pack", "ple.gguf", "tokenizer/"}},
 		{"basalt", "strata", "", []string{"basalt"}, []string{"strata", "Basalt v2", ".basalt"}},
 		{"llama.cpp", "safetensors", "", []string{"gguf"}, []string{"safetensors", "GGUF"}},
 		{"stable-diffusion.cpp", "basalt", "", []string{"gguf", "safetensors"}, []string{"GGUF or Safetensors", "image generation model"}},

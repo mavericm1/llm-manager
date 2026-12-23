@@ -90,7 +90,9 @@ Model support starts with local [single-file Basalt v2 packs](https://github.com
 
 Both adapters support streaming chat and context size. Leave GPU layer counts and other tuning flags unset. Automatic selection only considers each engine for its matching pack format. Multipart Basalt packs, Strata native GGUF layouts, automatic pack downloads and bulk scanning of packs are unsupported.
 
-**Copying a catalog entry** keeps the same model files and runtime settings. Switching a GGUF entry to Strata cannot convert it into a pack. [Qwen4-35B-A3B](https://github.com/Niko1221/Strata/blob/v0.2.40/terminal/strata_control/qwen4_family.py) uses a separate `strata-q4-lite` worker and prepared files. Keep a compatible GGUF engine for that entry. Send the exact router ID from `GET /v1/models` in client requests. Local import aliases only work as router IDs when exposed under the same name.
+**Copying a catalog entry** keeps the same model files and runtime settings. Switching a GGUF entry to Strata cannot convert it into a pack. For Qwen4-35B-A3B, upstream runs `strata` from the `strata-q4-lite` package after preparing the model. llmmgr lacks that package and preparation step. Keep a compatible GGUF engine for that entry. See [Basalt and Strata model files](docs/evidence/pack-models.md) for examples and version requirements.
+
+Send the exact router ID from `GET /v1/models` in client requests. Local import aliases only work as router IDs when exposed under the same name.
 
 ## Serve models
 

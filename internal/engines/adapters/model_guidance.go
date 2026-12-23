@@ -44,7 +44,7 @@ func ModelFileHint(engine string, formats []string) string {
 func ModelFormatMismatch(engine, format, arch string, formats []string) string {
 	reason := fmt.Sprintf("Engine %q does not support model format %q. ", engine, format)
 	if engine == "strata" && format == "gguf" && arch == "qwen4exp" {
-		reason += "This Qwen4 GGUF requires preprocessing and the separate strata-q4-lite worker. The installed Strata integration only handles full packs. "
+		reason += "Strata needs the strata-q4-lite package and model preparation for Qwen4. llmmgr currently supports only full Strata packs. "
 	}
 	return reason + ModelFileHint(engine, formats) + " To keep this model, select a compatible engine."
 }
