@@ -16,8 +16,9 @@ import (
 )
 
 func checkPythonPrerequisites(ctx context.Context, a store.RegistryArtifact) error {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || a.OS != "linux" || a.Arch != "x86_64" || a.Backend != "cuda" || a.Name != a.Adapter || len(a.Formats) != 1 || a.Formats[0] != a.Adapter {
-		return fmt.Errorf("managed-python requires a matching Linux x86_64 CUDA pack recipe")
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	if runtime.GOOS != a.OS || arch != a.Arch || !store.ValidPythonPlatform(a.Name, a.OS, a.Arch, a.Backend) || a.Name != a.Adapter || len(a.Formats) != 1 || a.Formats[0] != a.Adapter {
+		return fmt.Errorf("managed-python requires a matching host and supported pack recipe (target %s/%s %s)", a.OS, a.Arch, a.Backend)
 	}
 	switch a.Adapter {
 	case "basalt":
@@ -32,7 +33,7 @@ func checkPythonPrerequisites(ctx context.Context, a store.RegistryArtifact) err
 		}
 	case "strata":
 		if a.ExecutablePath != "strata" || len(a.Companions) != 1 {
-			return fmt.Errorf("installer: Strata requires the CUDA worker and one control bundle")
+			return fmt.Errorf("installer: Strata requires the native worker and one control bundle")
 		}
 	default:
 		return fmt.Errorf("unsupported managed Python adapter %q", a.Adapter)
@@ -43,6 +44,9 @@ func checkPythonPrerequisites(ctx context.Context, a store.RegistryArtifact) err
 func preparePython(ctx context.Context, a store.RegistryArtifact, exe string, skip bool, now time.Time) error {
 	root := filepath.Dir(exe)
 	if a.Adapter == "strata" {
+		if a.Backend == "metal" {
+			root = filepath.Join(root, "control")
+		}
 		python := filepath.Join(root, "python/bin/python3.12")
 		if err := os.Chmod(python, 0755); err != nil {
 			return fmt.Errorf("installer: Strata bundled Python: %w", err)
@@ -77,8 +81,11 @@ func preparePython(ctx context.Context, a store.RegistryArtifact, exe string, sk
 // The native worker digest alone cannot verify the process serving HTTP.
 // Record both the actual interpreter (including a uv environment's symlink
 // target) and the upstream server entry point after any NixOS patch.
-func pythonRuntimeDigest(adapter, exe string) (string, error) {
+func pythonRuntimeDigest(adapter, backend, exe string) (string, error) {
 	root := filepath.Dir(exe)
+	if backend == "metal" {
+		root = filepath.Join(root, "control")
+	}
 	python := "python/bin/python3.12"
 	if adapter == "basalt" {
 		root = filepath.Dir(root)

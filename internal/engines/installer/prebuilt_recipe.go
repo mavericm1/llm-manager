@@ -274,7 +274,7 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 
 	var runtimeSHA string
 	if artifact.Linkage == store.LinkageManagedPython {
-		runtimeSHA, err = pythonRuntimeDigest(artifact.Adapter, filepath.Join(staged, artifact.ExecutablePath))
+		runtimeSHA, err = pythonRuntimeDigest(artifact.Adapter, artifact.Backend, filepath.Join(staged, artifact.ExecutablePath))
 		if err != nil {
 			_ = os.RemoveAll(staged)
 			return store.EngineInstall{}, err
@@ -496,6 +496,18 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 	// Companions land beside the executable so $ORIGIN-relative loading
 	// finds them (the NixOS patch puts $ORIGIN first in the RUNPATH).
 	for i, companionPath := range companionPaths {
+		// Both macOS bundles ship a metal/ directory. Keep worker shaders
+		// beside the executable and unpack the control bundle separately.
+		if artifact.Linkage == store.LinkageManagedPython && artifact.Backend == "metal" {
+			dir := filepath.Join(staged, "control")
+			if err := os.Mkdir(dir, 0755); err != nil {
+				return fail(err)
+			}
+			if err := Extract(ctx, artifact.Companions[i].ArchiveFormat, companionPath, dir, "", limits); err != nil {
+				return fail(fmt.Errorf("extract Strata Metal control bundle: %w", err))
+			}
+			continue
+		}
 		if err := in.extractCompanion(ctx, staged, execPath, i, artifact.Companions[i], companionPath, limits); err != nil {
 			return fail(err)
 		}
@@ -567,17 +579,7 @@ func writeJSONFile(path string, v any) error {
 // engineInventory, ARCHITECTURE.md §3) and applies the exact pin /
 // activation rules shared by every install path.
 func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPrebuiltRecipe, artifact store.RegistryArtifact, digest, version, installDir, execSHA, runtimeSHA string, now time.Time, opts PrebuiltRecipeOptions) (store.EngineInstall, error) {
-	compatibility := store.CompatibilitySummary{
-		OS:          artifact.OS,
-		Arch:        artifact.Arch,
-		Backend:     artifact.Backend,
-		Linkage:     artifact.Linkage,
-		CPUFeatures: artifact.CPUFeatures,
-		Formats:     artifact.Formats,
-		GlibcMin:    artifact.GlibcMin,
-		CUDA:        artifact.CUDA,
-		Vulkan:      artifact.Vulkan,
-	}
+	compatibility := recipe.compatibility
 	// 1. knownRecipes upsert (canonical order: knownRecipes first).
 	err := in.Stores.KnownRecipes().Update(ctx, func(doc *store.KnownRecipesDoc) error {
 		if doc.Recipes == nil {

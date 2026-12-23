@@ -28,9 +28,9 @@ func Resolve(req Request) (Decision, error) {
 		return Decision{}, fmt.Errorf("resolver: unknown channel %q", channel)
 	}
 	switch req.Backend {
-	case "", "cpu", "cuda", "vulkan", "metal":
+	case "", "cpu", "cuda", "vulkan", "metal", "hip", "sycl":
 	default:
-		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\", \"vulkan\" or \"metal\")", req.Backend)
+		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\", \"vulkan\", \"metal\", \"hip\" or \"sycl\")", req.Backend)
 	}
 	if !validOptimizeGoal(req.OptimizeGoal) {
 		return Decision{}, fmt.Errorf("resolver: unknown optimize goal %q (want \"\", \"balanced\", \"throughput\", \"latency\" or \"memory\")", req.OptimizeGoal)
@@ -233,6 +233,12 @@ func hardwareEvidence(host hwdetect.Snapshot) []string {
 			len(host.Vulkan.Devices), strings.Join(devices, "; "), host.Vulkan.LoaderPresent))
 	}
 
+	if host.HIP.Confidence == hwdetect.ConfidenceVerified {
+		ev = append(ev, fmt.Sprintf("hip: verified targets %v", host.HIP.Targets))
+	}
+	if host.SYCL.Confidence == hwdetect.ConfidenceVerified {
+		ev = append(ev, fmt.Sprintf("sycl: verified targets %v", host.SYCL.Targets))
+	}
 	// Metal (reported on Darwin or whenever verified Metal hardware is present).
 	if host.OS == hwdetect.OSDarwin || host.Metal.Available {
 		switch {

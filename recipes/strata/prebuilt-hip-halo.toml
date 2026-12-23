@@ -1,0 +1,44 @@
+revision = 1
+variant = "prebuilt-hip-halo"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/Niko1221/Strata/releases/download/v0.2.39/strata-engine-0.1.91-linux-x86_64-hip-halo.tar.gz"]
+sha256 = "5ebcbe5aefd72c26c7185f67207602f1eb4205a06fe087e72e38de8fae35f935"
+archive_format = "tar.gz"
+executable_path = "strata"
+executable_sha256 = "d80be9d3fd11b91402cdaddfb2e4c90b8d8d36ae2d80b56e506a313492f7036e"
+
+# Worker and control bundle paired by the v0.2.40 release feed.
+[[prebuilt.companions]]
+urls = ["https://github.com/Niko1221/Strata/releases/download/v0.2.40/strata-control-0.1.92-linux-x86_64.tar.gz"]
+sha256 = "bf4d707dd44727da0789d29b1146a1c6cbb96d2cb8ae969b940d916c6e0277c5"
+archive_format = "tar.gz"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "hip"
+cpu_features = []
+linkage = "managed-python"
+formats = ["strata"]
+glibc_min = "2.34"
+gpu_targets = ["gfx1151"]
+
+[package]
+executable = "strata"
+adapter = "strata"
+adapter_version = 1
+upstream_license = "MIT"
+license_files = [
+  "licenses/LICENSE-strata.txt",
+  "licenses/rocm-comgr-llvm.txt",
+  "licenses/rocm-hip.txt",
+  "licenses/rocm-kpack.txt",
+  "licenses/rocm-math-libs.txt",
+  "licenses/rocm-rocprofiler-register.txt",
+  "licenses/rocm-rocr.txt",
+  "licenses/rocm-sysdeps.txt",
+  "licenses/strata-static-components.txt"
+]

@@ -72,7 +72,7 @@ const fingerprintVersion = "llmmgr-hwfp-v1"
 // identity of the host a measurement ran on: OS, architecture, CPU model
 // and core count, the sorted set of enabled CPU feature flags, exact total
 // system memory, the NVIDIA driver version plus the sorted (name, SM,
-// total VRAM) GPU list, and the sorted Vulkan device list.
+// total VRAM) GPU list, sorted Vulkan devices and any HIP and SYCL targets.
 //
 // Volatile probe state (free memory, availability/confidence flags,
 // snapshot timestamps) is deliberately excluded: the fingerprint identifies
@@ -147,6 +147,19 @@ func HardwareFingerprint(snap hwdetect.Snapshot) string {
 		writeFPString(h, "vkdrv", d.DriverInfo)
 	}
 
+	// Preserve the existing fingerprint on hosts without these targets.
+	for _, target := range []struct {
+		backend string
+		devices []string
+	}{
+		{"hip", snap.HIP.Targets}, {"sycl", snap.SYCL.Targets},
+	} {
+		devices := append([]string(nil), target.devices...)
+		sort.Strings(devices)
+		for _, name := range devices {
+			writeFPString(h, target.backend, name)
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

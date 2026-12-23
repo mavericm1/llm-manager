@@ -109,6 +109,8 @@ func TestHardwareFingerprintSensitivity(t *testing.T) {
 		{"gpu sm", func(s *hwdetect.Snapshot) { s.CUDA.GPUs[0].SM = "80" }},
 		{"gpu vram", func(s *hwdetect.Snapshot) { s.CUDA.GPUs[0].TotalVRAMBytes = 40 << 30 }},
 		{"gpu count", func(s *hwdetect.Snapshot) { s.CUDA.GPUs = s.CUDA.GPUs[:1] }},
+		{"hip target", func(s *hwdetect.Snapshot) { s.HIP.Targets = []string{"gfx1100"} }},
+		{"sycl target", func(s *hwdetect.Snapshot) { s.SYCL.Targets = []string{"intel-arc"} }},
 		{"vulkan device", func(s *hwdetect.Snapshot) { s.Vulkan.Devices[0].Name = "llvmpipe" }},
 		{"vulkan api", func(s *hwdetect.Snapshot) { s.Vulkan.Devices[0].APIVersion = "1.3.280" }},
 	}

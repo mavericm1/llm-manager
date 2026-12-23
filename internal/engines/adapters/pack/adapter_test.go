@@ -84,3 +84,39 @@ func TestHealthRequiresLoadedAndMatchingService(t *testing.T) {
 		}
 	}
 }
+
+func TestStrataBackendConfig(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		variant, backend string
+		cuda             int
+	}{
+		{"cuda12", "cuda", 12}, {"cuda13", "cuda", 13}, {"hip-rx7900", "hip", 0}, {"sycl", "sycl", 0}, {"metal", "metal", 0},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
+			w := adapters.Workload{
+				ID: "test", PublicModelID: "local", Engine: adapters.EngineRef{Name: "strata", Variant: "prebuilt-" + tc.variant, Adapter: "strata", AdapterVersion: 1, Digest: digest, Backend: tc.backend, Origin: adapters.OriginPrebuiltUpstream, Linkage: adapters.LinkageManagedPython, ExecutablePath: "/engine/strata"},
+				ModelSet: store.ModelSet{SetDigest: digest, Format: "strata"},
+				Members:  []adapters.ResolvedMember{{Role: adapters.RoleWeights, RelativePath: "experts.bin", AbsPath: "/pack/experts.bin", SHA256: digest}},
+			}
+			spec, err := adapter("strata").BuildCmd(w, "127.0.0.1", 9000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				Backend, Cwd, Exe string
+				CUDA              int
+			}
+			if json.Unmarshal(spec.ConfigJSON, &cfg) != nil || cfg.Backend != tc.backend || cfg.CUDA != tc.cuda || cfg.Cwd != "/engine" || cfg.Exe != "/engine/strata" || (tc.cuda == 0 && strings.Contains(string(spec.ConfigJSON), `"cuda"`)) {
+				t.Fatalf("bad config: %s", spec.ConfigJSON)
+			}
+			root := "/engine"
+			if tc.backend == "metal" {
+				root += "/control"
+			}
+			if spec.WorkDir != root || spec.Executable != root+"/python/bin/python3.12" {
+				t.Fatalf("control paths: %s %s", spec.WorkDir, spec.Executable)
+			}
+		})
+	}
+}

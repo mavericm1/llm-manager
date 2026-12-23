@@ -71,6 +71,7 @@ type recipeCompanionTF struct {
 
 // recipeCompatTF is the [compatibility] table (§8, shared vocabulary).
 type recipeCompatTF struct {
+	GPUTargets  []string        `toml:"gpu_targets"`
 	OS          string          `toml:"os"`
 	Arch        string          `toml:"arch"`
 	Backend     string          `toml:"backend"`
@@ -114,6 +115,7 @@ var (
 // parsedPrebuiltRecipe is the fully validated merge of source.toml +
 // <variant>.toml for one mode = "prebuilt" recipe.
 type parsedPrebuiltRecipe struct {
+	compatibility store.CompatibilitySummary
 	// sourceBytes / variantBytes are the EXACT file bytes (the recipe
 	// identity digest is computed over them).
 	sourceBytes  []byte
@@ -186,6 +188,7 @@ func parsePrebuiltRecipe(variantTOMLPath string) (*parsedPrebuiltRecipe, error) 
 	}
 
 	recipe := &parsedPrebuiltRecipe{
+		compatibility:   *compat,
 		sourceBytes:     sourceData,
 		variantBytes:    variantData,
 		recipeSHA256:    PrebuiltRecipeSHA256(sourceData, variantData),
@@ -360,6 +363,7 @@ func validateRecipeVariant(v *recipeVariantDoc, md toml.MetaData, path string) (
 		Backend:     v.Compatibility.Backend,
 		Linkage:     v.Compatibility.Linkage,
 		CPUFeatures: v.Compatibility.CPUFeatures,
+		GPUTargets:  v.Compatibility.GPUTargets,
 		Formats:     v.Compatibility.Formats,
 		GlibcMin:    v.Compatibility.GlibcMin,
 	}

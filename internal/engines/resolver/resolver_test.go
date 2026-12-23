@@ -837,3 +837,37 @@ func TestInstalledPackCompatibility(t *testing.T) {
 		t.Fatal("selected an unrelated engine for a Strata pack")
 	}
 }
+
+func TestInstalledStrataAccelerators(t *testing.T) {
+	for backend, target := range map[string]string{"hip": "gfx1100", "sycl": "intel-arc"} {
+		t.Run(backend, func(t *testing.T) {
+			req := baseRequest(baseSnapshot(), smallModel())
+			req.Model.Format = "strata"
+			a := baseArtifact("strata", "prebuilt-"+backend, backend)
+			a.Adapter, a.Linkage = "strata", store.LinkageManagedPython
+			in := installRecord(a)
+			in.Compatibility = &store.CompatibilitySummary{OS: a.OS, Arch: a.Arch, Backend: backend, Linkage: a.Linkage, Formats: []string{"strata"}, GlibcMin: "2.34", GPUTargets: []string{target}}
+			req.Inventory.Installs[in.Digest] = in
+			if _, err := Resolve(req); err == nil {
+				t.Fatal("accepted an unverified GPU")
+			}
+			device := hwdetect.AcceleratorInfo{Confidence: hwdetect.ConfidenceVerified, Targets: []string{target}}
+			if backend == "hip" {
+				req.Host.HIP = device
+			} else {
+				req.Host.SYCL = device
+			}
+			dec, err := Resolve(req)
+			if err != nil || dec.Selected == nil || dec.Selected.Fit != FitUncertain {
+				t.Fatalf("expected engine-managed placement: %+v %v", dec, err)
+			}
+			req.Model.Format, req.Model.Metadata.Architecture = "gguf", "qwen4exp"
+			req.Options.Vision = true
+			_, err = Resolve(req)
+			var noFit *NoFitError
+			if !errors.As(err, &noFit) || len(noFit.Rejections) != 1 || !strings.Contains(noFit.Rejections[0].Reason, "strata-q4-lite") {
+				t.Fatalf("missing Qwen4 guidance: %v", err)
+			}
+		})
+	}
+}

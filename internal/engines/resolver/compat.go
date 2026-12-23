@@ -196,12 +196,23 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	// Older local installs have no format metadata. Never route a pack to
 	// such an engine, or an ordinary model to a Python pack adapter.
 	pack := req.Model.Format == "strata" || req.Model.Format == "basalt"
+	if a.Linkage == store.LinkageManagedPython && !pack {
+		switch a.Adapter {
+		case "strata":
+			if req.Model.Format == "gguf" && req.Model.Metadata.Architecture == "qwen4exp" {
+				return fail(StageCompatibility, "Strata requires a prepared Qwen4 pack and the separate strata-q4-lite worker for this GGUF. Choose a compatible GGUF engine for this catalog entry")
+			}
+			return fail(StageCompatibility, "Strata requires a full Strata pack. Import the pack directory with 'llmmgr import' or choose an engine for %q", req.Model.Format)
+		case "basalt":
+			return fail(StageCompatibility, "Basalt requires a Basalt v2 pack. Import the .basalt file with 'llmmgr import' or choose an engine for %q", req.Model.Format)
+		}
+	}
 	if a.Linkage == store.LinkageManagedPython && req.Options.GPULayers != nil {
-		return fail(StageCompatibility, "%s manages CUDA placement and does not support gpu_layers", a.Name)
+		return fail(StageCompatibility, "%s manages GPU placement and does not support gpu_layers", a.Name)
 	}
 	if pack || a.Linkage == store.LinkageManagedPython {
 		if !pack || a.Linkage != store.LinkageManagedPython || a.Adapter != req.Model.Format || c.synthetic {
-			return fail(StageCompatibility, "model format %q requires its matching pack adapter and recipe", req.Model.Format)
+			return fail(StageCompatibility, "model format %q requires a verified %s pack installation", req.Model.Format, req.Model.Format)
 		}
 	}
 	// Model format.
@@ -302,6 +313,13 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 			}
 		} else {
 			s.uncertainties = append(s.uncertainties, "host Vulkan state was not re-verified for the installed engine; device availability is inherited from install-time verification")
+		}
+	case "hip", "sycl":
+		if c.install == nil || c.install.Compatibility == nil || a.Linkage != store.LinkageManagedPython {
+			return fail(StageCompatibility, "%s requires an installed Strata recipe", a.Backend)
+		}
+		if ok, reason := req.Host.CheckAccelerator(a.Backend, c.install.Compatibility.GPUTargets); !ok {
+			return fail(StageCompatibility, "%s", reason)
 		}
 	case "metal":
 		if cpuOnly {

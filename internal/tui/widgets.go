@@ -25,7 +25,7 @@ import (
 var kvCacheTypeOptions = []string{"default", "f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"}
 
 // backendOptions is the backend filter vocabulary ("(any)" = no filter).
-var backendOptions = []string{"(any)", "cpu", "cuda", "vulkan", "metal"}
+var backendOptions = []string{"(any)", "cpu", "cuda", "vulkan", "metal", "hip", "sycl"}
 
 // flashAttentionOptions is the tri-state flash-attention vocabulary.
 var flashAttentionOptions = []string{"engine default", "on", "off"}

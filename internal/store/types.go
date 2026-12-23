@@ -98,6 +98,7 @@ type KnownRecipe struct {
 // "prebuilt-upstream" (owner-approved Option 1 amendment), cuda iff backend
 // == "cuda", vulkan iff backend == "vulkan".
 type CompatibilitySummary struct {
+	GPUTargets  []string    `json:"gpu_targets,omitempty"`
 	OS          string      `json:"os"`
 	Arch        string      `json:"arch"`
 	Backend     string      `json:"backend"`
@@ -157,6 +158,17 @@ func (d *KnownRecipesDoc) Validate() error {
 	return nil
 }
 
+// ValidPythonPlatform restricts private runtimes to approved engine/platform pairs.
+func ValidPythonPlatform(name, osName, arch, backend string) bool {
+	if osName == "darwin" {
+		return arch == "aarch64" && backend == "metal" && name == "strata"
+	}
+	if osName != "linux" || arch != "x86_64" {
+		return false
+	}
+	return (name == "basalt" && backend == "cuda") || (name == "strata" && (backend == "cuda" || backend == "hip" || backend == "sycl"))
+}
+
 // Validate checks the compatibility summary against the frozen vocabulary.
 func (c *CompatibilitySummary) Validate() error {
 	if c.OS != "linux" && c.OS != "darwin" {
@@ -167,8 +179,25 @@ func (c *CompatibilitySummary) Validate() error {
 	}
 	switch c.Backend {
 	case "cpu", "cuda", "vulkan", "metal":
+	case "hip", "sycl":
+		if c.Linkage != LinkageManagedPython || len(c.GPUTargets) == 0 {
+			return fmt.Errorf("%s requires a managed Python recipe with gpu_targets", c.Backend)
+		}
+		for _, target := range c.GPUTargets {
+			if (c.Backend == "sycl" && target != "intel-arc") || (c.Backend == "hip" && (!strings.HasPrefix(target, "gfx") || len(target) <= 3 || strings.Trim(target[3:], "0123456789abcdef") != "")) {
+				return fmt.Errorf("invalid %s gpu_target %q", c.Backend, target)
+			}
+		}
 	default:
-		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\"", c.Backend)
+		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"metal\", \"hip\" or \"sycl\"", c.Backend)
+	}
+	if len(c.GPUTargets) > 0 && c.Backend != "hip" && c.Backend != "sycl" {
+		return fmt.Errorf("gpu_targets requires hip or sycl")
+	}
+	if c.Linkage == LinkageManagedPython {
+		if len(c.Formats) != 1 || !ValidPythonPlatform(c.Formats[0], c.OS, c.Arch, c.Backend) {
+			return fmt.Errorf("unsupported managed Python platform or pack format")
+		}
 	}
 	if c.Backend == "metal" && c.OS != "darwin" {
 		return fmt.Errorf("backend \"metal\" requires os \"darwin\", got %q", c.OS)
@@ -737,7 +766,7 @@ func (d *EngineInventoryDoc) Validate() error {
 		}
 		if in.Linkage == LinkageManagedPython {
 			c := in.Compatibility
-			if c == nil || c.Linkage != in.Linkage || c.Backend != "cuda" || c.OS != "linux" || c.Arch != "x86_64" || len(in.PythonRuntimeSHA256) != 64 || in.Origin != OriginPrebuiltUpstream {
+			if c == nil || c.Linkage != in.Linkage || c.Backend != in.Backend || in.Adapter != in.Name || len(c.Formats) != 1 || c.Formats[0] != in.Adapter || len(in.PythonRuntimeSHA256) != 64 || in.Origin != OriginPrebuiltUpstream {
 				return fmt.Errorf("engineInventory: invalid managed Python install %q", key)
 			}
 			if err := c.Validate(); err != nil {

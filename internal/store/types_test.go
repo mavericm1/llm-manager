@@ -95,3 +95,32 @@ func TestDownloadableModelsLocalRefRoundTrip(t *testing.T) {
 		t.Fatal("Update accepted a malformed sha256: ref")
 	}
 }
+
+func TestManagedPythonPlatformRestrictions(t *testing.T) {
+	hip := CompatibilitySummary{OS: "linux", Arch: "x86_64", GlibcMin: "2.34", Backend: "hip", Linkage: LinkageManagedPython, Formats: []string{"strata"}, GPUTargets: []string{"gfx1100"}}
+	if err := hip.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*CompatibilitySummary){
+		func(c *CompatibilitySummary) { c.GPUTargets = nil },
+		func(c *CompatibilitySummary) { c.GPUTargets = []string{"gfx"} },
+		func(c *CompatibilitySummary) { c.Backend = "sycl" },
+		func(c *CompatibilitySummary) { c.Arch = "aarch64" },
+		func(c *CompatibilitySummary) { c.Formats = []string{"basalt"} },
+		func(c *CompatibilitySummary) { c.Linkage = LinkagePrebuiltUpstream },
+	} {
+		c := hip
+		change(&c)
+		if c.Validate() == nil {
+			t.Errorf("accepted invalid recipe %+v", c)
+		}
+	}
+	mac := CompatibilitySummary{OS: "darwin", Arch: "aarch64", Backend: "metal", Linkage: LinkageManagedPython, Formats: []string{"strata"}}
+	if err := mac.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	mac.Formats = []string{"basalt"}
+	if mac.Validate() == nil {
+		t.Error("accepted Basalt on macOS")
+	}
+}

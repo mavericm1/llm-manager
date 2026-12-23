@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -200,10 +201,20 @@ func TestProberConcurrentDetectRace(t *testing.T) {
 	p, runner := newTestProber(t, clk)
 	ctx := context.Background()
 
+	// Warm the cache and measure one complete probe. A single snapshot
+	// runs several tools, so command count and snapshot count differ.
+	if _, err := p.Detect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	perSnapshot := runner.callCount()
+	if perSnapshot == 0 {
+		t.Fatal("no probes ran at all")
+	}
 	const goroutines = 16
 	const iterations = 25
 	var wg sync.WaitGroup
 	errCh := make(chan error, goroutines*iterations)
+	var fresh atomic.Int64
 	for g := 0; g < goroutines; g++ {
 		wg.Add(1)
 		go func(g int) {
@@ -214,6 +225,7 @@ func TestProberConcurrentDetectRace(t *testing.T) {
 					err  error
 				)
 				if (g+i)%7 == 0 {
+					fresh.Add(1)
 					snap, err = p.DetectFresh(ctx)
 				} else {
 					snap, err = p.Detect(ctx)
@@ -234,13 +246,9 @@ func TestProberConcurrentDetectRace(t *testing.T) {
 	for err := range errCh {
 		t.Fatalf("concurrent Detect: %v", err)
 	}
-	if runner.callCount() == 0 {
-		t.Error("no probes ran at all")
-	}
-	// Fixed clock + TTL: every Detect after the first probe is a cache
-	// hit, so the probe count must stay far below total call count.
-	if total := goroutines * iterations; runner.callCount() >= total {
-		t.Errorf("probe count %d suggests no coalescing (total calls %d)", runner.callCount(), total)
+	// With a fixed clock only explicit refreshes may probe again.
+	if got, want := runner.callCount(), perSnapshot*(1+int(fresh.Load())); got != want {
+		t.Errorf("probe commands = %d, want %d", got, want)
 	}
 }
 

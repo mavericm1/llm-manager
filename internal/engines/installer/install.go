@@ -694,7 +694,7 @@ func verifyInstalledExecutable(install store.EngineInstall) error {
 		return fmt.Errorf("installer: hash %s: %w", execPath, err)
 	}
 	if install.Linkage == store.LinkageManagedPython {
-		runtimeSHA, err := pythonRuntimeDigest(install.Adapter, execPath)
+		runtimeSHA, err := pythonRuntimeDigest(install.Adapter, install.Backend, execPath)
 		if err != nil {
 			return err
 		}

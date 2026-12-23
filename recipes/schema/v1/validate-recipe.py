@@ -84,7 +84,7 @@ RE_NATIVE_ON = re.compile(r"GGML_NATIVE\s*=\s*(?:ON|TRUE|YES|Y|1)\b", re.IGNOREC
 
 OS_VALUES = ("linux", "darwin")
 ARCH_VALUES = ("x86_64", "aarch64")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal", "hip", "sycl")
 DRIVER_VALUES = ("cmake", "cargo")
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 # v1 recipes only build official artifacts; "external" is an import-side
@@ -125,7 +125,7 @@ PREBUILT_KEYS = {
 COMPANION_KEYS = {"urls", "sha256", "archive_format"}
 COMPATIBILITY_KEYS = {
     "os", "arch", "backend", "cpu_features", "linkage", "formats",
-    "glibc_min", "cuda", "vulkan",
+    "glibc_min", "cuda", "vulkan", "gpu_targets",
 }
 CUDA_KEYS = {"toolkit_version", "min_driver_version", "sm_targets", "ptx_targets"}
 VULKAN_KEYS = {"min_api_version", "loader_discovery"}
@@ -946,6 +946,23 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
         "linkage": linkage,
         "formats": formats,
     }
+
+    if linkage == "managed-python":
+        linux = os_value == "linux" and arch == "x86_64"
+        mac = os_value == "darwin" and arch == "aarch64"
+        if not ((linux and backend == "cuda" and formats in (["basalt"], ["strata"]))
+                or (linux and backend in ("hip", "sycl") and formats == ["strata"])
+                or (mac and backend == "metal" and formats == ["strata"])):
+            fail(errors, f"{where}: unsupported managed Python platform or format")
+    if backend in ("hip", "sycl"):
+        if linkage != "managed-python":
+            fail(errors, f"{where}: {backend} requires managed-python linkage")
+        pattern = re.compile(r"^gfx[0-9a-f]+$" if backend == "hip" else r"^intel-arc$")
+        result["gpu_targets"] = check_str_list(
+            compat, "gpu_targets", where, errors, nonempty=True, pattern=pattern, dedupe=True
+        )
+    elif "gpu_targets" in compat:
+        fail(errors, f"{where}: gpu_targets requires hip or sycl")
 
     # glibc_min: REQUIRED on Linux iff linkage is "driver-dependent" or
     # "prebuilt-upstream" (both run against the host glibc runtime);

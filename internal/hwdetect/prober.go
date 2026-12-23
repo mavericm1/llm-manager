@@ -142,6 +142,8 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 
 	snap.Glibc = ProbeGlibc(ctx, runner)
 	snap.CUDA = ProbeCUDA(ctx, runner)
+	snap.HIP = probeAccelerators(ctx, runner, "rocminfo")
+	snap.SYCL = probeAccelerators(ctx, runner, "sycl-ls")
 	snap.Vulkan = ProbeVulkan(ctx, runner, p.stat())
 	snap.Metal = MetalInfo{Confidence: ConfidenceUnknown, Notes: []string{"Metal not applicable on linux"}}
 	return snap, nil

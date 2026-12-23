@@ -46,6 +46,12 @@ func checkFeasibility(req Request, s survivor) (feasible, *Rejection) {
 		humanBytes(est.TotalBytes), humanBytes(est.WeightsBytes), humanBytes(est.KVCacheBytes),
 		humanBytes(est.ComputeBufferBytes), humanBytes(est.DriverContextBytes), est.Certainty))
 
+	// Pack engines manage residency and do not accept a layer count.
+	if a.Linkage == store.LinkageManagedPython {
+		f.fit = FitUncertain
+		f.notes = append(f.notes, "the engine manages pack residency and device placement. No GPU layer count is proposed")
+		return f, nil
+	}
 	switch a.Backend {
 	case "cpu":
 		return f.cpuFit(req, weights)
@@ -153,14 +159,6 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 		} else {
 			f.notes = append(f.notes, "no compatible GPU VRAM budget could be determined; fit is uncertain")
 		}
-		return *f, nil
-	}
-
-	// Pack engines manage expert residency themselves. Their on-disk
-	// size may exceed RAM and VRAM, and they do not accept layer counts.
-	if f.artifact.Linkage == store.LinkageManagedPython {
-		f.fit = FitUncertain
-		f.notes = append(f.notes, "the engine manages pack residency and CUDA placement. No GPU layer count is proposed")
 		return *f, nil
 	}
 

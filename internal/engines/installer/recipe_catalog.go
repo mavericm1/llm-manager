@@ -314,6 +314,7 @@ func catalogCompatSummary(v *catalogVariantDoc, variantPath string) (*store.Comp
 		Backend:     v.Compatibility.Backend,
 		Linkage:     v.Compatibility.Linkage,
 		CPUFeatures: v.Compatibility.CPUFeatures,
+		GPUTargets:  v.Compatibility.GPUTargets,
 		Formats:     v.Compatibility.Formats,
 		GlibcMin:    v.Compatibility.GlibcMin,
 	}
@@ -484,6 +485,8 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 		if c.Vulkan.LoaderDiscovery == "linked" && !host.Vulkan.LoaderPresent {
 			return false, "engine links the Vulkan loader but no Vulkan loader library was found on the host"
 		}
+	case "hip", "sycl":
+		return host.CheckAccelerator(c.Backend, c.GPUTargets)
 	case "metal":
 		if host.Metal.Confidence != hwdetect.ConfidenceVerified {
 			return false, "Metal capability unverified (system_profiler missing, failed or timed out)"

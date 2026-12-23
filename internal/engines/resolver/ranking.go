@@ -395,10 +395,10 @@ func lessFeasible(a, b feasible, req Request) bool {
 }
 
 // backendScore maps a backend onto the conservative v1 preference order
-// CUDA / Metal → Vulkan → CPU (ARCHITECTURE.md §8).
+// CUDA / Metal / HIP / SYCL → Vulkan → CPU (ARCHITECTURE.md §8).
 func backendScore(backend string) int {
 	switch backend {
-	case "cuda", "metal":
+	case "cuda", "metal", "hip", "sycl":
 		return 3
 	case "vulkan":
 		return 2

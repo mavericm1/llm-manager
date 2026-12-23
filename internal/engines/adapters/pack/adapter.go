@@ -1,4 +1,4 @@
-// Package pack supervises Python HTTP servers with native CUDA workers.
+// Package pack supervises Python HTTP servers with native GPU workers.
 package pack
 
 import (
@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,16 +35,21 @@ func (adapter) Version() int { return 1 }
 func (adapter) TranslateModelID(id string, _ adapters.Workload) string { return id }
 
 func (a adapter) Capabilities(adapters.EngineRef) adapters.Capabilities {
-	return adapters.Capabilities{Formats: []string{a.Name()}, Backends: []string{"cuda"}, Endpoints: []adapters.Endpoint{adapters.EndpointHealth, adapters.EndpointModels, adapters.EndpointChatCompletions}, SupportsStreaming: true}
+	backends := []string{"cuda"}
+	if a == "strata" {
+		backends = append(backends, "metal", "hip", "sycl")
+	}
+	return adapters.Capabilities{Formats: []string{a.Name()}, Backends: backends, Endpoints: []adapters.Endpoint{adapters.EndpointHealth, adapters.EndpointModels, adapters.EndpointChatCompletions}, SupportsStreaming: true}
 }
 
 func (a adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.CmdSpec, error) {
 	var spec adapters.CmdSpec
-	if err := a.Capabilities(w.Engine).ValidateWorkload(w); err != nil {
+	caps := a.Capabilities(w.Engine)
+	if err := caps.ValidateWorkload(w); err != nil {
 		return spec, err
 	}
-	if host != "127.0.0.1" || port < 1 || port > 65535 || w.Engine.Linkage != adapters.LinkageManagedPython || w.Engine.Adapter != a.Name() || w.Engine.Backend != "cuda" {
-		return spec, fmt.Errorf("%s requires a managed CUDA bundle and a loopback port", a)
+	if host != "127.0.0.1" || port < 1 || port > 65535 || w.Engine.Linkage != adapters.LinkageManagedPython || w.Engine.Adapter != a.Name() || !slices.Contains(caps.Backends, w.Engine.Backend) {
+		return spec, fmt.Errorf("%s requires a supported managed GPU bundle and a loopback port", a)
 	}
 	o := w.Options
 	if o.Threads != 0 || o.BatchSize != 0 || o.ParallelSlots > 1 || o.FlashAttention != nil || o.KVCacheTypeK != "" || o.KVCacheTypeV != "" || len(o.ExtraArgs) > 0 || o.GPULayers != nil {
@@ -63,7 +69,16 @@ func (a adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 	exe := w.Engine.ExecutablePath
 	root := filepath.Dir(exe)
 	spec.Env = []string{"PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1", "HF_HUB_OFFLINE=1"}
-	for _, key := range []string{"HOME", "TMPDIR", "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH"} {
+	keys := []string{"HOME", "TMPDIR"}
+	switch w.Engine.Backend {
+	case "cuda":
+		keys = append(keys, "CUDA_VISIBLE_DEVICES", "LD_LIBRARY_PATH")
+	case "hip":
+		keys = append(keys, "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "LD_LIBRARY_PATH")
+	case "sycl":
+		keys = append(keys, "ONEAPI_DEVICE_SELECTOR", "ZE_AFFINITY_MASK", "LD_LIBRARY_PATH")
+	}
+	for _, key := range keys {
 		if value := os.Getenv(key); value != "" {
 			spec.Env = append(spec.Env, key+"="+value)
 		}
@@ -84,12 +99,22 @@ func (a adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 		args = append(args, "--max-context", strconv.Itoa(o.ContextSize))
 	}
 	// Always construct the config from resolved paths, never from model data.
-	spec.ConfigJSON, err = json.Marshal(map[string]any{
+	cfg := map[string]any{
 		"exe": exe, "args": args, "cwd": root, "tokenizer": filepath.Join(dir, "tokenizer"), "model_name": id,
-		"lib_dirs": []string{root}, "cuda": 12, "port": port,
-	})
+		"lib_dirs": []string{root}, "backend": w.Engine.Backend, "port": port,
+	}
+	if w.Engine.Backend == "cuda" {
+		cfg["cuda"] = 12
+		if w.Engine.Variant == "prebuilt-cuda13" {
+			cfg["cuda"] = 13
+		}
+	}
+	spec.ConfigJSON, err = json.Marshal(cfg)
 	if err != nil {
 		return adapters.CmdSpec{}, err
+	}
+	if w.Engine.Backend == "metal" {
+		root = filepath.Join(root, "control")
 	}
 	spec.Executable = filepath.Join(root, "python/bin/python3.12")
 	spec.WorkDir = root
