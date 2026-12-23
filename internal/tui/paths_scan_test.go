@@ -355,3 +355,96 @@ func TestModelsTabAcquisitionButtonsFitAt80Cols(t *testing.T) {
 		t.Errorf("click [I Scan] opened %T, want *formModal", m.modal)
 	}
 }
+
+func TestModelsDetectMissingAndRestoredFiles(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	path := seedSingleMMProj(t, m)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	m.Init()
+	defer m.jobs.CancelAll()
+	checks := 0
+	for _, j := range m.jobs.snapshot() {
+		if j.Label == "models" {
+			checks++
+		}
+	}
+	if checks != 1 {
+		t.Errorf("startup checks = %d, want one", checks)
+	}
+	m.Update(m.setTab(TabModels)())
+	if !strings.Contains(m.viewModels(), "missing") {
+		t.Errorf("missing projector not flagged in Models")
+	}
+	m.Update(key('r'))
+	if m.modal != nil || !m.statusIsErr {
+		t.Error("run offered for an incomplete model")
+	}
+	m.modal = nil
+	if err := os.WriteFile(path, []byte("stub"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m.setTab(TabDashboard)
+	m.Update(m.setTab(TabModels)())
+	if strings.Contains(m.viewModels(), "missing") {
+		t.Fatal("restored file still marked missing")
+	}
+	m.Update(key('r'))
+	fm, ok := m.modal.(*formModal)
+	if !ok {
+		t.Fatal("restored model cannot run")
+	}
+	ref := formTextField(t, fm, "model ref")
+	got, err := m.rt.lookupRunModel(t.Context(), RunModelOpts{Ref: ref})
+	if err != nil || got.SetDigest != m.models.sets[0].SetDigest {
+		t.Fatalf("restored model reference %q failed to resolve: %v", ref, err)
+	}
+}
+
+func TestTinyModelStorageChange(t *testing.T) {
+	m := newTestModel(t, TabModels)
+	ctx := t.Context()
+	fixture, err := filepath.Abs("../../testdata/models/stories260K-f32.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := m.svc.ImportModel(ctx, fixture, ImportOpts{Copy: true, Aliases: []string{"tiny"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := m.svc.GetConfig()
+	cfg.Paths.ModelsDir = t.TempDir()
+	if err := m.svc.SaveConfig(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(m.refreshModels()())
+	if m.models.unavailable[set.SetDigest] != "missing" {
+		t.Fatal("old directory still treated as available")
+	}
+	report, err := m.svc.InspectModel(ctx, "tiny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := report.Members[0].AbsPath
+	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(m.refreshModels()())
+	m.Update(key('r'))
+	fm, ok := m.modal.(*formModal)
+	if !ok {
+		t.Fatalf("restored model unavailable: %s", m.statusMsg)
+	}
+	got, err := m.rt.lookupRunModel(ctx, RunModelOpts{Ref: formTextField(t, fm, "model ref")})
+	if err != nil || got.SetDigest != set.SetDigest {
+		t.Fatalf("restored tiny model lookup failed: %v", err)
+	}
+}

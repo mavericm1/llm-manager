@@ -518,8 +518,8 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 		label := modelShortLabel(ms)
 		fullID := ModelDisplayID(ms)
 		ref := label
-		if ref == "" {
-			ref = fullID
+		if ref == "" || ref == fullID {
+			ref = selectedSetRef(ms)
 		}
 		// Check if an instance of this model is already running.
 		var runningInst *InstanceInfo
@@ -533,6 +533,9 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 				runningInst = &copyInst
 				break
 			}
+		}
+		if runningInst == nil && m.models.unavailable[ms.SetDigest] != "" {
+			continue
 		}
 		hint := "local · start & test"
 		if runningInst != nil {

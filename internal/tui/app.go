@@ -288,7 +288,11 @@ func (m *Model) drainWarnings() {
 // Init starts the hardware probe, the tick, the (single) runtime event
 // subscription and the initial data load of the start tab.
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances())
+	var checkModels tea.Cmd
+	if m.tab != TabModels {
+		checkModels = m.refreshModels()
+	}
+	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances(), checkModels)
 }
 
 // loadHardware probes the host asynchronously through the shared cached

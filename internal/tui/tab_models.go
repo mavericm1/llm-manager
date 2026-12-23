@@ -19,10 +19,12 @@ import (
 
 // modelsState is the models tab state.
 type modelsState struct {
-	sets   []store.ModelSet
-	cursor int
-	filter string
-	loaded bool
+	sets        []store.ModelSet
+	cursor      int
+	filter      string
+	loaded      bool
+	loadID      int
+	unavailable map[string]string // set digest → file problem
 
 	// catalogIDs maps a model-set digest to the sorted IDs of every
 	// downloadableModels.json entry that resolves to that set (the
@@ -32,8 +34,9 @@ type modelsState struct {
 
 // modelsLoadResult bundles one inventory load with the catalog-ID link map.
 type modelsLoadResult struct {
-	sets       []store.ModelSet
-	catalogIDs map[string][]string
+	unavailable map[string]string
+	sets        []store.ModelSet
+	catalogIDs  map[string][]string
 }
 
 // refreshModels reloads the model inventory (filtered) and the linked
@@ -43,24 +46,45 @@ type modelsLoadResult struct {
 func (m *Model) refreshModels() tea.Cmd {
 	svc := m.svc
 	filter := m.models.filter
+	m.models.loadID++
+	loadID := m.models.loadID
 	return m.startJob("models", func(ctx context.Context, _ jobEmitter) (any, error) {
-		sets, err := svc.ListModels(ctx)
+		models, err := svc.ModelManager()
 		if err != nil {
 			return nil, err
 		}
+		sets, err := models.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		unavailable := make(map[string]string)
+		for _, set := range sets {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			_, members, err := models.InspectMembers(set)
+			if err != nil || len(members) == 0 {
+				unavailable[set.SetDigest] = "invalid"
+				continue
+			}
+			for _, member := range members {
+				if member.Status != modelstore.InspectStatusOK {
+					unavailable[set.SetDigest] = string(member.Status)
+					break
+				}
+			}
+		}
 		catalogIDs := map[string][]string{}
 		if doc, derr := svc.Stores().DownloadableModels().Read(ctx); derr == nil && len(doc.Models) > 0 {
-			if models, merr := svc.ModelManager(); merr == nil {
-				for _, id := range sortedCatalogIDs(doc) {
-					set, lerr := models.Lookup(ctx, CatalogModelRef(doc.Models[id]))
-					if lerr != nil {
-						continue // unresolved catalog entry: not linked
-					}
-					catalogIDs[set.SetDigest] = append(catalogIDs[set.SetDigest], id)
+			for _, id := range sortedCatalogIDs(doc) {
+				set, lerr := models.Lookup(ctx, CatalogModelRef(doc.Models[id]))
+				if lerr != nil {
+					continue // unresolved catalog entry: not linked
 				}
-				for digest := range catalogIDs {
-					sort.Strings(catalogIDs[digest])
-				}
+				catalogIDs[set.SetDigest] = append(catalogIDs[set.SetDigest], id)
+			}
+			for digest := range catalogIDs {
+				sort.Strings(catalogIDs[digest])
 			}
 		}
 		if q := strings.ToLower(strings.TrimSpace(filter)); q != "" {
@@ -75,13 +99,20 @@ func (m *Model) refreshModels() tea.Cmd {
 			}
 			sets = filtered
 		}
-		return modelsLoadResult{sets: sets, catalogIDs: catalogIDs}, nil
+		return modelsLoadResult{sets: sets, catalogIDs: catalogIDs, unavailable: unavailable}, nil
 	}, func(value any, err error) tea.Cmd {
+		if loadID != m.models.loadID {
+			return nil // a later tab entry, path change or filter superseded this load
+		}
 		if err != nil {
 			m.setStatusErr("models: %v", err)
 			return nil
 		}
 		res, _ := value.(modelsLoadResult)
+		if n := len(res.unavailable); n > 0 && n != len(m.models.unavailable) {
+			m.addActivity(fmt.Sprintf("%d local model(s) unavailable — open Models and press Enter to inspect files", n))
+		}
+		m.models.unavailable = res.unavailable
 		m.models.sets = res.sets
 		m.models.catalogIDs = res.catalogIDs
 		m.models.loaded = true
@@ -145,6 +176,13 @@ func (m *Model) updateModels(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setStatusErr("no model selected")
 		return m, nil
 	}
+	if problem := m.models.unavailable[set.SetDigest]; problem != "" {
+		switch key.String() {
+		case "r", "b", "o":
+			m.setStatusErr("Model files %s — Enter inspects paths · restore files and press F5", problem)
+			return m, nil
+		}
+	}
 	switch key.String() {
 	case "/":
 		m.inputMode = "filter models"
@@ -152,7 +190,7 @@ func (m *Model) updateModels(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.input.Focus()
 		return m, nil
 	case "r": // run
-		return m, m.openRunForm(ModelDisplayID(set))
+		return m, m.openRunForm(selectedSetRef(set))
 	case "e": // explain (no side effects beyond resolver reads)
 		return m, m.explainModel(set)
 	case "a": // set model-set aliases
@@ -168,9 +206,9 @@ func (m *Model) updateModels(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter", "s": // inspect
 		return m, m.inspectModel(set)
 	case "b": // bench
-		return m, m.openBenchForm(ModelDisplayID(set))
+		return m, m.openBenchForm(selectedSetRef(set))
 	case "o": // optimize
-		return m, m.openOptimizeForm(ModelDisplayID(set))
+		return m, m.openOptimizeForm(selectedSetRef(set))
 	case "d": // remove
 		return m, m.openRemoveConfirm(set)
 	}
@@ -268,7 +306,7 @@ func formatInspectReport(r modelstore.InspectReport, catalogIDs []string) string
 	b.WriteString("members:\n")
 	for _, mem := range r.Members {
 		fmt.Fprintf(&b, "  [%s] %s\n", mem.Role, mem.RelativePath)
-		fmt.Fprintf(&b, "      size: %s · sha256 %s · exists: %v\n", HumanBytes(mem.Size), ShortDigest(mem.SHA256), mem.Exists)
+		fmt.Fprintf(&b, "      size: %s · sha256 %s · exists: %v · status: %s\n", HumanBytes(mem.Size), ShortDigest(mem.SHA256), mem.Exists, mem.Status)
 		if mem.SymlinkTarget != "" {
 			fmt.Fprintf(&b, "      symlink → %s\n", mem.SymlinkTarget)
 		}
@@ -508,8 +546,12 @@ func (m *Model) viewModels() string {
 			total += mem.Size
 		}
 		aliases := strings.Join(unionStrings(s.Aliases, m.models.catalogIDsFor(s)), ", ")
+		name := ModelDisplayID(s)
+		if problem := m.models.unavailable[s.SetDigest]; problem != "" {
+			name = errStyle.Render(problem) + " " + name
+		}
 		rows = append(rows, []string{
-			ModelDisplayID(s),
+			name,
 			ShortDigest(s.SetDigest),
 			orDash(s.Format),
 			HumanBytes(total),
