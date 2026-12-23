@@ -1,6 +1,13 @@
 # Changelog
 
-## v0.5.5 (unreleased)
+## v0.5.6 (unreleased)
+
+- Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
+- Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart.
+- Added filtering to Engines and corrected progress for multi-archive installs and recipe downloads.
+- The TUI checks local model files at startup and when opening Models. In Infer, use the arrow keys or mouse to select a model and press `u` to unselect it without clearing the conversation.
+
+## v0.5.5
 
 - Optimized router proxying (shared loopback transport, zero-copy model-ID rewriting, eager body-budget release, RFC 8259 JSON escape decoding, lock-free aborted-load teardown, exact idle-TTL timer scheduling, unified Apple Silicon Metal and `sd-server` multi-model placement, and SSE-safe graceful shutdown).
 - Accelerated GGUF header parsing with buffered reads, parallelized hardware probes, shared `hwdetect.Prober` caching across CLI commands, deduplicated catalog resolution & installer revocation checks, wired `download.concurrent` into sharded pulls, switched `import --copy` to single-pass hash+copy, parsed ELF headers in-process via `debug/elf` during NixOS compat patching, and streamed offline bundles with companion archive support.
