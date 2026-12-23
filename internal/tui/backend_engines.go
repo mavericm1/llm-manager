@@ -173,6 +173,30 @@ func (s *Service) InstallPrebuiltRecipeFile(ctx context.Context, recipePath stri
 	return install, nil
 }
 
+// Registry metadata pins the sizes of the primary archive and companions.
+// The installer downloads them in sequence and emits completion once per file.
+func registryProgress(a store.RegistryArtifact, report func(download.ProgressEvent)) func(download.ProgressEvent) {
+	if report == nil || len(a.Companions) == 0 {
+		return report
+	}
+	total := a.Size
+	for _, comp := range a.Companions {
+		total += comp.Size
+	}
+	var completed int64
+	return func(e download.ProgressEvent) {
+		e.BytesTransferred = completed + max(e.BytesTransferred, e.ResumedFrom)
+		e.TotalBytes = total
+		if e.Phase == download.PhaseComplete {
+			completed = e.BytesTransferred
+			if completed < total {
+				e.Phase = download.PhaseDownloading
+			}
+		}
+		report(e)
+	}
+}
+
 // InstallRegistryEngine installs one registry artifact by name/variant/
 // digest (the CLI's engine install), activating it.
 func (s *Service) InstallRegistryEngine(ctx context.Context, name, variant, digest string, force bool, onProgress func(download.ProgressEvent)) (store.EngineInstall, error) {
@@ -189,7 +213,7 @@ func (s *Service) InstallRegistryEngine(ctx context.Context, name, variant, dige
 		Channel:    ch,
 		Activate:   true,
 		Force:      force,
-		OnProgress: onProgress,
+		OnProgress: registryProgress(artifact, onProgress),
 	})
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("tui: install %s/%s: %w", name, variant, err)
@@ -249,7 +273,7 @@ func (s *Service) UpdateEngines(ctx context.Context, onlyEngine, onlyVariant str
 			MovePin:    force,
 			Activate:   true,
 			Force:      force,
-			OnProgress: onProgress,
+			OnProgress: registryProgress(*plan.Target, onProgress),
 		})
 		if install.Digest != "" {
 			updated = append(updated, install)

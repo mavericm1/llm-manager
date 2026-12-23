@@ -25,6 +25,7 @@ func pullCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	quant := fs.String("quant", "", "quantization override (merged with the reference quant)")
+	ggufFile := fs.String("gguf-file", "", "exact repository path to a GGUF weight or shard when several sets share a quant")
 	includeVision := fs.Bool("include-vision", false, "include the vision projector (mmproj) member")
 	mmproj := fs.String("mmproj", "", "projector disambiguator when the repository has several")
 	refresh := fs.Bool("refresh", false, "force the full pipeline even when a pinned set is already on disk")
@@ -50,6 +51,7 @@ func pullCommand(app *App, args []string) int {
 	}
 	warnedPLE := false
 	set, err := models.Pull(ctx, fs.Arg(0), modelstore.PullOptions{
+		GGUFFile:       *ggufFile,
 		Quant:          *quant,
 		IncludeVision:  *includeVision,
 		MMProjSelector: *mmproj,

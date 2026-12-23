@@ -1,4 +1,27 @@
-# testdata/models — tiny licensed GGUF fixture for 0G verification gates
+# Tiny engine test fixtures
+
+## Tiny Random Llama in GGUF and safetensors
+
+Use this pair to compare engine startup and token generation across formats.
+The F16 GGUF works with llama.cpp and the safetensors snapshot includes the
+tokenizer for mistral.rs. Together they use about 8.84 MiB. The weights are
+random, so expect nonsense text.
+
+From the repository root, run the following after `nix build`.
+
+```sh
+nix develop --command python3 build/verification/pull-tiny-llama.py --llmmgr ./result/bin/llmmgr
+```
+
+This opt-in check installs the two pinned revisions in the configured model
+store, verifies both set digests and each file's SHA-256, and prints the GGUF
+file and snapshot directory. It needs network access on first use. The files
+stay outside Git and the offline verification gates still use stories260K.
+
+| Format | Hugging Face source | Local set digest prefix |
+| --- | --- | --- |
+| GGUF F16 | [aladar/tiny-random-LlamaForCausalLM-GGUF](https://huggingface.co/aladar/tiny-random-LlamaForCausalLM-GGUF/tree/6a57244a5aa2fcff3bd09899c8266a6a2df714a9) | `7613c13fd655` |
+| Safetensors | [hf-internal-testing/tiny-random-LlamaForCausalLM](https://huggingface.co/hf-internal-testing/tiny-random-LlamaForCausalLM/tree/9fb191250dd56d0ba7ec9785a025ed29c03d5998) | `81fd22249840` |
 
 ## Fixture: `stories260K-f32.gguf`
 

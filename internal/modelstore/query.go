@@ -334,11 +334,21 @@ func (m *Manager) Inspect(ctx context.Context, query string) (InspectReport, err
 	if err != nil {
 		return InspectReport{}, fmt.Errorf("modelstore: inspect %q: %w", query, err)
 	}
-	absBase, err := m.baseDirFor(set)
+	base, members, err := m.InspectMembers(set)
 	if err != nil {
 		return InspectReport{}, err
 	}
-	report := InspectReport{Set: set, BaseDir: absBase, ActiveLease: active}
+	return InspectReport{Set: set, BaseDir: base, Members: members, ActiveLease: active}, nil
+}
+
+// InspectMembers checks an inventory snapshot without another inventory
+// lookup, lease scan or file hash. Launch still performs full validation.
+func (m *Manager) InspectMembers(set store.ModelSet) (string, []InspectMember, error) {
+	absBase, err := m.baseDirFor(set)
+	if err != nil {
+		return "", nil, err
+	}
+	var members []InspectMember
 	for _, mem := range set.Members {
 		im := InspectMember{
 			Role:          mem.Role,
@@ -364,9 +374,9 @@ func (m *Manager) Inspect(ctx context.Context, query string) (InspectReport, err
 		} else {
 			im.Status = InspectStatusMissing
 		}
-		report.Members = append(report.Members, im)
+		members = append(members, im)
 	}
-	return report, nil
+	return absBase, members, nil
 }
 
 // TouchLastUsed updates last_used_at of the set atomically in

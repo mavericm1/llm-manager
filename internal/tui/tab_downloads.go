@@ -15,8 +15,10 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -60,7 +62,9 @@ type downloadsState struct {
 // downloadHistory is one finished or failed pull recorded in the model.
 type downloadHistory struct {
 	// Ref is the pulled reference.
-	Ref string
+	Ref      string
+	GGUFFile string
+	MMProj   string
 	// Display is the ModelDisplayID of the published set ("" on failure).
 	Display string
 	// Err is the failure message ("" on success).
@@ -74,8 +78,10 @@ type downloadRow struct {
 	Kind  string
 	JobID int // active jobs only (jobRunner.Cancel)
 
-	Ref   string // pull reference (active/recent rows)
-	Label string // rendered label (job label / dest base / ref)
+	GGUFFile string
+	MMProj   string
+	Ref      string // pull reference (active/recent rows)
+	Label    string // rendered label (job label / dest base / ref)
 
 	// Live progress (active rows).
 	Phase       string
@@ -88,12 +94,11 @@ type downloadRow struct {
 	ResumedFrom int64
 
 	// Partial transfer (partial rows).
-	DestPath        string
-	PartialPath     string
-	Size            int64
-	Age             time.Duration
-	BookkeepingPath string
-	ExpectedSize    int64
+	DestPath     string
+	Partials     []PartialTransfer
+	Size         int64
+	Age          time.Duration
+	ExpectedSize int64
 
 	// Recent rows.
 	Err string
@@ -164,6 +169,17 @@ func (m *Model) recordDownloadHistory(entry downloadHistory) {
 	}
 }
 
+// downloadPercent uses the same model-wide counters for local and CLI pulls.
+func downloadPercent(done, total int64, filesDone, filesTotal int) float64 {
+	if total <= 0 {
+		done, total = int64(filesDone), int64(filesTotal)
+	}
+	if total <= 0 {
+		return -1
+	}
+	return min(100, float64(done)*100/float64(total))
+}
+
 // downloadsRows returns the combined, filter-narrowed Downloads table rows:
 // active pull jobs (live), then interrupted partials, then recent
 // completions/failures (newest first).
@@ -198,12 +214,13 @@ func (m *Model) downloadsRows() []downloadRow {
 			row.Org, row.Repo = hfRefOrgRepo(ref)
 			// Live tracker state (pause flag + resumed-from) when the
 			// member transfer is registered.
-			if info, ok := m.svc.DownloadTracker().FindByLabel(ref); ok {
-				row.Paused = info.Paused
+			tr := m.svc.DownloadTracker()
+			row.Paused = tr.LabelPaused(ref)
+			if row.Paused && !j.Canceled {
+				row.Phase = "paused"
+			}
+			if info, ok := tr.FindByLabel(ref); ok {
 				row.ResumedFrom = info.ResumedFrom
-				if row.TotalBytes == 0 {
-					row.TotalBytes = info.TotalBytes
-				}
 			}
 			rows = append(rows, row)
 		}
@@ -217,7 +234,7 @@ func (m *Model) downloadsRows() []downloadRow {
 		modelsDir = m.svc.effPaths().ModelsDir()
 		for _, tr := range m.svc.DownloadTracker().Snapshot() {
 			if tr.DestPath != "" {
-				activeDests[filepath.Clean(tr.DestPath)] = true
+				activeDests[partialFamily(tr.DestPath)] = true
 			}
 		}
 	}
@@ -231,6 +248,12 @@ func (m *Model) downloadsRows() []downloadRow {
 		if rec.Status != download.ActivityActive {
 			continue
 		}
+		for _, dest := range rec.DestPaths {
+			activeDests[partialFamily(dest)] = true
+		}
+		if rec.DestPath != "" {
+			activeDests[partialFamily(rec.DestPath)] = true
+		}
 		if jobRefs[rec.Ref] || (rec.CanonicalRef != "" && jobRefs[rec.CanonicalRef]) {
 			continue
 		}
@@ -240,6 +263,8 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 		row := downloadRow{
 			Kind:         downloadKindExternal,
+			GGUFFile:     rec.GGUFFile,
+			MMProj:       journalProjector(rec, modelsDir),
 			Ref:          label,
 			Label:        label,
 			Phase:        rec.Phase,
@@ -252,51 +277,23 @@ func (m *Model) downloadsRows() []downloadRow {
 			PID:          rec.PID,
 			ActivityPath: rec.Path,
 		}
-		if row.TotalBytes > 0 {
-			row.Percent = float64(row.BytesDone) * 100 / float64(row.TotalBytes)
-			if row.Percent > 100 {
-				row.Percent = 100
-			}
-		} else if rec.MembersTotal > 0 {
-			row.Percent = float64(rec.MembersDone) * 100 / float64(rec.MembersTotal)
-		} else {
-			row.Percent = -1
-		}
+		row.Percent = downloadPercent(row.BytesDone, row.TotalBytes, rec.MembersDone, rec.MembersTotal)
 		row.Org, row.Repo = hfRefOrgRepo(rec.CanonicalRef)
 		if row.Org == "" {
 			row.Org, row.Repo = hfRefOrgRepo(rec.Ref)
 		}
-		if rec.DestPath != "" {
-			activeDests[filepath.Clean(rec.DestPath)] = true
-		}
 		rows = append(rows, row)
 	}
-	for _, pt := range m.downloads.partials {
-		if activeDests[filepath.Clean(pt.DestPath)] {
-			continue
-		}
-		org, repo, rev := partialOrgRepoRev(modelsDir, pt.DestPath)
-		ref := ""
-		if org != "" && repo != "" {
-			ref = store.RefPrefixHub + org + "/" + repo
-			if aliases.IsCommitSHA(rev) {
-				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
+	partials := partialRows(modelsDir, m.downloads.partials, activeDests, jobRefs)
+	// An interrupted pull can finalize as failed on exit. Keep its error
+	// in the resumable row instead of listing the same attempt twice.
+	interrupted := make(map[string]*downloadRow)
+	for i := range partials {
+		for _, pt := range partials[i].Partials {
+			if pt.JournalPath != "" {
+				interrupted[pt.JournalPath] = &partials[i]
 			}
 		}
-		row := downloadRow{
-			Kind:            downloadKindPartial,
-			Ref:             ref,
-			Label:           filepath.Base(pt.DestPath),
-			DestPath:        pt.DestPath,
-			PartialPath:     pt.PartialPath,
-			Size:            pt.Size,
-			Age:             pt.Age,
-			BookkeepingPath: pt.BookkeepingPath,
-			ExpectedSize:    pt.ExpectedSize,
-			Org:             org,
-			Repo:            repo,
-		}
-		rows = append(rows, row)
 	}
 	// Recent completions / failures (newest first): the in-memory list
 	// from this process's pull jobs, merged with terminal journal
@@ -307,11 +304,13 @@ func (m *Model) downloadsRows() []downloadRow {
 	var recentRows []downloadRow
 	for _, h := range m.downloads.recent {
 		row := downloadRow{
-			Kind:  downloadKindRecent,
-			Ref:   h.Ref,
-			Label: h.Ref,
-			Err:   h.Err,
-			At:    h.At,
+			Kind:     downloadKindRecent,
+			Ref:      h.Ref,
+			GGUFFile: h.GGUFFile,
+			MMProj:   h.MMProj,
+			Label:    h.Ref,
+			Err:      h.Err,
+			At:       h.At,
 		}
 		if h.Err == "" {
 			row.Phase = "done: " + h.Display
@@ -323,6 +322,10 @@ func (m *Model) downloadsRows() []downloadRow {
 	}
 	for _, rec := range m.downloads.external {
 		if rec.Status == download.ActivityActive {
+			continue
+		}
+		if row := interrupted[rec.Path]; row != nil && rec.Status == download.ActivityFailed {
+			row.Err = rec.Err
 			continue
 		}
 		if rec.Path != "" && m.downloads.dismissed[rec.Path] {
@@ -337,6 +340,8 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 		row := downloadRow{
 			Kind:         downloadKindRecent,
+			GGUFFile:     rec.GGUFFile,
+			MMProj:       journalProjector(rec, modelsDir),
 			Ref:          label,
 			Label:        label,
 			Err:          rec.Err,
@@ -359,6 +364,7 @@ func (m *Model) downloadsRows() []downloadRow {
 	if len(recentRows) > downloadHistoryBound {
 		recentRows = recentRows[:downloadHistoryBound]
 	}
+	rows = append(rows, partials...)
 	rows = append(rows, recentRows...)
 	// Inline filter (case-insensitive substring over the row surface).
 	f := strings.TrimSpace(m.downloads.filter)
@@ -374,6 +380,52 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 	}
 	return out
+}
+
+// partialRows preserves newest-first ordering. Prefer the original pull
+// selection, falling back to a shard family for files with no journal.
+func partialRows(modelsDir string, partials []PartialTransfer, activeDests, jobRefs map[string]bool) []downloadRow {
+	var rows []downloadRow
+	groups := make(map[string]int)
+	for _, pt := range partials {
+		key := partialFamily(pt.DestPath)
+		if activeDests[key] {
+			continue
+		}
+		org, repo, rev := partialOrgRepoRev(modelsDir, pt.DestPath)
+		ref, label := "", filepath.Base(pt.DestPath)
+		if org != "" && repo != "" {
+			ref = store.RefPrefixHub + org + "/" + repo
+			if aliases.IsCommitSHA(rev) {
+				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
+				if pt.JournalPath != "" || pt.Quant != "" {
+					key = ref + "\x00" + pt.GGUFFile
+				}
+				label = strings.TrimSuffix(strings.TrimPrefix(ref, store.RefPrefixHub), "@"+rev)
+			}
+		}
+		if jobRefs[ref] {
+			continue
+		}
+		i, ok := groups[key]
+		if !ok {
+			i = len(rows)
+			groups[key] = i
+			rows = append(rows, downloadRow{
+				Kind: downloadKindPartial, Ref: ref, Label: label, Org: org, Repo: repo,
+				GGUFFile: pt.GGUFFile, MMProj: pt.MMProj, DestPath: pt.DestPath, Age: pt.Age, ExpectedSize: pt.ExpectedSize,
+			})
+		} else if rows[i].ExpectedSize > 0 && pt.ExpectedSize > 0 {
+			rows[i].ExpectedSize += pt.ExpectedSize
+		} else {
+			rows[i].ExpectedSize = 0
+		}
+		row := &rows[i]
+		row.Partials = append(row.Partials, pt)
+		row.Size += pt.Size
+		row.Detail += " " + pt.DestPath
+	}
+	return rows
 }
 
 // journalDuplicatesRecent reports whether a terminal journal record is
@@ -488,12 +540,20 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setStatusErr("no download selected")
 		return m, nil
 	}
-	switch key.String() {
+	action := key.String()
+	if action == "p" && row.Kind == downloadKindActive && row.Paused {
+		// Resume the existing job with its original plan and projector.
+		action = " "
+	}
+	switch action {
 	case "p": // pull / resume the selected ref (resumes .partial mid-file)
 		if row.Kind == downloadKindPartial && aliases.IsPLETable(row.DestPath) {
 			m.setStatus(aliases.PLETableWarning)
 		}
-		return m, m.openPullForm(row.Ref)
+		if len(row.Partials) > 0 && row.Partials[0].UpdateFrom != "" {
+			return m, m.resumeModelUpdate(row)
+		}
+		return m, m.pullForm(row.Ref, nil, row.MMProj, row.GGUFFile)
 	case "x": // stop the selected active download (cancel its job)
 		if row.Kind == downloadKindExternal {
 			m.setStatusErr("download started outside the TUI (pid %d) — stop it in its terminal; its progress keeps updating here", row.PID)
@@ -520,21 +580,19 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		tr := m.svc.DownloadTracker()
-		info, registered := tr.FindByLabel(row.Ref)
-		if !registered {
+		if row.Paused {
+			tr.SetLabelPaused(row.Ref, false)
+			m.setStatus("resumed %s", row.Ref)
+			return m, nil
+		}
+		if !tr.SetLabelPaused(row.Ref, true) {
 			// Not streaming yet (resolving/probing/verifying): stop with
 			// a note — re-pulling resumes from the .partial.
 			m.jobs.Cancel(row.JobID)
 			m.setStatus("no active transfer to pause — stopped %s; re-pull (p) resumes from the .partial", row.Label)
 			return m, nil
 		}
-		if info.Paused {
-			tr.Unpause(info.ID)
-			m.setStatus("resumed %s", row.Ref)
-		} else {
-			tr.Pause(info.ID)
-			m.setStatus("paused %s — space resumes; the .partial stays resumable", row.Ref)
-		}
+		m.setStatus("paused %s — space resumes; the .partial stays resumable", row.Ref)
 		return m, nil
 	case "enter": // detail viewer
 		return m, m.openModal(newViewerModal("Download — "+row.Label, m.formatDownloadDetail(row), m.width, m.height))
@@ -543,35 +601,23 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatusErr("discard applies to interrupted partial transfers")
 			return m, nil
 		}
-		if m.svc != nil {
-			for _, tr := range m.svc.DownloadTracker().Snapshot() {
-				if filepath.Clean(tr.DestPath) == filepath.Clean(row.DestPath) {
-					m.setStatusErr("cannot discard a partial while its download is active — stop it first (x)")
-					return m, nil
-				}
-			}
+		if len(row.Partials) == 1 {
+			return m, m.confirmDiscardPartials(row.Label, row.Partials, true)
 		}
-		svc := m.svc
-		partialPath := row.PartialPath
-		return m, m.openModal(&confirmModal{
-			title: "Discard partial transfer",
-			body: fmt.Sprintf("Discard the staged partial transfer?\n\n%s\n\n"+
-				"The .partial file and its resume bookkeeping are deleted;\n"+
-				"the next pull of %s starts over from byte 0.",
-				partialPath, orDash(row.DestPath)),
-			onConfirm: func(m *Model) tea.Cmd {
-				return m.startJob("discard partial", func(ctx context.Context, _ jobEmitter) (any, error) {
-					return nil, svc.DiscardPartialTransfer(partialPath)
-				}, func(_ any, err error) tea.Cmd {
-					if err != nil {
-						m.setStatusErr("discard: %v", err)
-						return nil
-					}
-					m.setStatus("discarded %s", filepath.Base(partialPath))
-					return m.refreshDownloads()
-				})
-			},
-		})
+		actions := []paletteAction{{
+			Title: "Discard all files for this download",
+			Hint:  "includes completed files",
+			Run:   func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, row.Partials, true) },
+		}}
+		for _, pt := range row.Partials {
+			actions = append(actions, paletteAction{
+				Title: filepath.Base(pt.DestPath), Hint: HumanBytes(pt.Size),
+				Run: func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, []PartialTransfer{pt}, false) },
+			})
+		}
+		picker := newPickerModal("Discard download or one partial file", actions)
+		picker.cursor = 1 // Keep the first individual file selected by default.
+		return m, m.openModal(picker)
 	case "U": // check the selected model for a newer revision
 		if row.Org == "" || row.Repo == "" {
 			m.setStatusErr("no model selected for a revision check")
@@ -612,6 +658,60 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) confirmDiscardPartials(label string, files []PartialTransfer, all bool) tea.Cmd {
+	svc := m.svc
+	var completed map[string]os.FileInfo
+	if all {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var err error
+		completed, err = svc.completedForDiscard(ctx, files)
+		if err != nil {
+			m.setStatusErr("discard: %v", err)
+			return nil
+		}
+	}
+	var total int64
+	var listing strings.Builder
+	for _, pt := range files {
+		total += pt.Size
+		fmt.Fprintf(&listing, "\n%s", pt.PartialPath)
+	}
+	target := filepath.Base(files[0].PartialPath)
+	if all {
+		target = fmt.Sprintf("%d partial files", len(files))
+		if len(files) == 1 {
+			target = "1 partial file"
+		}
+		if len(completed) > 0 {
+			target = fmt.Sprintf("%d files including %d completed", len(files)+len(completed), len(completed))
+			listing.WriteString("\n\nCompleted files to remove")
+			for _, path := range slices.Sorted(maps.Keys(completed)) {
+				total += completed[path].Size()
+				fmt.Fprintf(&listing, "\n%s", path)
+			}
+		}
+	}
+	return m.openModal(&confirmModal{
+		title: "Discard download files",
+		body: fmt.Sprintf("Discard %s (%s) for %s?\n\n"+
+			"Only the files listed below and their resume data will be removed.\n%s",
+			target, HumanBytes(total), label, listing.String()),
+		onConfirm: func(m *Model) tea.Cmd {
+			return m.startJob("discard download", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return nil, svc.discardPartials(ctx, files, completed)
+			}, func(_ any, err error) tea.Cmd {
+				if err != nil {
+					m.setStatusErr("discard: %v", err)
+				} else {
+					m.setStatus("discarded %s (%s)", target, HumanBytes(total))
+				}
+				return m.refreshDownloads()
+			})
+		},
+	})
+}
+
 // checkModelUpdatesJob runs the read-only revision check (optionally
 // filtered to one org/repo) and renders the report viewer.
 func (m *Model) checkModelUpdatesJob(org, repo string) tea.Cmd {
@@ -633,12 +733,7 @@ func (m *Model) checkModelUpdatesJob(org, repo string) tea.Cmd {
 			}
 			reports = filtered
 		}
-		title := "Model revision check (read-only)"
-		if org != "" {
-			title = "Model revision check — " + org + "/" + repo
-		}
-		m.setStatus("checked %d model set(s) — read-only, nothing was updated", len(reports))
-		return m.openModal(newViewerModal(title, formatModelUpdateReports(reports), m.width, m.height))
+		return m.showModelUpdates(reports)
 	})
 }
 
@@ -684,19 +779,24 @@ func (m *Model) formatDownloadDetail(row downloadRow) string {
 		fmt.Fprintf(&b, "resumed from: %s\n", HumanBytes(row.ResumedFrom))
 		fmt.Fprintf(&b, "elapsed: %s\n", time.Since(row.StartedAt).Round(time.Second))
 	case downloadKindPartial:
-		fmt.Fprintf(&b, "dest:    %s\n", row.DestPath)
-		fmt.Fprintf(&b, "partial: %s\n", row.PartialPath)
-		fmt.Fprintf(&b, "size:    %s", HumanBytes(row.Size))
-		if row.ExpectedSize > 0 {
-			fmt.Fprintf(&b, " / %s expected", HumanBytes(row.ExpectedSize))
+		fmt.Fprintf(&b, "saved:   %s in %d partial file(s)\n", HumanBytes(row.Size), len(row.Partials))
+		if row.Err != "" {
+			fmt.Fprintf(&b, "last error: %s\n", row.Err)
 		}
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "age:     %s since the last write\n", row.Age.Round(time.Second))
-		fmt.Fprintf(&b, "bookkeeping: %s\n", orDash(row.BookkeepingPath))
-		if aliases.IsPLETable(row.DestPath) {
-			b.WriteString(aliases.PLETableWarning + "\n")
+		if row.MMProj != "" {
+			fmt.Fprintf(&b, "vision:  %s\n", row.MMProj)
 		}
-		b.WriteString("re-pull (p) resumes this transfer mid-file.\n")
+		b.WriteString("Press p to resume the model pull.\n")
+		for _, pt := range row.Partials {
+			fmt.Fprintf(&b, "\ndest:    %s\npartial: %s\nsize:    %s", pt.DestPath, pt.PartialPath, HumanBytes(pt.Size))
+			if pt.ExpectedSize > 0 {
+				fmt.Fprintf(&b, " / %s expected", HumanBytes(pt.ExpectedSize))
+			}
+			fmt.Fprintf(&b, "\nage:     %s since the last write\nbookkeeping: %s\n", pt.Age.Round(time.Second), orDash(pt.BookkeepingPath))
+			if aliases.IsPLETable(pt.DestPath) {
+				b.WriteString(aliases.PLETableWarning + "\n")
+			}
+		}
 	case downloadKindRecent:
 		if row.Err != "" {
 			fmt.Fprintf(&b, "result:  FAILED\nerror:   %s\n", row.Err)
@@ -722,43 +822,43 @@ func (m *Model) viewDownloads() string {
 	if !m.downloads.loaded {
 		return pane("Hub · Downloads", true, header+mutedStyle.Render("  loading…"), m.width, m.bodyBudget())
 	}
-	return pane("Hub · Downloads (transfers · partials · recent · Esc back)", true, header+renderTable(
+	title := "Hub · Downloads (transfers · partials · recent · Esc back)"
+	if m.width < 64 {
+		title = "Hub · Downloads"
+	}
+	return pane(title, true, header+renderTable(
 		[]string{"kind", "label", "phase / status", "progress", "size", "age"},
-		cells, m.downloads.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+		cells, m.downloads.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }
 
 // downloadRowCells renders one row's table cells.
 func (m *Model) downloadRowCells(row downloadRow) []string {
 	var kindCell, phaseCell, progressCell, sizeCell, ageCell string
 	switch row.Kind {
-	case downloadKindActive:
+	case downloadKindActive, downloadKindExternal:
+		kindCell = badge("active", row.Kind)
 		if row.Paused {
 			kindCell = badge("warn", "paused")
-		} else {
-			kindCell = badge("active", "active")
 		}
 		phaseCell = orDash(row.Phase)
-		progressCell = progressBar(row.Percent, 12)
+		progressCell = "  — "
+		if row.Percent >= 0 {
+			progressCell = fmt.Sprintf("%3d%%", int(row.Percent))
+		}
+		if m.width >= 80 {
+			progressCell += " " + progressBar(row.Percent, min(12, (m.width-50)/5))
+		}
+		sizeCell = HumanBytes(row.BytesDone)
 		if row.TotalBytes > 0 {
-			sizeCell = HumanBytes(row.BytesDone) + " / " + HumanBytes(row.TotalBytes)
-		} else {
-			sizeCell = HumanBytes(row.BytesDone)
+			sizeCell += " / " + HumanBytes(row.TotalBytes)
 		}
 		ageCell = time.Since(row.StartedAt).Round(time.Second).String()
-	case downloadKindExternal:
-		phaseCell = orDash(row.Phase)
-		progressCell = progressBar(row.Percent, 12)
-		if row.TotalBytes > 0 {
-			sizeCell = HumanBytes(row.BytesDone) + " / " + HumanBytes(row.TotalBytes)
-		} else {
-			sizeCell = HumanBytes(row.BytesDone)
-		}
-		ageCell = time.Since(row.StartedAt).Round(time.Second).String()
-		kindCell = badge("active", "external")
 	case downloadKindPartial:
 		kindCell = badge("warn", "partial")
 		phaseCell = "resumable"
-		if aliases.IsPLETable(row.DestPath) {
+		if len(row.Partials) > 1 {
+			phaseCell = fmt.Sprintf("%d files · resume", len(row.Partials))
+		} else if aliases.IsPLETable(row.DestPath) {
 			phaseCell = "resumable · PLE only"
 		}
 		sizeCell = HumanBytes(row.Size)

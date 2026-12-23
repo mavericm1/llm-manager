@@ -16,6 +16,7 @@ type viewerModal struct {
 	vp      viewport.Model
 	text    string
 	onClose func(m *Model)
+	onPull  func(m *Model) tea.Cmd
 }
 
 func newViewerModal(title, text string, width, height int) *viewerModal {
@@ -46,6 +47,8 @@ func (v *viewerModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			v.onClose(m)
 		}
 		return nil, true
+	case keyRune(keyMsg) == "p" && v.onPull != nil:
+		return v.onPull(m), true
 	case keyMsg.Type == tea.KeyHome || keyRune(keyMsg) == "g":
 		v.vp.GotoTop()
 		return nil, false
@@ -61,6 +64,9 @@ func (v *viewerModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 
 // headerLine renders the viewer header with the clickable Close button.
 func (v *viewerModal) headerLine() string {
+	if v.onPull != nil {
+		return modalTitleStyle.Render(v.title) + "  " + buttonStyle.Render("[ p Pull update ]") + "  " + buttonStyle.Render("[ Close ]")
+	}
 	return modalTitleStyle.Render(v.title) +
 		mutedStyle.Render("  (↑/↓ k/j scroll · g/G top/bottom · Esc close)") +
 		"  " + buttonStyle.Render("[ Close ]")
@@ -84,9 +90,15 @@ func (v *viewerModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	header := v.headerLine()
 	closeW := lipglossWidth(buttonStyle.Render("[ Close ]"))
 	box := modalStyle.Render(header + "\n\n" + v.vp.View())
-	row, col, ok := modalContentPos(box, m.width, m.height, msg)
+	row, col, ok := modalContentPos(box, m.width, m.layoutHeight(), msg)
 	if !ok || row != 0 {
 		return nil, false
+	}
+	if v.onPull != nil {
+		start := lipglossWidth(modalTitleStyle.Render(v.title)) + 2
+		if col >= start && col < start+lipglossWidth(buttonStyle.Render("[ p Pull update ]")) {
+			return v.onPull(m), true
+		}
 	}
 	if col >= lipglossWidth(header)-closeW {
 		if v.onClose != nil {

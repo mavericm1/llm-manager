@@ -26,6 +26,10 @@ func (m *Model) sendInferPrompt(prompt string) tea.Cmd {
 		m.setStatusErr("no target — press m to pick/start a model or t to set an endpoint")
 		return nil
 	}
+	if m.infer.unselected {
+		m.setStatusErr("no model selected — press m to choose one")
+		return nil
+	}
 	if m.infer.useServerKey && m.infer.model == "" {
 		m.setStatusErr("no router model selected — press m to pick one from /v1/models")
 		return nil

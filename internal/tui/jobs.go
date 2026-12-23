@@ -9,6 +9,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,7 +20,7 @@ import (
 )
 
 // jobProgress is one live progress snapshot of a running job (read by the
-// app tick for the header indicator and the job detail pane).
+// app for the progress row and the job detail pane).
 type jobProgress struct {
 	// ID is the job ID (jobRunner.Cancel and the Downloads tab match on it).
 	ID int
@@ -115,9 +117,7 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 		if j, ok := r.jobs[id]; ok && !j.Done {
 			j.Phase = phase
 			j.Detail = detail
-			if percent >= 0 {
-				j.Percent = percent
-			}
+			j.Percent = percent
 			j.BytesTransferred = bytesDone
 			j.TotalBytes = bytesTotal
 		}
@@ -176,20 +176,88 @@ func (r *jobRunner) snapshot() []jobProgress {
 	return out
 }
 
-// formatProgress renders one job's progress line for the header.
-func formatProgress(j jobProgress) string {
-	elapsed := time.Since(j.StartedAt).Round(time.Second)
-	base := fmt.Sprintf("%s [%s] %s", j.Label, j.Phase, elapsed)
-	if j.Detail != "" {
-		base += " · " + j.Detail
+// viewProgress rotates the single progress row on the existing UI refresh.
+// Track the job by ID so changes elsewhere in the list don't interrupt its turn.
+func (m *Model) viewProgress(now time.Time) string {
+	active := slices.DeleteFunc(m.jobs.snapshot(), func(j jobProgress) bool { return j.Done })
+	if len(active) < 2 {
+		m.progressID = 0
+		m.rotateAt = time.Time{}
+		if len(active) == 0 {
+			return ""
+		}
+		return m.jobLine(active[0], m.width)
+	}
+
+	// Snapshots are newest first. If the current job finished, advance
+	// immediately to the next older job, wrapping back to the newest.
+	i := slices.IndexFunc(active, func(j jobProgress) bool { return j.ID <= m.progressID })
+	if i < 0 {
+		i = 0
+	}
+	if active[i].ID == m.progressID && !now.Before(m.rotateAt) {
+		i = (i + 1) % len(active)
+	}
+	if active[i].ID != m.progressID {
+		m.progressID = active[i].ID
+		m.rotateAt = now.Add(3 * time.Second)
+	}
+
+	count := fmt.Sprintf("[%d/%d] ", i+1, len(active))
+	// Keep room for at least a one-cell meter and " 100%".
+	if m.width < len(count)+6 {
+		count = ""
+	}
+	return mutedStyle.Render(count) + m.jobLine(active[i], m.width-len(count))
+}
+
+func (m *Model) jobLine(j jobProgress, width int) string {
+	if ref, pull := strings.CutPrefix(j.Label, "pull "); pull && m.svc.DownloadTracker().LabelPaused(ref) {
+		j.Label = "paused · " + ref
+		j.Phase = ""
+	}
+	return formatProgress(j, width)
+}
+
+// formatProgress puts the meter and percentage first so a long model
+// reference or file path can never push them off the screen.
+func formatProgress(j jobProgress, width int) string {
+	percent := ""
+	if j.Percent >= 0 {
+		percent = fmt.Sprintf("%d%%", int(j.Percent))
+	}
+	barWidth := min(16, max(1, width/5))
+	prefix := progressBar(j.Percent, barWidth)
+	if percent != "" {
+		if width < barWidth+1+len(percent) {
+			return warnStyle.Render(truncateLine(percent, width))
+		}
+		prefix += " " + warnStyle.Render(percent)
+	}
+	available := width - lipglossWidth(prefix) - 1
+	if available <= 0 {
+		return prefix
+	}
+
+	text := sanitizeLogLine(j.Label)
+	if j.Phase != "" {
+		phase := " [" + sanitizeLogLine(j.Phase) + "]"
+		// Keep the operation name readable even on very narrow screens.
+		labelWidth := max(12, available-lipglossWidth(phase))
+		text = lipgloss.NewStyle().MaxWidth(labelWidth).Render(text) + phase
+	}
+	if !j.StartedAt.IsZero() {
+		text += " " + time.Since(j.StartedAt).Round(time.Second).String()
 	}
 	if j.TotalBytes > 0 {
-		base += fmt.Sprintf(" · %s/%s", HumanBytes(j.BytesTransferred), HumanBytes(j.TotalBytes))
+		text += fmt.Sprintf(" · %s/%s", HumanBytes(j.BytesTransferred), HumanBytes(j.TotalBytes))
+	} else if j.BytesTransferred > 0 {
+		text = HumanBytes(j.BytesTransferred) + " · " + text
 	}
-	if j.Percent >= 0 {
-		base += fmt.Sprintf(" · %.0f%%", j.Percent)
+	if j.Detail != "" {
+		text += " · " + sanitizeLogLine(j.Detail)
 	}
-	return base
+	return prefix + " " + warnStyle.MaxWidth(available).Render(text)
 }
 
 // progressBar renders a compact text progress bar.

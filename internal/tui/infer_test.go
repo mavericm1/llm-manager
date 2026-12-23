@@ -200,3 +200,37 @@ func TestInferSwitchToRouterClearsDirectAlias(t *testing.T) {
 		t.Fatalf("picked unavailable entry %q", m.infer.model)
 	}
 }
+
+func TestInferBrowseAndUnselect(t *testing.T) {
+	m := newTestModel(t, TabInfer)
+	m.width, m.height = 80, 20
+	m.infer.endpoint = "test"
+	var models []inferModelInfo
+	for i := range 25 {
+		models = append(models, inferModelInfo{ID: fmt.Sprintf("chat-%02d", i)})
+	}
+	msg := inferModelsMsg{endpoint: "test", models: models}
+	m.Update(msg)
+	m.Update(key('G'))
+	if !strings.Contains(m.View(), "chat-24") {
+		t.Error("last model not visible")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.infer.model != "chat-24" || m.infer.inPrompt {
+		t.Fatalf("selection = %q", m.infer.model)
+	}
+	updateMouse(t, m, mousePress(5, 9))
+	if m.infer.model != "chat-18" {
+		t.Fatalf("clicked model = %q", m.infer.model)
+	}
+	m.Update(key('u'))
+	m.Update(msg)
+	if m.infer.model != "" {
+		t.Fatal("refresh undid deselection")
+	}
+	m.Update(key('j'))
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.infer.model == "" {
+		t.Fatal("cannot reselect")
+	}
+}

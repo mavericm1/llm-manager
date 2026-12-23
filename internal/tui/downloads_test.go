@@ -7,6 +7,8 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -283,6 +286,8 @@ func TestCheckModelUpdatesStubHub(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/models/testorg/newer-repo/revision/main":
 			_, _ = w.Write([]byte(`{"sha":"` + newerSHA + `"}`))
+		case "/api/models/testorg/newer-repo/tree/" + newerSHA:
+			_, _ = w.Write([]byte(`[{"type":"file","path":"model-Q4_K_M.gguf","size":10}]`))
 		case "/api/models/testorg/same-repo/revision/main":
 			_, _ = w.Write([]byte(`{"sha":"` + localSHA + `"}`))
 		default:
@@ -345,8 +350,8 @@ func TestCheckModelUpdatesStubHub(t *testing.T) {
 
 	// The report explains how to update (never automatically).
 	text := formatModelUpdateReports(reports)
-	if !strings.Contains(text, "NEWER") || !strings.Contains(text, "re-pull") ||
-		!strings.Contains(text, "NEVER applied automatically") {
+	if !strings.Contains(text, "NEWER") || !strings.Contains(text, "Press p") ||
+		newer.PullRef != "hf:testorg/newer-repo:Q4_K_M@"+newerSHA {
 		t.Errorf("report text = %q", text)
 	}
 }
@@ -456,7 +461,7 @@ func TestHubMultiMMProjPicker(t *testing.T) {
 	projectors := []aliases.ProjectorSummary{
 		{Filename: "mmproj-BF16.gguf", RelativePath: "mmproj-BF16.gguf", Size: 1024 * 1024 * 500},
 		{Filename: "mmproj-F16.gguf", RelativePath: "mmproj-F16.gguf", Size: 1024 * 1024 * 600},
-		{Filename: "mmproj-Q8_0.gguf", RelativePath: "mmproj-Q8_0.gguf", Size: 1024 * 1024 * 300},
+		{Filename: "mmproj-F16.gguf", RelativePath: "other/mmproj-F16.gguf", Size: 1024 * 1024 * 300},
 	}
 
 	// Opening the pull form with multiple projectors uses a choice field
@@ -501,8 +506,8 @@ func TestHubMultiMMProjPicker(t *testing.T) {
 		t.Fatalf("picker actions = %d, want %d", len(pm.actions), len(projectors))
 	}
 	for i, p := range projectors {
-		if pm.actions[i].Title != p.Filename {
-			t.Errorf("picker action[%d].Title = %q, want %q", i, pm.actions[i].Title, p.Filename)
+		if pm.actions[i].Title != p.RelativePath {
+			t.Errorf("picker action[%d].Title = %q, want %q", i, pm.actions[i].Title, p.RelativePath)
 		}
 	}
 }
@@ -779,5 +784,432 @@ func TestResumePartialRestoresJournalQuantAtPinnedCommit(t *testing.T) {
 	check("hf:org/repo:Q4@"+strings.Repeat("b", 40), "hf:org/repo@"+rev)
 	if data, err := os.ReadFile(dest + ".partial"); err != nil || string(data) != "saved prefix" {
 		t.Fatalf("partial changed: %s %v", data, err)
+	}
+}
+
+func TestDownloadsVisibleProgress(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.loaded = true
+	m.downloads.external = []download.ActivityRecord{{
+		Ref: "hf:example/" + strings.Repeat("long-model-", 6), Status: download.ActivityActive,
+		Phase: "downloading", BytesDone: 3 << 30, TotalBytes: 4 << 30, StartedAt: time.Now(),
+	}}
+	for _, width := range []int{60, 80, 120} {
+		m.width = width
+		frame := ansiSGR.ReplaceAllString(m.viewDownloads(), "")
+		if !strings.Contains(frame, "75%") || (width >= 80 && !strings.Contains(frame, "░")) {
+			t.Errorf("missing progress at %d columns: %s", width, strings.Split(frame, "\n")[3])
+		}
+	}
+}
+
+func TestConcurrentPullProgressMatchesFooter(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.loaded = true
+	m.width = 80
+	_, cmd := m.jobs.start("pull example", func(_ context.Context, emit jobEmitter) (any, error) {
+		report := pullProgressEmitter(emit)
+		for _, event := range []modelstore.PullProgress{
+			{Phase: modelstore.PullPhaseComplete, RelativePath: "small", BytesTransferred: 10, TotalBytes: 10, SetBytesTransferred: 300, SetTotalBytes: 1000, MembersDone: 1, MembersTotal: 2},
+			{Phase: modelstore.PullPhaseDownloading, RelativePath: "large", BytesTransferred: 989, TotalBytes: 990, SetBytesTransferred: 999, SetTotalBytes: 1000, MembersDone: 1, MembersTotal: 2},
+		} {
+			report(event)
+			want := "30%"
+			if event.RelativePath == "large" {
+				want = "99%"
+			}
+			if !strings.Contains(m.viewDownloads(), want) || !strings.Contains(m.viewProgress(time.Now()), want) {
+				t.Errorf("expected %s on both rows: %s", want, m.View())
+			}
+			if row := m.downloadsRows()[0]; row.TotalBytes != 1000 || row.Phase != "downloading" {
+				t.Errorf("unexpected progress: %+v", row)
+			}
+		}
+		return nil, nil
+	})
+	cmd()
+}
+
+func TestPauseWholePull(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	defer m.jobs.CancelAll()
+	ref := "hf:org/shards"
+	_, done := startBlockingPullJob(m, ref)
+	tr := m.svc.DownloadTracker()
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "one"})
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "two"})
+	tr.Register(download.TransferMeta{Label: "other", DestPath: "unrelated"})
+	m.Update(key(' '))
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "queued"})
+	for _, info := range tr.Snapshot() {
+		if info.Paused != (info.Label == ref) {
+			t.Errorf("%s paused = %v", info.DestPath, info.Paused)
+		}
+	}
+	if row := m.downloadsRows()[0]; !row.Paused || row.Phase != "paused" || !strings.Contains(m.viewProgress(time.Now()), "paused") {
+		t.Error("paused pull still looks active")
+	}
+	m.Update(key('p'))
+	if m.modal != nil {
+		t.Fatal("resuming a paused job should keep its existing plan")
+	}
+	for _, info := range tr.Snapshot() {
+		if info.Paused {
+			t.Errorf("%s still paused", info.DestPath)
+		}
+	}
+	m.jobs.CancelAll()
+	<-done
+}
+
+func TestRestartGroupsInterruptedShards(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	rev := strings.Repeat("e", 40)
+	dir, err := paths.ModelDir("org", "repo", rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(dir, "UD-IQ1_S")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	var dest string
+	for _, name := range []string{"model-00002-of-00005.gguf", "model-00003-of-00005.gguf"} {
+		dest = filepath.Join(dir, name)
+		if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Older journals identify only the last shard touched by the pull.
+	writer, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:IQ1_S", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.Update(download.ActivityUpdate{CanonicalRef: "hf:org/repo:IQ1_S@main", DestPath: dest})
+	m.Update(m.refreshDownloads()())
+	rows := m.downloadsRows()
+	if len(rows) != 1 {
+		t.Fatalf("after restart, got %d rows for one interrupted model", len(rows))
+	}
+	row := rows[0]
+	want := "hf:org/repo:IQ1_S@" + rev
+	if row.Ref != want || row.Size != 10 || !strings.Contains(row.Label, "org/repo") {
+		t.Fatalf("group = %+v", row)
+	}
+	detail := m.formatDownloadDetail(row)
+	for _, name := range []string{"00002-of-00005", "00003-of-00005"} {
+		if !strings.Contains(detail, name) {
+			t.Fatalf("missing %s in %s", name, detail)
+		}
+	}
+	writer.Finalize(download.ActivityFailed, "", errors.New("checksum mismatch"))
+	m.Update(m.refreshDownloads()())
+	if rows := m.downloadsRows(); len(rows) != 1 || rows[0].Err == "" {
+		t.Fatal("failed journal entry should merge into its resumable row")
+	}
+	m.Update(key('D'))
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatal("discard should offer individual files")
+	}
+	m.modal = nil
+	m.Update(key('p'))
+	if got := formTextField(t, m.modal.(*formModal), "model ref"); got != want {
+		t.Fatalf("resume ref %q, want %q", got, want)
+	}
+}
+
+func TestResumeVisionProjector(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	rev := strings.Repeat("d", 40)
+	dir, err := paths.ModelDir("org", "repo", rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "model-Q4_K_M.gguf")
+	if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Existing journals can include the projector even if only weights are partial.
+	const projector = "vision/mmproj-BF16.gguf"
+	writer, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:Q4_K_M", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		m.modal = nil
+		m.Update(m.refreshDownloads()())
+		m.Update(key('p'))
+		form := m.modal.(*formModal)
+		if !formFieldBool(t, form, "include-vision") || formTextField(t, form, "mmproj") != want {
+			t.Fatalf("resume lost projector: vision=%v mmproj=%q", formFieldBool(t, form, "include-vision"), formTextField(t, form, "mmproj"))
+		}
+	}
+	writer.Update(download.ActivityUpdate{DestPath: filepath.Join(dir, projector)})
+	writer.Update(download.ActivityUpdate{DestPath: dest})
+	check(projector)
+
+	// A new pull selects a different projector but stops before that file starts.
+	next, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:Q4_K_M", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Update(download.ActivityUpdate{DestPath: dest, MMProj: "other/mmproj-BF16.gguf"})
+	next.Finalize(download.ActivityFailed, "", context.Canceled)
+	check("other/mmproj-BF16.gguf")
+}
+
+func TestDiscardAllPartialsForSelectedModel(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	dir := filepath.Join(paths.ModelsDir(), "org", "repo", strings.Repeat("c", 40))
+	for _, d := range []string{dir, paths.DownloadsCacheDir()} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var selected, kept []string
+	for _, name := range []string{"model-00001-of-00003.gguf", "model-00002-of-00003.gguf", "other.gguf"} {
+		dest := filepath.Join(dir, name)
+		bk := bookkeepingPathFor(paths.DownloadsCacheDir(), dest)
+		if err := os.WriteFile(bk, []byte(`{"dest_path":"`+dest+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "other.gguf" {
+			kept = append(kept, dest+".partial", bk)
+		} else {
+			selected = append(selected, dest+".partial", bk)
+		}
+	}
+	complete := filepath.Join(dir, "model-00003-of-00003.gguf")
+	if err := os.WriteFile(complete, []byte("complete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kept = append(kept, complete)
+	m.Update(m.refreshDownloads()())
+	m.downloads.filter = "model-00001"
+	openAll := func() {
+		t.Helper()
+		m.Update(key('D'))
+		picker, ok := m.modal.(*paletteModal)
+		if !ok || len(picker.actions) != 3 {
+			t.Fatalf("want both shards and Discard all, got %T", m.modal)
+		}
+		for _, r := range "all" {
+			m.Update(key(r))
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		c, ok := m.modal.(*confirmModal)
+		if !ok || !strings.Contains(c.body, "00001") || !strings.Contains(c.body, "00002") || strings.Contains(c.body, "other.gguf") {
+			t.Fatalf("wrong discard confirmation: %+v", m.modal)
+		}
+	}
+	openAll()
+	m.Update(key('n'))
+	openAll()
+	// A resume while the confirmation is open must protect the whole group.
+	tr := m.svc.DownloadTracker()
+	id := tr.Register(download.TransferMeta{DestPath: strings.TrimSuffix(selected[2], ".partial")})
+	_, cmd := m.Update(key('y'))
+	_, refresh := m.Update(cmd())
+	if !m.statusIsErr {
+		t.Fatal("expected active transfer to block discard")
+	}
+	tr.Unregister(id)
+	if refresh != nil {
+		m.Update(refresh())
+	}
+	for _, path := range selected {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openAll()
+	_, cmd = m.Update(key('y'))
+	_, refresh = m.Update(cmd())
+	m.Update(refresh())
+	if rows := m.downloadsRows(); len(rows) != 0 {
+		t.Fatalf("discarded row still visible: %+v", rows)
+	}
+	for _, path := range selected {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %q to be discarded, stat error %v", path, err)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestStopPullKeepsOnlyResumableRows(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	for _, repo := range []string{"one", "two"} {
+		dir := filepath.Join(paths.ModelsDir(), "org", repo, strings.Repeat("a", 40))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(dir, "model.gguf")
+		if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ref := "hf:org/" + repo
+		// A previous version recorded a manual stop as a wrapped failure.
+		w, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), ref, "", os.Getpid(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Update(download.ActivityUpdate{DestPath: dest})
+		w.Finalize(download.ActivityFailed, "", errors.New("download model.gguf: context canceled"))
+
+		cmd := m.startPullJob(ref, PullOpts{})
+		m.Update(key('x')) // cancel before the worker contacts the Hub
+		_, refresh := m.Update(cmd())
+		if refresh != nil {
+			m.Update(refresh())
+		}
+		if m.statusIsErr || len(m.downloads.recent) != 0 {
+			t.Errorf("manual stop marked as failure: %s, history %+v", m.statusMsg, m.downloads.recent)
+		}
+	}
+	for _, view := range []*Model{m, newDownloadsTestModel(t)} {
+		view.svc = m.svc
+		view.Update(view.refreshDownloads()())
+		rows := view.downloadsRows()
+		if len(rows) != 2 {
+			t.Fatalf("stopping two models left %d rows, want two", len(rows))
+		}
+		for _, row := range rows {
+			if row.Kind != downloadKindPartial || row.Err != "" {
+				t.Errorf("stop should be resumable: %+v", row)
+			}
+		}
+	}
+}
+
+func TestDiscardDownloadIncludesCompletedMembers(t *testing.T) {
+	for _, mode := range []string{"discard", "resume", "legacy", "installed", "other interrupted pull", "changed", "single file"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newDownloadsTestModel(t)
+			paths := m.svc.effPaths()
+			rev := strings.Repeat("a", 40)
+			dir := filepath.Join(paths.ModelsDir(), "org", "repo", rev)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name string) string {
+				t.Helper()
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, []byte("stub"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			newPull := func(quant string) *download.ActivityWriter {
+				t.Helper()
+				w, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:"+quant, "", os.Getpid(), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return w
+			}
+			reused := write("tokenizer.json")
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(reused, old, old); err != nil {
+				t.Fatal(err)
+			}
+			w := newPull("Q4_K_M")
+			partial := write("model-00001-of-00002.gguf.partial")
+			shard := write("model-00002-of-00002.gguf")
+			projector := write("mmproj-F16.gguf")
+			if mode == "installed" {
+				seedLocalModelSet(t, m, "org", "repo", rev, "Q8_0", "mmproj-F16.gguf", true, nil)
+			}
+			other := write("mmproj-BF16.gguf")
+			for _, p := range []string{shard, projector} {
+				w.Update(download.ActivityUpdate{DestPath: p, Downloaded: true})
+			}
+			w.Update(download.ActivityUpdate{DestPath: reused})
+			w.Update(download.ActivityUpdate{DestPath: strings.TrimSuffix(partial, ".partial")})
+			if mode == "single file" {
+				second := write("more.gguf.partial")
+				w.Update(download.ActivityUpdate{DestPath: strings.TrimSuffix(second, ".partial")})
+			}
+			w.Finalize(download.ActivityStopped, "", nil)
+			switch mode {
+			case "resume":
+				w = newPull("Q4_K_M")
+				for _, p := range []string{shard, projector, strings.TrimSuffix(partial, ".partial")} {
+					w.Update(download.ActivityUpdate{DestPath: p})
+				}
+				w.Finalize(download.ActivityStopped, "", nil)
+			case "legacy":
+				records, err := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
+				if err != nil || len(records) != 1 {
+					t.Fatalf("journal records: %v %v", records, err)
+				}
+				rec := records[0]
+				rec.Downloaded = nil
+				rec.StartedAt = time.Now().Add(-time.Minute)
+				data, err := json.Marshal(rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(w.Path(), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "other interrupted pull":
+				another := newPull("Q8_0")
+				another.Update(download.ActivityUpdate{DestPath: projector})
+				another.Update(download.ActivityUpdate{DestPath: strings.TrimSuffix(write("other.gguf.partial"), ".partial")})
+				another.Finalize(download.ActivityStopped, "", nil)
+			}
+			m.Update(m.refreshDownloads()())
+			m.downloads.filter = "model-00001"
+			m.Update(key('D'))
+			if mode == "single file" {
+				m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			}
+			c, ok := m.modal.(*confirmModal)
+			if !ok {
+				t.Fatalf("expected confirmation, got %T", m.modal)
+			}
+			keepProjector := mode == "installed" || mode == "other interrupted pull" || mode == "single file"
+			if strings.Contains(c.body, projector) == keepProjector || strings.Contains(c.body, reused) || strings.Contains(c.body, other) || strings.Contains(c.body, shard) == (mode == "single file") {
+				t.Fatalf("unexpected confirmation %s", c.body)
+			}
+			if !keepProjector && !strings.Contains(c.body, "12 B") {
+				t.Fatalf("missing total including completed files: %s", c.body)
+			}
+			if mode == "changed" {
+				if err := os.WriteFile(projector, []byte("replacement"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, cmd := m.Update(key('y'))
+			m.Update(cmd())
+			if m.statusIsErr != (mode == "changed") {
+				t.Fatalf("unexpected result: %s", m.statusMsg)
+			}
+			for path, keep := range map[string]bool{
+				other: true, reused: true, projector: keepProjector, shard: mode == "single file",
+				partial: mode == "single file" && !strings.Contains(c.body, partial),
+			} {
+				_, err := os.Stat(path)
+				if (keep || mode == "changed") != (err == nil) {
+					t.Errorf("unexpected file state for %s: %v", path, err)
+				}
+			}
+		})
 	}
 }

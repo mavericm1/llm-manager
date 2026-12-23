@@ -346,14 +346,14 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		return f.focusInput(), false
 	case tea.KeyPgDown:
 		f.blurAll()
-		_, maxLines := f.formLineBudget(m.height)
+		_, maxLines := f.formLineBudget(m.layoutHeight())
 		_, start, end := f.formWindow(maxLines)
 		step := max(1, end-start)
 		f.cursor = min(len(f.fields), f.cursor+step)
 		return f.focusInput(), false
 	case tea.KeyPgUp:
 		f.blurAll()
-		_, maxLines := f.formLineBudget(m.height)
+		_, maxLines := f.formLineBudget(m.layoutHeight())
 		_, start, end := f.formWindow(maxLines)
 		step := max(1, end-start)
 		f.cursor = max(0, f.cursor-step)
@@ -550,7 +550,7 @@ func (f *formModal) formContent(cost []int, start, end int) string {
 // formBox renders the modal box exactly as view does (shared with the
 // mouse hit-testing).
 func (f *formModal) formBox(m *Model) string {
-	_, maxLines := f.formLineBudget(m.height)
+	_, maxLines := f.formLineBudget(m.layoutHeight())
 	cost, start, end := f.formWindow(maxLines)
 	return modalStyle.Render(f.formContent(cost, start, end))
 }
@@ -584,9 +584,9 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	default:
 		return nil, false
 	}
-	_, maxLines := f.formLineBudget(m.height)
+	_, maxLines := f.formLineBudget(m.layoutHeight())
 	cost, start, end := f.formWindow(maxLines)
-	row, col, ok := modalContentPos(f.formBox(m), m.width, m.height, msg)
+	row, col, ok := modalContentPos(f.formBox(m), m.width, m.layoutHeight(), msg)
 	if !ok {
 		return nil, false
 	}

@@ -92,6 +92,9 @@ func (m *Model) openLocalModelPicker(fm *formModal, opts localModelPickOpts) tea
 			continue
 		}
 		running := modelSetIsRunning(s, m.instances)
+		if !running && m.models.unavailable[s.SetDigest] != "" {
+			continue
+		}
 		if running {
 			matchedRunningDigests[s.SetDigest] = true
 			matchedRunningLabels[ModelDisplayID(s)] = true
@@ -255,6 +258,16 @@ func (m *Model) openCatalogModelPicker(fm *formModal, state *catalogFormState) t
 	})
 }
 
+// selectedSetRef uses the recorded revision, not the abbreviated display ID.
+// A digest also handles inventory entries without a canonical source.
+func selectedSetRef(set store.ModelSet) string {
+	ref, _, _ := strings.Cut(set.Source, "@")
+	if !strings.HasPrefix(ref, store.RefPrefixHub) && !strings.HasPrefix(ref, store.RefPrefixLocal) {
+		return store.RefPrefixSetDigest + set.SetDigest
+	}
+	return CatalogModelRef(store.DownloadableModel{HFRef: ref, Quant: set.Quant, Revision: set.Revision})
+}
+
 // openRefModelPicker opens the shared local-model picker targeting a single
 // ref text field (used by Run, Bench and Optimize forms).
 func (m *Model) openRefModelPicker(fm *formModal, title, fieldLabel string) tea.Cmd {
@@ -266,7 +279,7 @@ func (m *Model) openRefModelPicker(fm *formModal, title, fieldLabel string) tea.
 			}
 		},
 		onPickSet: func(m *Model, fm *formModal, set store.ModelSet, _ bool) {
-			ref := ModelDisplayID(set)
+			ref := selectedSetRef(set)
 			if fld := fm.findField(fieldLabel); fld != nil {
 				fld.input.SetValue(ref)
 			}

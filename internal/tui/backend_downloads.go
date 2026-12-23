@@ -16,13 +16,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -44,6 +47,14 @@ type ModelUpdateReport struct {
 	// LocalRev / RemoteRev are 12-character shortened commit SHAs.
 	LocalRev  string
 	RemoteRev string
+	// PullRef keeps the complete checked commit, not the display abbreviation.
+	PullRef   string
+	GGUFFile  string
+	Unchanged bool
+	MMProj    string
+	LocalSet  store.ModelSet
+	Catalog   []store.DownloadableModel
+	Installed bool
 	// Newer reports whether the Hub's main branch moved past LocalRev.
 	Newer bool
 	// Err is the resolution error, when any.
@@ -83,6 +94,8 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 
 	// Resolve every repository's main commit with bounded concurrency.
 	remote := make(map[repoTarget]string, len(targets))
+	trees := make(map[repoTarget][]aliases.TreeEntry)
+	previous := make(map[repoTarget]map[string]map[string]string)
 	remoteErr := make(map[repoTarget]string, len(targets))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -94,18 +107,59 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			sha, rerr := hub.ResolveCommit(ctx, t.org, t.repo, "main")
+			var tree []aliases.TreeEntry
+			prior := make(map[string]map[string]string)
+			for _, set := range sets {
+				if rerr != nil || !isPinnedHubSet(set) || set.Org != t.org || set.Repo != t.repo ||
+					set.Format != aliases.FormatGGUF || set.Revision == sha {
+					continue
+				}
+				if tree == nil {
+					tree, rerr = hub.ListTree(ctx, t.org, t.repo, sha)
+					if rerr != nil {
+						break
+					}
+				}
+				// A different variant may already have existed at the local
+				// revision. Do not advertise it as an upgrade on a README edit.
+				choices, err := aliases.GGUFChoices(tree, set.Quant)
+				if err != nil {
+					rerr = err
+					break
+				}
+				if len(choices) > 1 && prior[set.Revision] == nil {
+					old, err := hub.ListTree(ctx, t.org, t.repo, set.Revision)
+					if err != nil {
+						rerr = err
+						break
+					}
+					prior[set.Revision] = treeHashes(old)
+				}
+			}
 			mu.Lock()
 			if rerr != nil {
 				remoteErr[t] = rerr.Error()
 			} else {
 				remote[t] = sha
+				trees[t] = tree
+				previous[t] = prior
 			}
 			mu.Unlock()
 		}(t)
 	}
 	wg.Wait()
 
-	// One report row per pinned set (deterministic display-ID order).
+	linked, err := s.modelUpdateCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	installed := make(map[string]bool)
+	for _, set := range sets {
+		if isPinnedHubSet(set) {
+			installed[updateRef(set, set.Revision)+"|"+setProjector(set)] = true
+		}
+	}
+	// Distinct changed variants can share one pinned set and quant.
 	sort.Slice(sets, func(i, j int) bool { return ModelDisplayID(sets[i]) < ModelDisplayID(sets[j]) })
 	reports := make([]ModelUpdateReport, 0, len(sets))
 	for _, set := range sets {
@@ -114,6 +168,8 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 		}
 		t := repoTarget{org: set.Org, repo: set.Repo}
 		r := ModelUpdateReport{
+			LocalSet:  set,
+			MMProj:    setProjector(set),
 			DisplayID: ModelDisplayID(set),
 			Org:       set.Org,
 			Repo:      set.Repo,
@@ -123,7 +179,16 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 			r.Err = e
 		} else if sha := remote[t]; sha != "" {
 			r.RemoteRev = shortRev(sha)
-			r.Newer = sha != set.Revision
+			if sha != set.Revision {
+				r.PullRef = updateRef(set, sha)
+				r.Catalog = linked[set.SetDigest]
+				r.Installed = installed[r.PullRef+"|"+r.MMProj]
+				r.Newer = !r.Installed || len(r.Catalog) > 0
+				if set.Format == aliases.FormatGGUF {
+					reports = append(reports, ggufUpdates(r, trees[t], previous[t][set.Revision], sets)...)
+					continue
+				}
+			}
 		}
 		reports = append(reports, r)
 	}
@@ -144,9 +209,7 @@ func shortRev(rev string) string {
 	return rev
 }
 
-// formatModelUpdateReports renders the revision-check report, including how
-// to update the sets whose upstream moved (re-pull with the new revision or
-// without the pinned revision — never automatically).
+// formatModelUpdateReports describes the checked revisions before any pull.
 func formatModelUpdateReports(reports []ModelUpdateReport) string {
 	var b strings.Builder
 	if len(reports) == 0 {
@@ -159,17 +222,27 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 		switch {
 		case r.Err != "":
 			status = "check failed: " + r.Err
+		case r.Unchanged:
+			status = "model files unchanged"
+		case r.Installed:
+			status = "latest already installed (" + r.RemoteRev + ")"
+			if r.Newer {
+				status += " · catalog update available"
+				newer++
+			}
 		case r.Newer:
 			status = "NEWER — remote main is at " + r.RemoteRev
 			newer++
+		}
+		if r.GGUFFile != "" {
+			fmt.Fprintf(&b, "GGUF: %s\n", r.GGUFFile)
 		}
 		fmt.Fprintf(&b, "%s\n  local %s → remote %s · %s\n", r.DisplayID, orDash(r.LocalRev), orDash(r.RemoteRev), status)
 	}
 	fmt.Fprintf(&b, "\n%d model set(s) checked · %d with a newer revision.\n", len(reports), newer)
 	if newer > 0 {
-		b.WriteString("\nUpdates are NEVER applied automatically. To update a set, re-pull it\n")
-		b.WriteString("with the new revision (hf:<org>/<repo>@<remote-rev>) or without the\n")
-		b.WriteString("pinned revision (hf:<org>/<repo>) so the reference re-resolves to main.\n")
+		b.WriteString("\nPress p to choose an update and review its catalog entries.\n")
+		b.WriteString("Only the selected model is updated after confirmation.\n")
 	}
 	return b.String()
 }
@@ -178,12 +251,25 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 // Interrupted / resumable transfers (staged .partial files).
 // ---------------------------------------------------------------------------
 
+// Old activity records only identify the last file. Match its siblings by
+// directory, weight name, shard count and format, never by repository alone.
+var shardSuffix = regexp.MustCompile(`(?i)-[0-9]{5}(-of-[0-9]{5}\.(gguf|safetensors))$`)
+
+func partialFamily(dest string) string {
+	return shardSuffix.ReplaceAllString(filepath.Clean(dest), "-*$1")
+}
+
 // PartialTransfer is one interrupted/resumable staged transfer found on
 // disk: a <dest>.partial file, optionally with its resume-identity
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
+	GGUFFile   string
+	UpdateFrom string
 	// Quant is the original selection for this exact destination, when known.
-	Quant string
+	Quant  string
+	MMProj string
+	// JournalPath links files from the same pull, including non-sharded files.
+	JournalPath string
 	// PartialPath is the .partial file path.
 	PartialPath string
 	// DestPath is the final destination the partial stages for.
@@ -200,6 +286,36 @@ type PartialTransfer struct {
 	ExpectedSize int64
 }
 
+// Older journals recorded the projector as a transfer destination only.
+// Recover it from this pull's own members, never from nearby files on disk.
+func journalProjector(rec download.ActivityRecord, modelsDir string) string {
+	if rec.MMProj != "" {
+		return rec.MMProj
+	}
+	org, repo, rev := partialOrgRepoRev(modelsDir, rec.DestPath)
+	if !aliases.IsCommitSHA(rev) {
+		return ""
+	}
+	root := filepath.Join(modelsDir, org, repo, rev)
+	dests := rec.DestPaths
+	if len(dests) == 0 {
+		dests = []string{rec.DestPath}
+	}
+	var found string
+	for _, dest := range dests {
+		name := strings.ToLower(filepath.Base(dest))
+		if !strings.HasSuffix(name, ".gguf") || !strings.Contains(name, "mmproj") {
+			continue
+		}
+		rel, err := filepath.Rel(root, dest)
+		if err != nil || !filepath.IsLocal(rel) || found != "" {
+			return ""
+		}
+		found = filepath.ToSlash(rel)
+	}
+	return found
+}
+
 // ListPartialTransfers scans the model store for staged .partial files and
 // joins them with the resume-identity bookkeeping entries of the downloads
 // cache directory (dest, size and age). It is strictly read-only.
@@ -209,21 +325,35 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 	// Include interrupted writers. ListExternalDownloads intentionally hides
 	// those records, but they still identify the quant for a staged file.
 	records, _ := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
-	byDest := make(map[string]aliases.Ref)
+	type selection struct {
+		ref        aliases.Ref
+		journal    string
+		updateFrom string
+		ggufFile   string
+		mmproj     string
+	}
+	byFamily := make(map[string]selection)
 	for _, rec := range records { // newest first
 		if rec.DestPath == "" || rec.Status == download.ActivityComplete {
-			continue
-		}
-		dest := filepath.Clean(rec.DestPath)
-		if _, ok := byDest[dest]; ok {
 			continue
 		}
 		ref, err := aliases.ParseRef(rec.CanonicalRef)
 		if err != nil {
 			ref, err = aliases.ParseRef(rec.Ref)
 		}
-		if err == nil {
-			byDest[dest] = ref
+		if err != nil {
+			continue
+		}
+		dests := rec.DestPaths
+		if len(dests) == 0 {
+			dests = []string{rec.DestPath}
+		}
+		sel := selection{ref: ref, journal: rec.Path, updateFrom: rec.UpdateFrom, ggufFile: rec.GGUFFile, mmproj: journalProjector(rec, paths.ModelsDir())}
+		for _, dest := range dests {
+			key := partialFamily(dest)
+			if _, ok := byFamily[key]; !ok {
+				byFamily[key] = sel
+			}
 		}
 	}
 
@@ -243,10 +373,15 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 			ModifiedAt:  fi.ModTime(),
 			Age:         time.Since(fi.ModTime()),
 		}
-		if ref, ok := byDest[pt.DestPath]; ok {
+		if sel, ok := byFamily[partialFamily(pt.DestPath)]; ok {
+			ref := sel.ref
 			org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), pt.DestPath)
 			if ref.Org == org && ref.Repo == repo && aliases.IsCommitSHA(rev) && (!aliases.IsCommitSHA(ref.Rev) || ref.Rev == rev) {
 				pt.Quant = ref.Quant
+				pt.MMProj = sel.mmproj
+				pt.UpdateFrom = sel.updateFrom
+				pt.GGUFFile = sel.ggufFile
+				pt.JournalPath = sel.journal
 			}
 		}
 		if bk, ok := bkByDest[pt.DestPath]; ok {
@@ -298,6 +433,92 @@ func (s *Service) partialBookkeepingIndex() (map[string]string, map[string]int64
 	return byDest, sizes
 }
 
+func (s *Service) completedForDiscard(ctx context.Context, files []PartialTransfer) (map[string]fs.FileInfo, error) {
+	paths := s.effPaths()
+	org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), files[0].DestPath)
+	selected := make(map[string]string)
+	for _, pt := range files {
+		if pt.JournalPath != "" {
+			selected[pt.DestPath] = pt.JournalPath
+		}
+	}
+	return modelstore.NewManager(paths, s.Stores(), nil, nil).DiscardableMembers(ctx, org, repo, rev, selected)
+}
+
+// Recheck every selected member after confirmation, before removing any files.
+// A pull may have resumed in another terminal while the picker was open.
+func (s *Service) discardPartials(ctx context.Context, files []PartialTransfer, completed map[string]fs.FileInfo) error {
+	active := make(map[string]bool)
+	for _, tr := range s.DownloadTracker().Snapshot() {
+		active[partialFamily(tr.DestPath)] = true
+	}
+	for _, rec := range s.ListExternalDownloads() {
+		if rec.Status == download.ActivityActive {
+			active[partialFamily(rec.DestPath)] = true
+			for _, dest := range rec.DestPaths {
+				active[partialFamily(dest)] = true
+			}
+		}
+	}
+	for _, pt := range files {
+		if active[partialFamily(pt.DestPath)] {
+			return fmt.Errorf("download is active, stop it before discarding files")
+		}
+	}
+	for dest := range completed {
+		if active[partialFamily(dest)] {
+			return fmt.Errorf("download is active, stop it before discarding files")
+		}
+	}
+	paths := s.effPaths()
+	org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), files[0].DestPath)
+	if aliases.IsCommitSHA(rev) {
+		lockCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		lock, err := modelstore.NewManager(paths, s.Stores(), nil, nil).LockModel(lockCtx, org, repo, rev)
+		if err != nil {
+			return fmt.Errorf("cannot lock model for discard: %w", err)
+		}
+		defer lock.Unlock()
+	}
+	for _, pt := range files {
+		info, err := os.Lstat(pt.PartialPath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != pt.Size || !info.ModTime().Equal(pt.ModifiedAt) {
+			return fmt.Errorf("%s changed, refresh and try again", filepath.Base(pt.PartialPath))
+		}
+	}
+	if len(completed) > 0 {
+		current, err := s.completedForDiscard(ctx, files)
+		if err != nil {
+			return err
+		}
+		for path, old := range completed {
+			fi := current[path]
+			if fi == nil || !os.SameFile(old, fi) || old.Size() != fi.Size() || !old.ModTime().Equal(fi.ModTime()) {
+				return fmt.Errorf("%s changed or is in use, refresh and try again", filepath.Base(path))
+			}
+		}
+		// Leave the resumable row intact if removing a completed member fails.
+		for path := range completed {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil {
+				return fmt.Errorf("discard completed member: %w", err)
+			}
+		}
+	}
+	for i, pt := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.DiscardPartialTransfer(pt.PartialPath); err != nil {
+			return fmt.Errorf("discarded %d of %d files: %w", i, len(files), err)
+		}
+	}
+	return nil
+}
+
 // DiscardPartialTransfer deletes one staged .partial file and its resume-
 // bookkeeping entry (the final destination is NEVER touched). The path must
 // be a .partial file inside the model store directory.
@@ -307,34 +528,18 @@ func (s *Service) DiscardPartialTransfer(partialPath string) error {
 		return fmt.Errorf("tui: discard: %q is not a .partial file", partialPath)
 	}
 	modelsDir := s.effPaths().ModelsDir()
-	rel, err := filepath.Rel(modelsDir, partialPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return fmt.Errorf("tui: discard: %q is outside the model store", partialPath)
+	if _, err := config.EnsureWithinRoot(modelsDir, partialPath); err != nil {
+		return fmt.Errorf("tui: discard: %w", err)
 	}
 	if err := os.Remove(partialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("tui: discard %s: %w", partialPath, err)
 	}
-	// Remove the matching bookkeeping entry (keyed by the destination path).
+	// Use the same destination key as the downloader instead of rescanning
+	// the entire cache for every shard.
 	dest := strings.TrimSuffix(partialPath, ".partial")
-	dir := s.effPaths().DownloadsCacheDir()
-	entries, rerr := os.ReadDir(dir)
-	if rerr != nil {
-		return nil
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		data, rerr := os.ReadFile(path)
-		if rerr != nil {
-			continue
-		}
-		var bk partialBookkeeping
-		if json.Unmarshal(data, &bk) != nil || bk.DestPath != dest {
-			continue
-		}
-		_ = os.Remove(path)
+	bk := bookkeepingPathFor(s.effPaths().DownloadsCacheDir(), dest)
+	if err := os.Remove(bk); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("tui: discard resume data for %s: %w", dest, err)
 	}
 	return nil
 }
@@ -346,6 +551,21 @@ func (s *Service) DiscardPartialTransfer(partialPath string) error {
 // activityRecordRetention bounds how long terminal journal records (and
 // dead active records) are kept for the Downloads tab's recent history.
 const activityRecordRetention = 7 * 24 * time.Hour
+
+// Preserve the manifest for as long as a download can be resumed or discarded.
+func expiredActivity(rec download.ActivityRecord, cutoff time.Time) bool {
+	if !rec.UpdatedAt.Before(cutoff) {
+		return false
+	}
+	if rec.Status != download.ActivityComplete {
+		for _, dest := range rec.DestPaths {
+			if _, err := os.Lstat(dest + ".partial"); err == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // ListExternalDownloads returns the pull-activity journal records written
 // by model pulls in OTHER processes (CLI `llmmgr pull` / `run`), plus this
@@ -372,14 +592,20 @@ func (s *Service) ListExternalDownloads() []download.ActivityRecord {
 		case download.ActivityActive:
 			if activityAlive(rec) {
 				out = append(out, rec)
-			} else if rec.UpdatedAt.Before(cutoff) && rec.Path != "" {
+			} else if expiredActivity(rec, cutoff) && rec.Path != "" {
 				_ = os.Remove(rec.Path)
 			}
-		case download.ActivityComplete, download.ActivityFailed:
-			if rec.UpdatedAt.Before(cutoff) {
+		case download.ActivityComplete, download.ActivityFailed, download.ActivityStopped:
+			if expiredActivity(rec, cutoff) {
 				if rec.Path != "" {
 					_ = os.Remove(rec.Path)
 				}
+				continue
+			}
+			// The partial row represents a stopped pull. Older journals
+			// stored cancellations as failed with a wrapped context error.
+			if rec.Status == download.ActivityStopped || (rec.Status == download.ActivityFailed &&
+				(rec.Err == context.Canceled.Error() || strings.HasSuffix(rec.Err, ": "+context.Canceled.Error()))) {
 				continue
 			}
 			out = append(out, rec)

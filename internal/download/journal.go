@@ -38,7 +38,15 @@ const (
 	ActivityActive   = "active"
 	ActivityComplete = "complete"
 	ActivityFailed   = "failed"
+	ActivityStopped  = "stopped"
 )
+
+// DownloadedFile identifies a file published by this attempt, excluding
+// pre-existing members that the pull merely checked and reused.
+type DownloadedFile struct {
+	Size       int64     `json:"size"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
 
 // ActivityRecord is one on-disk pull-activity record.
 type ActivityRecord struct {
@@ -55,10 +63,21 @@ type ActivityRecord struct {
 	CanonicalRef string `json:"canonical_ref,omitempty"`
 	// Label is the optional tracker-style label of the pull.
 	Label string `json:"label,omitempty"`
+	// MMProj is the resolved projector path, relative to the pinned model root.
+	MMProj string `json:"mmproj,omitempty"`
+	// UpdateFrom identifies the previous local set for a resumable update.
+	UpdateFrom string `json:"update_from,omitempty"`
+	GGUFFile   string `json:"gguf_file,omitempty"`
 	// Phase / Detail / DestPath describe the latest progress event.
 	Phase    string `json:"phase,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 	DestPath string `json:"dest_path,omitempty"`
+	// DestPaths remembers all members so a restarted UI can associate
+	// interrupted shards and companion files with this pull.
+	DestPaths []string `json:"dest_paths,omitempty"`
+	// An empty map distinguishes a new pull with no completions from a
+	// legacy record (nil) that didn't track individual completions.
+	Downloaded map[string]DownloadedFile `json:"downloaded"`
 	// Byte counters of the latest progress event.
 	BytesDone   int64 `json:"bytes_done"`
 	TotalBytes  int64 `json:"total_bytes"`
@@ -66,7 +85,7 @@ type ActivityRecord struct {
 	// MembersDone / MembersTotal are the pull member counters.
 	MembersDone  int `json:"members_done"`
 	MembersTotal int `json:"members_total"`
-	// Status is active|complete|failed; Display is the published set
+	// Status is active|complete|failed|stopped; Display is the published set
 	// identity on completion; Err is the terminal failure ("" on success).
 	Status    string    `json:"status"`
 	Display   string    `json:"display,omitempty"`
@@ -89,6 +108,10 @@ func ActivityDir(cacheHome string) string {
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
 type ActivityUpdate struct {
+	Downloaded   bool
+	GGUFFile     string
+	UpdateFrom   string
+	MMProj       string
 	CanonicalRef string
 	Phase        string
 	Detail       string
@@ -112,6 +135,7 @@ type ActivityWriter struct {
 	dir  string
 	path string
 	rec  ActivityRecord
+	seen map[string]bool
 	last time.Time
 	done bool
 }
@@ -130,11 +154,13 @@ func NewActivityWriter(dir, ref, label string, pid int, procStart uint64) (*Acti
 	w := &ActivityWriter{
 		dir:  dir,
 		path: filepath.Join(dir, name),
+		seen: make(map[string]bool),
 		rec: ActivityRecord{
 			PID: pid, ProcStartTime: procStart,
 			Ref: ref, Label: label,
 			Phase: "resolving", Status: ActivityActive,
 			StartedAt: now, UpdatedAt: now,
+			Downloaded: make(map[string]DownloadedFile),
 		},
 	}
 	w.rec.Path = w.path
@@ -161,6 +187,15 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
 		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
+	if u.GGUFFile != "" {
+		w.rec.GGUFFile = u.GGUFFile
+	}
+	if u.UpdateFrom != "" {
+		w.rec.UpdateFrom = u.UpdateFrom
+	}
+	if u.MMProj != "" {
+		w.rec.MMProj = u.MMProj
+	}
 	if u.CanonicalRef != "" {
 		w.rec.CanonicalRef = u.CanonicalRef
 	}
@@ -170,6 +205,16 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	w.rec.Detail = u.Detail
 	if u.DestPath != "" {
 		w.rec.DestPath = u.DestPath
+		if u.Downloaded {
+			if info, err := os.Lstat(u.DestPath); err == nil && info.Mode().IsRegular() {
+				w.rec.Downloaded[u.DestPath] = DownloadedFile{Size: info.Size(), ModifiedAt: info.ModTime()}
+				changed = true
+			}
+		}
+		if !w.seen[u.DestPath] {
+			w.seen[u.DestPath] = true
+			w.rec.DestPaths = append(w.rec.DestPaths, u.DestPath)
+		}
 	}
 	w.rec.BytesDone = u.BytesDone
 	w.rec.TotalBytes = u.TotalBytes
@@ -181,8 +226,7 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 }
 
-// Finalize marks the terminal status (complete with the published display
-// identity, or failed with the error) and writes the final record.
+// Finalize marks the terminal status (complete, stopped or failed) and writes the final record.
 func (w *ActivityWriter) Finalize(status, display string, err error) {
 	if w == nil {
 		return

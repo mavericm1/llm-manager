@@ -161,7 +161,7 @@ func (m *Model) openPathsForm() tea.Cmd {
 			p := svc.Paths()
 			m.addActivity(fmt.Sprintf("storage paths updated: models=%s engines=%s state=%s",
 				p.ModelsDir(), p.EnginesDir(), p.StateHome()))
-			return nil
+			return m.refreshModels()
 		},
 	}
 	return m.openModal(f)

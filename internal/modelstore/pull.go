@@ -51,6 +51,8 @@ const (
 
 // PullProgress is one pull progress notification (aggregate and per-file).
 type PullProgress struct {
+	// MMProj is known as soon as the plan resolves, even if its transfer is queued.
+	MMProj string
 	// Phase is the current pull stage.
 	Phase PullPhase
 	// RelativePath is the member relative path, or "" for set-level events.
@@ -67,21 +69,74 @@ type PullProgress struct {
 	ResumedFrom int64
 	// TotalBytes is the expected total size, or 0 when unknown.
 	TotalBytes int64
+	// SetBytesTransferred includes reused files and resumed prefixes across
+	// all members. SetTotalBytes is zero until every size is known.
+	SetBytesTransferred int64
+	SetTotalBytes       int64
 	// MembersDone is the number of members fully on disk and verified.
 	MembersDone int
 	// MembersTotal is the total number of members in the plan.
 	MembersTotal int
 }
 
+// OverallPhase keeps individual workers from reporting a completed model while
+// other files are still downloading.
+func (p PullProgress) OverallPhase() PullPhase {
+	if p.RelativePath != "" && p.MembersTotal > 0 {
+		switch p.Phase {
+		case PullPhaseReused:
+			return PullPhaseChecking
+		case PullPhaseProbing, PullPhaseDownloading, PullPhaseVerifying, PullPhaseComplete:
+			if p.SetTotalBytes > 0 && p.SetBytesTransferred == p.SetTotalBytes {
+				return PullPhaseVerifying
+			}
+			return PullPhaseDownloading
+		}
+	}
+	return p.Phase
+}
+
+// withSetProgress is called after metadata probes. pullPlanned serializes
+// callbacks from parallel workers. Each file reports an absolute offset,
+// including any resumed prefix, so replace its previous contribution.
+func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) func(PullProgress) {
+	var total, held int64
+	for _, member := range members {
+		if member.ExpectedSize <= 0 {
+			total = 0
+			break
+		}
+		total += member.ExpectedSize
+	}
+	offsets := make(map[string]int64, len(members))
+	return func(p PullProgress) {
+		if p.RelativePath != "" {
+			offset := p.BytesTransferred
+			if p.Phase == PullPhaseProbing {
+				offset = p.ResumedFrom
+			}
+			held += offset - offsets[p.RelativePath]
+			offsets[p.RelativePath] = offset
+		}
+		p.SetBytesTransferred = held
+		p.SetTotalBytes = total
+		emit(p)
+	}
+}
+
 // PullOptions controls one pull.
 type PullOptions struct {
+	// GGUFFile selects a specific weight set when a quant is shared.
+	GGUFFile string
+	// UpdateFrom is the original set digest for the activity journal only.
+	UpdateFrom string
 	// Quant is an explicit CLI quantization override (merged with the
 	// reference/alias quant by 1C; conflicting values are rejected there).
 	Quant string
 	// IncludeVision requests the vision projector (mmproj) member.
 	IncludeVision bool
 	// MMProjSelector disambiguates when the repository has more than one
-	// projector (substring match on basenames, must match exactly one).
+	// projector (exact repo path or unique substring of the basename).
 	MMProjSelector string
 	// Refresh forces the full pipeline even when a pinned-commit reference
 	// could be reused offline (ARCHITECTURE.md §2: "refreshing a moving
@@ -151,11 +206,15 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
-				Phase:        string(p.Phase),
+				Downloaded:   p.Phase == PullPhaseComplete && p.RelativePath != "",
+				UpdateFrom:   opts.UpdateFrom,
+				GGUFFile:     opts.GGUFFile,
+				MMProj:       p.MMProj,
+				Phase:        string(p.OverallPhase()),
 				Detail:       p.RelativePath,
 				DestPath:     p.DestPath,
-				BytesDone:    p.BytesTransferred,
-				TotalBytes:   p.TotalBytes,
+				BytesDone:    p.SetBytesTransferred,
+				TotalBytes:   p.SetTotalBytes,
 				ResumedFrom:  p.ResumedFrom,
 				MembersDone:  p.MembersDone,
 				MembersTotal: p.MembersTotal,
@@ -167,7 +226,9 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 	}
 	set, err := m.pullInternal(ctx, input, opts)
 	if rec != nil {
-		if err != nil {
+		if errors.Is(err, context.Canceled) {
+			rec.Finalize(download.ActivityStopped, "", nil)
+		} else if err != nil {
 			rec.Finalize(download.ActivityFailed, "", err)
 		} else {
 			rec.Finalize(download.ActivityComplete, pullActivityDisplay(set), nil)
@@ -199,13 +260,14 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Enrichment captured for progress events once the plan is resolved
 	// (canonical ref + per-member destination paths).
 	var destByRel map[string]string
-	canonicalRef := ""
+	var canonicalRef, mmproj string
 	emit := func(p PullProgress) {
 		if p.RelativePath != "" && destByRel != nil {
 			p.DestPath = destByRel[p.RelativePath]
 		}
 		if canonicalRef != "" {
 			p.CanonicalRef = canonicalRef
+			p.MMProj = mmproj
 		}
 		if opts.OnProgress != nil {
 			opts.OnProgress(p)
@@ -235,6 +297,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Step 1: resolve the reference (Hub queries; no locks held).
 	emit(PullProgress{Phase: PullPhaseResolving})
 	plan, err := m.resolver.Resolve(ctx, input, opts.Quant, aliases.PlanOptions{
+		GGUFFile:       opts.GGUFFile,
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProjSelector,
 	})
@@ -271,6 +334,9 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	destByRel = make(map[string]string, len(plan.Members))
 	for i, mem := range plan.Members {
 		destByRel[mem.RelativePath] = dests[i]
+		if mem.Role == aliases.RoleMMProj {
+			mmproj = mem.RelativePath
+		}
 	}
 
 	// Step 2: resolve missing trusted metadata via 1D probe (Hub queries;
@@ -289,7 +355,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 		}
 	}
 
-	return m.pullPlanned(ctx, input, plan, dests, emit, opts.Label)
+	return m.pullPlanned(ctx, input, plan, dests, withSetProgress(plan.Members, emit), opts.Label)
 }
 
 func (m *Manager) probeMissingMetadata(ctx context.Context, input string, plan *aliases.MemberPlan, indices []int, emit func(PullProgress)) error {
@@ -665,14 +731,24 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 			continue
 		}
 		projector := ""
+		matchesFile := opts.GGUFFile == ""
 		for _, mem := range s.Members {
+			if mem.Role == aliases.RoleModel && s.Format == aliases.FormatGGUF && mem.RelativePath == opts.GGUFFile {
+				matchesFile = true
+			}
 			if mem.Role == aliases.RoleMMProj {
-				projector = filepath.Base(mem.RelativePath)
+				projector = mem.RelativePath
 			}
 		}
-		if (projector != "") != opts.IncludeVision ||
-			(opts.IncludeVision && !strings.Contains(strings.ToLower(projector), strings.ToLower(opts.MMProjSelector))) {
+		if !matchesFile || (projector != "") != opts.IncludeVision {
 			continue
+		}
+		if sel := opts.MMProjSelector; opts.IncludeVision && sel != "" && projector != sel {
+			// A saved path must not reuse a different projector with the same basename.
+			if strings.HasSuffix(strings.ToLower(sel), ".gguf") ||
+				!strings.Contains(strings.ToLower(filepath.Base(projector)), strings.ToLower(sel)) {
+				continue
+			}
 		}
 		if found {
 			return store.ModelSet{}, false, nil // ambiguous: run the full pipeline

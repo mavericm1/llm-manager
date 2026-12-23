@@ -932,5 +932,5 @@ func (m *Model) viewCatalog() string {
 	}
 	return pane("Catalog (catalog list — live provisioning status)", true, header+renderTable(
 		[]string{"id", "ref", "quant", "policy", "engine ver", "router", "status"},
-		rows, m.catalog.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+		rows, m.catalog.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }

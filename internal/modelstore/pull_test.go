@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -310,7 +312,32 @@ func TestPullSplitShardsAndMMProj(t *testing.T) {
 	ms, paths := newTestManager(t, srv.URL, nil)
 	ctx := context.Background()
 
-	set := mustPull(t, ms, "hf:TestOrg/BigRepo:Q4_K_M", PullOptions{IncludeVision: true})
+	total := int64(len(shard0) + len(shard1) + len(mmproj))
+	var last int64
+	set := mustPull(t, ms, "hf:TestOrg/BigRepo:Q4_K_M", PullOptions{IncludeVision: true, OnProgress: func(p PullProgress) {
+		if p.MembersTotal == 0 {
+			return
+		}
+		records, err := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
+		if err != nil || len(records) != 1 {
+			t.Errorf("activity records = %d, error = %v", len(records), err)
+			return
+		}
+		r := records[0]
+		if p.Phase == PullPhaseComplete && p.RelativePath != "" && r.Downloaded[p.DestPath].Size != p.TotalBytes {
+			t.Errorf("missing completed file in journal: %s", p.RelativePath)
+		}
+		if r.MMProj != "mmproj-model-f16.gguf" {
+			t.Errorf("journal projector = %q before all members finish", r.MMProj)
+		}
+		if r.TotalBytes != total || r.BytesDone < last || r.BytesDone > total {
+			t.Errorf("%s: Downloads shows %d/%d after %d bytes, want total %d", p.Phase, r.BytesDone, r.TotalBytes, last, total)
+		}
+		last = r.BytesDone
+	}})
+	if last != total {
+		t.Errorf("final bytes = %d, want %d", last, total)
+	}
 	if len(set.Members) != 3 {
 		t.Fatalf("Members = %d, want 3", len(set.Members))
 	}
@@ -539,7 +566,7 @@ func TestPinnedReuseHonorsSelection(t *testing.T) {
 	hub.addFile("model-Q4_K_M.gguf", buildSyntheticGGUF(t, "llama", 3, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 2) }))
 	hub.addFile("model-Q8_0.gguf", buildSyntheticGGUF(t, "llama", 4, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 3) }))
 	hub.addFile("mmproj-model-f16.gguf", buildMMProjGGUF(t))
-	hub.addFile("mmproj-model-f32.gguf", buildMMProjGGUF(t))
+	hub.addFile("vision/mmproj-model-f32.gguf", buildMMProjGGUF(t))
 	ms, _ := newTestManager(t, srv.URL, nil)
 	ref := "hf:TestOrg/SharedRepo"
 	pin := "@" + hub.commit
@@ -555,7 +582,35 @@ func TestPinnedReuseHonorsSelection(t *testing.T) {
 		}
 	}
 	srv.Close()
+	mustPull(t, ms, ref+pin, PullOptions{Quant: "q4_k_m", IncludeVision: true, MMProjSelector: "vision/mmproj-model-f32.gguf"})
 	if set := mustPull(t, ms, ref+pin, PullOptions{Quant: "q4_k_m"}); set.SetDigest != first.SetDigest {
 		t.Error("offline lookup changed selection")
+	}
+}
+
+func TestSetProgressInterleavedOffsets(t *testing.T) {
+	members := []aliases.PlannedMember{
+		{RelativePath: "a", ExpectedSize: 100},
+		{RelativePath: "b", ExpectedSize: 200},
+		{RelativePath: "cached", ExpectedSize: 50},
+	}
+	var got PullProgress
+	emit := withSetProgress(members, func(p PullProgress) { got = p })
+	for _, step := range []struct {
+		event PullProgress
+		want  int64
+	}{
+		{PullProgress{RelativePath: "cached", Phase: PullPhaseReused, BytesTransferred: 50}, 50},
+		{PullProgress{RelativePath: "a", Phase: PullPhaseProbing, ResumedFrom: 40}, 90},
+		{PullProgress{RelativePath: "b", Phase: PullPhaseDownloading, BytesTransferred: 10}, 100},
+		{PullProgress{RelativePath: "a", Phase: PullPhaseDownloading, BytesTransferred: 100}, 160},
+		{PullProgress{RelativePath: "a", Phase: PullPhaseComplete, BytesTransferred: 100}, 160},
+		{PullProgress{RelativePath: "b", Phase: PullPhaseVerifying, BytesTransferred: 200}, 350},
+		{PullProgress{Phase: PullPhaseCommitting}, 350},
+	} {
+		emit(step.event)
+		if got.SetBytesTransferred != step.want || got.SetTotalBytes != 350 || got.BytesTransferred != step.event.BytesTransferred {
+			t.Fatalf("%s: got %+v, want %d/350 with original file offset", step.event.Phase, got, step.want)
+		}
 	}
 }
