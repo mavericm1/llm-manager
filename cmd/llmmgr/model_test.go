@@ -145,3 +145,17 @@ func TestRmRequiresConfirmation(t *testing.T) {
 		t.Fatalf("sets after aborted rm = %d, want 1", len(sets))
 	}
 }
+
+func TestInspectSizeMismatch(t *testing.T) {
+	app := newTestApp(t)
+	src := copyModelFixture(t)
+	if dispatchCLI(app, "import", src, "--alias", "sample") != 0 {
+		t.Fatal("import failed")
+	}
+	if err := os.Truncate(src, 1); err != nil {
+		t.Fatal(err)
+	}
+	if dispatchCLI(app, "inspect", "sample") != 0 || !strings.Contains(app.Stdout.(*safeBuffer).String(), "[mismatch]") {
+		t.Fatal("expected size mismatch")
+	}
+}

@@ -57,7 +57,7 @@ func TestImportCopyMode(t *testing.T) {
 	if set.Repo != "my-model" {
 		t.Errorf("Repo = %q, want sanitized stem my-model", set.Repo)
 	}
-	wantRev := "sha256-" + sha256Hex(fixture)[:12]
+	wantRev := "sha256-" + set.SetDigest[:12]
 	if set.Revision != wantRev {
 		t.Errorf("Revision = %q, want content-based %q", set.Revision, wantRev)
 	}
@@ -324,5 +324,72 @@ func TestImportWithMMProj(t *testing.T) {
 	}
 	if !got["weights"] || !got["mmproj"] {
 		t.Errorf("resolved roles = %v, want weights + mmproj", got)
+	}
+}
+
+func TestImportOwnershipAndCleanup(t *testing.T) {
+	for _, copyFirst := range []bool{true, false} {
+		ms, paths := newTestManager(t, "", nil)
+		src := filepath.Join(t.TempDir(), "model.gguf")
+		if err := os.WriteFile(src, readFixture(t), 0600); err != nil {
+			t.Fatal(err)
+		}
+		sets := map[bool]store.ModelSet{}
+		for _, mode := range []bool{copyFirst, !copyFirst} {
+			set, err := ms.Import(t.Context(), src, ImportOptions{Copy: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sets[mode] = set
+		}
+		if sets[true].BaseDir == sets[false].BaseDir {
+			t.Fatal("shared ownership")
+		}
+		if err := os.Remove(src); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ms.ResolveMembers(t.Context(), sets[true]); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []bool{copyFirst, !copyFirst} {
+			set := sets[mode]
+			if _, err := ms.Remove(t.Context(), set.SetDigest); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(filepath.Join(paths.DataHome(), set.BaseDir, "model.gguf")); !os.IsNotExist(err) {
+				t.Errorf("managed file left behind: %v", err)
+			}
+		}
+	}
+}
+
+func TestReimportAliases(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	src := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(src, readFixture(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, snapshot := range []bool{false, true} {
+		importFile, path, prefix := ms.Import, src, "model"
+		if snapshot {
+			importFile, path, prefix = ms.ImportSnapshotDir, writeSnapshotDir(t), "snapshot"
+		}
+		first, err := importFile(t.Context(), path, ImportOptions{Aliases: []string{prefix}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := importFile(t.Context(), path, ImportOptions{Aliases: []string{prefix, prefix + "2"}})
+		if err != nil || len(again.Aliases) != 2 {
+			t.Fatalf("aliases %v: %v", again.Aliases, err)
+		}
+		for _, name := range []string{prefix, prefix + "2"} {
+			got, err := ms.Lookup(t.Context(), name)
+			if err != nil || got.SetDigest != first.SetDigest {
+				t.Fatalf("lookup %s: %v", name, err)
+			}
+		}
+	}
+	if _, err := ms.Import(t.Context(), src, ImportOptions{Aliases: []string{"snapshot"}}); !errors.Is(err, ErrAmbiguousModel) {
+		t.Fatalf("alias conflict: %v", err)
 	}
 }

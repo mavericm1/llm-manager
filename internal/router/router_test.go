@@ -12,6 +12,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 )
 
 func TestHealthzIndependentOfColdModelState(t *testing.T) {
@@ -357,5 +358,21 @@ func TestMalformedModelFieldIs400(t *testing.T) {
 	}
 	if got := loader.startCount(); got != 0 {
 		t.Errorf("loader starts = %d, want 0 for malformed bodies", got)
+	}
+}
+
+func TestSharedAliasesUseResidentModelID(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := func(id string) CatalogEntry {
+		return CatalogEntry{PublicID: id, Workload: newTestWorkload(t, "shared", id), Capabilities: fake.DefaultCapabilities(), Provisioned: true, Adapter: llama.NewAdapter(nil)}
+	}
+	_, srv := testRouter(t, Config{}, loader, entry("first"), entry("second"))
+	for _, id := range []string{"first", "second"} {
+		resp := postJSON(t, srv, "/v1/chat/completions", chatBody(id, false))
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 || loader.startCount() != 1 || loader.handle(0).Server().LastModel() != "first" {
+			t.Fatalf("wrong resident for %s: status %d, starts %d", id, resp.StatusCode, loader.startCount())
+		}
 	}
 }

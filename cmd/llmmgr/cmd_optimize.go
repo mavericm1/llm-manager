@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -124,7 +125,7 @@ func optimizeCommand(app *App, args []string) int {
 	}
 
 	base := adapters.Workload{
-		ID:       workloadID(set, engines[0]),
+		ID:       workloads.WorkloadID(set, engines[0]),
 		ModelSet: set,
 		Members:  members,
 		Engine:   engines[0],
@@ -183,7 +184,7 @@ type optimizeProfileSet struct {
 // package (optionally restricted to one engine family).
 func optimizeEngines(ctx context.Context, app *App, family, engineBin string) ([]adapters.EngineRef, error) {
 	if bin := strings.TrimSpace(engineBin); bin != "" {
-		ref, err := externalEngineRef(bin)
+		ref, err := workloads.ExternalEngineRef(bin)
 		if err != nil {
 			return nil, err
 		}

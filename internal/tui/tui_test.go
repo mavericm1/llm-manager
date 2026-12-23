@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -152,7 +153,7 @@ func TestShortDigest(t *testing.T) {
 func TestWorkloadID(t *testing.T) {
 	set := store.ModelSet{SetDigest: strings64("ab")}
 	ref := adapters.EngineRef{Digest: strings64("cd")}
-	id := workloadID(set, ref)
+	id := workloads.WorkloadID(set, ref)
 	if len(id) != 25 || id[12] != '-' {
 		t.Errorf("workloadID = %q, want <12>-<12>", id)
 	}

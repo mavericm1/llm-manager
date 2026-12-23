@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
+	workloads "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/tui"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -600,7 +602,7 @@ func TestExplicitEngineFilterStrictNoSilentFallback(t *testing.T) {
 	// SM86 host + explicit --engine llamAmpere: the SM86-only llamAmpere
 	// prebuilt recipe fits (verified CUDA, driver above its floor).
 	sm86 := syntheticHost("86")
-	winner, _, ok := selectEmbeddedPrebuiltRecipe(entries, sm86, workloadRequest{
+	winner, _, ok := workloads.SelectEmbeddedPrebuiltRecipe(entries, sm86, workloadRequest{
 		EngineFamily: "llamAmpere",
 		Set:          gguf,
 	})
@@ -616,7 +618,7 @@ func TestExplicitEngineFilterStrictNoSilentFallback(t *testing.T) {
 	// family filter rejects every other recipe STRICTLY. llama.cpp/prebuilt-
 	// cuda12 DOES cover SM 89, but it must NEVER be a silent fallback.
 	sm89 := syntheticHost("89")
-	_, rejections, ok := selectEmbeddedPrebuiltRecipe(entries, sm89, workloadRequest{
+	_, rejections, ok := workloads.SelectEmbeddedPrebuiltRecipe(entries, sm89, workloadRequest{
 		EngineFamily: "llamAmpere",
 		Set:          gguf,
 	})
@@ -750,7 +752,7 @@ func TestGPULayersBackendConstraint(t *testing.T) {
 
 	// (a) CUDA host + --gpu-layers 0: the CPU-only selection wins even
 	// though cuda recipes fit the host.
-	winner, _, ok := selectEmbeddedPrebuiltRecipe(entries, cudaHost, workloadRequest{
+	winner, _, ok := workloads.SelectEmbeddedPrebuiltRecipe(entries, cudaHost, workloadRequest{
 		Set:     gguf,
 		Options: adapters.RuntimeOptions{GPULayers: &zero},
 	})
@@ -760,7 +762,7 @@ func TestGPULayersBackendConstraint(t *testing.T) {
 
 	// (b) CUDA host + --gpu-layers 8: a GPU backend is required; cuda
 	// outranks cpu and llama.cpp is preferred on auto.
-	winner, _, ok = selectEmbeddedPrebuiltRecipe(entries, cudaHost, workloadRequest{
+	winner, _, ok = workloads.SelectEmbeddedPrebuiltRecipe(entries, cudaHost, workloadRequest{
 		Set:     gguf,
 		Options: adapters.RuntimeOptions{GPULayers: &eight},
 	})
@@ -771,7 +773,7 @@ func TestGPULayersBackendConstraint(t *testing.T) {
 	// (c) CPU-only host + --gpu-layers 8: cuda/vulkan recipes fail host
 	// compatibility and CPU recipes fail the gpu-layers rule — nothing fits
 	// and every rejection carries a concrete reason.
-	_, rejections, ok := selectEmbeddedPrebuiltRecipe(entries, cpuHost, workloadRequest{
+	_, rejections, ok := workloads.SelectEmbeddedPrebuiltRecipe(entries, cpuHost, workloadRequest{
 		Set:     gguf,
 		Options: adapters.RuntimeOptions{GPULayers: &eight},
 	})
@@ -792,5 +794,33 @@ func TestGPULayersBackendConstraint(t *testing.T) {
 	}
 	if !sawCUDAReason {
 		t.Errorf("the cuda recipe must be rejected by host compatibility; rejections: %+v", rejections)
+	}
+}
+
+func TestCLIAndTUIExplainSameColdStart(t *testing.T) {
+	a := newTestApp(t)
+	a.DisableEmbeddedAutoInstall = false
+	s, err := tui.NewService(tui.ServiceConfig{Paths: a.Paths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := workloadRequest{EngineFamily: "unsupported-family", Set: store.ModelSet{Format: "gguf"}, AllowAcquire: true}
+	cli, err := a.workloads().ExplainWorkload(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ExplainWorkload(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, report := range []string{cli, preview} {
+		if !strings.Contains(report, "rejected recipes:") || !strings.Contains(report, "unsupported-family") {
+			t.Fatalf("missing recipe rejection: %s", report)
+		}
+	}
+	_, first, _ := strings.Cut(cli, "rejected recipes:")
+	_, second, _ := strings.Cut(preview, "rejected recipes:")
+	if first != second {
+		t.Fatal("CLI and TUI recipe selection reports differ")
 	}
 }

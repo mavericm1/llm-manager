@@ -357,7 +357,7 @@ func (s *Supervisor) startAttempt(
 				State:          string(adapters.StateStarting),
 				CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 			}
-			if err := s.recordLease(ctx, lease); err != nil {
+			if err := s.recordLease(ctx, lease, w.ModelSet.BaseDir); err != nil {
 				s.abortLiveAttempt(child, "")
 				return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: record process lease: %w", instanceID, err)}
 			}

@@ -22,14 +22,11 @@ import (
 // purely in-memory (lease calls are no-ops), which keeps unit tests hermetic.
 
 // recordLease appends one process lease to engineInventory.json.
-func (s *Supervisor) recordLease(ctx context.Context, lease store.ProcessLease) error {
+func (s *Supervisor) recordLease(ctx context.Context, lease store.ProcessLease, baseDir string) error {
 	if s.store == nil {
 		return nil
 	}
-	if err := s.store.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
-		doc.Leases = append(doc.Leases, lease)
-		return nil
-	}); err != nil {
+	if err := s.store.RecordProcessLease(ctx, lease, baseDir); err != nil {
 		return fmt.Errorf("supervisor: record lease %q: %w", lease.LeaseID, err)
 	}
 	return nil

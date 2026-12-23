@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"io"
+	"io/fs"
 	"os"
 
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -95,6 +95,11 @@ func (s *Store[T]) Update(ctx context.Context, fn func(*T) error) error {
 		return err
 	}
 	defer ml.Unlock()
+	return s.updateLocked(fn)
+}
+
+// updateLocked requires the caller to hold this store's exclusive lock.
+func (s *Store[T]) updateLocked(fn func(*T) error) error {
 	doc, err := s.readLocked()
 	if err != nil {
 		return err

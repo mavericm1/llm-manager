@@ -239,3 +239,13 @@ Plus:
       `readelf -l`).
 - [ ] `ARCHITECTURE.md` / `AGENTGUIDE.md` untouched (frozen).
 - [ ] `flake.lock` / `go.sum` committed, no secrets or binaries committed.
+
+## Updating command documentation
+
+After changing built-in command or subcommand help, regenerate the [CLI reference](cli.md) and commit the result.
+
+```sh
+nix develop --command go test ./cmd/llmmgr -run '^TestCLIReference$' -update-cli-reference
+```
+
+The normal Go suite compares the generated text to the tracked file. The [offline example](model-management.md#offline-smoke-test) uses the tracked model fixture.

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 )
@@ -103,4 +104,45 @@ func (m *Manager) IsEngineDigestProtected(ctx context.Context, digest string) (b
 		}
 	}
 	return false, nil
+}
+
+// UpdateModelForRemoval serializes the final lease check and removal with
+// RecordProcessLease. Both operations lock modelInventory before engineInventory.
+// The caller releases all store locks before unlinking any model files.
+func (m *Manager) UpdateModelForRemoval(ctx context.Context, digest string, fn func(*ModelInventoryDoc, bool) error) error {
+	lock, err := m.LockMany(ctx, StoreModelInventory)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	active, err := m.IsModelSetActive(ctx, digest)
+	if err != nil {
+		return err
+	}
+	return m.modelInventory.updateLocked(func(doc *ModelInventoryDoc) error { return fn(doc, active) })
+}
+
+// RecordProcessLease checks that a managed set still exists after spawn.
+// A racing removal either observes the new lease or wins first, in which
+// case the supervisor aborts the child. Absolute paths are standalone
+// workloads without inventory entries.
+func (m *Manager) RecordProcessLease(ctx context.Context, lease ProcessLease, baseDir string) error {
+	if strings.HasPrefix(baseDir, "models/") {
+		lock, err := m.LockShared(ctx, StoreModelInventory)
+		if err != nil {
+			return err
+		}
+		defer lock.Unlock()
+		doc, err := m.modelInventory.readLocked()
+		if err != nil {
+			return err
+		}
+		if set, ok := doc.Sets[lease.ModelSetDigest]; !ok || set.BaseDir != baseDir {
+			return fmt.Errorf("model set %s removed or relocated during startup", lease.ModelSetDigest)
+		}
+	}
+	return m.engineInventory.Update(ctx, func(doc *EngineInventoryDoc) error {
+		doc.Leases = append(doc.Leases, lease)
+		return nil
+	})
 }

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -19,59 +19,33 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
-// This file implements the cold-start AUTO-INSTALL of a matching embedded
-// prebuilt-upstream engine (owner-approved prebuilt-first policy,
-// ARCHITECTURE.md §1/§4): when `llmmgr run` resolves a workload on a host
-// with NO installed engine and NO signed-registry candidates, the manager
-// selects the best mode = "prebuilt" recipe from the embedded catalog,
-// verifies and installs it through the exact same verified path as
-// 'llmmgr engine install-prebuilt', and resolves the resulting executable.
-//
-// The auto-install is strictly gated (resolveEngineRef):
-//
-//   - ONLY `run` may acquire: serve's workload request carries
-//     AllowAcquire=false, so the router NEVER downloads (unprovisioned
-//     catalog entries answer 503 instead),
-//   - a signed registry (len(view.Artifacts) != 0) or any installed engine
-//     always keeps resolver precedence — the embedded catalog is the
-//     LAST resort, never a silent override,
-//   - a trust-policy rejection (a revoked digest or a pinned variant) is
-//     NEVER bypassed: if the resolver rejected a candidate because it is
-//     revoked or pinned, the auto-install refuses to work around it,
-//   - explicit --engine / --variant / --backend filters restrict the
-//     selection STRICTLY (a user override never silently falls back to a
-//     different recipe),
-//   - the model format must be supported by the recipe, and an explicit
-//     --gpu-layers 0 restricts selection to CPU backends while a non-zero
-//     --gpu-layers requires a GPU (cuda/vulkan) backend.
-
 // embeddedRecipeCatalog resolves the recipe catalog filesystem and root
 // used by the cold-start auto-install: App.RecipesFS (or the catalog
 // EMBEDDED in this binary when nil) and App.RecipesRoot (default
 // "recipes", the //go:embed prefix of the embedded catalog).
-func (a *App) embeddedRecipeCatalog() (fs.FS, string) {
+func (a *Service) embeddedRecipeCatalog() (fs.FS, string) {
 	fsys := a.RecipesFS
 	if fsys == nil {
 		fsys = llmmanager.EmbeddedRecipes
 	}
 	root := strings.TrimSpace(a.RecipesRoot)
 	if root == "" {
-		root = embeddedRecipesRoot
+		root = "recipes"
 	}
 	return fsys, root
 }
 
-// embeddedRejection is one embedded prebuilt recipe the cold-start selector
+// RecipeRejection is one embedded prebuilt recipe the cold-start selector
 // considered and rejected, paired with the concrete reason (so `--explain`
 // can report every candidate, never silently dropping one).
-type embeddedRejection struct {
+type RecipeRejection struct {
 	// Key is the "<name>/<variant>" catalog key.
 	Key string
 	// Reason is the human-readable rejection cause.
 	Reason string
 }
 
-// selectEmbeddedPrebuiltRecipe picks the best mode = "prebuilt" recipe from
+// SelectEmbeddedPrebuiltRecipe picks the best mode = "prebuilt" recipe from
 // the catalog for one workload on one host. It is a PURE function (no I/O,
 // no clock): the caller supplies the discovered entries, the host snapshot
 // and the request. It enforces every cold-start invariant:
@@ -92,42 +66,42 @@ type embeddedRejection struct {
 // It returns the winning entry (ok = true) or, when nothing fits, the empty
 // entry together with EVERY rejection and its reason (ok = false) so the
 // `--explain` report can show concrete constraints.
-func selectEmbeddedPrebuiltRecipe(entries []installer.RecipeEntry, host hwdetect.Snapshot, req workloadRequest) (installer.RecipeEntry, []embeddedRejection, bool) {
+func SelectEmbeddedPrebuiltRecipe(entries []installer.RecipeEntry, host hwdetect.Snapshot, req Request) (installer.RecipeEntry, []RecipeRejection, bool) {
 	familyIsAuto := req.EngineFamily == "" || req.EngineFamily == resolver.EngineFamilyAuto
 	var candidates []installer.RecipeEntry
-	var rejections []embeddedRejection
+	var rejections []RecipeRejection
 
 	for _, entry := range entries {
 		if entry.Mode != store.ModePrebuilt {
 			continue // mode = "build" recipes are never auto-installed
 		}
 		if !familyIsAuto && entry.Name != req.EngineFamily {
-			rejections = append(rejections, embeddedRejection{entry.Key(),
+			rejections = append(rejections, RecipeRejection{entry.Key(),
 				fmt.Sprintf("engine family filter %q does not match %q", req.EngineFamily, entry.Name)})
 			continue
 		}
 		if req.Variant != "" && entry.Variant != req.Variant {
-			rejections = append(rejections, embeddedRejection{entry.Key(),
+			rejections = append(rejections, RecipeRejection{entry.Key(),
 				fmt.Sprintf("variant filter %q does not match %q", req.Variant, entry.Variant)})
 			continue
 		}
 		if req.Backend != "" && entry.Compatibility.Backend != req.Backend {
-			rejections = append(rejections, embeddedRejection{entry.Key(),
+			rejections = append(rejections, RecipeRejection{entry.Key(),
 				fmt.Sprintf("backend filter %q does not match %q", req.Backend, entry.Compatibility.Backend)})
 			continue
 		}
 		if ok, reason := installer.EvaluateRecipeCompatibility(entry, host); !ok {
-			rejections = append(rejections, embeddedRejection{entry.Key(), reason})
+			rejections = append(rejections, RecipeRejection{entry.Key(), reason})
 			continue
 		}
 		if req.Set.Format != "" && !containsFormat(entry.Compatibility.Formats, req.Set.Format) {
-			rejections = append(rejections, embeddedRejection{entry.Key(),
+			rejections = append(rejections, RecipeRejection{entry.Key(),
 				fmt.Sprintf("recipe supports formats [%s] but the model format is %q",
 					strings.Join(entry.Compatibility.Formats, ", "), req.Set.Format)})
 			continue
 		}
 		if reason, blocked := gpuLayersBackendBlock(req, entry); blocked {
-			rejections = append(rejections, embeddedRejection{entry.Key(), reason})
+			rejections = append(rejections, RecipeRejection{entry.Key(), reason})
 			continue
 		}
 		candidates = append(candidates, entry)
@@ -146,7 +120,7 @@ func selectEmbeddedPrebuiltRecipe(entries []installer.RecipeEntry, host hwdetect
 // GPU backend. A nil GPULayers (auto / engine default) imposes no backend
 // constraint. It returns the rejection reason and whether the recipe is
 // blocked.
-func gpuLayersBackendBlock(req workloadRequest, entry installer.RecipeEntry) (string, bool) {
+func gpuLayersBackendBlock(req Request, entry installer.RecipeEntry) (string, bool) {
 	gl := req.Options.GPULayers
 	if gl == nil {
 		return "", false // auto: no backend constraint from --gpu-layers
@@ -239,15 +213,15 @@ func embeddedAutoInstallPolicyBlocked(decision resolver.Decision) bool {
 // and resolves the resulting executable. It is only reached when the
 // caller's gate authorized acquisition (run with AllowAcquire, no
 // signed-registry candidates, no installed engine, no policy rejection).
-func (a *App) autoInstallEmbeddedPrebuilt(ctx context.Context, req workloadRequest, host hwdetect.Snapshot, decision resolver.Decision) (adapters.EngineRef, error) {
+func (a *Service) autoInstallEmbeddedPrebuilt(ctx context.Context, req Request, host hwdetect.Snapshot, decision resolver.Decision) (adapters.EngineRef, error) {
 	fsys, root := a.embeddedRecipeCatalog()
 	entries, err := installer.DiscoverRecipes(fsys, root)
 	if err != nil {
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: read recipe catalog: %w", err)
 	}
-	winner, rejections, ok := selectEmbeddedPrebuiltRecipe(entries, host, req)
+	winner, rejections, ok := SelectEmbeddedPrebuiltRecipe(entries, host, req)
 	if req.Explain {
-		a.printEmbeddedAutoInstallExplain(decision, rejections, winner, ok)
+		_, _ = fmt.Fprint(a.Stdout, formatEmbeddedExplain(decision, rejections, winner, ok))
 	}
 	if !ok {
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: no embedded prebuilt recipe matches this request (see the --explain report for the per-recipe reasons)")
@@ -256,7 +230,7 @@ func (a *App) autoInstallEmbeddedPrebuilt(ctx context.Context, req workloadReque
 	// Keep knownRecipes.json populated and inspectable (best effort: the
 	// install itself commits the recipe identity through the verified path).
 	if _, serr := installer.SyncKnownRecipes(ctx, a.Stores(), entries); serr != nil {
-		_, _ = fmt.Fprintf(a.Stderr, "llmmgr: warning: knownRecipes.json sync failed: %v\n", serr)
+		a.Warn("warning: knownRecipes.json sync failed: %v", serr)
 	}
 
 	version := versionString(winner.UpstreamVersion, winner.Revision)
@@ -266,13 +240,11 @@ func (a *App) autoInstallEmbeddedPrebuilt(ctx context.Context, req workloadReque
 	if err != nil {
 		return adapters.EngineRef{}, err
 	}
-	// The cold-start download progress renders on stderr only (TTY bar /
-	// milestone lines); stdout keeps the startup summary machine-clean.
-	pr := NewProgressRenderer(a.Stderr)
-	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, winner, installer.PrebuiltRecipeOptions{
-		Activate:   true,
-		OnProgress: downloadProgressAdapter(pr, winner.Key()),
-	})
+	opts := installer.PrebuiltRecipeOptions{Activate: true}
+	if a.Progress != nil {
+		opts.OnProgress = a.Progress(winner.Key())
+	}
+	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, winner, opts)
 	if err != nil {
 		return adapters.EngineRef{}, fmt.Errorf("llmmgr: auto-install %s: %w", winner.Key(), err)
 	}
@@ -283,11 +255,11 @@ func (a *App) autoInstallEmbeddedPrebuilt(ctx context.Context, req workloadReque
 	return engineRef, nil
 }
 
-// printEmbeddedAutoInstallExplain prints the cold-start auto-install
+// formatEmbeddedExplain renders the cold-start auto-install
 // selection report for --explain: the hardware evidence the decision was
 // made from, every rejected recipe with its reason, and the selected
 // <name>/<variant> <version>. It never prints secrets.
-func (a *App) printEmbeddedAutoInstallExplain(decision resolver.Decision, rejections []embeddedRejection, winner installer.RecipeEntry, ok bool) {
+func formatEmbeddedExplain(decision resolver.Decision, rejections []RecipeRejection, winner installer.RecipeEntry, ok bool) string {
 	var b strings.Builder
 	b.WriteString("embedded prebuilt auto-install:\n")
 	if len(decision.HardwareEvidence) > 0 {
@@ -307,5 +279,12 @@ func (a *App) printEmbeddedAutoInstallExplain(decision resolver.Decision, reject
 	} else {
 		b.WriteString("selected: (none — no embedded prebuilt recipe matches)\n")
 	}
-	_, _ = fmt.Fprint(a.Stdout, b.String())
+	return b.String()
+}
+
+func versionString(upstream string, recipeRevision int) string {
+	return installer.VersionString(store.RegistryArtifact{
+		UpstreamVersion: upstream,
+		RecipeRevision:  recipeRevision,
+	})
 }

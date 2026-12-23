@@ -1,0 +1,169 @@
+# Engines, formats & linkage classes
+
+| Engine / variant | Formats | Linkage class | Runtime requirement | Portability |
+| --- | --- | --- | --- | --- |
+| `llama.cpp/cpu-generic` | GGUF | `fully-static` (musl, Nix `pkgsStatic`) | none | any x86_64 Linux |
+| `llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU (resolver filters on `cpu_features`) | any x86_64 Linux |
+| `llama.cpp/cuda12` | GGUF | `driver-dependent` (CUDA 12.8.1 statically linked, glibc ≥ 2.35, standard loader) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
+| `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
+| `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |
+| `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official b13494 release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
+| `llama.cpp/prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official b13494 release) | Vulkan loader + driver (`libvulkan.so.1`) | any x86_64 Linux with a Vulkan ICD |
+| `llama.cpp/prebuilt-cuda12` | GGUF | `prebuilt-upstream` (official b13494 release + cudart companion) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-metal` | GGUF | `prebuilt-upstream` (official b13494 macOS ARM64 Mach-O bundle + `@rpath` dylibs) | Apple Silicon Metal GPU (macOS system frameworks only — no Python) | Apple Silicon macOS (`darwin/aarch64`) |
+| `mistral.rs/prebuilt-cpu` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any x86_64 Linux |
+| `mistral.rs/prebuilt-cuda128-sm86` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8 / SM 86) | NVIDIA driver (`libcuda.so.1`), SM 86 GPU | Ubuntu 22.04-class distros |
+| `llamAmpere/prebuilt-cuda12-sm86` | GGUF | `prebuilt-upstream` (official llamAmpere v0.9.1.2 release, CUDA 12.4 / SM 86-only SASS, glibc ≥ 2.35) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit; RTX 30-series (Ampere) GPU | Ubuntu 22.04-class distros |
+| `llama.cpp/prebuilt-cpu-aarch64` | GGUF | `prebuilt-upstream` (official b13494 release, glibc ≥ 2.38) | none | any Linux ARM64 (Ubuntu 24.04-class) |
+| `llama.cpp/prebuilt-vulkan-aarch64` | GGUF | `prebuilt-upstream` (official b13494 release) | Vulkan loader + driver (`libvulkan.so.1`) | Linux ARM64 with a Vulkan ICD |
+| `llama.cpp/prebuilt-cuda13` | GGUF | `prebuilt-upstream` (official b13494 CUDA 13.5 release + cudart companion, glibc ≥ 2.38) | NVIDIA driver ≥ 580.65.06 (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 24.04-class distros |
+| `llama.cpp/prebuilt-cuda13-aarch64` | GGUF | `prebuilt-upstream` (official b13494 CUDA 13.5 release + cudart companion, glibc ≥ 2.38) | NVIDIA driver ≥ 580.65.06 (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 24.04-class distros (ARM64) |
+| `mistral.rs/prebuilt-metal` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 macOS ARM64 binary) | Apple Silicon Metal GPU (macOS system frameworks only) | Apple Silicon macOS (`darwin/aarch64`) |
+| `mistral.rs/prebuilt-cpu-aarch64` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, glibc ≥ 2.35) | none | any Linux ARM64 |
+| `mistral.rs/prebuilt-cuda128-sm80` … `sm120` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.8, one asset per SM: 80 / 89 / 90 / 100 / 120) | NVIDIA driver (`libcuda.so.1`), matching-generation GPU | Ubuntu 22.04-class distros |
+| `mistral.rs/prebuilt-cuda129-sm121-aarch64` | safetensors + GGUF | `prebuilt-upstream` (official v0.9.5 release, CUDA 12.9 / SM 121) | NVIDIA driver (`libcuda.so.1`), SM 121 GPU (DGX Spark / GB10) | Ubuntu 22.04-class distros (ARM64) |
+| `prism-llama.cpp/prebuilt-cpu` (+ `-aarch64`), `prebuilt-vulkan` (+ `-aarch64`), `prebuilt-metal` | GGUF | `prebuilt-upstream` (official prism-llama.cpp `prism-b12368-cefef7c` release; x64 glibc ≥ 2.35, Linux ARM64 glibc ≥ 2.38) | none (CPU) / Vulkan loader / Apple Silicon Metal | x86_64 + ARM64 Linux, Apple Silicon macOS |
+| `llama-cpp-turboquant/prebuilt-cpu`, `prebuilt-vulkan` | GGUF | `prebuilt-upstream` (official TurboQuant `tqp-v0.4.0` release, glibc ≥ 2.35) | none (CPU) / Vulkan loader + driver | any x86_64 Linux |
+
+Each packaged engine has a pinned recipe
+(Recipe Schema v1, [`docs/contracts/recipe-schema.md`](contracts/recipe-schema.md))
+and Linux packages must pass the `verify-elf` linkage gate
+(`nix run .#verify-elf -- --help`) before publication. The gate enforces one
+of three linkage classes — `fully-static`, `driver-dependent` and
+`prebuilt-upstream` (the official-upstream-release class added by the
+Option-1 amendment: a bundled `.so` tree resolved inside the immutable
+package root plus an allowlisted host base).
+
+## Prebuilt-first policy: upstream release recipes now ship
+
+The project policy is **prebuilt-first**: when upstream ships release binaries
+that pass our exact linkage/runtime gates, we verify and use them directly
+(`mode = "prebuilt"`) instead of recompiling. The original empirical audit
+([`docs/evidence/upstream-prebuilt-audit.md`](evidence/upstream-prebuilt-audit.md))
+found that **zero** upstream binaries passed the then-frozen `fully-static` /
+`driver-dependent` gates, so it authored nothing. The Option-1 amendment added
+the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
+the embedded catalog now ships upstream recipes that need no
+compilation:
+
+- `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12`,
+  `prebuilt-metal` (release `b13494`) plus the Tier-1 additions
+  `prebuilt-cpu-aarch64`, `prebuilt-vulkan-aarch64`, `prebuilt-cuda13` and
+  `prebuilt-cuda13-aarch64` (CUDA 13.5, driver floor 580.65.06);
+  `mistral.rs/prebuilt-cpu`, `prebuilt-cuda128-sm86` (release `v0.9.5`)
+  plus `prebuilt-metal`, `prebuilt-cpu-aarch64` and the SM fan-out
+  `prebuilt-cuda128-sm80/sm89/sm90/sm100/sm120` +
+  `prebuilt-cuda129-sm121-aarch64`; `llamAmpere/prebuilt-cuda12-sm86`
+  (llamAmpere release `v0.9.1.2`, the RTX 30-series / Ampere SM
+  86-specialized llama.cpp fork); the `prism-llama.cpp` family (CPU /
+  Vulkan / Metal, x86_64 + ARM64, release `prism-b12368-cefef7c`); and
+  the `llama-cpp-turboquant` family (CPU / Vulkan, release `tqp-v0.4.0`)
+  — install with `llmmgr engine install-prebuilt <recipe.toml>` or
+  the embedded-catalog short name `llmmgr engine install-prebuilt
+  llama.cpp/prebuilt-cpu --activate` (see below).
+
+Each is proven end-to-end (build-stage pipeline, live install + inference on
+NixOS, clean Ubuntu 22.04 runtime, NixOS RPATH hardening) in
+[`docs/evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md);
+llamAmpere additionally carries its own audit & proof
+([`docs/evidence/llamampere-prebuilt-proof.md`](evidence/llamampere-prebuilt-proof.md)).
+The from-source recipes remain the fallback and stay pinned (llama.cpp
+`b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
+`llama.cpp/cuda12` **from-source** publication remains **HOLD** pending NVIDIA
+EULA Attachment A review
+([`docs/licensing/publish-status.json`](licensing/publish-status.json)) —
+that HOLD binds artifacts llm-manager builds and stages itself. The
+`prebuilt-cuda12` recipe instead consumes the official upstream asset
+directly (no re-hosting, no redistribution by llm-manager); its upstream
+license and bundled CUDA libraries are the licensor's/upstream's
+redistribution questions ([0F scope
+clarification](licensing/redistribution-review.md)).
+
+- **Drift watch:** [`scripts/check-upstream-releases.sh`](../scripts/check-upstream-releases.sh)
+  compares every recipe family's pinned tag/commit (and prebuilt asset pins)
+  against the latest upstream GitHub releases — `--json` for machines,
+  `--exit-code` for CI/cron drift gates (0 up-to-date, 2 update available,
+  1 error).
+- **Automated bump:** [`scripts/update-prebuilt-recipe.sh`](../scripts/update-prebuilt-recipe.sh)
+  updates a `mode = "prebuilt"` family in place to the newest verified
+  upstream release: it downloads and SHA-256-verifies every pinned asset
+  (companions included), recomputes `executable_path`/`executable_sha256`,
+  re-validates every recipe through the frozen schema validator before any
+  write, and rewrites the TOML surgically (comments/formatting preserved) —
+  `--dry-run` prints the exact planned diff, `--verify-elf` additionally
+  gates every variant through `verify-elf` on the extracted package tree.
+
+## Embedded recipe catalog: the zero-checkout single-binary UX
+
+The recipe catalog is **embedded in the binary** (`//go:embed
+recipes/*/*.toml`, single source of truth — zero duplicated recipe
+files). The one static `llmmgr` binary therefore carries all 32 shipped
+recipes and the super-clean short-name UX works from ANY working directory
+on ANY Linux host with **no repository checkout at all**:
+
+```sh
+# See the whole catalog with a per-recipe verdict for THIS machine
+# (OS/arch, CPU features, glibc, NVIDIA driver/SM, Vulkan):
+llmmgr engine recipes
+llmmgr engine recipes --mode prebuilt     # only the installable prebuilt recipes
+
+# Install by short name — no .toml path, no network fetch of recipes:
+llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
+```
+
+`llmmgr engine recipes` probes the host and prints `RECIPE / MODE /
+BACKEND / LINKAGE / VERSION / HOST COMPAT` (`yes` or `no: <concise
+reason>`) so you see at a glance which recipes fit this machine; unless
+`--no-sync` is given it also upserts the full catalog into
+`knownRecipes.json` (`~/.local/state/llm-manager/`) so it stays populated
+and inspectable. `--json` is the machine-readable surface; `--recipes-dir
+<dir>` discovers a local recipe directory instead of the embedded catalog.
+
+`llmmgr engine install-prebuilt <name>/<variant>` resolves the short name
+against the embedded catalog (or `--recipes-dir`), syncs
+`knownRecipes.json`, and installs through the exact same verified
+prebuilt path (pinned SHA-256, safe extraction, NixOS compatibility
+patch); a `mode = "build"` short name is refused with a pointer to
+`llmmgr engine build`. The historical `<recipe.toml>` file form keeps
+working verbatim (100% backward compatible).
+
+## Cold-start auto-install: one command from a zero host to a running engine
+
+`llmmgr run` (and `llmmgr bench`) bootstrap an engine with **one command** on
+a completely cold host — no checkout, no registry, no manual `engine install`.
+When resolution finds **no installed engine** and **no signed-registry
+candidates**, the manager selects the best matching `mode = "prebuilt"` recipe
+from the catalog embedded in the binary, verifies and installs it through the
+exact same verified path as `llmmgr engine install-prebuilt`, and resolves the
+resulting executable:
+
+```sh
+# Run from the repository root. The fixture is a small test model.
+llmmgr import testdata/models/stories260K-f32.gguf --copy --alias tiny
+llmmgr run tiny --explain
+```
+
+The selection is strictly gated and never overrides your trust decisions:
+
+- **Only `run`/`bench` acquire.** `llmmgr serve` resolves with
+  `AllowAcquire=false`, so the router **never** downloads — unprovisioned
+  catalog entries answer 503 instead.
+- **The signed registry and installed engines keep precedence.** The embedded
+  catalog is the **last resort**: a host with registry candidates or any
+  installed engine never auto-installs.
+- **Revocations and pins are never bypassed.** If the resolver rejected a
+  candidate because its digest is revoked or its variant is pinned, the
+  auto-install refuses to work around it.
+- **Explicit filters restrict strictly.** `--engine`, `--variant` and
+  `--backend` narrow the selection; a non-matching recipe is rejected, never
+  silently replaced by a different engine.
+- **The model format must be supported** by the recipe (a safetensors model
+  skips GGUF-only engines), and `--gpu-layers 0` restricts selection to CPU
+  backends while a non-zero `--gpu-layers` requires a GPU (cuda/vulkan/metal)
+  backend.
+
+`--explain` prints the full cold-start report: the hardware evidence the
+decision was made from, every rejected recipe with its concrete reason, and
+the selected `<name>/<variant> <version>`.

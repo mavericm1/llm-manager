@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -274,7 +275,7 @@ func TestScanImportCatalog(t *testing.T) {
 			continue
 		}
 		// serve-resolution: catalogModelRef → Lookup → ResolveMembers.
-		ref := catalogModelRef(m)
+		ref := workloads.CatalogModelRef(m)
 		resolvedSet, lerr := models.Lookup(t.Context(), ref)
 		if lerr != nil {
 			t.Errorf("catalog %s: Lookup(%q): %v", id, ref, lerr)
@@ -372,7 +373,7 @@ func TestScanImportNestedQuantLayoutCatalog(t *testing.T) {
 	}
 	m := catDoc.Models["qwen4-35b-a3b-ud-q4_k_xl"]
 	models := mustModelManager(t, app)
-	ref := catalogModelRef(m)
+	ref := workloads.CatalogModelRef(m)
 	resolvedSet, lerr := models.Lookup(t.Context(), ref)
 	if lerr != nil {
 		t.Fatalf("catalog %s: Lookup(%q): %v", m.ID, ref, lerr)
@@ -447,7 +448,7 @@ func TestSingleImportCatalog(t *testing.T) {
 		t.Errorf("catalog entry = %+v", m)
 	}
 	models := mustModelManager(t, app)
-	if _, lerr := models.Lookup(t.Context(), catalogModelRef(m)); lerr != nil {
-		t.Errorf("Lookup(%q): %v", catalogModelRef(m), lerr)
+	if _, lerr := models.Lookup(t.Context(), workloads.CatalogModelRef(m)); lerr != nil {
+		t.Errorf("Lookup(%q): %v", workloads.CatalogModelRef(m), lerr)
 	}
 }

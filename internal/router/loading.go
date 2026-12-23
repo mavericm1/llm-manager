@@ -1,0 +1,222 @@
+package router
+
+import (
+	"context"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+)
+
+// beginLoadLocked starts the single shared cold load for one group, creating
+// its slot (and booking the ledger reservation up front when configured).
+// The caller must hold s.mu.
+func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Reservation) {
+	g.loadCtx, g.cancel = context.WithCancel(context.Background())
+	s.metrics.coldLoads.Add(1)
+	slot := &residentSlot{
+		key:         g.key,
+		state:       slotLoading,
+		workload:    wl,
+		reservation: res,
+		group:       g,
+		readyAt:     time.Now(),
+		lastUsedAt:  time.Now(),
+		exited:      make(chan struct{}),
+	}
+	s.slots[g.key] = slot
+	go s.runLoad(slot, g)
+}
+
+// runLoad invokes the ONE loader.Start shared by all of the group's
+// waiters and installs the resulting resident, or fails the group. Every
+// exit path releases the ledger reservation before the waiters are woken.
+func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
+	h, err := s.loader.Start(g.loadCtx, slot.workload)
+	if err != nil {
+		// Telemetry: every loader.Start failure or abort counts (the
+		// waiters still receive the classified outcome below).
+		s.metrics.loadFailures.Add(1)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if g.resolved {
+		// All waiters left before the outcome arrived (disconnect or
+		// timeout hygiene) or Close aborted the load: the load context was
+		// canceled. Tear down any handle that still materialized
+		// SYNCHRONOUSLY so the slot is fully reserved through shutdown —
+		// the next workload never overlaps a dying process — and release
+		// the reservation immediately.
+		if err == nil && h != nil {
+			_ = h.Stop(context.Background())
+		}
+		s.detachSlotLocked(slot)
+		s.pumpLocked()
+		return
+	}
+	g.resolved = true
+	if g.orphanTimer != nil {
+		g.orphanTimer.Stop()
+		g.orphanTimer = nil
+	}
+	if g.cancel != nil {
+		g.cancel() // release the load context resources
+	}
+	if err != nil {
+		// Failed cold load: release the reservation BEFORE failing the
+		// waiters (ReservedBytes returns cleanly to its pre-attempt state).
+		s.history[g.key] = StatusFailed
+		s.detachSlotLocked(slot)
+		s.failGroupLocked(g, err)
+		s.pumpLocked()
+		return
+	}
+	if s.closed {
+		// Shutdown raced the load: do not install a new resident.
+		_ = h.Stop(context.Background())
+		s.detachSlotLocked(slot)
+		s.pumpLocked()
+		return
+	}
+	// Install the resident and admit every waiter with the shared outcome.
+	// If the load finished during OrphanLoadGrace with zero waiters, start
+	// its idle-TTL clock immediately so it stays warm for incoming retries
+	// and unloads cleanly after IdleTTL if nobody arrives.
+	slot.handle = h
+	slot.readyAt = time.Now()
+	slot.lastUsedAt = slot.readyAt
+	slot.idleSince = slot.readyAt
+	slot.state = slotReady
+	s.admitGroupLocked(slot, g)
+	if slot.inFlight == 0 {
+		select {
+		case s.idleReset <- struct{}{}:
+		default:
+		}
+	}
+	go s.watchExit(slot)
+	s.pumpLocked()
+}
+
+// admitGroupLocked hands one in-flight lease to every pending waiter of the
+// group and removes the group. The caller must hold s.mu.
+func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
+	now := time.Now()
+	for _, w := range g.waiters {
+		if w.done {
+			continue
+		}
+		w.done = true
+		slot.inFlight++
+		slot.lastUsedAt = now
+		slot.idleSince = time.Time{}
+		lease := &Lease{workload: slot.workload, s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
+		w.resultCh <- waiterResult{lease: lease} // buffered(1): never blocks
+	}
+	s.removeGroupLocked(g)
+}
+
+// failGroupLocked delivers err to every pending waiter of the group and
+// removes it. The caller must hold s.mu.
+func (s *scheduler) failGroupLocked(g *waitGroup, err error) {
+	for _, w := range g.waiters {
+		if w.done {
+			continue
+		}
+		w.done = true
+		w.resultCh <- waiterResult{err: err} // buffered(1): never blocks
+	}
+	s.removeGroupLocked(g)
+}
+
+// dropWaiter removes one disconnected/timed-out waiter. It removes ONLY
+// that waiter: a shared load stays alive while other waiters still need it.
+// When the last waiter leaves a loading group:
+//   - if a competing workload group is waiting for a slot OR OrphanLoadGrace
+//     is disabled (< 0), the load is canceled immediately;
+//   - otherwise the load keeps running for up to OrphanLoadGrace so a
+//     retrying client can coalesce onto the already-loading (or newly ready)
+//     engine instead of killing it mid-load and restarting from 0%.
+func (s *scheduler) dropWaiter(w *waiter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w.done {
+		return
+	}
+	w.done = true
+	g := w.group
+	for i, ww := range g.waiters {
+		if ww == w {
+			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+			break
+		}
+	}
+	if len(g.waiters) == 0 {
+		if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
+			if s.cfg.OrphanLoadGrace < 0 || s.hasCompetingWaitersLocked(g.key) {
+				s.abortLoadingGroupLocked(g)
+			} else if g.orphanTimer == nil {
+				g.orphanTimer = time.AfterFunc(s.cfg.OrphanLoadGrace, func() {
+					s.onOrphanTimeout(g)
+				})
+			}
+		} else {
+			s.removeGroupLocked(g)
+		}
+	}
+	s.pumpLocked()
+}
+
+// hasCompetingWaitersLocked reports whether any group for a key other than
+// excludeKey currently has at least one active waiter. The caller must hold
+// s.mu.
+func (s *scheduler) hasCompetingWaitersLocked(excludeKey string) bool {
+	for _, other := range s.groups {
+		if other.key != excludeKey && len(other.waiters) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// abortLoadingGroupLocked marks a loading group resolved/abandoned, stops
+// any orphan timer, cancels its load context and detaches it from the
+// queue. The caller must hold s.mu.
+func (s *scheduler) abortLoadingGroupLocked(g *waitGroup) {
+	if g.orphanTimer != nil {
+		g.orphanTimer.Stop()
+		g.orphanTimer = nil
+	}
+	g.resolved = true
+	if g.cancel != nil {
+		g.cancel()
+	}
+	s.removeGroupLocked(g)
+}
+
+// onOrphanTimeout cancels an orphaned loading group if OrphanLoadGrace
+// elapsed with no retry arriving and the load still unfinished.
+func (s *scheduler) onOrphanTimeout(g *waitGroup) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || g.resolved || len(g.waiters) > 0 {
+		return
+	}
+	s.abortLoadingGroupLocked(g)
+	s.pumpLocked()
+}
+
+// removeGroupLocked detaches a group from the queue. The caller must hold
+// s.mu.
+func (s *scheduler) removeGroupLocked(g *waitGroup) {
+	if s.groupByKey[g.key] == g {
+		delete(s.groupByKey, g.key)
+	}
+	for i, gg := range s.groups {
+		if gg == g {
+			s.groups = append(s.groups[:i], s.groups[i+1:]...)
+			break
+		}
+	}
+}

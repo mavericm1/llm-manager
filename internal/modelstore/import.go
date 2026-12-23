@@ -102,7 +102,7 @@ type ImportOptions struct {
 // the reserved local namespace (ARCHITECTURE.md §3: "Give local imports a
 // reserved local namespace and content-based revision"): org "local", a
 // sanitized repo name, and a content-based revision derived from the
-// SHA-256 of the file content.
+// complete set digest, including any projector and symlink target.
 //
 // Split GGUF sets are discovered automatically: when srcPath names a shard
 // ("...-00001-of-00002.gguf"), EVERY sibling shard 00001..0000N is located
@@ -110,7 +110,7 @@ type ImportOptions struct {
 // gguf.VerifyShardFiles, and every shard is hashed and materialized (copy
 // or managed symlink) with role "model". A missing sibling shard fails the
 // import loudly — a split set is never partially imported. Single
-// non-split GGUF imports keep their exact historical behavior.
+// files use the same set-based revision as split models.
 //
 // The source file(s) must exist and be regular files; symlinks are resolved
 // to their canonical targets. GGUF headers are parsed and validated via 1E
@@ -238,23 +238,9 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, derr)
 	}
 
-	// Content-based revision: a single file keeps the historical
-	// file-content digest; a split set (and only it) derives its revision
-	// from the full set digest.
-	rev := "sha256-" + shas[0][:12]
-	if len(shardPaths) > 1 {
-		rev = "sha256-" + setDigest[:12]
-	}
-
-	// Fast path: the identical set is already published — nothing to do.
-	doc, rerr := m.stores.ModelInventory().Read(ctx)
-	if rerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: read inventory: %w", canon, rerr)
-	}
-	if existing, ok := doc.Sets[setDigest]; ok {
-		m.seedSymlinkCache(existing)
-		return existing, nil
-	}
+	// Include the projector and symlink target in the storage identity. A
+	// weight hash alone would let a symlink replace an independent copy.
+	rev := "sha256-" + setDigest[:12]
 
 	// Per-model flock for the local identity; released on every exit path.
 	lock, lerr := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(LocalOrg, repo, rev))
@@ -269,15 +255,9 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, berr)
 	}
 
-	// Re-check under the lock: a concurrent import may have published the
-	// identical set while we were hashing.
-	doc, rerr = m.stores.ModelInventory().Read(ctx)
-	if rerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: read inventory: %w", canon, rerr)
-	}
-	if existing, ok := doc.Sets[setDigest]; ok {
-		m.seedSymlinkCache(existing)
-		return existing, nil
+	// Reuse existing inventories (including legacy single-file revisions).
+	if existing, ok, err := m.reuseImport(ctx, setDigest, opts.Aliases); err != nil || ok {
+		return existing, err
 	}
 
 	if derr := os.MkdirAll(baseAbs, 0o755); derr != nil {
@@ -295,31 +275,23 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 
 	now := nowRFC3339()
 	set := store.ModelSet{
-		SetDigest:      setDigest,
-		Source:         "local:" + repo + "@" + rev,
-		Org:            LocalOrg,
-		Repo:           repo,
-		Revision:       rev,
-		Quant:          aliases.NormalizeQuant(opts.Quant),
-		Format:         aliases.FormatGGUF,
-		Origin:         origin,
-		BaseDir:        baseDir,
-		Members:        members,
-		Metadata:       info.Primary.ToStoreMetadata(),
-		Aliases:        append([]string(nil), opts.Aliases...),
+		SetDigest: setDigest,
+		Source:    "local:" + repo + "@" + rev,
+		Org:       LocalOrg,
+		Repo:      repo,
+		Revision:  rev,
+		Quant:     aliases.NormalizeQuant(opts.Quant),
+		Format:    aliases.FormatGGUF,
+		Origin:    origin,
+		BaseDir:   baseDir,
+		Members:   members,
+		Metadata:  info.Primary.ToStoreMetadata(),
+
 		VerifiedOrigin: VerifiedOriginLocalImport,
 		CreatedAt:      now,
 		LastUsedAt:     now,
 	}
-	if uerr := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
-		d.Sets[setDigest] = set
-		return nil
-	}); uerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: commit inventory: %w", canon, uerr)
-	}
-	// Seed the disposable symlink verification cache (symlink mode only).
-	m.seedSymlinkCache(set)
-	return set, nil
+	return m.publishImport(ctx, set, opts.Aliases)
 }
 
 // materializeImportMember creates the managed file (copy) or managed
@@ -342,9 +314,7 @@ func (m *Manager) materializeImportMember(ctx context.Context, src, dest string,
 					return nil
 				}
 			}
-			if err := os.Remove(dest); err != nil {
-				return fmt.Errorf("remove stale managed copy %s: %w", dest, err)
-			}
+			return fmt.Errorf("managed path %s already exists with different content", dest)
 		} else if !errors.Is(serr, os.ErrNotExist) {
 			return fmt.Errorf("stat %s: %w", dest, serr)
 		}
@@ -360,17 +330,13 @@ func (m *Manager) materializeImportMember(ctx context.Context, src, dest string,
 
 	// Symlink mode: create (or refresh) the managed symlink.
 	if fi, serr := os.Lstat(dest); serr == nil {
-		needCreate := true
+
 		if fi.Mode()&os.ModeSymlink != 0 {
 			if cur, rerr := os.Readlink(dest); rerr == nil && cur == mem.SymlinkTarget {
-				needCreate = false // already the managed link to the canonical target
+				return nil // already the managed link to the canonical target
 			}
 		}
-		if needCreate {
-			if err := os.Remove(dest); err != nil {
-				return fmt.Errorf("remove stale entry at managed path %s: %w", dest, err)
-			}
-		}
+		return fmt.Errorf("managed path %s already exists with different content", dest)
 	} else if !errors.Is(serr, os.ErrNotExist) {
 		return fmt.Errorf("stat %s: %w", dest, serr)
 	}
