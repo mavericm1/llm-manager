@@ -42,20 +42,18 @@ let
     ];
   } ''
     set -euo pipefail
-    mkdir -p "$out"
+    WORK="$(mktemp -d)"
 
-    # 1. Explicit, visible linkage gate (mkStaticCpuEngine already enforced
-    #    this during the engine's postInstall phase).
-    verify-elf --class fully-static --backend cpu ${engine}/bin/smoke
-
-    # 2. Execute the static binary; stdout must match byte for byte.
-    ${engine}/bin/smoke > "$out/actual.txt"
+    # 1. Execute the static binary (mkStaticCpuEngine's installCheckPhase
+    #    already ran verify-elf --class fully-static on it); stdout must match
+    #    byte for byte.
+    ${engine}/bin/smoke > "$WORK/actual.txt"
     printf '%s\n' \
       'smoke: c++17 static ok' \
       'sum=204' \
       'hello from std::iostream on musl static' \
-      > "$out/expected.txt"
-    diff -u "$out/expected.txt" "$out/actual.txt"
+      > "$WORK/expected.txt"
+    diff -u "$WORK/expected.txt" "$WORK/actual.txt"
 
     echo "pkgsStatic-smoke: PASS (fully-static C++17 musl binary builds and runs)"
     touch "$out"

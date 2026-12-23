@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export LC_ALL=C
 # verify-elf.sh — linkage-class ELF verifier for llm-manager engine binaries.
 #
 # Implements the release verification gates from ARCHITECTURE.md §5:
@@ -358,8 +359,8 @@ MAX_REQUIRED=""
 # checked file for the summary output.
 check_glibc_ceiling() {
   local target="$1" label="${2:-}" version_info ver biggest file_max
+  local -a REQUIRED_VERSIONS=()
   version_info="$(readelf -V "$target" 2>&1 || true)"
-  REQUIRED_VERSIONS=()
   while IFS= read -r ver; do
     [ -n "$ver" ] || continue
     REQUIRED_VERSIONS+=("$ver")
@@ -515,6 +516,11 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
   origin_prefix='$ORIGIN/'
   for tag_value in "$RPATH_VALUE" "$RUNPATH_VALUE"; do
     [ -n "$tag_value" ] || continue
+    case "$tag_value" in
+      *:)
+        err "RPATH/RUNPATH contains a trailing empty entry (an empty entry means the current working directory)"
+        ;;
+    esac
     entries=()
     IFS=':' read -r -a entries <<< "$tag_value"
     for entry in "${entries[@]}"; do
@@ -644,25 +650,57 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
       err "readelf -d failed for bundled library '$so_rel'"
       continue
     }
+    so_dir="$(dirname "$so_file")"
     while IFS= read -r line; do
+      so_tag_val=""
+      so_tag_name=""
       case "$line" in
         *"(RPATH)"*)
-          so_rpath="${line#*Library rpath: }"
-          so_rpath="${so_rpath%%\]*}"
-          so_rpath="${so_rpath#\[}"
-          if printf '%s' "$so_rpath" | grep -q '/nix/store'; then
-            err "bundled library '$so_rel' has DT_RPATH containing /nix/store: $so_rpath"
-          fi
+          so_tag_name="DT_RPATH"
+          so_tag_val="${line#*Library rpath: }"
+          so_tag_val="${so_tag_val%%\]*}"
+          so_tag_val="${so_tag_val#\[}"
           ;;
         *"(RUNPATH)"*)
-          so_runpath="${line#*Library runpath: }"
-          so_runpath="${so_runpath%%\]*}"
-          so_runpath="${so_runpath#\[}"
-          if printf '%s' "$so_runpath" | grep -q '/nix/store'; then
-            err "bundled library '$so_rel' has DT_RUNPATH containing /nix/store: $so_runpath"
-          fi
+          so_tag_name="DT_RUNPATH"
+          so_tag_val="${line#*Library runpath: }"
+          so_tag_val="${so_tag_val%%\]*}"
+          so_tag_val="${so_tag_val#\[}"
           ;;
       esac
+      [ -n "$so_tag_val" ] || continue
+      if printf '%s' "$so_tag_val" | grep -q '/nix/store'; then
+        err "bundled library '$so_rel' has $so_tag_name containing /nix/store: $so_tag_val"
+      fi
+      case "$so_tag_val" in
+        *:)
+          err "bundled library '$so_rel' has $so_tag_name with trailing empty entry (CWD)"
+          ;;
+      esac
+      so_entries=()
+      IFS=':' read -r -a so_entries <<< "$so_tag_val"
+      for so_entry in "${so_entries[@]}"; do
+        if [ -z "$so_entry" ]; then
+          err "bundled library '$so_rel' has $so_tag_name with empty entry (CWD)"
+          continue
+        fi
+        # shellcheck disable=SC2016
+        if [ "$so_entry" = '$ORIGIN' ]; then
+          continue
+        fi
+        case "$so_entry" in
+          "$origin_prefix"*)
+            so_sub="${so_entry#"$origin_prefix"}"
+            so_resolved="$(realpath -m "$so_dir/$so_sub" 2>/dev/null || true)"
+            if [ -z "$so_resolved" ] || ! is_in_package_root "$so_resolved"; then
+              err "bundled library '$so_rel' $so_tag_name entry '$so_entry' resolves outside package root ($PACKAGE_ROOT_REAL)"
+            fi
+            ;;
+          *)
+            err "bundled library '$so_rel' $so_tag_name entry '$so_entry' is not \$ORIGIN-relative"
+            ;;
+        esac
+      done
     done < <(printf '%s\n' "$so_dynamic" | grep -E '\((RPATH|RUNPATH)\)' || true)
     while IFS= read -r line; do
       so_needed="${line#*\[}"
@@ -679,8 +717,15 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
         for allowed in "${ALLOWLIST[@]}"; do
           if [ "$so_needed" = "$allowed" ]; then continue 2; fi
         done
-        candidate="$(dirname "$so_file")/$so_needed"
-        if [ ! -f "$candidate" ] || ! is_in_package_root "$(realpath "$candidate")"; then
+        so_found=0
+        for sdir in "$so_dir" "${SEARCH_DIRS[@]}"; do
+          candidate="$sdir/$so_needed"
+          if [ -f "$candidate" ] && is_in_package_root "$(realpath "$candidate")"; then
+            so_found=1
+            break
+          fi
+        done
+        if [ "$so_found" -eq 0 ]; then
           err "bundled library '$so_rel' needs unapproved host library '$so_needed'"
         fi
       fi

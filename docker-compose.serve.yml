@@ -18,6 +18,11 @@ services:
     #   context: .
     #   dockerfile: Dockerfile
     restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     # Loopback-only by default; the router refuses non-loopback binds
     # without an API key (enforced via LLMMGR_API_KEY below).
     ports:
