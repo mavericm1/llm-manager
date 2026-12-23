@@ -3,11 +3,10 @@ package installer
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -27,7 +26,7 @@ func PlanUpdates(installed []InstalledView, artifacts []store.RegistryArtifact, 
 	var plans []FamilyUpdate
 	for _, v := range installed {
 		in := v.Install
-		series := releaseSeries(in.Name, in.Variant, in.UpstreamVersion)
+		series := release.Series(in.Name, in.Variant, in.UpstreamVersion)
 		bySeries[series] = append(bySeries[series], v)
 		if (name != "" && name != in.Name) || (variant != "" && variant != in.Variant) {
 			continue
@@ -45,7 +44,7 @@ func PlanUpdates(installed []InstalledView, artifacts []store.RegistryArtifact, 
 	}
 	for j := range artifacts {
 		a := &artifacts[j]
-		series := releaseSeries(a.Name, a.Variant, a.UpstreamVersion)
+		series := release.Series(a.Name, a.Variant, a.UpstreamVersion)
 		local := bySeries[series]
 		if len(local) == 0 || !upgradeForAll(a, local) {
 			continue
@@ -57,7 +56,7 @@ func PlanUpdates(installed []InstalledView, artifacts []store.RegistryArtifact, 
 				continue
 			}
 			best := plans[i].Target
-			if best == nil || newerRelease(a, best.UpstreamVersion, best.RecipeRevision) ||
+			if best == nil || release.Newer(a, best.UpstreamVersion, best.RecipeRevision) ||
 				(a.UpstreamVersion == best.UpstreamVersion && a.RecipeRevision == best.RecipeRevision && a.SHA256 > best.SHA256) {
 				plans[i].Target = a
 			}
@@ -66,51 +65,10 @@ func PlanUpdates(installed []InstalledView, artifacts []store.RegistryArtifact, 
 	return plans
 }
 
-// Catalog tags include b13581, v0.9.2, tqp-v0.4.0 and master-1281-b76a6c3.
-// Compare the numeric part within a series. A commit hash has no time ordering.
-var releaseTag = regexp.MustCompile(`^([^0-9]*)([0-9]+(?:\.[0-9]+)*)(?:-[a-fA-F0-9]{7,40})?$`)
-
-func newerRelease(a *store.RegistryArtifact, version string, revision int) bool {
-	if a.UpstreamVersion == version {
-		return a.RecipeRevision > revision
-	}
-	next, current := releaseTag.FindStringSubmatch(a.UpstreamVersion), releaseTag.FindStringSubmatch(version)
-	if next == nil || current == nil || next[1] != current[1] {
-		return false
-	}
-	order, err := hwdetect.CompareVersion(next[2], current[2])
-	return err == nil && order > 0
-}
-
-// Retained prebuilt recipes append the upstream tag to the variant. Older
-// Prism and SD recipes use shortened tags. Strip only a matching release
-// suffix, keeping architecture, CUDA version and SM restrictions intact.
-func releaseSeries(name, variant, version string) string {
-	key := name + "/" + variant
-	if !strings.HasPrefix(variant, "prebuilt-") || version == "" {
-		return key
-	}
-	tag := strings.ToLower(version)
-	if base, ok := strings.CutSuffix(key, "-"+tag); ok {
-		return base
-	}
-	switch name {
-	case "prism-llama.cpp":
-		tag = strings.TrimPrefix(tag, "prism-")
-	case "stable-diffusion.cpp":
-	default:
-		return key
-	}
-	if i := strings.LastIndexByte(tag, '-'); i > 0 && releaseTag.MatchString(tag) {
-		return strings.TrimSuffix(key, "-"+tag[:i])
-	}
-	return key
-}
-
 func upgradeForAll(a *store.RegistryArtifact, local []InstalledView) bool {
 	for _, v := range local {
 		in := v.Install
-		if a.SHA256 == in.Digest || !newerRelease(a, in.UpstreamVersion, in.RecipeRevision) {
+		if a.SHA256 == in.Digest || !release.Newer(a, in.UpstreamVersion, in.RecipeRevision) {
 			return false
 		}
 	}
@@ -163,11 +121,11 @@ func (in *Installer) reconcileRemovedVariant(ctx context.Context, removed store.
 	if err != nil {
 		return err
 	}
-	series := releaseSeries(removed.Name, removed.Variant, removed.UpstreamVersion)
+	series := release.Series(removed.Name, removed.Variant, removed.UpstreamVersion)
 	var best *store.EngineInstall
 	for i, v := range views {
 		a := &views[i].Install
-		if v.Revoked || releaseSeries(a.Name, a.Variant, a.UpstreamVersion) != series {
+		if v.Revoked || release.Series(a.Name, a.Variant, a.UpstreamVersion) != series {
 			continue
 		}
 		if a.Variant == removed.Variant {
@@ -176,7 +134,7 @@ func (in *Installer) reconcileRemovedVariant(ctx context.Context, removed store.
 		if !v.Active {
 			continue
 		}
-		if best == nil || newerRelease(&store.RegistryArtifact{UpstreamVersion: a.UpstreamVersion, RecipeRevision: a.RecipeRevision}, best.UpstreamVersion, best.RecipeRevision) {
+		if best == nil || release.Newer(&store.RegistryArtifact{UpstreamVersion: a.UpstreamVersion, RecipeRevision: a.RecipeRevision}, best.UpstreamVersion, best.RecipeRevision) {
 			best = a
 		}
 	}

@@ -86,15 +86,18 @@ already have — it must hash to the recipe's pinned sha256):
 # CPU (any x86_64 Linux, glibc >= 2.35):
 ./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml --activate
 
-# Offline / deterministic:
-./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cpu.toml \
-  --asset ./llama-b13494-bin-ubuntu-x64.tar.gz --activate
+# Offline install with the pinned archive already in the current directory:
+recipe=recipes/llama.cpp-prebuilt/prebuilt-cpu.toml
+archive=$(python3 -c 'import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    print(tomllib.load(f)["prebuilt"]["urls"][0].rsplit("/", 1)[-1])' "$recipe")
+./result/bin/llmmgr engine install-prebuilt "$recipe" --asset "./$archive" --activate
 
 # GPU variants (need the host NVIDIA driver; no CUDA toolkit):
 ./result/bin/llmmgr engine install-prebuilt recipes/llama.cpp-prebuilt/prebuilt-cuda12.toml --activate
 #   the split cudart companion is fetched/pinned by the recipe; pass a local
 #   copy with a repeatable --companion <file> for an offline install.
-./result/bin/llmmgr engine install-prebuilt recipes/mistral.rs/prebuilt-cuda128-sm86.toml --activate
+./result/bin/llmmgr engine install-prebuilt mistral.rs/prebuilt-cuda128-sm86 --activate
 # llamAmpere (llama.cpp fork specialized for RTX 30-series / Ampere SM 86;
 # CUDA 12.4 runtime bundled in the main archive — no companion):
 ./result/bin/llmmgr engine install-prebuilt recipes/llamAmpere/prebuilt-cuda12-sm86.toml --activate
