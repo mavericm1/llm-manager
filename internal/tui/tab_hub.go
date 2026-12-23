@@ -285,6 +285,13 @@ func (m *Model) updateHubQuants(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	quant := strings.ToLower(q.Quant)
 	switch key.String() {
 	case "enter", "p": // pull this exact quant set (with known vision projectors)
+		if q.Format == aliases.FormatGGUF && len(q.Files) > 0 {
+			ref := q.PullRef
+			if aliases.IsCommitSHA(l.Report.ResolvedCommit) {
+				ref += "@" + l.Report.ResolvedCommit
+			}
+			return m, m.pullForm(ref, l.Report.Projectors, "", q.Files[0])
+		}
 		return m, m.openPullFormWithProjectors(q.PullRef, l.Report.Projectors)
 	case "a": // alias for this quant (safe name from the lowercased repo)
 		ref := l.Report.CanonicalRef
@@ -431,6 +438,9 @@ func (m *Model) viewHubQuants() string {
 		b.WriteString(mutedStyle.Render(truncateLine("notes: "+strings.Join(r.Notes, "; "), innerW)) + "\n")
 	}
 	b.WriteString("\n")
+	if q, ok := m.selectedHubQuant(); ok && q.Format == aliases.FormatGGUF && len(q.Files) > 0 {
+		b.WriteString(truncateLine("file: "+q.Files[0], innerW) + "\n")
+	}
 	rows := make([][]string, 0, len(r.Quants))
 	for i, q := range r.Quants {
 		fit := ""

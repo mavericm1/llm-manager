@@ -293,6 +293,28 @@ func TestBuildMemberPlanAmbiguousQuant(t *testing.T) {
 	}
 }
 
+func TestExactGGUFSelection(t *testing.T) {
+	entries := []TreeEntry{
+		ggufFile("old-BF16.gguf", 100, testLFSOID),
+		ggufFile("v2/new-BF16-00001-of-00002.gguf", 50, testLFSOID2),
+		ggufFile("v2/new-BF16-00002-of-00002.gguf", 50, testLFSOID),
+		ggufFile("mmproj-BF16.gguf", 100, testLFSOID),
+		ggufFile("other-Q8_0.gguf", 100, testLFSOID),
+	}
+	req := planReq("BF16")
+	req.Options.GGUFFile = entries[2].Path
+	plan, err := BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 2 || plan.Members[0].RelativePath != entries[1].Path {
+		t.Fatalf("exact selection must preserve the complete shard group: %+v %v", plan, err)
+	}
+	for _, file := range []string{entries[3].Path, entries[4].Path, "missing.gguf", "../old-BF16.gguf"} {
+		req.Options.GGUFFile = file
+		if _, err := BuildMemberPlan(req, entries); !errors.Is(err, ErrNoMatchingQuant) {
+			t.Errorf("accepted %q or wrong error: %v", file, err)
+		}
+	}
+}
+
 func TestBuildMemberPlanNoMatchingQuant(t *testing.T) {
 	t.Parallel()
 	entries := []TreeEntry{
@@ -392,6 +414,16 @@ func TestBuildMemberPlanSymlinksNotMembers(t *testing.T) {
 	_, err := BuildMemberPlan(planReq("Q4_K_M"), entries)
 	if !errors.Is(err, ErrNoMatchingQuant) {
 		t.Errorf("symlink-only repo error = %v, want ErrNoMatchingQuant", err)
+	}
+}
+
+func TestProjectorByRelativePath(t *testing.T) {
+	entries := []TreeEntry{{Path: "mmproj-f16.gguf"}, {Path: "vision/mmproj-f16.gguf"}}
+	for _, want := range []string{"mmproj-f16.gguf", "vision/mmproj-f16.gguf"} {
+		got, err := selectMMProj(entries, PlanOptions{IncludeVision: true, MMProjSelector: want})
+		if err != nil || got == nil || got.Path != want {
+			t.Fatalf("select %q: got %v, %v", want, got, err)
+		}
 	}
 }
 

@@ -51,6 +51,8 @@ const (
 
 // PullProgress is one pull progress notification (aggregate and per-file).
 type PullProgress struct {
+	// MMProj is known as soon as the plan resolves, even if its transfer is queued.
+	MMProj string
 	// Phase is the current pull stage.
 	Phase PullPhase
 	// RelativePath is the member relative path, or "" for set-level events.
@@ -124,13 +126,17 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 
 // PullOptions controls one pull.
 type PullOptions struct {
+	// GGUFFile selects a specific weight set when a quant is shared.
+	GGUFFile string
+	// UpdateFrom is the original set digest for the activity journal only.
+	UpdateFrom string
 	// Quant is an explicit CLI quantization override (merged with the
 	// reference/alias quant by 1C; conflicting values are rejected there).
 	Quant string
 	// IncludeVision requests the vision projector (mmproj) member.
 	IncludeVision bool
 	// MMProjSelector disambiguates when the repository has more than one
-	// projector (substring match on basenames, must match exactly one).
+	// projector (exact repo path or unique substring of the basename).
 	MMProjSelector string
 	// Refresh forces the full pipeline even when a pinned-commit reference
 	// could be reused offline (ARCHITECTURE.md §2: "refreshing a moving
@@ -200,6 +206,10 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
+				Downloaded:   p.Phase == PullPhaseComplete && p.RelativePath != "",
+				UpdateFrom:   opts.UpdateFrom,
+				GGUFFile:     opts.GGUFFile,
+				MMProj:       p.MMProj,
 				Phase:        string(p.OverallPhase()),
 				Detail:       p.RelativePath,
 				DestPath:     p.DestPath,
@@ -216,7 +226,9 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 	}
 	set, err := m.pullInternal(ctx, input, opts)
 	if rec != nil {
-		if err != nil {
+		if errors.Is(err, context.Canceled) {
+			rec.Finalize(download.ActivityStopped, "", nil)
+		} else if err != nil {
 			rec.Finalize(download.ActivityFailed, "", err)
 		} else {
 			rec.Finalize(download.ActivityComplete, pullActivityDisplay(set), nil)
@@ -248,13 +260,14 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Enrichment captured for progress events once the plan is resolved
 	// (canonical ref + per-member destination paths).
 	var destByRel map[string]string
-	canonicalRef := ""
+	var canonicalRef, mmproj string
 	emit := func(p PullProgress) {
 		if p.RelativePath != "" && destByRel != nil {
 			p.DestPath = destByRel[p.RelativePath]
 		}
 		if canonicalRef != "" {
 			p.CanonicalRef = canonicalRef
+			p.MMProj = mmproj
 		}
 		if opts.OnProgress != nil {
 			opts.OnProgress(p)
@@ -284,6 +297,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Step 1: resolve the reference (Hub queries; no locks held).
 	emit(PullProgress{Phase: PullPhaseResolving})
 	plan, err := m.resolver.Resolve(ctx, input, opts.Quant, aliases.PlanOptions{
+		GGUFFile:       opts.GGUFFile,
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProjSelector,
 	})
@@ -320,6 +334,9 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	destByRel = make(map[string]string, len(plan.Members))
 	for i, mem := range plan.Members {
 		destByRel[mem.RelativePath] = dests[i]
+		if mem.Role == aliases.RoleMMProj {
+			mmproj = mem.RelativePath
+		}
 	}
 
 	// Step 2: resolve missing trusted metadata via 1D probe (Hub queries;
@@ -714,14 +731,24 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 			continue
 		}
 		projector := ""
+		matchesFile := opts.GGUFFile == ""
 		for _, mem := range s.Members {
+			if mem.Role == aliases.RoleModel && s.Format == aliases.FormatGGUF && mem.RelativePath == opts.GGUFFile {
+				matchesFile = true
+			}
 			if mem.Role == aliases.RoleMMProj {
-				projector = filepath.Base(mem.RelativePath)
+				projector = mem.RelativePath
 			}
 		}
-		if (projector != "") != opts.IncludeVision ||
-			(opts.IncludeVision && !strings.Contains(strings.ToLower(projector), strings.ToLower(opts.MMProjSelector))) {
+		if !matchesFile || (projector != "") != opts.IncludeVision {
 			continue
+		}
+		if sel := opts.MMProjSelector; opts.IncludeVision && sel != "" && projector != sel {
+			// A saved path must not reuse a different projector with the same basename.
+			if strings.HasSuffix(strings.ToLower(sel), ".gguf") ||
+				!strings.Contains(strings.ToLower(filepath.Base(projector)), strings.ToLower(sel)) {
+				continue
+			}
 		}
 		if found {
 			return store.ModelSet{}, false, nil // ambiguous: run the full pipeline

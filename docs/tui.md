@@ -249,8 +249,16 @@ resume bookkeeping — dest, size and age), and **recent** completions/failures
 reference resumes its `.partial` mid-file.
 
 After restart, files from one interrupted model pull share a resumable row.
-Press Enter for individual paths and sizes. Press `p` to resume the pinned
-selection or `D` to choose a single partial file to discard.
+Press Enter for individual paths, sizes and the saved vision projector.
+Press `p` to reopen the pull form with the pinned revision, quant and
+original projector path. For a paused job still running in this TUI,
+`p` resumes it directly. Press `D` to discard an individual file or
+choose **Discard all** for this model. With only one partial file, `D` goes
+straight to the whole-download confirmation. Review the paths and total size
+before confirming. This includes finished shards and vision projectors from
+the interrupted download. Files used by installed models or other interrupted
+downloads are kept. Without a matching download record, only partial files
+are removed.
 
 The percentage covers the entire model, including shards, companion files,
 reused files and resumed bytes. When a file size is unknown, the percentage
@@ -265,19 +273,30 @@ verification or model validation may still be running.
 | `x` | stop the selected active download (cancels the job; re-pull resumes from the `.partial`) |
 | `Space` | pause / resume the selected active download — the tracker pauses **all files** in the selected pull between chunks, including queued transfers; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
 | `Enter` | detail viewer (bytes, resumed-from, phase, elapsed, bookkeeping path) |
-| `D` | discard the selected partial (confirm; deletes the `.partial` **and** its bookkeeping — the next pull starts from byte 0; the final destination is never touched) |
+| `D` | discard the interrupted download or one partial file after confirmation |
 | `U` / `u` | check the selected model / **all** local models for a newer Hub revision (see below) |
 | `d` | remove a finished row from the recent list (files untouched) |
 | `r` | refresh the partial scan |
 | `Esc` | return to Hub search |
 
-**Revision checks are strictly read-only**: every local model set whose
-source is a Hub reference and whose revision is a pinned 40-hex commit is
-compared against the repository's current `main` commit (one resolution per
-org/repo, bounded concurrency, rendered as a viewer report). A newer
-revision is **never applied automatically** — the report explains how to
-update (re-pull with the new revision or without the pinned revision so the
-reference re-resolves to main).
+Press `u` to check all installed Hub models or `U` to check the selected
+repository. In the report, press `p` or click **Pull update**. If several
+updates are available, choose one from the searchable list. Review the
+revision, GGUF path, vision projector and affected catalog IDs before confirming.
+
+For GGUF updates, the check compares published SHA-256 hashes with the
+installed weights. When several files share a quant, it also checks the
+previous revision to exclude unchanged variants. If several candidates
+remain, pick the desired path. Selecting any shard pulls the complete set.
+The same path is saved for resume. The CLI accepts the equivalent
+`llmmgr pull --gguf-file <repository-path> <model-ref>` option.
+
+The pull uses the exact commit from the check and keeps the older files.
+After verification, the listed Hub entries switch to the new revision.
+Their IDs, engine policies and runtime settings stay intact. An explicit
+projector path follows the model if it pointed to the old set's projector.
+Digest pins, other branches, local imports and unrelated quants stay put.
+Resuming an interrupted update shows the catalog confirmation again.
 
 ### 4. Infer — interactive chat & streaming inference
 

@@ -67,6 +67,8 @@ var (
 
 // PlanOptions controls format selection and vision projector selection.
 type PlanOptions struct {
+	// GGUFFile is an exact repository path to one weight file or shard.
+	GGUFFile string
 	// Format selects the planned model format: "" (auto — GGUF whenever
 	// .gguf files exist, else safetensors when the pinned repository has
 	// config.json plus model.safetensors or model.safetensors.index.json),
@@ -76,8 +78,8 @@ type PlanOptions struct {
 	// false, projector files in the tree are ignored.
 	IncludeVision bool
 	// MMProjSelector disambiguates when the tree contains more than one
-	// projector: it matches (case-insensitively, as a substring) the
-	// projector file basenames and must match exactly one.
+	// projector. Prefer an exact repository path, then a unique
+	// case-insensitive substring of the basename.
 	MMProjSelector string
 }
 
@@ -323,6 +325,9 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 	if ferr != nil {
 		return MemberPlan{}, ferr
 	}
+	if format == FormatSafetensors && req.Options.GGUFFile != "" {
+		return MemberPlan{}, fmt.Errorf("%w: GGUF file requested for a safetensors snapshot", ErrNoMatchingQuant)
+	}
 	if format == FormatSafetensors {
 		plan, serr := BuildSafetensorsPlan(ref, req.ResolvedCommit, base, entries, nil)
 		if serr != nil {
@@ -332,41 +337,25 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 		return plan, nil
 	}
 
-	// 1. Validate paths and classify entries.
-	seenPaths := make(map[string]bool, len(entries))
-	var weights []TreeEntry
-	var projectors []TreeEntry
-	for _, e := range entries {
-		if err := validateTreePath(e.Path); err != nil {
-			return MemberPlan{}, err
-		}
-		if seenPaths[e.Path] {
-			return MemberPlan{}, fmt.Errorf("%w: duplicate tree path %q", ErrInvalidTreePath, e.Path)
-		}
-		seenPaths[e.Path] = true
-		if e.Type != TreeTypeFile {
-			continue // directories and symlinks are never members
-		}
-		b := path.Base(e.Path)
-		if !strings.HasSuffix(strings.ToLower(b), ".gguf") {
-			continue // non-GGUF files are not weight or projector members
-		}
-		if isMMProjBasename(b) {
-			projectors = append(projectors, e)
-			continue
-		}
-		// Auxiliary GGUF files (speculative-decoding drafters, MTP draft
-		// heads, calibration imatrix data, LoRA adapters) are never
-		// weight-set candidates: they are not standalone weights.
-		if classifyAuxiliaryGGUF(e.Path) != "" {
-			continue
-		}
-		weights = append(weights, e)
+	sets, projectors, err := ggufSets(entries)
+	if err != nil {
+		return MemberPlan{}, err
 	}
-
-	// 2. Group weight files into candidate sets (shards grouped by
-	// directory+prefix BEFORE any quant matching).
-	sets := groupWeightSets(weights)
+	if file := req.Options.GGUFFile; file != "" {
+		var selected []weightSet
+		for _, set := range sets {
+			for _, member := range set.members {
+				if member.Path == file {
+					selected = append(selected, set)
+					break
+				}
+			}
+		}
+		if len(selected) == 0 {
+			return MemberPlan{}, fmt.Errorf("%w: no GGUF weight set contains %q", ErrNoMatchingQuant, file)
+		}
+		sets = selected
+	}
 
 	// 3. Unique selection by quantization.
 	selected, err := selectWeightSet(sets, ref.Quant)
@@ -407,6 +396,62 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 		plan.Members = append(plan.Members, plannedMemberFor(base, ref.Org, ref.Repo, req.ResolvedCommit, RoleMMProj, *mmproj))
 	}
 	return plan, nil
+}
+
+// GGUFChoices returns complete weight sets using the same path, shard and
+// quantization rules as a pull. Each slice is one independently selectable set.
+func GGUFChoices(entries []TreeEntry, quant string) ([][]TreeEntry, error) {
+	sets, _, err := ggufSets(entries)
+	if err != nil {
+		return nil, err
+	}
+	var choices [][]TreeEntry
+	for _, set := range sets {
+		if quant != "" && !tokenMatches(set.quantTokens, quant) {
+			continue
+		}
+		if set.isShardGroup && validateShardCompleteness(set) != nil {
+			continue
+		}
+		choices = append(choices, set.members)
+	}
+	return choices, nil
+}
+
+func ggufSets(entries []TreeEntry) ([]weightSet, []TreeEntry, error) {
+	// 1. Validate paths and classify entries.
+	seenPaths := make(map[string]bool, len(entries))
+	var weights []TreeEntry
+	var projectors []TreeEntry
+	for _, e := range entries {
+		if err := validateTreePath(e.Path); err != nil {
+			return nil, nil, err
+		}
+		if seenPaths[e.Path] {
+			return nil, nil, fmt.Errorf("%w: duplicate tree path %q", ErrInvalidTreePath, e.Path)
+		}
+		seenPaths[e.Path] = true
+		if e.Type != TreeTypeFile {
+			continue // directories and symlinks are never members
+		}
+		b := path.Base(e.Path)
+		if !strings.HasSuffix(strings.ToLower(b), ".gguf") {
+			continue // non-GGUF files are not weight or projector members
+		}
+		if isMMProjBasename(b) {
+			projectors = append(projectors, e)
+			continue
+		}
+		// Auxiliary GGUF files (speculative-decoding drafters, MTP draft
+		// heads, calibration imatrix data, LoRA adapters) are never
+		// weight-set candidates: they are not standalone weights.
+		if classifyAuxiliaryGGUF(e.Path) != "" {
+			continue
+		}
+		weights = append(weights, e)
+	}
+
+	return groupWeightSets(weights), projectors, nil
 }
 
 // validatePlanRequest checks the planning request invariants.
@@ -717,6 +762,9 @@ func selectMMProj(projectors []TreeEntry, opts PlanOptions) (*TreeEntry, error) 
 			sel := strings.ToLower(opts.MMProjSelector)
 			var matches []TreeEntry
 			for _, p := range projectors {
+				if p.Path == opts.MMProjSelector {
+					return &p, nil
+				}
 				if strings.Contains(strings.ToLower(path.Base(p.Path)), sel) {
 					matches = append(matches, p)
 				}
