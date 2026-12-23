@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -161,4 +162,48 @@ func TestRetainedReleaseCatalogLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(policy)
+}
+
+func TestReactivateRetainedArchiveUsesInstalledPointers(t *testing.T) {
+	ctx := t.Context()
+	inst, _ := testInstaller(t)
+	install := func(tag string) store.RegistryArtifact {
+		t.Helper()
+		body := []byte("fake " + tag)
+		data := buildTarZst(t, []tarEntry{{name: "llama-server", body: body, mode: 0755}})
+		srv := newArchiveServer(t, data, 200)
+		a := makeArtifact(data, sha256Hex(body), []string{srv.mirrorU}, tag, 1, FormatTarZst, "llama-server")
+		a.Variant = "prebuilt-cpu"
+		seedStableChannel(ctx, t, inst.Stores, nil, a)
+		if _, err := inst.Install(ctx, a, InstallOptions{Activate: true}); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	old := install("b10")
+	next := install("b11")
+	retained := old
+	retained.Variant += "-b10"
+	seedStableChannel(ctx, t, inst.Stores, nil, retained, next)
+	if err := inst.Pin(ctx, next.Name, next.Variant, next.SHA256); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.Install(ctx, retained, InstallOptions{Activate: true}); !errors.Is(err, ErrPinnedConflict) {
+		t.Fatalf("expected short-name pin conflict, got %v", err)
+	}
+	if err := inst.Unpin(ctx, next.Name, next.Variant); err != nil {
+		t.Fatal(err)
+	}
+	got, err := inst.Install(ctx, retained, InstallOptions{Activate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := inst.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptr := doc.Pointers[old.Name+"/"+old.Variant]
+	if got.Variant != old.Variant || len(doc.Pointers) != 1 || ptr.ActiveDigest != old.SHA256 || ptr.LastKnownGoodDigest != next.SHA256 {
+		t.Fatalf("reused variant %q, pointers %+v", got.Variant, doc.Pointers)
+	}
 }

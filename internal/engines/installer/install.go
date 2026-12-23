@@ -13,6 +13,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -368,8 +369,12 @@ func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryA
 	if !opts.Activate {
 		return &existing, nil
 	}
-	// Activation on an already-installed digest: apply the pointer rules
-	// without re-downloading.
+	// A retained archive still belongs to the original local family.
+	// Activating the registry alias would bypass its pin and leave a
+	// second pointer that does not match the immutable install record.
+	if release.Retained(artifact, existing) {
+		artifact.Variant = existing.Variant
+	}
 	if err := in.activateDigest(ctx, artifact.Name, artifact.Variant, artifact.SHA256, opts); err != nil {
 		return nil, err
 	}
