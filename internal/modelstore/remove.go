@@ -72,20 +72,14 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	if rerr := m.reconcileStaleLeases(ctx); rerr != nil {
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, rerr)
 	}
-	active, err := m.stores.IsModelSetActive(ctx, set.SetDigest)
-	if err != nil {
-		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
-	}
-	if active {
-		return RemoveResult{}, fmt.Errorf("%w: set %s (%s/%s@%s) is leased by a live process",
-			ErrModelSetActive, set.SetDigest, set.Org, set.Repo, set.Revision)
-	}
-
 	// 4. Short atomic inventory transaction: re-verify, remove, and compute
 	//    the remaining shared-member refcounts across ALL remaining sets.
 	var removedSet store.ModelSet
 	var refCounts map[string]int
-	if uerr := m.stores.ModelInventory().Update(ctx, func(doc *store.ModelInventoryDoc) error {
+	if uerr := m.stores.UpdateModelForRemoval(ctx, set.SetDigest, func(doc *store.ModelInventoryDoc, active bool) error {
+		if active {
+			return fmt.Errorf("%w: set %s (%s/%s@%s) is leased by a live process", ErrModelSetActive, set.SetDigest, set.Org, set.Repo, set.Revision)
+		}
 		current, ok := doc.Sets[set.SetDigest]
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrModelNotFound, set.SetDigest)
