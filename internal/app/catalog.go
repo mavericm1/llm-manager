@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/resolver"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -151,6 +152,16 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 		PublicModelID: m.ID,
 	})
 	if err != nil {
+		// For explicit policies, explain the selected engine's rejection
+		// instead of listing unrelated variants rejected by the filter.
+		var noFit *resolver.NoFitError
+		if variant != "" && errors.As(err, &noFit) {
+			for _, r := range noFit.Rejections {
+				if r.Name == family && r.Variant == variant {
+					return unprovisioned(fmt.Sprintf("engine for %s: %s · %s", m.ID, r.Stage, r.Reason))
+				}
+			}
+		}
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, err))
 	}
 	// Dynamic multi-engine adapter lookup: the entry is driven by the

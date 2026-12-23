@@ -78,6 +78,9 @@ func TestLocalOnlyNoRegistryWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lookup alias tiny: %v", err)
 	}
+	// This CPU-only fixture measures registry stalls. Isolate optional
+	// host GPU utilities (vulkaninfo alone can take over a second).
+	t.Setenv("PATH", t.TempDir())
 	start := time.Now()
 	w, err := app.ResolveWorkload(ctx, workloadRequest{
 		Set:          set,

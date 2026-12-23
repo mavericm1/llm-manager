@@ -102,8 +102,9 @@ type ServiceConfig struct {
 // exposes, composed from the frozen internal packages with the exact same
 // invariants as the CLI.
 type Service struct {
-	cfg    ServiceConfig
-	stores *store.Manager
+	cfg           ServiceConfig
+	stores        *store.Manager
+	registryClock func() time.Time // optional fixed time for signed test fixtures
 
 	// dlTracker is the shared live transfer registry every DownloadClient
 	// reports into (the Downloads tab reads its snapshot for live progress,
@@ -472,6 +473,9 @@ func (s *Service) IndexClient() (*index.Client, error) {
 		return nil, err
 	}
 	c := index.NewClient(s.effPaths(), s.Stores(), s.ResolvedRegistryURL(), keys)
+	if s.registryClock != nil {
+		c.Clock = s.registryClock
+	}
 	c.AllowInsecureLoopback = s.cfg.AllowInsecureLoopback
 	return c, nil
 }

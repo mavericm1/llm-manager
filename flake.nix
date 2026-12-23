@@ -54,7 +54,7 @@
         in
         pkgs.buildGoModule {
           pname = "llmmgr";
-          version = "0.5.3";
+          version = "0.5.4";
           src = self;
           subPackages = [ "cmd/llmmgr" ];
           vendorHash = "sha256-0s4UQoyb3gTx6e5WnQwwmiH5FPwU7Zy7L4CWUjy81+I=";
@@ -63,7 +63,7 @@
             "-s"
             "-w"
             "-X"
-            "main.version=0.5.3"
+            "main.version=0.5.4"
             "-X"
             "main.commit=${self.shortRev or self.dirtyShortRev or "unknown"}"
             "-X"
@@ -116,6 +116,7 @@
               binutils # readelf, objdump
               patchelf # NixOS-local CUDA restaging
               strace
+              vulkan-tools # vulkaninfo for engine compatibility checks
               nix.verifyElf
             ];
           };
@@ -144,13 +145,13 @@
       # `nix run .#llmmgr` app: packages.llmmgr stays the 100% pure static
       # ELF (AGENTGUIDE.md §2: CGO_ENABLED=0, zero DT_NEEDED, no PT_INTERP,
       # zero /nix/store references — portable to any Linux distro). This
-      # thin shell wrapper only extends the RUNTIME environment for the
+      # thin shell wrapper extends the RUNTIME environment for Vulkan probes and the
       # NixOS prebuilt-upstream compatibility patch that the Go binary
       # applies at install time (internal/engines/installer/nixos_compat.go):
       #
-      #   - patchelf + binutils are APPENDED to PATH (after the caller's
+      #   - patchelf, binutils and vulkaninfo are APPENDED to PATH (after the caller's
       #     PATH, so explicit user overrides keep precedence): a plain
-      #     NixOS shell carries neither tool, and the patch fails loudly
+      #     NixOS shell may lack these tools, and the patch fails loudly
       #     ("patchelf is required") without them;
       #   - NIX_GCC_LIB / NIX_GLIBC_LIB / NIX_VULKAN_LIB point at the
       #     deterministic Nix store runtime dirs the patch discovery reads
@@ -164,7 +165,7 @@
             if pkgs.stdenv.hostPlatform.isLinux then
               "${
                 pkgs.writeShellScriptBin "llmmgr-app" ''
-                  export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin"
+                  export PATH="$PATH:${pkgs.patchelf}/bin:${pkgs.binutils}/bin:${pkgs.vulkan-tools}/bin"
                   export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.gcc-unwrapped.lib}/lib}"
                   export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
                   export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"
