@@ -37,7 +37,7 @@ gates. We build from source (`mode = "build"`) only when upstream ships no
 usable Linux binaries (e.g. `ik_llama.cpp` ships none) or when the user
 explicitly requests a `fully-static` musl build. `prebuilt-upstream`
 covers official upstream Linux releases whose self-contained bundles run
-against the host glibc/C/C++ runtime, the OS GPU driver interface and
+against the host glibc/C/C++ runtime, the OS GPU driver interface, the narrow Linux runtime exceptions in §5 and
 upstream `.so` files confined to the immutable install directory; they are
 held to the honest portability rules of §5. Self-built official packages
 still follow the strict `fully-static` / `driver-dependent` rules. See
@@ -381,13 +381,13 @@ the linkage class in engine listings and selection explanations.
 | Class | Allowed runtime dependencies | Intended use |
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
-| `driver-dependent` | Host glibc runtime and GPU driver interface only: `libcuda` or Vulkan loader and its system driver stack | Official GPU builds |
+| `driver-dependent` | Host glibc runtime and CUDA, Vulkan or ROCm driver and runtime interfaces as specified below | Official GPU builds |
 | `managed-python` | Private verified runtime and locked dependencies, with direct standard model loading | Pinned prebuilt recipes only, outside signed releases |
-| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
+| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), the Linux exceptions below and self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
-The GPU exception covers the OS driver boundary, not arbitrary SDK libraries.
-Link engine code, ggml, C++ runtime and compute libraries statically. Do not ship
+For source builds, link engine code, ggml, C++ runtime and compute libraries
+statically except for the reviewed ROCm dependencies below. Do not ship
 driver libraries. An external binary cannot be relabeled as an official package.
 
 Self-built official packages (`mode = "build"`) STILL follow the strict
@@ -418,6 +418,21 @@ to `fully-static` builds.
   Nix-managed tooling and pinned container definitions. Prefer volk-style
   dynamic discovery of the Vulkan loader so its absence gives a useful
   backend-unavailable result.
+- **Linux x86_64 SYCL and ROCm/HIP (owner-approved amendment):** use
+  `sycl` for Intel Level Zero and `rocm` for AMD HIP. Accept `hip` as a
+  selection alias. Keep backend requirements in recipes, signed artifacts,
+  installed compatibility records and adapter validation. Verify the host
+  device and required libraries before selecting a build. Intel upstream
+  packages may use the reviewed oneAPI, oneMKL, oneDNN, TBB, OpenCL and
+  Level Zero runtime libraries and OpenSSL 3. ROCm packages may use the
+  matching HIP, hipBLAS, hipBLASLt and rocBLAS runtime libraries. ROCm
+  source builds may also use `libgcc_s.so.1`. Record the runtime version
+  and check the actual ABI and GPU target coverage where applicable.
+- **Prism-only upstream exception:** verified Linux x86_64 Prism CUDA and
+  ROCm packages may use host `libssl.so.3` and `libcrypto.so.3`. Prism
+  CUDA packages may also use matching host cuDART, cuBLAS and cuBLASLt.
+  Check these dependencies explicitly. All other SDK and install-directory
+  restrictions remain in force. Standard model requirements are unchanged.
 - **CUDA:** link `libcudart_static`, `libcublas_static` and `libcublasLt_static`
   where permitted. If required static linkage or redistribution is infeasible,
   withhold the package. Do not silently require a locally installed toolkit.
@@ -650,7 +665,7 @@ except for demonstrable impossibility; surface actual allocation failures prompt
    Reject hard impossibilities, flag uncertain fits and prefer feasible placement.
    Explain any proposed partial offload. Respect explicit runtime constraints.
 3. **Preference:** rank by matching local benchmarks, then trusted comparable
-   measurements, then conservative backend order CUDA → Vulkan → CPU. In v1
+   measurements, then conservative backend order CUDA/Metal/SYCL/ROCm → Vulkan → CPU. In v1
    only the static order applies. Prefer validated AVX2 over generic where
    supported. Use stable variant and digest tie-breaks within the selected
    release policy; do not let ranking bypass an installed pin or update policy.
