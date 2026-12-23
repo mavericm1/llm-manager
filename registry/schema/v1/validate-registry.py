@@ -88,11 +88,12 @@ MODE_VALUES = ("build", "prebuilt")
 LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
 GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
 OS_VALUES = ("linux", "darwin")
-BACKEND_VALUES = ("cpu", "cuda", "vulkan", "metal")
+BACKEND_VALUES = ("cpu", "cuda", "vulkan", "sycl", "rocm", "metal")
 ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw")
 # Companion archives (split upstream runtime bundles, e.g. llama.cpp's
 # cudart-*.tar.gz) are always real archives — never "raw".
 COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
+SYCL_LOADER_VALUES = ("linked",)
 LOADER_DISCOVERY_VALUES = ("volk", "linked")
 
 TOP_KEYS = {"schema", "channel", "snapshot", "published_at", "expires",
@@ -102,18 +103,21 @@ ARTIFACT_KEYS = {
     "mode", "adapter", "adapter_version", "executable",
     "os", "arch", "backend", "linkage", "cpu_features", "formats",
     "supported_architectures", "features",
-    "glibc_min", "cuda", "vulkan",
+    "glibc_min", "cuda", "vulkan", "sycl", "rocm",
     "archive_format", "executable_path", "sha256", "size",
     "executable_sha256", "urls", "companions", "provenance",
 }
-# Conditional keys (glibc_min/cuda/vulkan/companions) and the nullable
-# supported_architectures are NOT unconditionally required; their presence
-# rules are checked per backend/linkage/mode below.
+# Conditional keys (glibc_min/cuda/vulkan/sycl/rocm/companions) and the
+# nullable supported_architectures are NOT unconditionally required; their
+# presence rules are checked per backend/linkage/mode below.
 ARTIFACT_REQUIRED_KEYS = ARTIFACT_KEYS - {
-    "supported_architectures", "glibc_min", "cuda", "vulkan", "companions",
+    "supported_architectures", "glibc_min", "cuda", "vulkan", "sycl",
+    "rocm", "companions",
 }
 CUDA_KEYS = {"toolkit_version", "min_driver_version", "sm_targets", "ptx_targets"}
 VULKAN_KEYS = {"min_api_version", "loader_discovery"}
+SYCL_KEYS = {"runtime_version", "loader_discovery"}
+ROCM_KEYS = {"runtime_version", "gfx_targets"}
 COMPANION_KEYS = {"urls", "sha256", "size", "archive_format"}
 PROVENANCE_KEYS = {"recipe_sha256", "flake_lock_sha256", "sbom_sha256",
                    "attestation_url"}
@@ -414,6 +418,45 @@ def validate_vulkan(vulkan: object, where: str, errors: list[str]):
     return {"min_api_version": min_api, "loader_discovery": discovery}
 
 
+def validate_sycl(sycl: object, where: str, errors: list[str]):
+    where = f"{where}: sycl"
+    if not isinstance(sycl, dict):
+        fail(errors, f"{where}: must be an object")
+        return None
+    check_unknown_keys(sycl, SYCL_KEYS, where, errors)
+    runtime_version = require_nonempty_str(sycl, "runtime_version", where, errors)
+    discovery = require_nonempty_str(sycl, "loader_discovery", where, errors)
+    if discovery is not None and discovery not in SYCL_LOADER_VALUES:
+        fail(
+            errors,
+            f"{where}: 'loader_discovery' must be one of "
+            f"{', '.join(repr(v) for v in SYCL_LOADER_VALUES)}, "
+            f"got '{discovery}'",
+        )
+        discovery = None
+    if runtime_version is None or discovery is None:
+        return None
+    return {"runtime_version": runtime_version, "loader_discovery": discovery}
+
+
+def validate_rocm(rocm: object, where: str, errors: list[str]):
+    where = f"{where}: rocm"
+    if not isinstance(rocm, dict):
+        fail(errors, f"{where}: must be an object")
+        return None
+    check_unknown_keys(rocm, ROCM_KEYS, where, errors)
+    runtime_version = require_nonempty_str(rocm, "runtime_version", where, errors)
+    if runtime_version is None:
+        return None
+    result = {"runtime_version": runtime_version}
+    if "gfx_targets" in rocm:
+        result["gfx_targets"] = check_str_list(
+            rocm, "gfx_targets", where, errors, nonempty=True,
+            pattern=re.compile(r"^gfx[0-9a-f]+$"), dedupe=True
+        )
+    return result
+
+
 def validate_provenance(provenance: object, mode, where: str, errors: list[str]):
     where = f"{where}: provenance"
     if not isinstance(provenance, dict):
@@ -645,6 +688,12 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
         )
 
     linkage = require_nonempty_str(artifact, "linkage", where, errors)
+    if backend in ("sycl", "rocm") and (
+        os_value != "linux" or arch != "x86_64" or not (
+            linkage == "prebuilt-upstream" or (backend == "rocm" and linkage == "driver-dependent")
+        )
+    ):
+        fail(errors, f"{where}: native {backend} requires Linux x86_64 and supported GPU linkage")
     if linkage is not None and linkage not in LINKAGE_VALUES:
         if linkage == "external":
             fail(
@@ -793,6 +842,40 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
             errors,
             f"{where}: backend 'vulkan' requires a 'vulkan' object "
             "{ min_api_version, loader_discovery }",
+        )
+
+    # sycl: REQUIRED iff backend == "sycl"; MUST BE ABSENT otherwise.
+    if "sycl" in artifact:
+        if backend != "sycl":
+            fail(
+                errors,
+                f"{where}: 'sycl' must be omitted unless backend == \"sycl\" "
+                f"(backend is '{backend}')",
+            )
+        else:
+            validate_sycl(artifact["sycl"], where, errors)
+    elif backend == "sycl":
+        fail(
+            errors,
+            f"{where}: backend 'sycl' requires a 'sycl' object "
+            "{ runtime_version, loader_discovery }",
+        )
+
+    # rocm: REQUIRED iff backend == "rocm"; MUST BE ABSENT otherwise.
+    if "rocm" in artifact:
+        if backend != "rocm":
+            fail(
+                errors,
+                f"{where}: 'rocm' must be omitted unless backend == \"rocm\" "
+                f"(backend is '{backend}')",
+            )
+        else:
+            validate_rocm(artifact["rocm"], where, errors)
+    elif backend == "rocm":
+        fail(
+            errors,
+            f"{where}: backend 'rocm' requires a 'rocm' object "
+            "{ runtime_version }",
         )
 
     archive_format = require_nonempty_str(artifact, "archive_format", where, errors)

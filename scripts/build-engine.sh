@@ -483,14 +483,14 @@ case "$LINKAGE" in
     # in-root relative symlinks) is the verification root, so every local
     # DT_NEEDED resolves through --package-root.
     [ -n "$GLIBC_MIN" ] || die "prebuilt-upstream linkage requires compatibility.glibc_min"
-    verify-elf --class prebuilt-upstream --backend "$BACKEND" --glibc-max "$GLIBC_MIN" --arch "$ARCH" --package-root "$STAGE" "$STAGED_EXE" ||
+    verify-elf --class prebuilt-upstream --engine "$NAME" --backend "$BACKEND" --glibc-max "$GLIBC_MIN" --arch "$ARCH" --package-root "$STAGE" "$STAGED_EXE" ||
       die "verify-elf gate FAILED for '$EXECUTABLE' (class prebuilt-upstream); refusing to publish"
     ;;
   *)
     [ -n "$GLIBC_MIN" ] || die "driver-dependent linkage requires compatibility.glibc_min"
     case "$BACKEND" in
-      cuda | vulkan) ;;
-      *) die "driver-dependent verification requires backend cuda or vulkan, got '$BACKEND'" ;;
+      cuda | vulkan | rocm) ;;
+      *) die "driver-dependent verification requires backend cuda, vulkan or rocm, got '$BACKEND'" ;;
     esac
     verify-elf --class driver-dependent --backend "$BACKEND" --glibc-max "$GLIBC_MIN" --arch "$ARCH" "$STAGED_EXE" ||
       die "verify-elf gate FAILED for '$EXECUTABLE' (class driver-dependent); refusing to publish"
@@ -578,6 +578,10 @@ if mode == "build":
     # toolchain versions "where applicable").
     if fragment.get("cargo_version") is not None:
         meta["environment"]["cargo_version"] = fragment["cargo_version"]
+    # ROCm builds record the ROCm release the HIP toolchain came from
+    # (same "where applicable" latitude as cuda_version above).
+    if fragment.get("rocm_version") is not None:
+        meta["environment"]["rocm_version"] = fragment["rocm_version"]
 else:
     prebuilt = fragment["prebuilt"]
     # The 0C prebuilt driver records the exact byte size of the acquired
@@ -617,10 +621,9 @@ if compat["linkage"] in ("driver-dependent", "prebuilt-upstream"):
     # records the declared minimum (0G/0H consume it as the artifact
     # compatibility floor).
     manifest["glibc_min"] = compat["glibc_min"]
-if compat["backend"] == "cuda":
-    manifest["cuda"] = compat["cuda"]
-if compat["backend"] == "vulkan":
-    manifest["vulkan"] = compat["vulkan"]
+backend = compat["backend"]
+if backend in ("cuda", "vulkan", "sycl", "rocm"):
+    manifest[backend] = compat[backend]
 
 
 def dump(name: str, document: dict) -> None:

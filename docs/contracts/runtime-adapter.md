@@ -72,7 +72,7 @@ type Workload struct {
 | `ExecutablePath` | string | REQUIRED. Validated absolute, canonical path of the engine executable (no control characters). |
 | `Name`, `Variant`, `Version` | string | Engine family, variant slug, upstream+recipe version (e.g. `b13449-r1`). No control characters. |
 | `Adapter`, `AdapterVersion` | string, int | Adapter identifier (e.g. `llama-server`) and contract version (`>= 1`; `1` in v1). |
-| `Backend` | string | `cpu` \| `cuda` \| `vulkan` for `registry`/`local-build`/`prebuilt-upstream` origins; may be empty for `external` binaries with unknown backend. |
+| `Backend` | string | `cpu` \| `cuda` \| `vulkan` \| `metal` \| `sycl` \| `rocm` for `registry`/`local-build`/`prebuilt-upstream` origins; may be empty for `external` binaries with unknown backend. |
 | `Linkage` | string | `fully-static` \| `driver-dependent` \| `external` \| `prebuilt-upstream` (ARCHITECTURE.md §5; `prebuilt-upstream` added by the owner-approved 2026-12-18 Option 1 amendment). `external` never appears on a registry artifact; `prebuilt-upstream` only on engines installed directly from verified official upstream releases (`llmmgr engine install-prebuilt`). |
 | `Origin` | string | `registry` \| `local-build` \| `external` \| `prebuilt-upstream` (same amendment: the install origin recorded by `engine install-prebuilt`). |
 | `Features` | []string | Engine-advertised capability feature slugs (registry-schema.md §4.3). |
@@ -259,7 +259,7 @@ exists per engine family (1K: `llama-server`; later: `ik_llama.cpp`,
 | `ErrClassNone` | `none` | — | No failure parsed. |
 | `ErrClassIncompatibleWeights` | `incompatible-weights` | no | Model set cannot run on this engine build (unknown architecture, unsupported quant, corrupted weights). |
 | `ErrClassInsufficientMemory` | `insufficient-memory` | no | RAM/VRAM allocation failed. |
-| `ErrClassUnsupportedDevice` | `unsupported-device` | no | No usable device/backend (missing driver, Vulkan loader, incompatible SM). |
+| `ErrClassUnsupportedDevice` | `unsupported-device` | no | No usable device/backend (missing driver, Vulkan or Level Zero loader, HIP runtime, incompatible SM or gfx target). |
 | `ErrClassAddressInUse` | `address-in-use` | **yes** | Port already bound: retryable on an ephemeral port bind race (ARCHITECTURE.md §7 step 2: reserve, release just before spawn, retry boundedly on a confirmed bind race). |
 | `ErrClassInvalidArgs` | `invalid-args` | no | Engine rejected the argument vector. |
 | `ErrClassModelNotFound` | `model-not-found` | no | Engine could not find/open the model file set. |

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "docs/licensing/redistribution-review.md",
-  "generated": "2026-12-19",
+  "generated": "2026-12-22",
   "note": "Machine-readable publish/hold gate derived directly from docs/licensing/redistribution-review.md §1 (publish/hold table) and §8.3 (hard gate). 0H packaging (scripts/package-engine.sh) and snapshot signing (build/release/snapshot.py) must refuse to package or sign any target whose status is not exactly PUBLISH. mode == \"prebuilt\" targets point directly at verified official upstream release URLs with zero re-hosting or redistribution (ARCHITECTURE.md §1/§4/§5 Option 1 amendment).",
   "targets": {
     "llama.cpp/cpu-generic": {
@@ -204,6 +204,70 @@
       "mode": "prebuilt"
     },
     "seppia/prebuilt-cuda12": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-sycl-fp16": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-sycl-fp32": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm100": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm120": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm80": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm86": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm89": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda133-sm90": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cuda124-b12389": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cuda128-b12389": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cuda133-b12389": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-rocm-b12389": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-sycl-fp16-b12389": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-sycl-fp32-b12389": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "seppia/prebuilt-cuda13-v0.8.3": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-rocm-master-1288": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     }

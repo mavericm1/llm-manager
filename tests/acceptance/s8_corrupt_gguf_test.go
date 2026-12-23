@@ -35,6 +35,10 @@ func TestAcceptanceS8CorruptGGUF(t *testing.T) {
 		t.Errorf("run failure is not classified as incompatible-weights:\nstderr: %s", res.stderr)
 	}
 
+	if !strings.Contains(res.stderr, "compatible GGUF model") {
+		t.Errorf("missing GGUF guidance: %s", res.stderr)
+	}
+
 	// The failed start is still inspectable: `llmmgr logs` lists the
 	// instance and its log contains the engine's invalid-magic error.
 	if entries, err := os.ReadDir(s.env.paths.LogsDir()); err != nil || len(entries) == 0 {

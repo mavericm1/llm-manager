@@ -58,6 +58,12 @@ INVALID_CASES = {
     "cuda-missing-cuda-object": "requires a '[compatibility.cuda]' table",
     "cuda-object-on-cpu": "must be omitted unless",
     "vulkan-missing-object": "requires a '[compatibility.vulkan]' table",
+    # Intel SYCL / AMD ROCm backend extension
+    "sycl-missing-object": "requires a '[compatibility.sycl]' table",
+    "rocm-missing-object": "requires a '[compatibility.rocm]' table",
+    "sycl-object-on-cpu": "must be omitted unless",
+    "rocm-object-on-cpu": "must be omitted unless",
+    "sycl-bad-loader": "'loader_discovery' must be one of",
     "patch-missing-removal-condition": "missing required key 'removal_condition'",
     "patch-bad-sha256": "'sha256' must be a 64-character lowercase hex digest",
     "patch-traversal-file": "path traversal",
@@ -108,6 +114,8 @@ PREBUILT_MODE_FIXTURES = (
     # owner-approved Option 1 amendment: prebuilt-upstream linkage class
     "prebuilt-upstream-llama-vulkan",
     "prebuilt-upstream-llama-cuda-companion",
+    # Intel SYCL backend extension
+    "prebuilt-sycl-fp16",
 )
 
 
@@ -257,6 +265,27 @@ class TestInvalidFixtures(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1, "validator must reject fixture")
                 self.assertEqual(proc.stdout, "")
                 self.assertIn(expected_fragment, proc.stderr)
+
+
+class TestManagedPythonFormats(unittest.TestCase):
+    def test_standard_model_files_only(self):
+        src = VALID_DIR / "prebuilt-upstream-llama-cuda-companion"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / src.name
+            shutil.copytree(src, fixture)
+            variant = variant_file(fixture)
+            variant.chmod(0o644)
+            text = variant.read_text().replace('linkage = "prebuilt-upstream"', 'linkage = "managed-python"')
+            for formats in (["gguf"], ["safetensors"], ["gguf", "safetensors"], ["strata"], ["gguf", "basalt"]):
+                with self.subTest(formats=formats):
+                    variant.write_text(text.replace('formats = ["gguf"]', "formats = " + json.dumps(formats)))
+                    proc = run_validator(str(variant))
+                    if set(formats) <= {"gguf", "safetensors"}:
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(json.loads(proc.stdout)["compatibility"]["linkage"], "managed-python")
+                    else:
+                        self.assertEqual(proc.returncode, 1)
+                        self.assertIn("direct GGUF or safetensors", proc.stderr)
 
 
 class TestUncompressedTarFormat(unittest.TestCase):

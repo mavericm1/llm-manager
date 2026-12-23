@@ -46,6 +46,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -860,6 +861,37 @@ class TestPrebuiltUpstreamMode(EngineBuildTestCase):
             glibc_min="2.35",
             **kwargs,
         )
+
+    def stage_upstream_zip(self, target: str) -> subprocess.CompletedProcess:
+        _, _, exe_sha = self.make_upstream_bundle()
+        pack = self.tmp / "pack-upstream"
+        asset = self.tmp / "upstream.zip"
+        with zipfile.ZipFile(asset, "w") as archive:
+            for path in pack.rglob("*"):
+                if path.is_file() and not path.is_symlink():
+                    archive.write(path, f"fake-upstream/{path.relative_to(pack)}")
+            link = zipfile.ZipInfo("fake-upstream/lib/libgglmock.so.1")
+            link.create_system = 3
+            link.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(link, target)
+        recipe = self.make_upstream_recipe(
+            sha256_file(asset), exe_sha, license_files=["fake-upstream/LICENSE"],
+            prebuilt_extra={"archive_format": "zip"},
+        )
+        return run_build(recipe, self.out_dir, work_dir=self.work_dir, prebuilt_file=asset)
+
+    def test_upstream_zip_preserves_sibling_library_link(self) -> None:
+        result = self.stage_upstream_zip("libgglmock.so.1.0.0")
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        staged = self.staged_dir(self.out_dir, variant="prebuilt-upstream")
+        link = staged / "lib" / "libgglmock.so.1"
+        self.assertEqual(os.readlink(link), "libgglmock.so.1.0.0")
+        self.assertTrue(link.is_file())
+
+    def test_upstream_zip_rejects_non_sibling_link(self) -> None:
+        result = self.stage_upstream_zip("../outside")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsafe zip symlink", result.stderr)
 
     def test_prebuilt_upstream_happy_path_full_tree_and_symlink(self) -> None:
         asset, asset_sha, exe_sha = self.make_upstream_bundle()

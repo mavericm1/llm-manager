@@ -38,7 +38,7 @@ tooling environment on NixOS and Linux.
   - CPU engines (`cpu-generic`, `cpu-avx2`): built hermetically via
     `pkgs.pkgsStatic` (musl) → `fully-static` ELF: zero `DT_NEEDED`, no
     `PT_INTERP`; portable across NixOS and all x86_64 Linux distros.
-  - GPU engine releases (`driver-dependent`, `cuda12` / `vulkan`): distro-portable
+  - GPU engine releases (`driver-dependent`, `cuda12` / `vulkan` / `rocm`): distro-portable
     binaries must **never** leak `/nix/store` into `PT_INTERP`, `RPATH` or
     `RUNPATH`. `PT_INTERP` must be the standard `/lib64/ld-linux-x86-64.so.2`
     against an old-glibc baseline (AlmaLinux 8 / Ubuntu 22.04), orchestrated via
@@ -53,10 +53,17 @@ tooling environment on NixOS and Linux.
     directory); `DT_NEEDED` is restricted to the
     host glibc/C/C++ runtime (`libc`, `libm`, `libdl`, `libpthread`, `librt`,
     the loader, `libstdc++`, `libgcc_s`, `libgomp`), the per-backend OS GPU
-    driver (`libcuda.so.1` / `libvulkan.so.1`), and self-contained upstream
+    driver, the scoped runtime exceptions below and self-contained upstream
     `.so` files residing strictly inside the immutable install directory —
     never Python/PyTorch, never symlinks escaping the install directory.
     Self-built official packages still follow the strict rules above.
+  - On Linux x86_64 only, apply the approved ARCHITECTURE.md §5 runtime
+    allowlists for Intel SYCL (Level Zero, oneAPI and upstream OpenSSL 3)
+    and AMD ROCm/HIP (HIP and BLAS libraries, plus libgcc_s for builds).
+    Only Prism upstream CUDA and ROCm may also require host OpenSSL 3,
+    with matching host cuDART and cuBLAS libraries for Prism CUDA.
+    Check device and library compatibility for both fresh and saved
+    installs. Keep the direct standard-model requirement in force.
 - Verify ELF linkage of any built binary with `readelf -d` / `readelf -l`
   before declaring it done.
 
@@ -116,7 +123,7 @@ Non-negotiable write rules:
     and no `/nix/store` in `RPATH`/`RUNPATH` for GPU releases; for
     `prebuilt-upstream` prebuilt upstream binaries: standard interpreter,
     `$ORIGIN`-only `RPATH`/`RUNPATH`, and `DT_NEEDED` limited to the host
-    glibc/C/C++ runtime, the per-backend OS GPU driver, and in-install-dir
+    glibc/C/C++ runtime, the per-backend OS GPU driver, approved §5 libraries and in-install-dir
     upstream `.so` files — use `verify-elf --class prebuilt-upstream`).
   - `nix flake check` must pass before you finish.
 - **Git discipline:**

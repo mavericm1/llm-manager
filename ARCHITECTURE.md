@@ -4,7 +4,11 @@
 
 **Status:** Proposed design · **CLI:** `llmmgr` · **Targets:** Linux x86_64 + Apple Silicon macOS (`darwin/aarch64`, Metal)
 
-> **Owner-approved Darwin/Metal amendment:** `os = "darwin"` (`arch = "aarch64"`) and `backend = "metal"` are supported alongside Linux x86_64 under the same Python-free, subprocess-isolated architecture. Prebuilt macOS Metal engines (`mode = "prebuilt"`, `linkage = "prebuilt-upstream"`, no `glibc_min`) consume verified official upstream Mach-O bundles with bundled `@rpath` dylibs and macOS system frameworks only. Because Darwin lacks Linux `Pdeathsig`, the Darwin process supervisor pairs `Setpgid` with a pipe-monitored crash-cleanup watchdog so abrupt manager death terminates the engine process group cleanly.
+> **Owner-approved model portability and managed Python amendment (§1, §3–§7).** Engines must load standard model files directly, including GGUF and Hugging Face safetensors snapshots. Users must be able to reuse the same compatible model set across engines. An engine may build disposable internal caches. An integration that requires users or llmmgr to download, convert, or maintain engine-specific model packs is out of scope.
+>
+> A direct, pinned prebuilt recipe may use the separate `managed-python` linkage on Linux x86_64 or Apple Silicon macOS with Metal. Use a private bundled interpreter or an isolated environment with locked dependencies. Check prerequisites such as uv before downloading. Verify the runtime and entry point, supervise the server and any workers as one process group, and serve only on loopback. Managed Python installs carry no static portability guarantee and remain excluded from signed release publishing. All native linkage and platform rules remain unchanged.
+
+> **Owner-approved Darwin/Metal amendment:** `os = "darwin"` (`arch = "aarch64"`) and `backend = "metal"` are supported alongside Linux x86_64 with the same subprocess isolation and managed Python requirements as Linux. Prebuilt macOS Metal engines (`mode = "prebuilt"`, `linkage = "prebuilt-upstream"`, no `glibc_min`) consume verified official upstream Mach-O bundles with bundled `@rpath` dylibs and macOS system frameworks only. Because Darwin lacks Linux `Pdeathsig`, the Darwin process supervisor pairs `Setpgid` with a pipe-monitored crash-cleanup watchdog so abrupt manager death terminates the engine process group cleanly.
 
 > Users choose what they want to run. The manager determines how to run it well, while keeping every important decision inspectable and overridable.
 
@@ -33,7 +37,7 @@ gates. We build from source (`mode = "build"`) only when upstream ships no
 usable Linux binaries (e.g. `ik_llama.cpp` ships none) or when the user
 explicitly requests a `fully-static` musl build. `prebuilt-upstream`
 covers official upstream Linux releases whose self-contained bundles run
-against the host glibc/C/C++ runtime, the OS GPU driver interface and
+against the host glibc/C/C++ runtime, the OS GPU driver interface, the narrow Linux runtime exceptions in §5 and
 upstream `.so` files confined to the immutable install directory; they are
 held to the honest portability rules of §5. Self-built official packages
 still follow the strict `fully-static` / `driver-dependent` rules. See
@@ -44,7 +48,8 @@ still follow the strict `fully-static` / `driver-dependent` rules. See
 - **Control plane:** one statically built Go binary (`CGO_ENABLED=0`), built via
   Nix (`buildGoModule`). It owns the CLI, configuration, the five JSON state
   stores, downloads, process lifecycle and HTTP routing.
-- **Inference:** one compiled engine executable per resident workload. It serves
+- **Inference:** one supervised engine per resident workload, either a compiled
+  executable or an isolated managed Python server as defined above. It serves
   HTTP on an ephemeral loopback port. No engine is linked into the manager,
   loaded via `dlopen`, or called through an FFI.
 - **Build plane:** Nix is the authoritative, hermetic build, verification and
@@ -376,12 +381,13 @@ the linkage class in engine listings and selection explanations.
 | Class | Allowed runtime dependencies | Intended use |
 | --- | --- | --- |
 | `fully-static` | No ELF `DT_NEEDED` entries and no runtime shared-library loads | Official CPU builds |
-| `driver-dependent` | Host glibc runtime and GPU driver interface only: `libcuda` or Vulkan loader and its system driver stack | Official GPU builds |
-| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), AND self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
+| `driver-dependent` | Host glibc runtime and CUDA, Vulkan or ROCm driver and runtime interfaces as specified below | Official GPU builds |
+| `managed-python` | Private verified runtime and locked dependencies, with direct standard model loading | Pinned prebuilt recipes only, outside signed releases |
+| `prebuilt-upstream` | Host glibc runtime (`PT_INTERP = /lib64/ld-linux-x86-64.so.2`, zero `/nix/store`), standard host C/C++ runtime (`libstdc++`, `libgcc_s`, `libgomp`), OS GPU driver (`libcuda.so.1` / `libvulkan.so.1` per backend), the Linux exceptions below and self-contained upstream `.so` files residing strictly inside the immutable install directory (`$ORIGIN` / `$ORIGIN/<relative-subpath>` `RUNPATH`; `.`/`..` components only when the directory they resolve to stays inside the install directory — zero system-wide installs, zero Python/PyTorch, zero escaping symlinks) | Verified official upstream Linux release binaries consumed directly (`mode = "prebuilt"`, §1/§4) |
 | `external` | User-managed executable and environment; no static guarantee | `--engine-bin` and possible later integrations |
 
-The GPU exception covers the OS driver boundary, not arbitrary SDK libraries.
-Link engine code, ggml, C++ runtime and compute libraries statically. Do not ship
+For source builds, link engine code, ggml, C++ runtime and compute libraries
+statically except for the reviewed ROCm dependencies below. Do not ship
 driver libraries. An external binary cannot be relabeled as an official package.
 
 Self-built official packages (`mode = "build"`) STILL follow the strict
@@ -412,6 +418,21 @@ to `fully-static` builds.
   Nix-managed tooling and pinned container definitions. Prefer volk-style
   dynamic discovery of the Vulkan loader so its absence gives a useful
   backend-unavailable result.
+- **Linux x86_64 SYCL and ROCm/HIP (owner-approved amendment):** use
+  `sycl` for Intel Level Zero and `rocm` for AMD HIP. Accept `hip` as a
+  selection alias. Keep backend requirements in recipes, signed artifacts,
+  installed compatibility records and adapter validation. Verify the host
+  device and required libraries before selecting a build. Intel upstream
+  packages may use the reviewed oneAPI, oneMKL, oneDNN, TBB, OpenCL and
+  Level Zero runtime libraries and OpenSSL 3. ROCm packages may use the
+  matching HIP, hipBLAS, hipBLASLt and rocBLAS runtime libraries. ROCm
+  source builds may also use `libgcc_s.so.1`. Record the runtime version
+  and check the actual ABI and GPU target coverage where applicable.
+- **Prism-only upstream exception:** verified Linux x86_64 Prism CUDA and
+  ROCm packages may use host `libssl.so.3` and `libcrypto.so.3`. Prism
+  CUDA packages may also use matching host cuDART, cuBLAS and cuBLASLt.
+  Check these dependencies explicitly. All other SDK and install-directory
+  restrictions remain in force. Standard model requirements are unchanged.
 - **CUDA:** link `libcudart_static`, `libcublas_static` and `libcublasLt_static`
   where permitted. If required static linkage or redistribution is infeasible,
   withhold the package. Do not silently require a locally installed toolkit.
@@ -644,7 +665,7 @@ except for demonstrable impossibility; surface actual allocation failures prompt
    Reject hard impossibilities, flag uncertain fits and prefer feasible placement.
    Explain any proposed partial offload. Respect explicit runtime constraints.
 3. **Preference:** rank by matching local benchmarks, then trusted comparable
-   measurements, then conservative backend order CUDA → Vulkan → CPU. In v1
+   measurements, then conservative backend order CUDA/Metal/SYCL/ROCm → Vulkan → CPU. In v1
    only the static order applies. Prefer validated AVX2 over generic where
    supported. Use stable variant and digest tie-breaks within the selected
    release policy; do not let ranking bypass an installed pin or update policy.

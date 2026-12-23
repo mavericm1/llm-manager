@@ -22,9 +22,9 @@ type registryChoice struct {
 func registryChoices(artifacts []store.RegistryArtifact, installed []installer.InstalledView, host hwdetect.Snapshot) []registryChoice {
 	choices := make([]registryChoice, 0, len(artifacts))
 	for _, a := range artifacts {
-		_, reason := installer.EvaluateRecipeCompatibility(installer.RecipeEntry{Compatibility: store.CompatibilitySummary{
+		_, reason := installer.EvaluateRecipeCompatibility(installer.RecipeEntry{Name: a.Name, Compatibility: store.CompatibilitySummary{
 			OS: a.OS, Arch: a.Arch, Backend: a.Backend, Linkage: a.Linkage,
-			CPUFeatures: a.CPUFeatures, Formats: a.Formats, GlibcMin: a.GlibcMin, CUDA: a.CUDA, Vulkan: a.Vulkan,
+			CPUFeatures: a.CPUFeatures, Formats: a.Formats, GlibcMin: a.GlibcMin, CUDA: a.CUDA, Vulkan: a.Vulkan, SYCL: a.SYCL, ROCM: a.ROCM,
 		}}, host)
 		c := registryChoice{artifact: a, local: "—", reason: strings.ReplaceAll(reason, "recipe", "engine")}
 		for _, v := range installed {

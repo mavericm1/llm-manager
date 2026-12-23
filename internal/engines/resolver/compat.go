@@ -21,14 +21,8 @@ type candidate struct {
 	// install is the local install record keyed by artifact digest; nil
 	// when the engine is not installed.
 	install *store.EngineInstall
-	// synthetic marks a candidate whose artifact was synthesized from an
-	// install record because the digest is no longer listed in the current
-	// snapshot (ARCHITECTURE.md §6: locally installed verified engines stay
-	// usable even when the snapshot moved on). Checks that require
-	// registry-only metadata (formats, tested architectures, features, CPU
-	// features, glibc, host backend re-probing) are skipped for synthetic
-	// candidates with an explicit note — install-time verification is
-	// inherited, subject to known revocations.
+	// Only legacy installs without saved compatibility metadata rely on
+	// install-time checks. Recheck other offline installs against the host.
 	synthetic bool
 }
 
@@ -75,7 +69,7 @@ func buildPool(req Request) []candidate {
 		pool = append(pool, candidate{
 			artifact:  synthesizedArtifact(in),
 			install:   &install,
-			synthetic: true,
+			synthetic: in.Compatibility == nil,
 		})
 	}
 	return pool
@@ -83,11 +77,11 @@ func buildPool(req Request) []candidate {
 
 // synthesizedArtifact projects an install record onto the registry
 // artifact shape. Fields the install record does not carry (formats,
-// supported architectures, features, CPU features, glibc, CUDA/Vulkan
-// blocks, OS/arch) stay empty; stage 1 skips the checks that need them and
-// records the caveat.
+// supported architectures, features, CPU features, glibc, CUDA/Vulkan/SYCL/
+// ROCm blocks, OS/arch) stay empty; stage 1 skips the checks that need them
+// and records the caveat.
 func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
-	return store.RegistryArtifact{
+	a := store.RegistryArtifact{
 		Name:             in.Name,
 		Variant:          in.Variant,
 		UpstreamVersion:  in.UpstreamVersion,
@@ -102,6 +96,11 @@ func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
 		SHA256:           in.Digest,
 		ExecutableSHA256: in.ExecutableSHA256,
 	}
+	if c := in.Compatibility; c != nil {
+		a.OS, a.Arch, a.CPUFeatures, a.GlibcMin, a.Formats, a.CUDA, a.Vulkan = c.OS, c.Arch, c.CPUFeatures, c.GlibcMin, c.Formats, c.CUDA, c.Vulkan
+		a.SYCL, a.ROCM = c.SYCL, c.ROCM
+	}
+	return a
 }
 
 // filterCompatible runs stage 1 over the pool. Every failure produces one
@@ -189,21 +188,27 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		}
 	}
 
-	// Model format.
-	if req.Model.Format != "" && !c.synthetic && !containsString(a.Formats, req.Model.Format) {
-		return fail(StageCompatibility, "model format %q is not supported (supported formats: %s)", req.Model.Format, orList(a.Formats))
+	format, arch := req.Model.Format, req.Model.Metadata.Architecture
+	failModel := func(reason string) (survivor, []Rejection) {
+		r := rejection(a, StageCompatibility, reason)
+		r.ModelMismatch = true
+		return survivor{}, []Rejection{r}
 	}
-
-	// Model architecture — frozen 0B/1A rule: nil SupportedArchitectures
-	// means compatibility UNKNOWN (accept with an uncertainty note, never
-	// reject); a non-nil slice is the tested list (reject a known-
-	// unsupported architecture; an empty slice is negative evidence).
-	if arch := req.Model.Metadata.Architecture; arch != "" && !c.synthetic {
-		switch {
-		case a.SupportedArchitectures == nil:
+	// Previous experimental builds recorded private pack formats. Keep the
+	// inventory readable, but never route them to a metadata-free install.
+	if format == "strata" || format == "basalt" {
+		return failModel("Engine-specific model packs are unsupported. Choose a GGUF or safetensors model.")
+	}
+	if a.Linkage == store.LinkageManagedPython {
+		return fail(StageCompatibility, "no managed Python adapter for %s in this build. Choose a compatible engine from llmmgr engine recipes", a.Name)
+	}
+	if !c.synthetic {
+		caps := adapters.Capabilities{Formats: a.Formats, Architectures: a.SupportedArchitectures}
+		if err := caps.CheckModel(a.Name, format, arch); err != nil {
+			return failModel(err.Error())
+		}
+		if arch != "" && a.SupportedArchitectures == nil {
 			s.uncertainties = append(s.uncertainties, fmt.Sprintf("%s/%s reports no tested model architectures; compatibility with architecture %q is unverified", a.Name, a.Variant, arch))
-		case !containsString(a.SupportedArchitectures, arch):
-			return fail(StageCompatibility, "model architecture %q is not in the tested architectures [%s]", arch, strings.Join(a.SupportedArchitectures, ", "))
 		}
 	}
 
@@ -288,6 +293,32 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		} else {
 			s.uncertainties = append(s.uncertainties, "host Vulkan state was not re-verified for the installed engine; device availability is inherited from install-time verification")
 		}
+	case "sycl":
+		if cpuOnly {
+			return fail(StageCompatibility, "explicit CPU-only request (gpu_layers=0); GPU backends are excluded")
+		}
+		if !c.synthetic {
+			if note, ok := checkSYCLBackend(a, req.Host); !ok {
+				return fail(StageCompatibility, "%s", note)
+			} else if note != "" {
+				s.notes = append(s.notes, note)
+			}
+		} else {
+			s.uncertainties = append(s.uncertainties, "host SYCL state was not re-verified for the installed engine; device availability is inherited from install-time verification")
+		}
+	case "rocm":
+		if cpuOnly {
+			return fail(StageCompatibility, "explicit CPU-only request (gpu_layers=0); GPU backends are excluded")
+		}
+		if !c.synthetic {
+			if note, ok := checkROCmBackend(a, req.Host); !ok {
+				return fail(StageCompatibility, "%s", note)
+			} else if note != "" {
+				s.notes = append(s.notes, note)
+			}
+		} else {
+			s.uncertainties = append(s.uncertainties, "host ROCm state was not re-verified for the installed engine; device availability is inherited from install-time verification")
+		}
 	case "metal":
 		if cpuOnly {
 			return fail(StageCompatibility, "explicit CPU-only request (gpu_layers=0); GPU backends are excluded")
@@ -305,6 +336,9 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		return fail(StageCompatibility, "unknown backend %q", a.Backend)
 	}
 
+	if err := req.Host.CheckGPURuntime(a.Name, a.Backend, a.CUDA, a.SYCL, a.ROCM); err != nil {
+		return fail(StageCompatibility, "%s", err)
+	}
 	return s, nil
 }
 
@@ -349,6 +383,46 @@ func checkVulkanBackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note 
 	}
 	if a.Vulkan.LoaderDiscovery == "linked" && !host.Vulkan.LoaderPresent {
 		return "engine links the Vulkan loader but no Vulkan loader library was found on the host", false
+	}
+	return "", true
+}
+
+// checkSYCLBackend validates one Intel SYCL (Level Zero) candidate against
+// the host snapshot. Device support is a host-runtime capability: the
+// upstream SYCL builds ship JIT-compiled kernels, so any Level Zero GPU the
+// host driver enumerates is a candidate device (no build-time architecture
+// list to match against).
+func checkSYCLBackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note string, ok bool) {
+	if host.SYCL.Confidence != hwdetect.ConfidenceVerified {
+		return "SYCL capability unverified (sycl-ls missing, failed or timed out); device availability cannot be confirmed", false
+	}
+	if !host.SYCL.Available || len(host.SYCL.Devices) == 0 {
+		return "no verified SYCL (Level Zero) GPU available", false
+	}
+	if a.SYCL == nil {
+		return "sycl backend requires a sycl compatibility block in the registry artifact", false
+	}
+	if a.SYCL.LoaderDiscovery == "linked" && !host.SYCL.LoaderPresent {
+		return "engine links the Level Zero loader but no Level Zero loader library was found on the host", false
+	}
+	return "", true
+}
+
+// checkROCmBackend validates one AMD ROCm (HIP) candidate against the host
+// snapshot: verified GPU agents from rocminfo plus the kfd kernel interface
+// the ROCm user stack requires.
+func checkROCmBackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note string, ok bool) {
+	if host.ROCM.Confidence != hwdetect.ConfidenceVerified {
+		return "ROCm capability unverified (rocminfo missing, failed or timed out); device availability cannot be confirmed", false
+	}
+	if !host.ROCM.Available || len(host.ROCM.GPUs) == 0 {
+		return "no verified ROCm GPU available", false
+	}
+	if a.ROCM == nil {
+		return "rocm backend requires a rocm compatibility block in the registry artifact", false
+	}
+	if !host.ROCM.KernelInterfacePresent {
+		return "the AMD kfd kernel interface (/dev/kfd) is absent; the ROCm backend cannot run", false
 	}
 	return "", true
 }

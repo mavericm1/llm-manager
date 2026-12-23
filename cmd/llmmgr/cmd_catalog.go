@@ -146,25 +146,36 @@ func catalogAddCommand(app *App, args []string) int {
 		runtimeMap = profiles.ToMap(runtimeOpts)
 		runtimeMap[profiles.FingerprintKey] = profiles.Fingerprint(runtimeOpts)
 	}
+	entry := store.DownloadableModel{
+		ID:             id,
+		HFRef:          ref,
+		Quant:          quantValue,
+		Revision:       strings.TrimSpace(*revision),
+		Description:    strings.TrimSpace(*description),
+		EnginePolicy:   strings.TrimSpace(*enginePolicy),
+		RuntimeOptions: runtimeMap,
+		Capabilities:   caps,
+		RouterExposed:  !*noRouter,
+		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+	}
 	err := app.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
-		d.Models[id] = store.DownloadableModel{
-			ID:             id,
-			HFRef:          ref,
-			Quant:          quantValue,
-			Revision:       strings.TrimSpace(*revision),
-			Description:    strings.TrimSpace(*description),
-			EnginePolicy:   strings.TrimSpace(*enginePolicy),
-			RuntimeOptions: runtimeMap,
-			Capabilities:   caps,
-			RouterExposed:  !*noRouter,
-			UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
-		}
+		d.Models[id] = entry
 		return nil
 	})
 	if err != nil {
 		return fail(app, fmt.Errorf("catalog add %s: %w", id, err))
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: catalog %s -> %s\n", id, ref)
+	// Saving remains valid while models download. Warn only on a known
+	// mismatch, using the same local-only resolution as the router.
+	if entry.EnginePolicy != "" && entry.EnginePolicy != "auto" {
+		if models, err := app.ModelManager(); err == nil {
+			resolved := app.workloads().ResolveCatalogEntry(ctx, models, entry)
+			if resolved.ModelMismatch {
+				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: saved with a model mismatch. %s\n", resolved.ProvisionError)
+			}
+		}
+	}
 	return 0
 }
 

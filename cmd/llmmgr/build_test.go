@@ -39,72 +39,7 @@ import (
 // package passes the installer's strict validation.
 func writeStagedFixture(t *testing.T, dir string, executable []byte) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, "licenses"), 0o755); err != nil {
-		t.Fatalf("mkdir staged licenses: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "llama-server"), executable, 0o755); err != nil {
-		t.Fatalf("write staged executable: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "licenses", "LICENSE"), []byte("MIT License\n"), 0o644); err != nil {
-		t.Fatalf("write LICENSE: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "licenses", "LICENSE-jsonhpp"), []byte("CC0-1.0\n"), 0o644); err != nil {
-		t.Fatalf("write LICENSE-jsonhpp: %v", err)
-	}
-	execDigest := sha256Bytes(executable)
-	manifest := map[string]any{
-		"schema":            1,
-		"name":              "llama.cpp",
-		"variant":           "cpu-generic",
-		"upstream_version":  "b13449",
-		"commit":            testCommit40,
-		"recipe_revision":   1,
-		"mode":              "build",
-		"adapter":           "llama-server",
-		"adapter_version":   1,
-		"executable":        "llama-server",
-		"os":                "linux",
-		"arch":              "x86_64",
-		"backend":           "cpu",
-		"linkage":           "fully-static",
-		"cpu_features":      []string{},
-		"formats":           []string{"gguf"},
-		"executable_sha256": execDigest,
-		"executable_size":   len(executable),
-		"license_files":     []string{"LICENSE", "licenses/LICENSE-jsonhpp"},
-	}
-	meta := map[string]any{
-		"schema":           1,
-		"name":             "llama.cpp",
-		"variant":          "cpu-generic",
-		"recipe_revision":  1,
-		"mode":             "build",
-		"recipe_sha256":    strings.Repeat("a", 64),
-		"upstream_version": "b13449",
-		"commit":           testCommit40,
-		"driver":           "cmake",
-		"toolchain":        "nix:pkgsStatic",
-		"image":            nil,
-		"args":             []string{"-DBUILD_SHARED_LIBS=OFF", "-DGGML_NATIVE=OFF"},
-		"targets":          []string{"llama-server"},
-		"environment": map[string]any{
-			"flake_lock_digest": strings.Repeat("b", 64),
-			"compiler":          "stub-compiler",
-			"cmake_version":     "stub",
-			"cuda_version":      nil,
-			"container_digest":  nil,
-			"source_date_epoch": 0,
-		},
-		"outputs": []any{map[string]any{
-			"path":   "llama-server",
-			"sha256": execDigest,
-			"size":   len(executable),
-		}},
-		"prebuilt": nil,
-	}
-	writeJSONFile(t, filepath.Join(dir, "manifest.unsigned.json"), manifest)
-	writeJSONFile(t, filepath.Join(dir, "meta.json"), meta)
-	return dir
+	return writeStagedFixtureWith(t, dir, executable, "llama.cpp", "cpu-generic", "llama-server", "llama-server")
 }
 
 func writeJSONFile(t *testing.T, path string, v any) {

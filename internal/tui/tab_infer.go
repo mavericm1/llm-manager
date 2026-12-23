@@ -225,6 +225,13 @@ func (m *Model) refreshInfer() tea.Cmd {
 
 // applyInferTarget switches the Infer tab to a selected live target.
 func (m *Model) applyInferTarget(opt inferTargetOption) {
+	// Direct instances may advertise local aliases. Router requests require
+	// an exact catalog ID, including while discovery is still in flight.
+	if opt.Endpoint != m.infer.endpoint || opt.UseServerKey != m.infer.useServerKey {
+		m.infer.models = nil
+		m.infer.model = ""
+		m.infer.modelIdx = 0
+	}
 	m.infer.endpoint = opt.Endpoint
 	m.infer.targetLabel = opt.Label
 	m.infer.useServerKey = opt.UseServerKey
@@ -350,7 +357,7 @@ func (m *Model) handleInferModelsMsg(msg inferModelsMsg) {
 	}
 	m.infer.modelsErr = ""
 	m.infer.models = msg.models
-	if len(msg.models) == 0 {
+	if len(msg.models) == 0 && !m.infer.useServerKey {
 		return
 	}
 	// Preserve current model if present and usable in the discovered list.
@@ -369,7 +376,7 @@ func (m *Model) handleInferModelsMsg(msg inferModelsMsg) {
 		}
 	}
 	m.infer.modelIdx = 0
-	m.infer.model = msg.models[0].ID
+	m.infer.model = ""
 }
 
 // updateInfer routes keys for the Infer tab (including inline prompt editing).
@@ -480,7 +487,14 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 			Hint:  hint,
 			Run: func(m *Model) tea.Cmd {
 				if info.Status == "missing" {
-					m.setStatusErr("model %s is not downloaded yet (pull it first or pick a local model)", info.ID)
+					if m.infer.useServerKey {
+						for _, row := range m.catalog.rows {
+							if row.Model.ID == info.ID && row.ModelMismatch {
+								return m.showModelMismatch(row)
+							}
+						}
+					}
+					m.setStatusErr("model %s is unavailable. Check the model and engine in Catalog", info.ID)
 					return nil
 				}
 				m.infer.model = info.ID
@@ -661,12 +675,15 @@ func (m *Model) openInferParamsForm() tea.Cmd {
 				m.setStatusErr("endpoint is required")
 				return nil
 			}
+			model := strings.TrimSpace(values["model"])
 			if ep != m.infer.endpoint {
-				m.infer.endpoint = ep
-				m.infer.targetLabel = ep
-				m.infer.useServerKey = m.server.Running && ep == normalizeInferEndpoint(m.server.Address)
+				router := m.server.Running && ep == normalizeInferEndpoint(m.server.Address)
+				if router && model == m.infer.model {
+					model = ""
+				}
+				m.applyInferTarget(inferTargetOption{Endpoint: ep, Label: ep, UseServerKey: router})
 			}
-			m.infer.model = strings.TrimSpace(values["model"])
+			m.infer.model = model
 			m.infer.systemPrompt = strings.TrimSpace(values["system-prompt"])
 			if tStr := strings.TrimSpace(values["temperature"]); tStr != "" {
 				v, err := strconv.ParseFloat(tStr, 64)
@@ -794,7 +811,7 @@ func (m *Model) viewInfer() string {
 			} else if body == "" && msg.Role == "assistant" && m.infer.generating {
 				body = mutedStyle.Render("…")
 			}
-			for _, wrapped := range wrapInferLines(body, innerW-2) {
+			for _, wrapped := range wrapProseLines(body, innerW-2) {
 				transcriptLines = append(transcriptLines, "  "+wrapped)
 			}
 			transcriptLines = append(transcriptLines, "")
@@ -829,9 +846,9 @@ func (m *Model) viewInfer() string {
 	return pane(title, true, content, m.width, bodyH)
 }
 
-// wrapInferLines wraps multi-line text to maxW columns cleanly at word
+// wrapProseLines wraps multi-line text to maxW columns cleanly at word
 // boundaries where possible.
-func wrapInferLines(text string, maxW int) []string {
+func wrapProseLines(text string, maxW int) []string {
 	if maxW < 8 {
 		maxW = 8
 	}

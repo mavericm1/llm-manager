@@ -182,6 +182,8 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 // disk: a <dest>.partial file, optionally with its resume-identity
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
+	// Quant is the original selection for this exact destination, when known.
+	Quant string
 	// PartialPath is the .partial file path.
 	PartialPath string
 	// DestPath is the final destination the partial stages for.
@@ -204,6 +206,26 @@ type PartialTransfer struct {
 func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 	paths := s.effPaths()
 	bkByDest, bkSizes := s.partialBookkeepingIndex()
+	// Include interrupted writers. ListExternalDownloads intentionally hides
+	// those records, but they still identify the quant for a staged file.
+	records, _ := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
+	byDest := make(map[string]aliases.Ref)
+	for _, rec := range records { // newest first
+		if rec.DestPath == "" || rec.Status == download.ActivityComplete {
+			continue
+		}
+		dest := filepath.Clean(rec.DestPath)
+		if _, ok := byDest[dest]; ok {
+			continue
+		}
+		ref, err := aliases.ParseRef(rec.CanonicalRef)
+		if err != nil {
+			ref, err = aliases.ParseRef(rec.Ref)
+		}
+		if err == nil {
+			byDest[dest] = ref
+		}
+	}
 
 	var out []PartialTransfer
 	_ = filepath.WalkDir(paths.ModelsDir(), func(p string, d fs.DirEntry, err error) error {
@@ -220,6 +242,12 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 			Size:        fi.Size(),
 			ModifiedAt:  fi.ModTime(),
 			Age:         time.Since(fi.ModTime()),
+		}
+		if ref, ok := byDest[pt.DestPath]; ok {
+			org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), pt.DestPath)
+			if ref.Org == org && ref.Repo == repo && aliases.IsCommitSHA(rev) && (!aliases.IsCommitSHA(ref.Rev) || ref.Rev == rev) {
+				pt.Quant = ref.Quant
+			}
 		}
 		if bk, ok := bkByDest[pt.DestPath]; ok {
 			pt.BookkeepingPath = bk

@@ -1,0 +1,30 @@
+revision = 1
+variant = "prebuilt-rocm-b12389"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12389-d9963a7/llama-prism-b12389-d9963a7-bin-ubuntu-rocm-7.2-x64.tar.gz"]
+sha256 = "9bacb1a64cca1b7a2de71ff3d05f2f871ceaeee41b2c2d77fa826d0746b53af2"
+archive_format = "tar.gz"
+executable_path = "llama-prism-b12389-d9963a7/llama-server"
+executable_sha256 = "b996bf21e72d536e8289990a4ffa7f28951520886742b7246bd7cb20e8609421"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "rocm"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.39"
+formats = ["gguf"]
+
+[compatibility.rocm]
+gfx_targets = ["gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1035", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201"]
+runtime_version = "7.2"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["llama-prism-b12389-d9963a7/LICENSE"]

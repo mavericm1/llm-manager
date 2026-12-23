@@ -64,12 +64,14 @@ const (
 	DeviceKindCUDA DeviceKind = "cuda"
 	// DeviceKindVulkan is a Vulkan device.
 	DeviceKindVulkan DeviceKind = "vulkan"
+	DeviceKindSYCL   DeviceKind = "sycl"
+	DeviceKindROCm   DeviceKind = "rocm"
 )
 
 // validDeviceKind reports whether k is one of the closed set of device kinds.
 func validDeviceKind(k DeviceKind) bool {
 	switch k {
-	case DeviceKindRAM, DeviceKindCUDA, DeviceKindVulkan:
+	case DeviceKindRAM, DeviceKindCUDA, DeviceKindVulkan, DeviceKindSYCL, DeviceKindROCm:
 		return true
 	default:
 		return false

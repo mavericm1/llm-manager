@@ -440,6 +440,151 @@ func TestStrictJSONRejections(t *testing.T) {
 	})
 }
 
+// TestBackendVocabularySYCLROCMArtifacts pins the index validator's
+// handling of the sycl/rocm backend vocabulary: a well-formed sycl or rocm
+// artifact verifies, and each conditional-key violation is rejected with
+// ErrSchemaInvalid. Artifacts are patched from the valid cuda fixture and
+// re-signed with a test key so the signature never masks schema failures.
+func TestBackendVocabularySYCLROCMArtifacts(t *testing.T) {
+	trusted := loadTrustedKeys(t)
+	now := frozenNow()
+	sign := func(t *testing.T, raw []byte) []byte {
+		t.Helper()
+		priv, key := testKeypair(t)
+		sigData := signWithTestKey(t, priv, key, raw, "timestamp:1\tfile:test", false)
+		trusted = append(trusted, key)
+		return sigData
+	}
+
+	// patchCudaArtifact returns the valid fixture with its first cuda
+	// artifact replaced by mutate's result. mutate receives a deep-ish
+	// copy of the cuda artifact map and may add/delete keys.
+	patchCudaArtifact := func(t *testing.T, mutate func(art map[string]any)) []byte {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(readFixture(t, snapshot1Path), &doc); err != nil {
+			t.Fatalf("unmarshal fixture: %v", err)
+		}
+		arts, ok := doc["artifacts"].([]any)
+		if !ok || len(arts) == 0 {
+			t.Fatal("fixture has no artifacts")
+		}
+		for i, raw := range arts {
+			art, ok := raw.(map[string]any)
+			if !ok || art["backend"] != "cuda" {
+				continue
+			}
+			mutate(art)
+			arts[i] = art
+			break
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatalf("marshal patched doc: %v", err)
+		}
+		return raw
+	}
+
+	verify := func(t *testing.T, raw []byte) error {
+		t.Helper()
+		_, err := VerifySnapshot(trusted, raw, sign(t, raw), VerifyOptions{Now: now})
+		return err
+	}
+
+	t.Run("sycl artifact accepted", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "sycl"
+			art["mode"] = "prebuilt"
+			art["linkage"] = "prebuilt-upstream"
+			delete(art["provenance"].(map[string]any), "flake_lock_sha256")
+			delete(art, "cuda")
+			art["sycl"] = map[string]any{"runtime_version": "2026.2", "loader_discovery": "linked"}
+		})
+		if err := verify(t, raw); err != nil {
+			t.Errorf("valid sycl artifact rejected: %v", err)
+		}
+	})
+	t.Run("rocm artifact accepted", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "rocm"
+			delete(art, "cuda")
+			art["rocm"] = map[string]any{"runtime_version": "6.4.4"}
+		})
+		if err := verify(t, raw); err != nil {
+			t.Errorf("valid rocm artifact rejected: %v", err)
+		}
+	})
+	t.Run("sycl backend without sycl object", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "sycl"
+			art["mode"] = "prebuilt"
+			art["linkage"] = "prebuilt-upstream"
+			delete(art["provenance"].(map[string]any), "flake_lock_sha256")
+			delete(art, "cuda")
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+	t.Run("rocm backend without rocm object", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "rocm"
+			delete(art, "cuda")
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+	t.Run("sycl on non-sycl backend", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["sycl"] = map[string]any{"runtime_version": "2026.2", "loader_discovery": "linked"}
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+	t.Run("rocm on non-rocm backend", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["rocm"] = map[string]any{"runtime_version": "6.4.4"}
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+	t.Run("sycl loader_discovery must be linked", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "sycl"
+			art["mode"] = "prebuilt"
+			art["linkage"] = "prebuilt-upstream"
+			delete(art["provenance"].(map[string]any), "flake_lock_sha256")
+			delete(art, "cuda")
+			art["sycl"] = map[string]any{"runtime_version": "2026.2", "loader_discovery": "dlopen"}
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+	t.Run("rocm runtime_version required", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "rocm"
+			delete(art, "cuda")
+			art["rocm"] = map[string]any{"runtime_version": ""}
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+	t.Run("unknown backend rejected", func(t *testing.T) {
+		raw := patchCudaArtifact(t, func(art map[string]any) {
+			art["backend"] = "opencl"
+			delete(art, "cuda")
+		})
+		if err := verify(t, raw); !errors.Is(err, ErrSchemaInvalid) {
+			t.Errorf("error = %v, want ErrSchemaInvalid", err)
+		}
+	})
+}
+
 // TestDigestMergeOrder pins the sorted/deduplicated union semantics.
 func TestDigestMergeOrder(t *testing.T) {
 	got := mergeDigests([]string{"c", "a", "a"}, []string{"b", "a"})

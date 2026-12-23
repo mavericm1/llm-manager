@@ -563,7 +563,9 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 // patch (the on-disk truth that verification re-checks).
 func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryArtifact, installDir, execSHA string, opts InstallOptions) (store.EngineInstall, error) {
 	now := in.nowUTC()
+	compat := artifactCompatibility(artifact)
 	record := store.EngineInstall{
+		Compatibility:    &compat,
 		Digest:           artifact.SHA256,
 		ExecutableSHA256: execSHA,
 		Name:             artifact.Name,
@@ -668,12 +670,19 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 	return nil
 }
 
+// Managed Python requires a dedicated adapter that verifies and supervises
+// the private runtime. No such adapter ships with this build.
+var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available in this build")
+
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
 // The executable path is resolved through the install record's
 // RelativeExecutablePath and verified to stay within the install
 // directory (the stored record is never trusted blindly).
 func verifyInstalledExecutable(install store.EngineInstall) error {
+	if install.Linkage == store.LinkageManagedPython {
+		return errNoPythonAdapter
+	}
 	rel, err := install.RelativeExecutablePath()
 	if err != nil {
 		return err
@@ -715,6 +724,9 @@ func isLoopbackHTTPURL(raw string) bool {
 // validateArtifact rejects artifacts with missing identity or verification
 // fields before anything is fetched.
 func validateArtifact(artifact store.RegistryArtifact) error {
+	if artifact.Linkage == store.LinkageManagedPython {
+		return errNoPythonAdapter
+	}
 	if artifact.Name == "" || artifact.Variant == "" {
 		return errors.New("installer: artifact is missing name or variant")
 	}
@@ -780,4 +792,22 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 		}
 	}
 	return nil
+}
+
+// Keep the exact requirements of an installed artifact even after the
+// registry no longer lists that digest.
+func artifactCompatibility(a store.RegistryArtifact) store.CompatibilitySummary {
+	return store.CompatibilitySummary{
+		OS:          a.OS,
+		Arch:        a.Arch,
+		Backend:     a.Backend,
+		Linkage:     a.Linkage,
+		CPUFeatures: a.CPUFeatures,
+		Formats:     a.Formats,
+		GlibcMin:    a.GlibcMin,
+		CUDA:        a.CUDA,
+		Vulkan:      a.Vulkan,
+		SYCL:        a.SYCL,
+		ROCM:        a.ROCM,
+	}
 }

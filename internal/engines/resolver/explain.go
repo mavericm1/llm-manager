@@ -27,10 +27,11 @@ func Resolve(req Request) (Decision, error) {
 	default:
 		return Decision{}, fmt.Errorf("resolver: unknown channel %q", channel)
 	}
+	req.Backend = NormalizeBackend(req.Backend)
 	switch req.Backend {
-	case "", "cpu", "cuda", "vulkan", "metal":
+	case "", "cpu", "cuda", "vulkan", "sycl", "rocm", "metal":
 	default:
-		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\", \"vulkan\" or \"metal\")", req.Backend)
+		return Decision{}, fmt.Errorf("resolver: unknown backend filter %q (want \"\", \"cpu\", \"cuda\", \"vulkan\", \"sycl\", \"rocm\" or \"metal\")", req.Backend)
 	}
 	if !validOptimizeGoal(req.OptimizeGoal) {
 		return Decision{}, fmt.Errorf("resolver: unknown optimize goal %q (want \"\", \"balanced\", \"throughput\", \"latency\" or \"memory\")", req.OptimizeGoal)
@@ -233,6 +234,44 @@ func hardwareEvidence(host hwdetect.Snapshot) []string {
 			len(host.Vulkan.Devices), strings.Join(devices, "; "), host.Vulkan.LoaderPresent))
 	}
 
+	// SYCL (Intel Arc / Level Zero).
+	switch {
+	case host.SYCL.Confidence != hwdetect.ConfidenceVerified:
+		ev = append(ev, fmt.Sprintf("sycl: unverified (confidence %s; sycl-ls missing, failed or timed out)", host.SYCL.Confidence))
+	case !host.SYCL.Available || len(host.SYCL.Devices) == 0:
+		ev = append(ev, fmt.Sprintf("sycl: verified, no SYCL (Level Zero) GPU available (loader present: %t)", host.SYCL.LoaderPresent))
+	default:
+		devices := make([]string, 0, len(host.SYCL.Devices))
+		for _, d := range host.SYCL.Devices {
+			if d.DriverVersion != "" {
+				devices = append(devices, fmt.Sprintf("%q (driver %s)", d.Name, d.DriverVersion))
+			} else {
+				devices = append(devices, fmt.Sprintf("%q", d.Name))
+			}
+		}
+		ev = append(ev, fmt.Sprintf("sycl: verified, %d device(s): %s (loader present: %t)",
+			len(host.SYCL.Devices), strings.Join(devices, "; "), host.SYCL.LoaderPresent))
+	}
+
+	// ROCm (AMD HIP).
+	switch {
+	case host.ROCM.Confidence != hwdetect.ConfidenceVerified:
+		ev = append(ev, fmt.Sprintf("rocm: unverified (confidence %s; rocminfo missing, failed or timed out)", host.ROCM.Confidence))
+	case !host.ROCM.Available || len(host.ROCM.GPUs) == 0:
+		ev = append(ev, fmt.Sprintf("rocm: verified, no ROCm GPU available (kfd: %t, HIP runtime: %t)", host.ROCM.KernelInterfacePresent, host.ROCM.RuntimePresent))
+	default:
+		gpus := make([]string, 0, len(host.ROCM.GPUs))
+		for _, g := range host.ROCM.GPUs {
+			if g.MarketingName != "" {
+				gpus = append(gpus, fmt.Sprintf("%q (%s)", g.Name, g.MarketingName))
+			} else {
+				gpus = append(gpus, fmt.Sprintf("%q", g.Name))
+			}
+		}
+		ev = append(ev, fmt.Sprintf("rocm: verified, %d GPU(s): %s (kfd: %t, HIP runtime: %t)",
+			len(host.ROCM.GPUs), strings.Join(gpus, "; "), host.ROCM.KernelInterfacePresent, host.ROCM.RuntimePresent))
+	}
+
 	// Metal (reported on Darwin or whenever verified Metal hardware is present).
 	if host.OS == hwdetect.OSDarwin || host.Metal.Available {
 		switch {
@@ -384,4 +423,12 @@ func orDefault(s string) string {
 		return "(engine default)"
 	}
 	return s
+}
+
+// NormalizeBackend accepts HIP as a user-facing alias for the ROCm stack.
+func NormalizeBackend(backend string) string {
+	if backend == "hip" {
+		return "rocm"
+	}
+	return backend
 }

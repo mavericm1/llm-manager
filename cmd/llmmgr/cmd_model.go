@@ -48,12 +48,19 @@ func pullCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
+	warnedPLE := false
 	set, err := models.Pull(ctx, fs.Arg(0), modelstore.PullOptions{
 		Quant:          *quant,
 		IncludeVision:  *includeVision,
 		MMProjSelector: *mmproj,
 		Refresh:        *refresh,
-		OnProgress:     app.pullProgress,
+		OnProgress: func(progress modelstore.PullProgress) {
+			if !warnedPLE && aliases.IsPLETable(progress.RelativePath) {
+				_, _ = fmt.Fprintln(app.Stderr, "llmmgr:", aliases.PLETableWarning)
+				warnedPLE = true
+			}
+			app.pullProgress(progress)
+		},
 	})
 	if err != nil {
 		return fail(app, fmt.Errorf("pull %s: %w", fs.Arg(0), err))

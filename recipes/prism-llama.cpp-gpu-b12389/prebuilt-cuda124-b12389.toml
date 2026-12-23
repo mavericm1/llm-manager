@@ -1,0 +1,32 @@
+revision = 1
+variant = "prebuilt-cuda124-b12389"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12389-d9963a7/llama-prism-b12389-d9963a7-bin-linux-cuda-12.4-x64.tar.gz"]
+sha256 = "efea5b8e8fd47fec858428502b02131708e2a1f31acc2ce40c8529e7c2e329ba"
+archive_format = "tar.gz"
+executable_path = "llama-prism-b12389-d9963a7/llama-server"
+executable_sha256 = "2aee245a071d67cafea207ab26036cadaa6e53e7d2bbcbe35645eedd73dd4485"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.35"
+formats = ["gguf"]
+
+[compatibility.cuda]
+toolkit_version = "12.4"
+min_driver_version = "525.60.13"
+sm_targets = ["75", "86", "89"]
+ptx_targets = ["50", "61", "70", "80", "90"]
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = ["llama-prism-b12389-d9963a7/LICENSE"]

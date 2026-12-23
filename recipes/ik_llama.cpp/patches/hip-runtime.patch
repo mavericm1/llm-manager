@@ -1,0 +1,22 @@
+diff --git a/ggml/src/ggml-cuda.cu b/ggml/src/ggml-cuda.cu
+index a999606..a38a335 100644
+--- a/ggml/src/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda.cu
+@@ -470,0 +471,3 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
++#ifdef __HIP__
++#define cudaErrorMemoryAllocation hipErrorMemoryAllocation
++#endif
+@@ -6152,0 +6156 @@ GGML_CALL static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t
++#ifdef USE_CUDA_GRAPH
+@@ -6171,0 +6176 @@ GGML_CALL static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t
++#endif
+diff --git a/ggml/src/ggml-cuda/solve_tri.cu b/ggml/src/ggml-cuda/solve_tri.cu
+index 487c335..da3a520 100644
+--- a/ggml/src/ggml-cuda/solve_tri.cu
++++ b/ggml/src/ggml-cuda/solve_tri.cu
+@@ -6,0 +7,5 @@
++#ifdef __HIP_PLATFORM_AMD__
++// These kernels use full wave32 shuffles and share data via LDS.
++#define __syncwarp() __builtin_amdgcn_wave_barrier()
++#endif
++

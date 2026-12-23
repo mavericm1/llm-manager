@@ -124,6 +124,8 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.Glibc = GlibcInfo{Confidence: ConfidenceUnknown, Notes: []string{"glibc not applicable on darwin"}}
 		snap.CUDA = CUDAInfo{Confidence: ConfidenceUnknown, Notes: []string{"CUDA not applicable on darwin"}}
 		snap.Vulkan = VulkanInfo{Confidence: ConfidenceUnknown, Notes: []string{"Vulkan not probed on darwin"}}
+		snap.SYCL = SYCLInfo{Confidence: ConfidenceUnknown, Notes: []string{"SYCL not applicable on darwin"}}
+		snap.ROCM = ROCmInfo{Confidence: ConfidenceUnknown, Notes: []string{"ROCm not applicable on darwin"}}
 		snap.Metal = ProbeMetal(ctx, runner)
 		return snap, nil
 	}
@@ -143,6 +145,11 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 	snap.Glibc = ProbeGlibc(ctx, runner)
 	snap.CUDA = ProbeCUDA(ctx, runner)
 	snap.Vulkan = ProbeVulkan(ctx, runner, p.stat())
+	snap.SYCL = ProbeSYCL(ctx, runner, p.stat())
+	snap.ROCM = ProbeROCm(ctx, runner, p.stat())
+	if snap.Arch == "x86_64" {
+		snap.GPULibraries = probeGPULibraries(ctx, runner, p.stat(), snap)
+	}
 	snap.Metal = MetalInfo{Confidence: ConfidenceUnknown, Notes: []string{"Metal not applicable on linux"}}
 	return snap, nil
 }

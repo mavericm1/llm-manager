@@ -6,8 +6,19 @@ Start with `llmmgr engine recipes --no-sync` to check compatibility without upda
 | --- | --- |
 | Linux CPU | Match the host architecture, instruction set and glibc minimum. Use `--backend cpu --gpu-layers 0` for a CPU run. |
 | NVIDIA CUDA | Check driver version, GPU compute capability and available VRAM. A recipe for one SM may exclude another. |
+| Intel SYCL | Linux x86_64 requires a Level Zero GPU visible in `sycl-ls` and matching oneAPI libraries. Prism uses 2025.3.3 and llama.cpp uses 2026.2. |
+| AMD ROCm/HIP | Linux x86_64 requires `/dev/kfd`, a supported `gfx` device reported by `rocminfo` and the matching HIP and BLAS libraries. Use `--backend rocm` or its alias `--backend hip`. |
 | Vulkan | Confirm that the loader and vendor driver are installed. Containers also need device access. |
 | Apple Silicon | Select a native ARM64 Metal variant and leave unified memory available for macOS. |
+
+The Intel and AMD probes report device identity. Memory fit stays uncertain when free GPU memory is unavailable. Check `llmmgr engine recipes --no-sync` for missing libraries. On conventional Linux distributions, register the libraries with the system loader. Engine subprocesses clear `LD_LIBRARY_PATH`. On NixOS the prebuilt installer can patch paths to matching store libraries.
+
+For a GGUF already in your catalog, substitute its ID for `mymodel` and choose the matching command.
+
+```sh
+llmmgr run mymodel --engine llama.cpp --backend sycl --explain
+llmmgr run mymodel --engine prism-llama.cpp --backend rocm --explain
+```
 
 Use `llmmgr run <ref> --explain` to see candidate rejections. This starts the workload and can acquire missing assets. The TUI explanation preview can evaluate an already local model without installing an engine.
 

@@ -1,0 +1,33 @@
+revision = 1
+variant = "prebuilt-cuda132-sm89"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/EricLBuehler/mistral.rs/releases/download/v0.9.5/mistralrs-cuda132-sm89-x86_64-unknown-linux-gnu.tar.gz"]
+sha256 = "bc321cd56d9e68e8ef271f74d15771c509c430ea1d9e0447526df079ff56348a"
+archive_format = "tar.gz"
+executable_path = "mistralrs"
+executable_sha256 = "1c2e1505204d55070f2c506e7dad1fd334169a60cc28e36fc8a7562ad7c9dfa9"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "prebuilt-upstream"
+glibc_min = "2.35"
+formats = ["safetensors", "gguf"]
+
+[compatibility.cuda]
+toolkit_version = "13.2"
+min_driver_version = "580.65.06"
+sm_targets = ["89"]
+ptx_targets = []
+
+[package]
+executable = "mistralrs"
+adapter = "mistralrs"
+adapter_version = 1
+upstream_license = "MIT"
+license_files = []

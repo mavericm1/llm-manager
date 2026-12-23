@@ -67,6 +67,71 @@ func TestCompatibilitySummaryValidatePrebuiltUpstream(t *testing.T) {
 	}
 }
 
+// TestCompatibilitySummaryValidateSYCLROCm pins the sycl/rocm
+// compatibility-vocabulary rules: the block is required iff the matching
+// backend, absent otherwise, and its fields are validated.
+func TestCompatibilitySummaryValidateSYCLROCm(t *testing.T) {
+	// prebuilt-upstream sycl (official upstream SYCL release shape).
+	sy := prebuiltCompat(LinkagePrebuiltUpstream)
+	sy.Backend = "sycl"
+	sy.SYCL = &SYCLInfo{RuntimeVersion: "2026.2", LoaderDiscovery: "linked"}
+	if err := sy.Validate(); err != nil {
+		t.Errorf("prebuilt-upstream sycl: %v", err)
+	}
+	// driver-dependent rocm (from-source HIP build shape).
+	ro := prebuiltCompat(LinkageDriverDependent)
+	ro.Backend = "rocm"
+	ro.ROCM = &ROCmInfo{RuntimeVersion: "6.4.4"}
+	if err := ro.Validate(); err != nil {
+		t.Errorf("driver-dependent rocm: %v", err)
+	}
+
+	// sycl backend without a sycl block is rejected.
+	noBlock := prebuiltCompat(LinkagePrebuiltUpstream)
+	noBlock.Backend = "sycl"
+	err := noBlock.Validate()
+	if err == nil || !strings.Contains(err.Error(), "sycl block is required") {
+		t.Errorf("sycl without block: err = %v, want the required-block rejection", err)
+	}
+	// sycl block on a non-sycl backend is rejected.
+	misplaced := prebuiltCompat(LinkageDriverDependent)
+	misplaced.SYCL = &SYCLInfo{RuntimeVersion: "2026.2", LoaderDiscovery: "linked"}
+	if err := misplaced.Validate(); err == nil || !strings.Contains(err.Error(), "sycl block must be absent") {
+		t.Errorf("sycl on cpu: err = %v, want the absent-block rejection", err)
+	}
+	// rocm backend without a rocm block is rejected.
+	noRocm := prebuiltCompat(LinkageDriverDependent)
+	noRocm.Backend = "rocm"
+	err = noRocm.Validate()
+	if err == nil || !strings.Contains(err.Error(), "rocm block is required") {
+		t.Errorf("rocm without block: err = %v, want the required-block rejection", err)
+	}
+	// rocm block on a non-rocm backend is rejected.
+	misplacedRocm := prebuiltCompat(LinkageDriverDependent)
+	misplacedRocm.ROCM = &ROCmInfo{RuntimeVersion: "6.4.4"}
+	if err := misplacedRocm.Validate(); err == nil || !strings.Contains(err.Error(), "rocm block must be absent") {
+		t.Errorf("rocm on cpu: err = %v, want the absent-block rejection", err)
+	}
+	// sycl field validation: runtime_version and loader_discovery.
+	badSYCL := prebuiltCompat(LinkagePrebuiltUpstream)
+	badSYCL.Backend = "sycl"
+	badSYCL.SYCL = &SYCLInfo{RuntimeVersion: "", LoaderDiscovery: "linked"}
+	if err := badSYCL.Validate(); err == nil || !strings.Contains(err.Error(), "sycl.runtime_version") {
+		t.Errorf("empty sycl runtime_version: err = %v, want field rejection", err)
+	}
+	badSYCL.SYCL = &SYCLInfo{RuntimeVersion: "2026.2", LoaderDiscovery: "dlopen"}
+	if err := badSYCL.Validate(); err == nil || !strings.Contains(err.Error(), "sycl.loader_discovery") {
+		t.Errorf("bad sycl loader_discovery: err = %v, want field rejection", err)
+	}
+	// rocm field validation: runtime_version.
+	badROCm := prebuiltCompat(LinkageDriverDependent)
+	badROCm.Backend = "rocm"
+	badROCm.ROCM = &ROCmInfo{RuntimeVersion: ""}
+	if err := badROCm.Validate(); err == nil || !strings.Contains(err.Error(), "rocm.runtime_version") {
+		t.Errorf("empty rocm runtime_version: err = %v, want field rejection", err)
+	}
+}
+
 func TestEngineInventoryValidatePrebuiltUpstreamOrigin(t *testing.T) {
 	doc := NewEngineInventoryDoc()
 	doc.Installs["a"] = EngineInstall{Digest: "a", Origin: OriginPrebuiltUpstream}

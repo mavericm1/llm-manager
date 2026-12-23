@@ -134,6 +134,8 @@ type stagedManifest struct {
 	GlibcMin         string            `json:"glibc_min,omitempty"`
 	CUDA             *store.CudaInfo   `json:"cuda,omitempty"`
 	Vulkan           *store.VulkanInfo `json:"vulkan,omitempty"`
+	SYCL             *store.SYCLInfo   `json:"sycl,omitempty"`
+	ROCM             *store.ROCmInfo   `json:"rocm,omitempty"`
 	ExecutableSHA256 string            `json:"executable_sha256"`
 	ExecutableSize   int64             `json:"executable_size"`
 	LicenseFiles     []string          `json:"license_files"`
@@ -154,6 +156,8 @@ func (m *stagedManifest) compatibility() store.CompatibilitySummary {
 		GlibcMin:    m.GlibcMin,
 		CUDA:        m.CUDA,
 		Vulkan:      m.Vulkan,
+		SYCL:        m.SYCL,
+		ROCM:        m.ROCM,
 	}
 }
 
@@ -208,6 +212,9 @@ func (m *stagedManifest) validate() error {
 	if m.ExecutableSize < 1 {
 		return fmt.Errorf("installer: manifest executable_size %d must be >= 1", m.ExecutableSize)
 	}
+	if m.Linkage == store.LinkageManagedPython {
+		return errors.New("installer: managed Python requires direct prebuilt installation")
+	}
 	compat := m.compatibility()
 	if err := compat.Validate(); err != nil {
 		return fmt.Errorf("installer: manifest compatibility: %w", err)
@@ -243,6 +250,7 @@ type stagedMetaEnvironment struct {
 	Compiler        string  `json:"compiler"`
 	CMakeVersion    string  `json:"cmake_version"`
 	CUDAVersion     *string `json:"cuda_version"`
+	ROCmVersion     *string `json:"rocm_version"`
 	ContainerDigest *string `json:"container_digest"`
 	SourceDateEpoch int64   `json:"source_date_epoch"`
 }
@@ -807,7 +815,9 @@ func (in *Installer) commitLocalBuild(ctx context.Context, build *stagedBuild, i
 	}
 
 	// 2. engineInventory: immutable install record + pointer rules.
+	compat := m.compatibility()
 	record := store.EngineInstall{
+		Compatibility:    &compat,
 		Digest:           build.digest,
 		ExecutableSHA256: m.ExecutableSHA256,
 		Name:             m.Name,

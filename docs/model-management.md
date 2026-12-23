@@ -28,6 +28,14 @@ Hub references take the form `hf:org/repo:QUANT@revision`. A full commit pins th
 
 A pulled repository name alone does not create a short alias. Use the full reference, an explicit alias, or an unambiguous digest prefix from `llmmgr list`. For an exact catalog target use `sha256:<full-set-digest>`. Router public IDs live in the catalog separately from local aliases.
 
+If a catalog entry shows **Model mismatch**, open it with Enter to see which files the engine accepts. Edit the ref to use a compatible model or change the engine policy to keep the current files. The entry stays saved.
+
+## Resume an interrupted download
+
+In Downloads, select the partial file and press `p`. llmmgr restores the quantization when it can match the original download record and pins the revision from the destination directory. If the record has expired, enter the original quantization in the pull form. From the CLI, repeat `llmmgr pull 'hf:org/repo:QUANT@commit'` with the original values. Use the same vision and projector options if applicable.
+
+A Qwen4 file ending in `-PLE-Q4.gguf` or `-PLE-Q8_0.gguf` contains a lookup table. Downloading it alone leaves you without the model weights. Choose complete weights supported by your engine before starting a large transfer.
+
 ## Verify and remove
 
 Use `llmmgr inspect <ref>` before removal. It compares presence and size and displays stored hashes. A matching size alone cannot prove that content is unchanged. Symlink targets are revalidated before use.

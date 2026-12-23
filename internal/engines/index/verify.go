@@ -130,13 +130,16 @@ type snapshotEnvelope struct {
 // decode cannot distinguish from absent keys. Presence rules
 // (registry-schema.md §4.2–§4.4): glibc_min iff linkage == "driver-
 // dependent" or "prebuilt-upstream"; cuda iff backend == "cuda"; vulkan iff
-// backend == "vulkan"; companions optional, prebuilt-only;
+// backend == "vulkan"; sycl iff backend == "sycl"; rocm iff backend ==
+// "rocm"; companions optional, prebuilt-only;
 // supported_architectures optional/nullable.
 type artifactConditionalKeys struct {
 	SupportedArchitectures json.RawMessage `json:"supported_architectures"`
 	GlibcMin               json.RawMessage `json:"glibc_min"`
 	CUDA                   json.RawMessage `json:"cuda"`
 	Vulkan                 json.RawMessage `json:"vulkan"`
+	SYCL                   json.RawMessage `json:"sycl"`
+	ROCM                   json.RawMessage `json:"rocm"`
 	Companions             json.RawMessage `json:"companions"`
 }
 
@@ -450,9 +453,12 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 		return fmt.Errorf("%w: %s: 'arch' must be %q or %q, got %q", ErrSchemaInvalid, where, "x86_64", "aarch64", a.Arch)
 	}
 	switch a.Backend {
-	case "cpu", "cuda", "vulkan", "metal":
+	case "cpu", "cuda", "vulkan", "sycl", "rocm", "metal":
 	default:
-		return fmt.Errorf("%w: %s: 'backend' must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\", got %q", ErrSchemaInvalid, where, a.Backend)
+		return fmt.Errorf("%w: %s: 'backend' must be \"cpu\", \"cuda\", \"vulkan\", \"sycl\", \"rocm\" or \"metal\", got %q", ErrSchemaInvalid, where, a.Backend)
+	}
+	if (a.Backend == "sycl" || a.Backend == "rocm") && (a.OS != "linux" || a.Arch != "x86_64" || (a.Linkage != store.LinkagePrebuiltUpstream && (a.Backend != "rocm" || a.Linkage != store.LinkageDriverDependent))) {
+		return fmt.Errorf("%w: %s: native %s requires Linux x86_64 and supported GPU linkage", ErrSchemaInvalid, where, a.Backend)
 	}
 	if a.Backend == "metal" && a.OS != "darwin" {
 		return fmt.Errorf("%w: %s: backend 'metal' requires os 'darwin', got %q", ErrSchemaInvalid, where, a.OS)
@@ -552,6 +558,34 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 		}
 	} else if a.Backend == "vulkan" {
 		return fmt.Errorf("%w: %s: backend 'vulkan' requires a 'vulkan' object { min_api_version, loader_discovery }", ErrSchemaInvalid, where)
+	}
+	// sycl: REQUIRED iff backend == "sycl"; MUST BE ABSENT otherwise.
+	if cond.SYCL != nil {
+		if a.Backend != "sycl" {
+			return fmt.Errorf("%w: %s: 'sycl' must be omitted unless backend == \"sycl\" (backend is %q)", ErrSchemaInvalid, where, a.Backend)
+		}
+		if isJSONNull(cond.SYCL) {
+			return fmt.Errorf("%w: %s: 'sycl' must be an object", ErrSchemaInvalid, where)
+		}
+		if err := validateSYCL(a.SYCL); err != nil {
+			return fmt.Errorf("%w: %s: sycl: %v", ErrSchemaInvalid, where, err)
+		}
+	} else if a.Backend == "sycl" {
+		return fmt.Errorf("%w: %s: backend 'sycl' requires a 'sycl' object { runtime_version, loader_discovery }", ErrSchemaInvalid, where)
+	}
+	// rocm: REQUIRED iff backend == "rocm"; MUST BE ABSENT otherwise.
+	if cond.ROCM != nil {
+		if a.Backend != "rocm" {
+			return fmt.Errorf("%w: %s: 'rocm' must be omitted unless backend == \"rocm\" (backend is %q)", ErrSchemaInvalid, where, a.Backend)
+		}
+		if isJSONNull(cond.ROCM) {
+			return fmt.Errorf("%w: %s: 'rocm' must be an object", ErrSchemaInvalid, where)
+		}
+		if err := validateROCm(a.ROCM); err != nil {
+			return fmt.Errorf("%w: %s: rocm: %v", ErrSchemaInvalid, where, err)
+		}
+	} else if a.Backend == "rocm" {
+		return fmt.Errorf("%w: %s: backend 'rocm' requires a 'rocm' object { runtime_version }", ErrSchemaInvalid, where)
 	}
 
 	// Transport & verification (§4.4).
@@ -675,6 +709,29 @@ func validateVulkan(v *store.VulkanInfo) error {
 		return fmt.Errorf("'loader_discovery' must be \"volk\" or \"linked\", got %q", v.LoaderDiscovery)
 	}
 	return nil
+}
+
+func validateSYCL(s *store.SYCLInfo) error {
+	if s == nil {
+		return errors.New("must be an object")
+	}
+	if s.RuntimeVersion == "" {
+		return errors.New("'runtime_version' must be a non-empty string")
+	}
+	if s.LoaderDiscovery != "linked" {
+		return fmt.Errorf("'loader_discovery' must be \"linked\", got %q", s.LoaderDiscovery)
+	}
+	return nil
+}
+
+func validateROCm(r *store.ROCmInfo) error {
+	if r == nil {
+		return errors.New("must be an object")
+	}
+	if r.RuntimeVersion == "" {
+		return errors.New("'runtime_version' must be a non-empty string")
+	}
+	return r.ValidateTargets()
 }
 
 func validateProvenance(rawArtifact json.RawMessage, a *store.RegistryArtifact, where string) error {

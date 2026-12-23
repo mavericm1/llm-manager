@@ -39,6 +39,8 @@ type CatalogRow struct {
 	// Provisioned reports whether the model set and engine are locally
 	// available.
 	Provisioned bool
+	// ModelMismatch distinguishes a known incompatibility from a missing download.
+	ModelMismatch bool
 	// Status includes the actionable reason when provisioning fails.
 	Status string
 }
@@ -90,10 +92,13 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 				}
 			}
 			policy := strings.TrimSpace(m.EnginePolicy)
-			if policy != "" && policy != "auto" && !installed[policy] {
+			row.Version = active[policy]
+			if entry.ModelMismatch {
+				row.ModelMismatch = true
+				row.Status = "Model mismatch · " + strings.TrimPrefix(reason, "compatibility · ")
+			} else if policy != "" && policy != "auto" && !installed[policy] {
 				row.Status = "Choose engine · " + policy + " is not installed. Edit this model (e) or reinstall the engine."
 			} else {
-				row.Version = active[policy]
 				row.Status = catalogBlockedReason(reason)
 			}
 		} else {

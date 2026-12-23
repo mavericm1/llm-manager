@@ -1,0 +1,150 @@
+# recipes/llama.cpp/rocm.toml — AMD ROCm/HIP driver-dependent build.
+#
+# Verified against upstream b13449
+# (0e66caddc718cfabf35b7c04c4097a8cfa26eb4e, the family source.toml pin)
+# inside the pinned old-glibc ROCm builder container (see
+# build/toolchains/rocm-ubuntu2204.Dockerfile; base
+# rocm/dev-ubuntu-22.04:6.4.4@sha256:af175a51...488cd, ROCm 6.4.4, HIP
+# clang 19).
+#
+# Linkage policy (ARCHITECTURE.md §5):
+#   - linkage = "driver-dependent": host glibc (>= 2.35, Ubuntu 22.04
+#     baseline) + the AMD ROCm driver interface only. Measured DT_NEEDED
+#     of the spike-built llama-server (2026-12-19): libamdhip64.so.6 and
+#     libhipblas.so.2 DIRECTLY (the build system also links roc::rocblas,
+#     but --as-needed drops librocblas.so.4 — no object references its
+#     symbols directly; the host resolves it transitively via libhipblas'
+#     own DT_NEEDED). Those sonames resolve against the host's installed
+#     ROCm runtime / AMDGPU driver — the same posture as CUDA's
+#     libcuda.so.1.
+#   - ggml is linked STATICALLY into llama-server via BUILD_SHARED_LIBS=OFF
+#     (hardcoded by the cmake driver). GGML_STATIC must NOT be set: it is a
+#     FATAL_ERROR for the HIP backend ("Static linking not supported for
+#     HIP/ROCm", ggml/src/ggml-hip/CMakeLists.txt at the pinned commit) —
+#     the CUDA recipe's GGML_STATIC=ON has no ROCm equivalent.
+#   - -static-libstdc++ keeps libstdc++.so.6 out of DT_NEEDED. -static-libgcc
+#     MUST NOT be added: the clang-compiled HIP objects reference
+#     __truncsfhf2@@GCC_12.0.0, which the image's static libgcc does not
+#     provide ("DSO missing from command line"; measured 2026-12-19), so
+#     libgcc_s.so.1 stays a dynamic DT_NEEDED entry (distro base library).
+#   - Measured GLIBC ceiling of the executable: 2.34 (<= the 2.35 baseline);
+#     ELF type DYN/PIE; RUNPATH /opt/rocm-6.4.4/lib:/opt/rocm/lib (absolute
+#     host paths — acceptable for driver-dependent; the host provides ROCm
+#     at /opt/rocm).
+#
+# GPU targets (GPU_TARGETS, forwarded to CMAKE_HIP_ARCHITECTURES by
+# ggml/src/ggml-hip/CMakeLists.txt at the pinned commit):
+#   gfx1100/1101/1102  RDNA3 dGPUs (Navi 31/32/33)
+#   gfx1103            Phoenix/Hawk Point APU iGPU
+#   gfx1150            Strix Point APU iGPU (Ryzen AI 300, 890M)
+#   gfx1151            Strix Halo APU iGPU (Ryzen AI Max, 8060S)
+#   gfx1200/1201       RDNA4 dGPUs (Navi 44/48)
+# Every target's HIP compilation is verified inside the pinned image
+# (hello-kernel spike, 2026-12-19), and the full llama-server build for
+# this exact argument set passed in the b13449 compile spike (2026-12-19,
+# 353/353 targets; --network=none, digest-pinned image, SOURCE_DATE_EPOCH=0).
+#
+# HIP compiler: CMAKE_HIP_COMPILER points at the image's ROCm clang 19
+# (/opt/rocm/lib/llvm/bin/clang++). ggml-hip's CMake documents hipcc-as-CXX
+# as "legacy behavior" and prefers setting the HIP compiler directly; the
+# host-side C++ compilation uses the image's default g++ 11.4.
+#
+# Network-free compile requirements (ARCHITECTURE.md §4):
+#   - cpp-httplib is vendored in-tree (vendor/cpp-httplib); no FetchContent
+#     or ExternalProject runs for this backend selection.
+#   - LLAMA_USE_PREBUILT_UI=OFF: never fetch prebuilt UI assets from the HF
+#     bucket during the build.
+#   - LLAMA_OPENSSL=OFF: cpp-httplib would otherwise link OpenSSL::SSL /
+#     OpenSSL::Crypto (libssl.so.3/libcrypto.so.3 not in the driver-
+#     dependent allowlist). HTTPS model download is not a server
+#     requirement; models are supplied as local file sets. (Contrast the
+#     official prebuilt SYCL release, which ships LLAMA_CONNECT=ON and
+#     therefore carries libssl.so.3/libcrypto.so.3 in DT_NEEDED.)
+#   - GGML_OPENMP=OFF: GCC's OpenMP would link shared libgomp.so.1 (not in
+#     the allowlist). ggml's own pthreads threadpool handles graph
+#     scheduling (same rationale as the cuda12 recipe).
+#
+# CPU baseline (portable release artifact): GGML_NATIVE=OFF, so the
+# effective compile flags never depend on build-host defaults (same
+# determinism rationale as the cuda12 recipe; the ISA-level code paths are
+# runtime-dispatched by ggml-cpu). The heavy compute is the host GPU's; no
+# CPU feature is required of the host beyond the x86_64 baseline
+# (cpu_features = []).
+#
+# Publication status: ROCm licensing/redistribution review is an owner
+# decision for this source build.
+
+revision = 1
+variant = "rocm"
+# Prebuilt-first policy (ARCHITECTURE.md §1/§4): upstream llama.cpp
+# publishes no Linux ROCm release assets (the official ROCm CI job is
+# Windows-only), so this variant builds from source.
+mode = "build"
+patches = []
+
+[build]
+driver = "cmake"
+# Pinned old-glibc ROCm builder container (built from
+# build/toolchains/rocm-ubuntu2204.Dockerfile, base
+# rocm/dev-ubuntu-22.04:6.4.4@sha256:af175a51072a2ea8d501c4b0fae5b5628d5138e6142ec49b830a87a459b488cd
+# = ROCm 6.4.4 on Ubuntu 22.04). Identity = this image's own digest.
+image = "llm-manager-rocm-builder@sha256:2e240fb06007a716f702add53a34a055de5834efb66c7d122bdaaf84e026b91f"
+args = [
+  "-DGGML_HIP=ON",
+  "-DHIP_PLATFORM=amd",
+  "-DBUILD_SHARED_LIBS=OFF",
+  # HIP objects must be PIC: with BUILD_SHARED_LIBS=OFF upstream only sets
+  # POSITION_INDEPENDENT_CODE for shared builds (ggml/src/CMakeLists.txt),
+  # and clang-compiled ggml-cuda.cu.o inside libggml-hip.a fails to link
+  # into the PIE llama-server ("relocation R_X86_64_32 ... can not be used
+  # when making a PIE object"; measured in the b13449 ROCm compile spike,
+  # 2026-12-19). CUDA does not hit this because nvcc objects are PIC by
+  # default. This flag adds -fPIC to every target.
+  "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+  "-DGGML_BACKEND_DL=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_OPENMP=OFF",
+  "-DGPU_TARGETS=gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201",
+  "-DCMAKE_HIP_COMPILER=/opt/rocm/lib/llvm/bin/clang++",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=OFF",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_OPENSSL=OFF",
+  "-DLLAMA_USE_PREBUILT_UI=OFF",
+  # -static-libstdc++ only: -static-libgcc breaks the HIP link (clang HIP
+  # objects reference __truncsfhf2@@GCC_12.0.0, absent from the image's
+  # static libgcc — measured 2026-12-19). libgcc_s.so.1 stays dynamic.
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "rocm"
+cpu_features = []
+linkage = "driver-dependent"
+formats = ["gguf"]
+# Ubuntu 22.04 baseline: the oldest supported distro defines the glibc symbol
+# ceiling (verify-elf --glibc-max 2.35).
+glibc_min = "2.35"
+
+[compatibility.rocm]
+gfx_targets = ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201"]
+# ROCm release this recipe is proven against: the builder image ships
+# /opt/rocm/.info/version = 6.4.4-129 (ROCm 6.4.4). Upstream requires
+# ROCm/HIP >= 6.3 at configure time (ggml/src/ggml-hip/CMakeLists.txt:
+# "At least ROCM/HIP V6.3 is required"); the host must additionally provide
+# the AMDGPU kernel driver (/dev/kfd) and the ROCm runtime libraries.
+runtime_version = "6.4.4"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+# No LICENSE-shaderc here (unlike the cuda12/vulkan recipes): this build
+# has GGML_VULKAN=OFF, so no Shaderc code is linked in.
+license_files = [
+  "LICENSE",
+  "licenses/LICENSE-jsonhpp",
+]

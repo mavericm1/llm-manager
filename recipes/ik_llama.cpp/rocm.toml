@@ -1,0 +1,72 @@
+# The fork nests the server under LLAMA_BUILD_EXAMPLES and requires AVX2.
+revision = 1
+variant = "rocm"
+mode = "build"
+
+[[patches]]
+file = "patches/build-info.patch"
+sha256 = "11b655b69d34995d5dc59ad51ca7e0f70f222cf7add9800590d61c8d0af00662"
+purpose = "Generate build information in the writable build directory."
+upstream_issue = "The source tree is read-only inside the builder."
+removal_condition = "Upstream supports out-of-tree generation."
+
+[[patches]]
+file = "patches/hip-headers.patch"
+sha256 = "90ac1daaafdebea4c11fa52a874700d79d2a33a06dde7312510817c19653db0a"
+purpose = "Use HIP headers for NT4 and pass the CUDA default shuffle width explicitly."
+upstream_issue = "The fork includes CUDA headers on AMD and its HIP shuffle macro requires a width."
+removal_condition = "Upstream handles both differences on AMD."
+
+[[patches]]
+file = "patches/hip-runtime.patch"
+sha256 = "830326051d702694732419765253d8b3adcf904fb45032dc0671a6a50679ef6b"
+purpose = "Use HIP allocation errors and wave32 barriers and guard CUDA graph cleanup."
+upstream_issue = "The pinned fork assumes NVIDIA runtime symbols on AMD."
+removal_condition = "The fork handles HIP runtime differences in these kernels."
+
+[build]
+driver = "cmake"
+image = "llm-manager-rocm-builder@sha256:2e240fb06007a716f702add53a34a055de5834efb66c7d122bdaaf84e026b91f"
+args = [
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DGGML_NATIVE=OFF",
+  "-DGGML_CCACHE=OFF",
+  "-DGGML_AVX=ON",
+  "-DGGML_AVX2=ON",
+  "-DGGML_FMA=ON",
+  "-DGGML_F16C=ON",
+  "-DGGML_AVX512=OFF",
+  "-DGGML_RPC=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+  "-DLLAMA_BUILD_EXAMPLES=ON",
+  "-DLLAMA_BUILD_SERVER=ON",
+  "-DLLAMA_CURL=OFF",
+  "-DLLAMA_SERVER_SSL=OFF",
+  "-DLLAMA_SERVER_SQLITE3=OFF",
+  "-DGGML_OPENMP=OFF",
+  "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+  "-DGGML_HIPBLAS=ON",
+  "-DCMAKE_HIP_ARCHITECTURES=gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201",
+  "-DCMAKE_HIP_COMPILER=/opt/rocm/lib/llvm/bin/clang++",
+  "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++",
+]
+targets = ["llama-server"]
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "rocm"
+cpu_features = ["avx2", "fma", "f16c"]
+linkage = "driver-dependent"
+formats = ["gguf"]
+glibc_min = "2.35"
+
+[compatibility.rocm]
+gfx_targets = ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1200", "gfx1201"]
+runtime_version = "6.4.4"
+
+[package]
+executable = "llama-server"
+adapter = "ik-llama-server"
+adapter_version = 1
+license_files = ["LICENSE"]

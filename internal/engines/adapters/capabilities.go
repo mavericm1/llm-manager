@@ -126,24 +126,8 @@ func (c Capabilities) ValidateWorkload(w Workload) error {
 	if format == "" {
 		return fmt.Errorf("cannot determine model format for workload %q (set model_set.format)", w.ID)
 	}
-	if !c.SupportsFormat(format) {
-		return fmt.Errorf("engine %q does not support model format %q (supported formats: %s)",
-			w.Engine.Name, format, orUnknown(c.Formats))
-	}
-
-	// Model architecture (frozen nil-vs-empty distinction).
-	arch := w.ModelSet.Metadata.Architecture
-	if arch != "" {
-		switch {
-		case c.Architectures == nil:
-			// Compatibility unknown: never assume incompatibility.
-		case len(c.Architectures) == 0:
-			return fmt.Errorf("engine %q has tested zero supported model architectures; %q is unverified",
-				w.Engine.Name, arch)
-		case !containsString(c.Architectures, arch):
-			return fmt.Errorf("engine %q does not support model architecture %q (supported: %s)",
-				w.Engine.Name, arch, orUnknown(c.Architectures))
-		}
+	if err := c.CheckModel(w.Engine.Name, format, w.ModelSet.Metadata.Architecture); err != nil {
+		return err
 	}
 
 	// Explicitly requested features.
@@ -207,4 +191,15 @@ func orUnknown(list []string) string {
 		return "(none)"
 	}
 	return strings.Join(list, ", ")
+}
+
+// CheckModel checks only declared format and architecture requirements.
+func (c Capabilities) CheckModel(engine, format, arch string) error {
+	if format != "" && !c.SupportsFormat(format) {
+		return &ModelMismatchError{modelFormatMismatch(engine, format, c.Formats)}
+	}
+	if arch != "" && c.Architectures != nil && !containsString(c.Architectures, arch) {
+		return &ModelMismatchError{modelArchitectureMismatch(engine, arch, c.Architectures)}
+	}
+	return nil
 }

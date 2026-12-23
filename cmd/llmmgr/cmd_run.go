@@ -25,7 +25,7 @@ func runCommand(app *App, args []string) int {
 	engineBin := fs.String("engine-bin", "", "external engine binary (absolute path); bypasses registry selection")
 	engine := fs.String("engine", "auto", "engine family: auto (default) or an explicit name (e.g. llama.cpp)")
 	variant := fs.String("variant", "", "explicit engine variant filter (e.g. cpu-avx2)")
-	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda, vulkan or metal")
+	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal")
 	explain := fs.Bool("explain", false, "print the deterministic engine selection report")
 	quant := fs.String("quant", "", "quantization override for the pull fallback")
 	alias := fs.String("alias", "", "router-facing public model ID served under GET /v1/models (default: derived from the model reference)")

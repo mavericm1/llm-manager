@@ -1,0 +1,94 @@
+# recipes/llama.cpp-prebuilt-sycl/prebuilt-sycl-fp16.toml — zero-compile Intel
+# SYCL variant (fp16 kernels) from the official upstream llama.cpp b13494
+# GitHub Release.
+#
+# Target hardware: Intel Arc / Intel integrated GPUs driven through the
+# Level Zero user stack (e.g. Arc A-series, Arc B-series incl. the Battlemage
+# B390, Intel iGPUs). Measured 2026-12-19 against the b13494 assets:
+#
+#   - asset llama-b13494-bin-ubuntu-sycl-fp16-x64.tar.gz: same wrapper
+#     directory layout as the CPU/Vulkan assets (llama-b13494/, LICENSE),
+#     carrying the SYCL backend (libggml-sycl.so.1.3.0);
+#   - libggml-sycl.so.1.3.0 DT_NEEDED includes libze_loader.so.1: the
+#     Level Zero loader is linked DIRECTLY (no dlopen) — the same fact the
+#     vulkan recipe records for libvulkan.so.1;
+#   - libggml-sycl.so.1.3.0 also DT_NEEDEDs the oneAPI runtime stack it was
+#     built against (DPC++ libsycl.so.9, oneDNN libdnnl.so.3, oneMKL
+#     libmkl_*_blas/libmkl_intel_*, TBB libtbb.so.12, OpenMP libiomp5,
+#     compiler runtime libimf/libsvml/libirng/libintlc): the HOST must
+#     provide a compatible oneAPI runtime (the bundle ships none of it);
+#   - llama-server: standard /lib64 PT_INTERP, RUNPATH [$ORIGIN], max
+#     required GLIBC 2.34; libggml-sycl.so.1.3.0 and libggml-cpu.so.1.3.0
+#     top out at GLIBC 2.38 (the whole bundle ceiling);
+#   - llama-server DT_NEEDEDs libssl.so.3 / libcrypto.so.3 DIRECTLY (the
+#     release build sets LLAMA_CONNECT=ON): the verify-elf prebuilt-upstream
+#     sycl allowlist carries those two entries for exactly this reason;
+#   - verify-elf --class prebuilt-upstream --backend sycl --glibc-max 2.39
+#     --arch x86_64 --package-root <tree>: PASS (measured 2026-12-19).
+#
+# Kernel selection: the upstream release workflow (release.yml, job
+# ubuntu-24-sycl at the pinned commit) does NOT set GGML_SYCL_DEVICE_ARCH —
+# the shipped kernels are JIT-compiled by the host's Level Zero driver at
+# first use. Intel Arc GPU support therefore depends on the HOST oneAPI /
+# Level Zero driver stack, not on a build-time architecture list: a current
+# driver adds new GPU generations (e.g. Xe3 / Battlemage) without a new
+# recipe revision.
+#
+# fp16 vs fp32: the two SYCL assets differ ONLY in libggml-sycl.so
+# (GGML_SYCL_F16=ON vs OFF in the upstream build matrix); llama-server and
+# every other bundle member are byte-identical between the variants. fp16
+# is the performance-oriented default; fp32 trades memory for numerical
+# precision on backends without native fp16 paths.
+#
+# The host must provide the Intel GPU driver + Level Zero loader
+# (libze_loader.so.1) and the oneAPI runtime libraries listed above (the
+# installer's NixOS compatibility patch adds /run/opengl-driver/lib to the
+# executable's DT_RPATH for the loader lookup).
+
+revision = 1
+variant = "prebuilt-sycl-fp16"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = [
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-sycl-fp16-x64.tar.gz",
+]
+# Measured 2026-12-19 (sha256sum of the downloaded asset).
+sha256 = "f5d288a207eb89e4ba9322e095778eb6510d78f53aed2d8b5f44f35646b6c4d9"
+archive_format = "tar.gz"
+executable_path = "llama-b13494/llama-server"
+# Measured 2026-12-19: llama-server is byte-identical in the fp16 and fp32
+# SYCL assets (only libggml-sycl.so differs between them).
+executable_sha256 = "c90e38e14eab4104459c9ea2bb95545a15a4c7405bf1f6a6a2a494b2f81016b2"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "sycl"
+cpu_features = []
+linkage = "prebuilt-upstream"
+# Ubuntu 24.04 baseline: the bundle's highest symbol requirement is
+# GLIBC 2.38 (libggml-sycl.so.1.3.0 / libggml-cpu.so.1.3.0), so the host
+# glibc floor is 2.39.
+glibc_min = "2.39"
+formats = ["gguf"]
+
+[compatibility.sycl]
+# The oneAPI release the bundle was built and linked against (upstream
+# release.yml ubuntu-24-sycl job: Intel oneAPI DPC++ Compiler 2026.2,
+# oneDNN 2026.1, Level Zero headers 1.34.0). The host runtime must provide
+# the ABI generations the bundle links: libsycl.so.9, libdnnl.so.3,
+# libmkl_*.so.3/.6, libtbb.so.12, libiomp5.
+runtime_version = "2026.2"
+# Verified against the pinned release: libggml-sycl.so.1.3.0 carries DT_NEEDED
+# libze_loader.so.1 (direct loader link; no dlopen).
+loader_discovery = "linked"
+
+[package]
+executable = "llama-server"
+adapter = "llama-server"
+adapter_version = 1
+license_files = [
+  "llama-b13494/LICENSE",
+]

@@ -52,6 +52,8 @@ type CatalogEntry struct {
 	// ProvisionError is the operator-facing reason provisioning failed
 	// (empty when no failure was recorded).
 	ProvisionError string
+	// ModelMismatch marks a known model incompatibility, distinct from a missing download.
+	ModelMismatch bool
 	// Downloading reports an operator-initiated pull in progress
 	// (visibility on GET /v1/models).
 	Downloading bool
