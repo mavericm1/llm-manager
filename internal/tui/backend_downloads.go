@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -178,12 +179,22 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 // Interrupted / resumable transfers (staged .partial files).
 // ---------------------------------------------------------------------------
 
+// Old activity records only identify the last file. Match its siblings by
+// directory, weight name, shard count and format, never by repository alone.
+var shardSuffix = regexp.MustCompile(`(?i)-[0-9]{5}(-of-[0-9]{5}\.(gguf|safetensors))$`)
+
+func partialFamily(dest string) string {
+	return shardSuffix.ReplaceAllString(filepath.Clean(dest), "-*$1")
+}
+
 // PartialTransfer is one interrupted/resumable staged transfer found on
 // disk: a <dest>.partial file, optionally with its resume-identity
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
 	// Quant is the original selection for this exact destination, when known.
 	Quant string
+	// JournalPath links files from the same pull, including non-sharded files.
+	JournalPath string
 	// PartialPath is the .partial file path.
 	PartialPath string
 	// DestPath is the final destination the partial stages for.
@@ -209,21 +220,31 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 	// Include interrupted writers. ListExternalDownloads intentionally hides
 	// those records, but they still identify the quant for a staged file.
 	records, _ := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
-	byDest := make(map[string]aliases.Ref)
+	type selection struct {
+		ref     aliases.Ref
+		journal string
+	}
+	byFamily := make(map[string]selection)
 	for _, rec := range records { // newest first
 		if rec.DestPath == "" || rec.Status == download.ActivityComplete {
-			continue
-		}
-		dest := filepath.Clean(rec.DestPath)
-		if _, ok := byDest[dest]; ok {
 			continue
 		}
 		ref, err := aliases.ParseRef(rec.CanonicalRef)
 		if err != nil {
 			ref, err = aliases.ParseRef(rec.Ref)
 		}
-		if err == nil {
-			byDest[dest] = ref
+		if err != nil {
+			continue
+		}
+		dests := rec.DestPaths
+		if len(dests) == 0 {
+			dests = []string{rec.DestPath}
+		}
+		for _, dest := range dests {
+			key := partialFamily(dest)
+			if _, ok := byFamily[key]; !ok {
+				byFamily[key] = selection{ref, rec.Path}
+			}
 		}
 	}
 
@@ -243,10 +264,12 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 			ModifiedAt:  fi.ModTime(),
 			Age:         time.Since(fi.ModTime()),
 		}
-		if ref, ok := byDest[pt.DestPath]; ok {
+		if sel, ok := byFamily[partialFamily(pt.DestPath)]; ok {
+			ref := sel.ref
 			org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), pt.DestPath)
 			if ref.Org == org && ref.Repo == repo && aliases.IsCommitSHA(rev) && (!aliases.IsCommitSHA(ref.Rev) || ref.Rev == rev) {
 				pt.Quant = ref.Quant
+				pt.JournalPath = sel.journal
 			}
 		}
 		if bk, ok := bkByDest[pt.DestPath]; ok {

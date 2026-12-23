@@ -66,6 +66,8 @@ type inferState struct {
 	modelsErr   string
 	localModels []store.ModelSet
 	modelIdx    int
+	browsing    bool
+	unselected  bool
 	model       string
 
 	systemPrompt string
@@ -232,6 +234,8 @@ func (m *Model) applyInferTarget(opt inferTargetOption) {
 		m.infer.model = ""
 		m.infer.modelIdx = 0
 	}
+	m.infer.browsing = false
+	m.infer.unselected = false
 	m.infer.endpoint = opt.Endpoint
 	m.infer.targetLabel = opt.Label
 	m.infer.useServerKey = opt.UseServerKey
@@ -357,6 +361,11 @@ func (m *Model) handleInferModelsMsg(msg inferModelsMsg) {
 	}
 	m.infer.modelsErr = ""
 	m.infer.models = msg.models
+	m.infer.browsing = false
+	if m.infer.unselected {
+		m.infer.modelIdx = 0
+		return
+	}
 	if len(msg.models) == 0 && !m.infer.useServerKey {
 		return
 	}
@@ -377,6 +386,43 @@ func (m *Model) handleInferModelsMsg(msg inferModelsMsg) {
 	}
 	m.infer.modelIdx = 0
 	m.infer.model = ""
+}
+
+// inferList returns endpoint indices in the same order used for drawing,
+// keyboard navigation and mouse selection.
+func (m *Model) inferList() (indices []int, cursor, page int) {
+	if len(m.infer.messages) != 0 || m.infer.generating {
+		return nil, 0, 0
+	}
+	for i, mi := range m.infer.models {
+		if mi.supportsChat() {
+			if i == m.infer.modelIdx {
+				cursor = len(indices)
+			}
+			indices = append(indices, i)
+		}
+	}
+	return indices, cursor, max(2, m.bodyBudget()-9)
+}
+
+func (m *Model) selectInferModel(i int) tea.Cmd {
+	info := m.infer.models[i]
+	if info.Status == "missing" {
+		if m.infer.useServerKey {
+			for _, row := range m.catalog.rows {
+				if row.Model.ID == info.ID && row.ModelMismatch {
+					return m.showModelMismatch(row)
+				}
+			}
+		}
+		m.setStatusErr("model %s is unavailable. Check the model and engine in Catalog", info.ID)
+		return nil
+	}
+	m.infer.model = info.ID
+	m.infer.modelIdx = i
+	m.infer.unselected, m.infer.browsing = false, false
+	m.setStatus("infer model: %s (via %s)", info.ID, m.infer.targetLabel)
+	return nil
 }
 
 // updateInfer routes keys for the Infer tab (including inline prompt editing).
@@ -404,6 +450,37 @@ func (m *Model) updateInfer(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	if indices, cursor, page := m.inferList(); len(indices) > 0 {
+		next := cursor
+		move := true
+		switch key.String() {
+		case "j", "down":
+			next++
+		case "k", "up":
+			next--
+		case "pgdown", "ctrl+d":
+			next += page
+		case "pgup", "ctrl+u":
+			next -= page
+		case "g":
+			next = 0
+		case "G":
+			next = len(indices) - 1
+		case "enter":
+			move = false
+			if m.infer.browsing || m.infer.model == "" {
+				return m, m.selectInferModel(indices[cursor])
+			}
+		default:
+			move = false
+		}
+		if move {
+			m.infer.modelIdx = indices[max(0, min(next, len(indices)-1))]
+			m.infer.browsing = true
+			return m, nil
+		}
+	}
+
 	switch key.String() {
 	case "i", "enter":
 		if m.infer.generating {
@@ -412,6 +489,15 @@ func (m *Model) updateInfer(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.infer.inPrompt = true
 		m.infer.promptInput.Focus()
+		return m, nil
+	case "u":
+		if m.infer.generating {
+			m.setStatusErr("abort generation first (x)")
+			return m, nil
+		}
+		m.infer.model = ""
+		m.infer.unselected, m.infer.browsing = true, false
+		m.setStatus("Model unselected · m picks a model · chat kept")
 		return m, nil
 	case "m": // open interactive model picker (router /v1/models + local direct-run models)
 		return m, m.openInferModelPicker()
@@ -469,12 +555,11 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 	var actions []paletteAction
 
 	// 1. Models discovered from the active endpoint's /v1/models.
-	for idx, mi := range m.infer.models {
+	for _, mi := range m.infer.models {
 		if !mi.supportsChat() {
 			continue
 		}
 		info := mi
-		i := idx
 		hint := "endpoint"
 		if m.infer.useServerKey {
 			hint = "router"
@@ -486,20 +571,12 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 			Title: info.ID,
 			Hint:  hint,
 			Run: func(m *Model) tea.Cmd {
-				if info.Status == "missing" {
-					if m.infer.useServerKey {
-						for _, row := range m.catalog.rows {
-							if row.Model.ID == info.ID && row.ModelMismatch {
-								return m.showModelMismatch(row)
-							}
-						}
+				for i, current := range m.infer.models {
+					if current.ID == info.ID {
+						return m.selectInferModel(i)
 					}
-					m.setStatusErr("model %s is unavailable. Check the model and engine in Catalog", info.ID)
-					return nil
 				}
-				m.infer.model = info.ID
-				m.infer.modelIdx = i
-				m.setStatus("infer model: %s (via %s)", info.ID, m.infer.targetLabel)
+				m.setStatusErr("model list changed — press m to choose again")
 				return nil
 			},
 		})
@@ -518,8 +595,8 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 		label := modelShortLabel(ms)
 		fullID := ModelDisplayID(ms)
 		ref := label
-		if ref == "" {
-			ref = fullID
+		if ref == "" || ref == fullID {
+			ref = selectedSetRef(ms)
 		}
 		// Check if an instance of this model is already running.
 		var runningInst *InstanceInfo
@@ -533,6 +610,9 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 				runningInst = &copyInst
 				break
 			}
+		}
+		if runningInst == nil && m.models.unavailable[ms.SetDigest] != "" {
+			continue
 		}
 		hint := "local · start & test"
 		if runningInst != nil {
@@ -684,6 +764,9 @@ func (m *Model) openInferParamsForm() tea.Cmd {
 				m.applyInferTarget(inferTargetOption{Endpoint: ep, Label: ep, UseServerKey: router})
 			}
 			m.infer.model = model
+			if model != "" {
+				m.infer.unselected = false
+			}
 			m.infer.systemPrompt = strings.TrimSpace(values["system-prompt"])
 			if tStr := strings.TrimSpace(values["temperature"]); tStr != "" {
 				v, err := strconv.ParseFloat(tStr, 64)
@@ -760,6 +843,8 @@ func (m *Model) viewInfer() string {
 		promptLine = promptStyle.Render("prompt › ") + m.infer.promptInput.View()
 	} else if m.infer.generating {
 		promptLine = mutedStyle.Render("generating… press x to abort")
+	} else if m.infer.browsing || m.infer.unselected {
+		promptLine = mutedStyle.Render("Enter selects a highlighted model · m opens the picker")
 	} else {
 		promptLine = mutedStyle.Render("press i or Enter to type a prompt…")
 	}
@@ -770,27 +855,29 @@ func (m *Model) viewInfer() string {
 
 	var transcriptLines []string
 	if len(m.infer.messages) == 0 {
-		transcriptLines = []string{
-			mutedStyle.Render("  Press m to pick a model from the router's /v1/models — or pick any local model to launch an instance directly."),
-			mutedStyle.Render("  Press t to switch endpoints, p to configure sampling, i or Enter to send a prompt."),
-		}
-		if len(m.infer.models) > 0 {
-			transcriptLines = append(transcriptLines, "")
-			transcriptLines = append(transcriptLines, mutedStyle.Render("  Available from /v1/models:"))
-			for _, mi := range m.infer.models {
-				if !mi.supportsChat() {
-					continue
-				}
-				marker := "  "
-				if mi.ID == m.infer.model {
-					marker = "▸ "
-				}
+		if indices, cursor, page := m.inferList(); len(indices) > 0 {
+			start, end := tableScrollWindow(cursor, len(indices), page)
+			transcriptLines = append(transcriptLines, mutedStyle.Render(truncateLine("Available from /v1/models: ↑↓ browse · Enter select · u unselect", innerW)))
+			for _, i := range indices[start:end] {
+				mi := m.infer.models[i]
 				st := mi.Status
 				if st == "" {
 					st = "ready"
 				}
-				transcriptLines = append(transcriptLines, fmt.Sprintf("  %s%-36s %s", marker, mi.ID, badge(statusClass(st), st)))
+				marker := "  "
+				if mi.ID == m.infer.model {
+					marker = "✓ "
+				}
+				line := clipCellANSI(marker+mi.ID+"  "+badge(statusClass(st), st), innerW-2)
+				if i == indices[cursor] && (m.infer.browsing || m.infer.model == "") {
+					line = selectedRowStyle.Render("› " + line)
+				} else {
+					line = "  " + line
+				}
+				transcriptLines = append(transcriptLines, line)
 			}
+		} else {
+			transcriptLines = []string{mutedStyle.Render(truncateLine("  Press m to pick a model or t to switch endpoints.", innerW))}
 		}
 	} else {
 		for _, msg := range m.infer.messages {

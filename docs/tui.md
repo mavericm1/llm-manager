@@ -38,18 +38,16 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+llmmgr 0.5.6  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
+██████░░░░░░░░░░ 42% pull org/model [download] 18s · 420 MiB/1 GiB
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
 ```
 
 - **Header** — brand + version, hardware badge (GPU / VRAM / RAM probe),
-  live `SERVE` pill (`○ stopped` / `● <address>`), active-runs pill, and a
-  background-job indicator: spinner, label, phase, percent and a progress
-  bar. Percentages are **byte-based** whenever a transfer total is known
-  (`BytesTransferred/TotalBytes`), with a member-count fallback otherwise.
+  live `SERVE` pill (`○ stopped` / `● <address>`), and active-runs pill.
 - **Tab strip** — ten tabs, `1`–`9` and `0` digits jump directly (`0` is
   the tenth tab, Config). On narrow terminals the strip automatically
   switches to compact `1:Dash … 0:Config` labels so **every** tab stays
@@ -59,6 +57,12 @@ llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
   button is clickable and dispatches the exact keyboard shortcut. Buttons
   that would overflow the terminal width are dropped (the keyboard
   shortcuts stay available).
+- **Job progress** appears above the footer while a job is running and
+  below any open dialog. When several TUI jobs are running, the row
+  cycles through them every three seconds. `[2/3]` means the second of
+  three active jobs. The meter and percentage precede long names and
+  paths so they stay visible on narrow terminals. Transfers use bytes when
+  the total is known and fall back to member counts when available.
 - **Footer** — the last status (`✓`/`✗`) or contextual key hints, plus the
   clickable `[? Help]` and `[: Palette]` quick buttons; while a `/` filter
   is active the footer becomes the inline filter bar.
@@ -179,6 +183,12 @@ recycled PID is never signalled.
 
 ### 2. Models — the local store
 
+At startup and each time you open or refresh Models, the TUI checks that
+each file exists at its configured location and matches its recorded size.
+It flags unavailable models and keeps their inventory entries. Press Enter
+to inspect the expected paths. Restore the files or correct the storage
+path in Config, then press F5 to recheck.
+
 | Key | Action |
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
@@ -238,13 +248,22 @@ resume bookkeeping — dest, size and age), and **recent** completions/failures
 (a bounded in-session/journaled list). Pulls resume natively: re-pulling a
 reference resumes its `.partial` mid-file.
 
+After restart, files from one interrupted model pull share a resumable row.
+Press Enter for individual paths and sizes. Press `p` to resume the pinned
+selection or `D` to choose a single partial file to discard.
+
+The percentage covers the entire model, including shards, companion files,
+reused files and resumed bytes. When a file size is unknown, the percentage
+uses the number of verified files. At 100% the transfer is complete, and
+verification or model validation may still be running.
+
 | Key | Action |
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter (label / ref / phase / path) — `Esc` clears |
 | `p` | pull / resume the selected ref (opens the pull form when no ref is known) |
 | `x` | stop the selected active download (cancels the job; re-pull resumes from the `.partial`) |
-| `Space` | pause / resume the selected active download — the tracker pauses the streaming transfer **between chunk writes**; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
+| `Space` | pause / resume the selected active download — the tracker pauses **all files** in the selected pull between chunks, including queued transfers; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
 | `Enter` | detail viewer (bytes, resumed-from, phase, elapsed, bookkeeping path) |
 | `D` | discard the selected partial (confirm; deletes the `.partial` **and** its bookkeeping — the next pull starts from byte 0; the final destination is never touched) |
 | `U` / `u` | check the selected model / **all** local models for a newer Hub revision (see below) |
@@ -269,7 +288,9 @@ endpoint URL (with optional masked bearer key).
 
 | Key | Action |
 | --- | --- |
-| `i` / `Enter` | focus prompt input and send a streaming chat turn |
+| `↑` / `↓`, mouse wheel | browse the endpoint model list before chatting. Press Enter or click a row to select |
+| `u` | unselect the model and keep the transcript and running engine |
+| `i` / `Enter` | focus prompt input when not browsing and send a streaming chat turn |
 | `t` | pick target (running router server, active engine instance, or custom URL) |
 | `m` | pick a model from `/v1/models` or auto-launch a local model |
 | `p` | edit endpoint, model, system prompt, temperature, `max_tokens`, and masked API key |
@@ -280,12 +301,22 @@ endpoint URL (with optional masked bearer key).
 
 ### 5. Engines — installed packages & recipes
 
+Registry downloads report combined progress for an engine and its companion
+archives. Recipe downloads report each file separately using the HTTP size
+when available. For unknown sizes the progress row shows transferred bytes.
+
 Both views use two rows of clickable commands. Shared controls stay in the
 same positions when you switch views. At 80 columns, shorter labels
 keep every command visible. Press `h` for full descriptions or to reach
 hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
 Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
 registry check. In either view, `S` writes local recipes to `knownRecipes.json`.
+
+Press `/` or click **Filter**, type part of a name, variant, backend, version,
+adapter or linkage, then press Enter. Matching ignores case. The filter
+stays active when you switch views and combines with the recipe mode and
+compatibility filters. Press Esc to clear the text filter. **Update all**
+and **Prune** still apply to the full inventory.
 
 In **Installed engines**, press `R` to fetch and verify the signed registry
 without installing any packages. The header shows the channel, cached snapshot

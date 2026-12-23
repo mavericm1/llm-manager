@@ -59,6 +59,9 @@ type ActivityRecord struct {
 	Phase    string `json:"phase,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 	DestPath string `json:"dest_path,omitempty"`
+	// DestPaths remembers all members so a restarted UI can associate
+	// interrupted shards and companion files with this pull.
+	DestPaths []string `json:"dest_paths,omitempty"`
 	// Byte counters of the latest progress event.
 	BytesDone   int64 `json:"bytes_done"`
 	TotalBytes  int64 `json:"total_bytes"`
@@ -112,6 +115,7 @@ type ActivityWriter struct {
 	dir  string
 	path string
 	rec  ActivityRecord
+	seen map[string]bool
 	last time.Time
 	done bool
 }
@@ -130,6 +134,7 @@ func NewActivityWriter(dir, ref, label string, pid int, procStart uint64) (*Acti
 	w := &ActivityWriter{
 		dir:  dir,
 		path: filepath.Join(dir, name),
+		seen: make(map[string]bool),
 		rec: ActivityRecord{
 			PID: pid, ProcStartTime: procStart,
 			Ref: ref, Label: label,
@@ -170,6 +175,10 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	w.rec.Detail = u.Detail
 	if u.DestPath != "" {
 		w.rec.DestPath = u.DestPath
+		if !w.seen[u.DestPath] {
+			w.seen[u.DestPath] = true
+			w.rec.DestPaths = append(w.rec.DestPaths, u.DestPath)
+		}
 	}
 	w.rec.BytesDone = u.BytesDone
 	w.rec.TotalBytes = u.TotalBytes

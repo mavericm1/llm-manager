@@ -418,5 +418,5 @@ func (m *Model) viewBench() string {
 	}
 	return pane("Benchmarks (bench list — b run · o optimize · c import-community)", true, header+renderTable(
 		[]string{"model", "engine", "backend", "gen tok/s", "prefill tok/s", "ttft ms", "method", "profile", "measured"},
-		rows, m.bench.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+		rows, m.bench.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }

@@ -406,7 +406,7 @@ func (m *Model) viewHub() string {
 	}
 	return pane("Search Results", true, header+renderTable(
 		[]string{"repository", "format", "downloads", "likes", "gating"},
-		rows, m.hub.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+		rows, m.hub.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }
 
 // viewHubQuants renders the interactive quant browser: pinned commit,
@@ -448,7 +448,7 @@ func (m *Model) viewHubQuants() string {
 			fitLabel,
 		})
 	}
-	table := renderTable([]string{"quant", "size", "shards", "fit"}, rows, m.hub.quantCursor, m.height-16, innerW)
+	table := renderTable([]string{"quant", "size", "shards", "fit"}, rows, m.hub.quantCursor, max(1, m.tableRows()-4), innerW)
 	if len(r.Projectors) > 0 {
 		table += "\n" + mutedStyle.Render("vision projectors (mmproj):") + "\n"
 		for _, p := range r.Projectors {

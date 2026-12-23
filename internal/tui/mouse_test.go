@@ -961,7 +961,7 @@ func TestStableModeButtons(t *testing.T) {
 				}
 			}
 		}
-		check(TabEngines, func() { m.Update(key('v')) }, "v", "h", "I", "B", "r", "S", "m", "D")
+		check(TabEngines, func() { m.Update(key('v')) }, "v", "h", "/", "I", "B", "r", "S", "m", "D")
 		check(TabDashboard, func() { m.server.Running = true }, "S", "n", "X", "l")
 		check(TabAliasesProfiles, func() { m.aliasesProfiles.view = 1 }, "v", "enter", "n", "e", "d")
 		check(TabLogs, func() { m.logs.liveOnly = true; m.logs.showActivity = true }, "enter", "a", "v", "d", "P", "f", "+", "-", "/", "r")

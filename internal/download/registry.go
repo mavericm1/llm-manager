@@ -62,10 +62,11 @@ type TransferMeta struct {
 // is safe on a nil *Tracker (all operations become no-ops), so callers never
 // need a nil check.
 type Tracker struct {
-	mu    sync.Mutex
-	seq   atomic.Int64
-	order []string
-	items map[string]*trackedTransfer
+	mu           sync.Mutex
+	seq          atomic.Int64
+	order        []string
+	items        map[string]*trackedTransfer
+	pausedLabels map[string]bool
 }
 
 // trackedTransfer is one registered transfer.
@@ -103,6 +104,9 @@ func (t *Tracker) Register(meta TransferMeta) string {
 		cancel:          meta.Cancel,
 	}
 	t.mu.Lock()
+	if t.pausedLabels[meta.Label] {
+		tr.setPaused(true)
+	}
 	t.items[id] = tr
 	t.order = append(t.order, id)
 	t.mu.Unlock()
@@ -144,46 +148,74 @@ func (t *Tracker) Update(id string, phase Phase, bytesDone, totalBytes, resumedF
 	t.mu.Unlock()
 }
 
-// Pause marks one transfer paused: its streaming loop blocks between chunk
-// writes until Unpause (or its context is cancelled). It reports whether the
-// transfer exists.
-func (t *Tracker) Pause(id string) bool {
+// setPaused runs under Tracker.mu. Each transfer has one streaming loop.
+func (tr *trackedTransfer) setPaused(paused bool) {
+	tr.paused.Store(paused)
+	tr.info.Paused = paused
+	if !paused {
+		select {
+		case tr.resume <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (t *Tracker) setPaused(id string, paused bool) bool {
 	if t == nil || id == "" {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	tr, ok := t.items[id]
-	if !ok {
-		return false
+	if ok {
+		tr.setPaused(paused)
 	}
-	tr.paused.Store(true)
-	tr.info.Paused = true
-	return true
+	return ok
 }
 
-// Unpause resumes one paused transfer (idempotent). It reports whether the
-// transfer exists.
-func (t *Tracker) Unpause(id string) bool {
-	if t == nil || id == "" {
+// Pause blocks one transfer between chunks until Unpause or cancellation.
+func (t *Tracker) Pause(id string) bool { return t.setPaused(id, true) }
+
+// Unpause resumes one paused transfer.
+func (t *Tracker) Unpause(id string) bool { return t.setPaused(id, false) }
+
+// SetLabelPaused controls all files of a pull, including workers registering
+// after the pause. The caller must clear the pause when the pull exits.
+// It returns false when a pause request has no live transfer to pause.
+func (t *Tracker) SetLabelPaused(label string, paused bool) bool {
+	if t == nil || label == "" {
 		return false
 	}
 	t.mu.Lock()
-	tr, ok := t.items[id]
-	if ok {
-		tr.paused.Store(false)
-		tr.info.Paused = false
+	defer t.mu.Unlock()
+	found := false
+	for _, tr := range t.items {
+		if tr.info.Label == label {
+			tr.setPaused(paused)
+			found = true
+		}
 	}
-	t.mu.Unlock()
-	if !ok {
+	if !paused {
+		delete(t.pausedLabels, label)
+		return true
+	}
+	if found {
+		if t.pausedLabels == nil {
+			t.pausedLabels = make(map[string]bool)
+		}
+		t.pausedLabels[label] = true
+	}
+	return found
+}
+
+// LabelPaused reports the pull state even between file transfers.
+func (t *Tracker) LabelPaused(label string) bool {
+	if t == nil {
 		return false
 	}
-	// Wake the streaming loop (non-blocking: at most one pending wake-up).
-	select {
-	case tr.resume <- struct{}{}:
-	default:
-	}
-	return true
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.pausedLabels[label]
 }
 
 // Stop cancels one transfer through its context (a paused transfer unblocks

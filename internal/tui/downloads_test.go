@@ -19,6 +19,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -779,5 +780,134 @@ func TestResumePartialRestoresJournalQuantAtPinnedCommit(t *testing.T) {
 	check("hf:org/repo:Q4@"+strings.Repeat("b", 40), "hf:org/repo@"+rev)
 	if data, err := os.ReadFile(dest + ".partial"); err != nil || string(data) != "saved prefix" {
 		t.Fatalf("partial changed: %s %v", data, err)
+	}
+}
+
+func TestDownloadsVisibleProgress(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.loaded = true
+	m.downloads.external = []download.ActivityRecord{{
+		Ref: "hf:example/" + strings.Repeat("long-model-", 6), Status: download.ActivityActive,
+		Phase: "downloading", BytesDone: 3 << 30, TotalBytes: 4 << 30, StartedAt: time.Now(),
+	}}
+	for _, width := range []int{60, 80, 120} {
+		m.width = width
+		frame := ansiSGR.ReplaceAllString(m.viewDownloads(), "")
+		if !strings.Contains(frame, "75%") || (width >= 80 && !strings.Contains(frame, "░")) {
+			t.Errorf("missing progress at %d columns: %s", width, strings.Split(frame, "\n")[3])
+		}
+	}
+}
+
+func TestConcurrentPullProgressMatchesFooter(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	m.downloads.loaded = true
+	m.width = 80
+	_, cmd := m.jobs.start("pull example", func(_ context.Context, emit jobEmitter) (any, error) {
+		report := pullProgressEmitter(emit)
+		for _, event := range []modelstore.PullProgress{
+			{Phase: modelstore.PullPhaseComplete, RelativePath: "small", BytesTransferred: 10, TotalBytes: 10, SetBytesTransferred: 300, SetTotalBytes: 1000, MembersDone: 1, MembersTotal: 2},
+			{Phase: modelstore.PullPhaseDownloading, RelativePath: "large", BytesTransferred: 989, TotalBytes: 990, SetBytesTransferred: 999, SetTotalBytes: 1000, MembersDone: 1, MembersTotal: 2},
+		} {
+			report(event)
+			want := "30%"
+			if event.RelativePath == "large" {
+				want = "99%"
+			}
+			if !strings.Contains(m.viewDownloads(), want) || !strings.Contains(m.viewProgress(time.Now()), want) {
+				t.Errorf("expected %s on both rows: %s", want, m.View())
+			}
+			if row := m.downloadsRows()[0]; row.TotalBytes != 1000 || row.Phase != "downloading" {
+				t.Errorf("unexpected progress: %+v", row)
+			}
+		}
+		return nil, nil
+	})
+	cmd()
+}
+
+func TestPauseWholePull(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	defer m.jobs.CancelAll()
+	ref := "hf:org/shards"
+	_, done := startBlockingPullJob(m, ref)
+	tr := m.svc.DownloadTracker()
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "one"})
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "two"})
+	tr.Register(download.TransferMeta{Label: "other", DestPath: "unrelated"})
+	m.Update(key(' '))
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "queued"})
+	for _, info := range tr.Snapshot() {
+		if info.Paused != (info.Label == ref) {
+			t.Errorf("%s paused = %v", info.DestPath, info.Paused)
+		}
+	}
+	if row := m.downloadsRows()[0]; !row.Paused || row.Phase != "paused" || !strings.Contains(m.viewProgress(time.Now()), "paused") {
+		t.Error("paused pull still looks active")
+	}
+	m.Update(key(' '))
+	for _, info := range tr.Snapshot() {
+		if info.Paused {
+			t.Errorf("%s still paused", info.DestPath)
+		}
+	}
+	m.jobs.CancelAll()
+	<-done
+}
+
+func TestRestartGroupsInterruptedShards(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	rev := strings.Repeat("e", 40)
+	dir, err := paths.ModelDir("org", "repo", rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(dir, "UD-IQ1_S")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	var dest string
+	for _, name := range []string{"model-00002-of-00005.gguf", "model-00003-of-00005.gguf"} {
+		dest = filepath.Join(dir, name)
+		if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Older journals identify only the last shard touched by the pull.
+	writer, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:IQ1_S", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.Update(download.ActivityUpdate{CanonicalRef: "hf:org/repo:IQ1_S@main", DestPath: dest})
+	m.Update(m.refreshDownloads()())
+	rows := m.downloadsRows()
+	if len(rows) != 1 {
+		t.Fatalf("after restart, got %d rows for one interrupted model", len(rows))
+	}
+	row := rows[0]
+	want := "hf:org/repo:IQ1_S@" + rev
+	if row.Ref != want || row.Size != 10 || !strings.Contains(row.Label, "org/repo") {
+		t.Fatalf("group = %+v", row)
+	}
+	detail := m.formatDownloadDetail(row)
+	for _, name := range []string{"00002-of-00005", "00003-of-00005"} {
+		if !strings.Contains(detail, name) {
+			t.Fatalf("missing %s in %s", name, detail)
+		}
+	}
+	writer.Finalize(download.ActivityFailed, "", context.Canceled)
+	m.Update(m.refreshDownloads()())
+	if rows := m.downloadsRows(); len(rows) != 1 || rows[0].Err == "" {
+		t.Fatal("failed journal entry should merge into its resumable row")
+	}
+	m.Update(key('D'))
+	if _, ok := m.modal.(*paletteModal); !ok {
+		t.Fatal("discard should offer individual files")
+	}
+	m.modal = nil
+	m.Update(key('p'))
+	if got := formTextField(t, m.modal.(*formModal), "model ref"); got != want {
+		t.Fatalf("resume ref %q, want %q", got, want)
 	}
 }

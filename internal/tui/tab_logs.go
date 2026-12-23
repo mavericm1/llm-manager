@@ -55,8 +55,8 @@ type logContentMsg struct {
 }
 
 // refreshLogs reloads the enriched instance log list (including live
-// open-writer detection) asynchronously without flashing the header job
-// indicator on periodic polls.
+// open-writer detection) asynchronously without flashing the job progress
+// row on periodic polls.
 func (m *Model) refreshLogs() tea.Cmd {
 	svc := m.svc
 	instances := append([]InstanceInfo(nil), m.instances...)

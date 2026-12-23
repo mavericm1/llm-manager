@@ -32,6 +32,7 @@ type enginesState struct {
 	available      map[string]string
 	recipes        []RecipeView
 	cursor         int
+	filter         string
 	modeFilter     string // "" | prebuilt | build
 	compatOnly     bool
 	loaded         bool
@@ -95,7 +96,7 @@ func (m *Model) loadInstalledEngines(refresh bool) tea.Cmd {
 		}
 		if m.engines.view == 0 {
 			m.engines.loaded = true
-			m.engines.cursor = min(m.engines.cursor, max(0, len(r.installed)-1))
+			m.moveEngineCursor(0)
 		}
 		return nil
 	})
@@ -124,44 +125,97 @@ func (m *Model) refreshRecipes() tea.Cmd {
 			views = filtered
 		}
 		m.engines.recipes = views
-		m.engines.loaded = true
-		if m.engines.cursor >= len(views) {
-			m.engines.cursor = max(0, len(views)-1)
+		if m.engines.view == 1 {
+			m.engines.loaded = true
+			m.moveEngineCursor(0)
 		}
 		return nil
 	})
 }
 
+// Filter the displayed lists without changing the inventory used by other tabs.
+func (s *enginesState) filteredInstalled() []installer.InstalledView {
+	if s.filter == "" {
+		return s.installed
+	}
+	query := strings.ToLower(s.filter)
+	var out []installer.InstalledView
+	for _, v := range s.installed {
+		in := v.Install
+		key := in.Name + "/" + in.Variant
+		fields := []string{key, in.Version, s.available[key], in.Backend, in.Adapter, in.Linkage, in.Digest}
+		if strings.Contains(strings.ToLower(strings.Join(fields, " ")), query) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *enginesState) filteredRecipes() []RecipeView {
+	if s.filter == "" {
+		return s.recipes
+	}
+	query := strings.ToLower(s.filter)
+	var out []RecipeView
+	for _, v := range s.recipes {
+		e := v.Entry
+		fields := []string{e.Key(), e.UpstreamVersion, e.Compatibility.Backend, e.Adapter, e.Compatibility.Linkage, e.Mode}
+		if strings.Contains(strings.ToLower(strings.Join(fields, " ")), query) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *enginesState) rowCount() int {
+	if s.view == 1 {
+		return len(s.filteredRecipes())
+	}
+	return len(s.filteredInstalled())
+}
+
 // selectedEngine returns the cursor-selected installed engine view.
 func (m *Model) selectedEngine() (installer.InstalledView, bool) {
-	if m.engines.cursor >= len(m.engines.installed) {
+	rows := m.engines.filteredInstalled()
+	if m.engines.cursor >= len(rows) {
 		return installer.InstalledView{}, false
 	}
-	return m.engines.installed[m.engines.cursor], true
+	return rows[m.engines.cursor], true
 }
 
 // selectedRecipe returns the cursor-selected recipe view.
 func (m *Model) selectedRecipe() (RecipeView, bool) {
-	if m.engines.cursor >= len(m.engines.recipes) {
+	rows := m.engines.filteredRecipes()
+	if m.engines.cursor >= len(rows) {
 		return RecipeView{}, false
 	}
-	return m.engines.recipes[m.engines.cursor], true
+	return rows[m.engines.cursor], true
 }
 
 type engineAction struct {
 	key, label, short, hint string
 }
 
+// The first row has one extra action in Installed and two in Recipes.
+func engineButtonSplit(count int) int { return (count + 2) / 2 }
+
 // Choose compact labels once for both views. Each row has its own
 // columns because the two views have different numbers of actions.
 func (m *Model) engineButtons() []uiButton {
 	installed, recipes := engineActionsForView(0), engineActionsForView(1)
-	first, second := (len(installed)+1)/2, (len(recipes)+1)/2
-	var widths [2]int
-	for i, a := range installed {
-		widths[i/first] += lipglossWidth(a.key+" "+a.label) + 3
+	first, second := engineButtonSplit(len(installed)), engineButtonSplit(len(recipes))
+	rowWidth := func(local, catalog []engineAction) int {
+		width := 0
+		for i, action := range local {
+			w := lipglossWidth(action.label)
+			if i < len(catalog) {
+				w = max(w, lipglossWidth(catalog[i].label))
+			}
+			width += w + 5 // brackets, key, space and separator
+		}
+		return width - 1
 	}
-	compact := max(widths[0], widths[1])-1 > m.width
+	compact := max(rowWidth(installed[:first], recipes[:second]), rowWidth(installed[first:], recipes[second:])) > m.width
 	buttons := func(actions []engineAction) []uiButton {
 		out := make([]uiButton, len(actions))
 		for i, a := range actions {
@@ -188,12 +242,13 @@ func (m *Model) engineActions() []engineAction {
 func engineActionsForView(view int) []engineAction {
 	if view == 1 {
 		return []engineAction{
-			{"v", "Installed", "Engines", "Manage local engines"},
+			{"v", "Installed", "View", "Manage local engines"},
 			{"h", "Actions", "Menu", ""},
+			{"/", "Filter", "", "Search engines and recipes"},
 			{"B", "Build", "", "Build the selected recipe"},
-			{"r", "Reload", "", "Reread local recipes"},
-			{"S", "Sync recipes", "Sync", "Write local recipe catalog"},
-			{"I", "Advanced", "Options", "Set prebuilt install options"},
+			{"r", "Reload", "Load", "Reread local recipes"},
+			{"S", "Sync", "", "Write local recipe catalog"},
+			{"I", "Advanced", "Adv", "Set prebuilt install options"},
 
 			{"a", "Install", "", "Install and activate selected prebuilt"},
 			{"D", "Details", "", "Inspect selected recipe"},
@@ -203,12 +258,13 @@ func engineActionsForView(view int) []engineAction {
 		}
 	}
 	return []engineAction{
-		{"v", "Recipes", "", "Browse local recipes"},
+		{"v", "Recipes", "View", "Browse local recipes"},
 		{"h", "Actions", "Menu", ""},
+		{"/", "Filter", "", "Search engines and recipes"},
 		{"B", "Build", "", "Build or ingest local files"},
-		{"r", "Reload", "", "Reread inventory and cache"},
-		{"S", "Sync recipes", "Sync", "Write local recipe catalog"},
-		{"I", "Registry install", "Install", "Select compatible engines to install and activate"},
+		{"r", "Reload", "Load", "Reread inventory and cache"},
+		{"S", "Sync", "", "Write local recipe catalog"},
+		{"I", "Registry", "Add", "Select compatible engines to install and activate"},
 		{"R", "Check registry", "Check", "Refresh signed index only"},
 		{"U", "Update selected", "Update", "Refresh + upgrade one variant"},
 		{"W", "Update all", "", "Refresh + upgrade all variants"},
@@ -245,6 +301,10 @@ func (m *Model) openEngineActions() tea.Cmd {
 // updateEngines routes the engines tab keys.
 func (m *Model) updateEngines(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
+	case "/":
+		m.inputMode = "filter engines"
+		m.input.SetValue(m.engines.filter)
+		return m, m.input.Focus()
 	case "h":
 		return m, m.openEngineActions()
 	case "j", "down":
@@ -257,13 +317,7 @@ func (m *Model) updateEngines(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.engines.cursor = 0
 		return m, nil
 	case "G":
-		count := len(m.engines.installed)
-		if m.engines.view == 1 {
-			count = len(m.engines.recipes)
-		}
-		if count > 0 {
-			m.engines.cursor = count - 1
-		}
+		m.engines.cursor = max(0, m.engines.rowCount()-1)
 		return m, nil
 	case "v", "[", "]": // switch installed <-> recipes
 		m.engines.view = 1 - m.engines.view
@@ -297,16 +351,7 @@ func (m *Model) updateEngines(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // moveEngineCursor moves the selection within the active view.
 func (m *Model) moveEngineCursor(delta int) {
-	count := len(m.engines.installed)
-	if m.engines.view == 1 {
-		count = len(m.engines.recipes)
-	}
-	next := m.engines.cursor + delta
-	if next < 0 {
-		next = 0
-	}
-	next = min(next, max(0, count-1))
-	m.engines.cursor = next
+	m.engines.cursor = max(0, min(m.engines.cursor+delta, m.engines.rowCount()-1))
 }
 
 // updateEnginesInstalled routes the installed-engine keys.
@@ -533,18 +578,23 @@ func formatRecipeDetails(v RecipeView) string {
 	return b.String()
 }
 
-// downloadEmitter adapts a download.ProgressEvent onto the job emitter
-// with a byte-based percentage whenever the total is known.
+// Recipe downloads have no up-front size for companion archives. Label
+// each new file explicitly, including when the server omits its length.
 func downloadEmitter(emit jobEmitter) func(download.ProgressEvent) {
+	file := 1
 	return func(e download.ProgressEvent) {
-		percent := -1.0
-		if e.TotalBytes > 0 {
-			percent = float64(e.BytesTransferred) / float64(e.TotalBytes) * 100
-			if percent > 100 {
-				percent = 100
-			}
+		phase := string(e.Phase)
+		if e.Phase == download.PhaseComplete {
+			phase = "installing"
 		}
-		emit("download", e.URL, percent, e.BytesTransferred, e.TotalBytes)
+		if file > 1 {
+			phase = fmt.Sprintf("file %d %s", file, phase)
+		}
+		done := max(e.BytesTransferred, e.ResumedFrom)
+		emit(phase, "", downloadPercent(done, e.TotalBytes, 0, 0), done, e.TotalBytes)
+		if e.Phase == download.PhaseComplete {
+			file++
+		}
 	}
 }
 
@@ -887,11 +937,19 @@ func (m *Model) openBuildForm(prefillRecipe string) tea.Cmd {
 	return m.openModal(f)
 }
 
+func (m *Model) engineHeader(summary string, count int) string {
+	if m.engines.filter != "" {
+		summary = fmt.Sprintf("filter: %s (%d) · Esc clears · %s", m.engines.filter, count, summary)
+	}
+	return mutedStyle.Render(truncateLine(summary, m.paneTableWidth())) + "\n"
+}
+
 // viewEngines renders the active engines view.
 func (m *Model) viewEngines() string {
 	if m.engines.view == 0 {
-		rows := make([][]string, 0, len(m.engines.installed))
-		for _, v := range m.engines.installed {
+		installed := m.engines.filteredInstalled()
+		rows := make([][]string, 0, len(installed))
+		for _, v := range installed {
 			in := v.Install
 			// Combined status badges: revoked wins; otherwise every
 			// applicable flag is shown (active · pinned · lkg).
@@ -931,12 +989,13 @@ func (m *Model) viewEngines() string {
 		if m.width >= 130 {
 			columns = append(columns, "adapter", "linkage", "installed at")
 		}
-		header := mutedStyle.Render(truncateLine(m.engines.registryStatus+" · R check registry only · r reload local", m.paneTableWidth())) + "\n"
+		header := m.engineHeader(m.engines.registryStatus+" · R check registry only · r reload local", len(rows))
 		return pane("Installed Engines (engine list)", true, header+renderTable(
-			columns, rows, m.engines.cursor, m.engineTableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
+			columns, rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 	}
-	rows := make([][]string, 0, len(m.engines.recipes))
-	for _, v := range m.engines.recipes {
+	recipes := m.engines.filteredRecipes()
+	rows := make([][]string, 0, len(recipes))
+	for _, v := range recipes {
 		e := v.Entry
 		compat := badge("ok", "compatible")
 		if !v.Compatible {
@@ -949,8 +1008,8 @@ func (m *Model) viewEngines() string {
 	}
 	headerText := fmt.Sprintf("mode: %s · compatible only: %v · r reload local · S sync local recipes · h actions",
 		orDash(m.engines.modeFilter), yesNo(m.engines.compatOnly))
-	header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
+	header := m.engineHeader(headerText, len(rows))
 	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
-		rows, m.engines.cursor, m.engineTableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
+		rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }

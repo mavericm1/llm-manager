@@ -65,7 +65,7 @@ func (c *confirmModal) confirmWindow(width, height int) (lines []string, start, 
 // scrollBy moves the scroll window by delta lines (clamped); it is a no-op
 // when the whole body already fits.
 func (c *confirmModal) scrollBy(m *Model, delta int) {
-	lines, _, count := c.confirmWindow(m.width, m.height)
+	lines, _, count := c.confirmWindow(m.width, m.layoutHeight())
 	if len(lines) <= count {
 		return
 	}
@@ -80,7 +80,7 @@ func (c *confirmModal) scrollBy(m *Model, delta int) {
 
 // scrollBottom pins the scroll window to the last body line.
 func (c *confirmModal) scrollBottom(m *Model) {
-	lines, _, count := c.confirmWindow(m.width, m.height)
+	lines, _, count := c.confirmWindow(m.width, m.layoutHeight())
 	if len(lines) <= count {
 		return
 	}
@@ -156,9 +156,9 @@ func (c *confirmModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	default:
 		return nil, false
 	}
-	content, buttonRow := c.confirmLayout(m.width, m.height)
+	content, buttonRow := c.confirmLayout(m.width, m.layoutHeight())
 	box := modalStyle.Render(content)
-	row, col, ok := modalContentPos(box, m.width, m.height, msg)
+	row, col, ok := modalContentPos(box, m.width, m.layoutHeight(), msg)
 	if !ok || row != buttonRow {
 		return nil, false
 	}
@@ -346,7 +346,7 @@ func (q *quitModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	}
 	content, detachRow, stopRow, cancelRow := q.quitContent()
 	box := modalStyle.Render(content)
-	row, _, ok := modalContentPos(box, m.width, m.height, msg)
+	row, _, ok := modalContentPos(box, m.width, m.layoutHeight(), msg)
 	if !ok {
 		return nil, false
 	}

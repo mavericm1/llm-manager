@@ -67,10 +67,59 @@ type PullProgress struct {
 	ResumedFrom int64
 	// TotalBytes is the expected total size, or 0 when unknown.
 	TotalBytes int64
+	// SetBytesTransferred includes reused files and resumed prefixes across
+	// all members. SetTotalBytes is zero until every size is known.
+	SetBytesTransferred int64
+	SetTotalBytes       int64
 	// MembersDone is the number of members fully on disk and verified.
 	MembersDone int
 	// MembersTotal is the total number of members in the plan.
 	MembersTotal int
+}
+
+// OverallPhase keeps individual workers from reporting a completed model while
+// other files are still downloading.
+func (p PullProgress) OverallPhase() PullPhase {
+	if p.RelativePath != "" && p.MembersTotal > 0 {
+		switch p.Phase {
+		case PullPhaseReused:
+			return PullPhaseChecking
+		case PullPhaseProbing, PullPhaseDownloading, PullPhaseVerifying, PullPhaseComplete:
+			if p.SetTotalBytes > 0 && p.SetBytesTransferred == p.SetTotalBytes {
+				return PullPhaseVerifying
+			}
+			return PullPhaseDownloading
+		}
+	}
+	return p.Phase
+}
+
+// withSetProgress is called after metadata probes. pullPlanned serializes
+// callbacks from parallel workers. Each file reports an absolute offset,
+// including any resumed prefix, so replace its previous contribution.
+func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) func(PullProgress) {
+	var total, held int64
+	for _, member := range members {
+		if member.ExpectedSize <= 0 {
+			total = 0
+			break
+		}
+		total += member.ExpectedSize
+	}
+	offsets := make(map[string]int64, len(members))
+	return func(p PullProgress) {
+		if p.RelativePath != "" {
+			offset := p.BytesTransferred
+			if p.Phase == PullPhaseProbing {
+				offset = p.ResumedFrom
+			}
+			held += offset - offsets[p.RelativePath]
+			offsets[p.RelativePath] = offset
+		}
+		p.SetBytesTransferred = held
+		p.SetTotalBytes = total
+		emit(p)
+	}
 }
 
 // PullOptions controls one pull.
@@ -151,11 +200,11 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
-				Phase:        string(p.Phase),
+				Phase:        string(p.OverallPhase()),
 				Detail:       p.RelativePath,
 				DestPath:     p.DestPath,
-				BytesDone:    p.BytesTransferred,
-				TotalBytes:   p.TotalBytes,
+				BytesDone:    p.SetBytesTransferred,
+				TotalBytes:   p.SetTotalBytes,
 				ResumedFrom:  p.ResumedFrom,
 				MembersDone:  p.MembersDone,
 				MembersTotal: p.MembersTotal,
@@ -289,7 +338,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 		}
 	}
 
-	return m.pullPlanned(ctx, input, plan, dests, emit, opts.Label)
+	return m.pullPlanned(ctx, input, plan, dests, withSetProgress(plan.Members, emit), opts.Label)
 }
 
 func (m *Manager) probeMissingMetadata(ctx context.Context, input string, plan *aliases.MemberPlan, indices []int, emit func(PullProgress)) error {

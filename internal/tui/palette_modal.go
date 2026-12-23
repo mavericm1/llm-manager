@@ -205,7 +205,7 @@ func (p *paletteModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 		return nil, false
 	}
 	box := modalStyle.Render(p.paletteContent())
-	boxX, boxY, boxW, boxH := modalBoxOrigin(box, m.width, m.height)
+	boxX, boxY, boxW, boxH := modalBoxOrigin(box, m.width, m.layoutHeight())
 	inside := msg.X >= boxX && msg.X < boxX+boxW && msg.Y >= boxY && msg.Y < boxY+boxH
 	if !inside {
 		if p.onCancel != nil {
@@ -213,7 +213,7 @@ func (p *paletteModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 		}
 		return nil, true // click outside closes the palette
 	}
-	row, _, ok := modalContentPos(box, m.width, m.height, msg)
+	row, _, ok := modalContentPos(box, m.width, m.layoutHeight(), msg)
 	if !ok {
 		return nil, false // border / padding
 	}

@@ -956,3 +956,21 @@ func TestDownloadSizeMismatch(t *testing.T) {
 		t.Error("DestPath exists after a size mismatch")
 	}
 }
+
+func TestUnpinnedSizeProgress(t *testing.T) {
+	content := testPayload(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+	events := &eventCollector{}
+	_, err := newTestClient().Download(t.Context(), Request{URLs: []string{srv.URL + "/engine"}, DestPath: filepath.Join(t.TempDir(), "engine"), ExpectedSHA256: hexSHA256(content), OnProgress: events.add})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events.all() {
+		if e.Phase != PhaseProbing && e.TotalBytes != int64(len(content)) {
+			t.Fatalf("%s reports %d/%d, expected total %d", e.Phase, e.BytesTransferred, e.TotalBytes, len(content))
+		}
+	}
+}

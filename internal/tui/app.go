@@ -1,7 +1,7 @@
 package tui
 
 // The root Bubble Tea model: the persistent header (brand, hardware badge,
-// live server pill, active runs pill, job indicator), the tab strip, the
+// live server pill, active runs pill), the tab strip, the
 // ten tab views, the global keybindings, the modal stack and the
 // background-job plumbing.
 
@@ -131,6 +131,12 @@ type Model struct {
 
 	width, height int
 	tab           Tab
+
+	// Keep mouse hit-testing aligned with the last frame even if a job
+	// finishes between rendering and the next click.
+	progressVisible bool
+	progressID      int
+	rotateAt        time.Time
 
 	// Global live state (refreshed by the tick).
 	hw        hwdetect.Snapshot
@@ -282,7 +288,11 @@ func (m *Model) drainWarnings() {
 // Init starts the hardware probe, the tick, the (single) runtime event
 // subscription and the initial data load of the start tab.
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances())
+	var checkModels tea.Cmd
+	if m.tab != TabModels {
+		checkModels = m.refreshModels()
+	}
+	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances(), checkModels)
 }
 
 // loadHardware probes the host asynchronously through the shared cached
@@ -696,6 +706,9 @@ func (m *Model) submitFilter(value string) tea.Cmd {
 			m.downloads.cursor = 0
 		}
 		return nil
+	case TabEngines:
+		m.engines.filter = value
+		m.engines.cursor = 0
 	case TabCatalog:
 		m.catalog.filter = value
 		m.catalog.cursor = 0
@@ -733,6 +746,13 @@ func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
 		if m.hub.inDownloads && m.downloads.filter != "" {
 			m.downloads.filter = ""
 			m.downloads.cursor = 0
+			m.setStatus("filter cleared")
+			return nil, true
+		}
+	case TabEngines:
+		if m.engines.filter != "" {
+			m.engines.filter = ""
+			m.engines.cursor = 0
 			m.setStatus("filter cleared")
 			return nil, true
 		}
@@ -827,20 +847,35 @@ func (m *Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return "loading…"
 	}
-	header := m.viewHeader()
-	tabs := m.viewTabs()
-	bar := m.viewButtonBar()
-	body := m.viewTab()
-	footer := m.viewFooter()
-
-	// Keep the footer on the last row regardless of the action bar height.
-	body = fitToHeight(body, m.bodyBudget())
-
-	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")
-	if m.modal != nil {
-		out = m.modal.view(m.width, m.height)
+	progress := m.viewProgress(time.Now())
+	m.progressVisible = progress != ""
+	height := m.layoutHeight()
+	if height == 0 {
+		return progress
 	}
-	return out
+	if m.modal != nil {
+		out := m.modal.view(m.width, height)
+		if m.progressVisible {
+			return fitToHeight(out, height) + "\n" + progress
+		}
+		return out
+	}
+
+	// Leave the footer and its click targets on the last terminal row.
+	var rows []string
+	if height > 1 {
+		content := strings.Join([]string{m.viewHeader(), m.viewTabs(), m.viewButtonBar(), m.viewTab()}, "\n")
+		rows = append(rows, fitToHeight(content, height-1))
+	}
+	if m.progressVisible {
+		rows = append(rows, progress)
+	}
+	return strings.Join(append(rows, m.viewFooter()), "\n")
+}
+
+// layoutHeight excludes the optional job row from tab and modal layouts.
+func (m *Model) layoutHeight() int {
+	return m.height - boolInt(m.progressVisible)
 }
 
 // viewHeader renders the persistent top bar.
@@ -879,18 +914,7 @@ func (m *Model) viewHeader() string {
 		runsPill = pill(fmt.Sprintf("● %d running", runCount), "active")
 	}
 
-	// Job indicator.
-	jobPart := ""
-	active := m.jobs.snapshot()
-	for _, j := range active {
-		if !j.Done {
-			jobPart = "  " + warnStyle.Render("⠿ "+formatProgress(j)) + " " + progressBar(j.Percent, 16)
-			break
-		}
-	}
-
-	left := fmt.Sprintf("%s  %s  %s  %s", brand, hwBadge, serverPill, runsPill)
-	line := left + jobPart
+	line := fmt.Sprintf("%s  %s  %s  %s", brand, hwBadge, serverPill, runsPill)
 	// Trim to the terminal width.
 	if lipglossWidth(line) > m.width {
 		line = truncateLine(line, m.width)
@@ -953,12 +977,12 @@ func (m *Model) tabHint() string {
 		}
 		return "s search · f format · o sort · Enter quants · q quant ref · p pull · a alias · c catalog · D downloads"
 	case TabInfer:
-		return "i/Enter prompt · t target · m model · p params · x abort · c clear · j/k scroll · r refresh · q quit"
+		return "m model · u unselect · i prompt · t target · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
-			return "v installed · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
+			return "v installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
 		}
-		return "v recipes · h actions · I registry · R check · U update selected · W update all · r reload local"
+		return "v recipes · / filter · h actions · I registry · R check · U update selected · W update all · r reload local"
 	case TabCatalog:
 		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:
