@@ -693,6 +693,15 @@ func verifyInstalledExecutable(install store.EngineInstall) error {
 	if err != nil {
 		return fmt.Errorf("installer: hash %s: %w", execPath, err)
 	}
+	if install.Linkage == store.LinkageManagedPython {
+		runtimeSHA, err := pythonRuntimeDigest(install.Adapter, execPath)
+		if err != nil {
+			return err
+		}
+		if runtimeSHA != install.PythonRuntimeSHA256 {
+			return fmt.Errorf("%w: %s Python interpreter or server changed", ErrExecutableDigestMismatch, install.Name)
+		}
+	}
 	if got != install.ExecutableSHA256 {
 		return fmt.Errorf("%w: %s: recorded %s, on-disk %s", ErrExecutableDigestMismatch, execPath, install.ExecutableSHA256, got)
 	}

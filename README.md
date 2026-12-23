@@ -53,6 +53,30 @@ llmmgr run mymodel --explain
 
 On a fresh host, `run` can download a compatible verified engine. It prints the engine endpoint and stays in the foreground. Press Ctrl+C to stop it. For a small local test, use the [bundled fixture](docs/model-management.md#offline-smoke-test).
 
+### Basalt and Strata on Linux x86_64
+
+Run `llmmgr engine recipes` to check GPU compatibility. These experimental engines run a private Python server with a native CUDA worker. Install them directly from the pinned upstream recipes. The CLI and TUI use the same installer.
+
+**Basalt v0.11.0** requires an NVIDIA Blackwell GPU (SM 120), AVX2, glibc 2.38+, an NVIDIA driver at least 580.95.05 and host CUDA 13 cuBLAS. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first. llmmgr checks `uv --version` before downloading Basalt. It runs frozen sync in a private environment, which may download Python and locked wheels even with a local archive. Keep the interpreter available after installation.
+
+```sh
+llmmgr engine install-prebuilt basalt/prebuilt-cuda13
+llmmgr import ./model.basalt --alias my-basalt
+llmmgr run my-basalt --engine basalt --explain
+```
+
+**Strata v0.2.40** uses the CUDA 12 worker from its release feed, bundled Python and bundled CUDA libraries. It supports the RTX 3090 and requires glibc 2.34+ and driver 575.51+. It needs no uv installation.
+
+```sh
+llmmgr engine install-prebuilt strata/prebuilt-cuda12
+llmmgr import ./full-pack --alias my-strata
+llmmgr run my-strata --engine strata --explain
+```
+
+Model support starts with local [single-file Basalt v2 packs](https://github.com/jesdga95/basalt/blob/v0.11.0/docs/model-file.md) and [Strata full packs](https://github.com/Niko1221/Strata/blob/v0.2.40/terminal/tools/strata_pack.py). For Strata, place the original PLE table GGUF at `ple.gguf` alongside `experts.bin`, `dense.bin`, `embd.bin`, `index.txt` and `manifest.json`. The `tokenizer/` subdirectory must contain `vocab.json`, `merges.txt`, `token_type.json` and `tokenizer.json`. Use regular files throughout. The importer hashes the required files and ignores upstream launcher configs. Use `--copy` for an independent copy or keep the originals in place.
+
+Both adapters support streaming chat and context size. Leave GPU layer counts and other tuning flags unset. Automatic selection only considers each engine for its matching pack format. Multipart Basalt packs, Strata native GGUF layouts, automatic pack downloads and bulk scanning of packs are unsupported.
+
 ## Serve models
 
 After the local example, stop the foreground engine and start the router.

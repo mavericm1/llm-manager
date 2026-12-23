@@ -594,7 +594,7 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 	if skip {
 		return NixOSCompatRecord{}, false, nil
 	}
-	if linkage != store.LinkagePrebuiltUpstream {
+	if linkage != store.LinkagePrebuiltUpstream && linkage != store.LinkageManagedPython {
 		return NixOSCompatRecord{}, false, nil
 	}
 	stub, err := isNixOSStubLD()

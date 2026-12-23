@@ -51,6 +51,7 @@ const (
 	LinkageFullyStatic      = "fully-static"
 	LinkageDriverDependent  = "driver-dependent"
 	LinkageExternal         = "external"
+	LinkageManagedPython    = "managed-python"
 	LinkagePrebuiltUpstream = "prebuilt-upstream"
 )
 
@@ -314,9 +315,9 @@ func (e EngineRef) validate() error {
 		return fmt.Errorf("origin %q must be \"registry\", \"local-build\", \"prebuilt-upstream\" or \"external\"", e.Origin)
 	}
 	switch e.Linkage {
-	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream:
+	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream, LinkageManagedPython:
 	default:
-		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\" or \"external\"", e.Linkage)
+		return fmt.Errorf("linkage %q must be \"managed-python\", \"fully-static\", \"driver-dependent\", \"prebuilt-upstream\" or \"external\"", e.Linkage)
 	}
 	if e.Origin != OriginExternal {
 		switch e.Backend {

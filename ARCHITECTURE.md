@@ -4,6 +4,8 @@
 
 **Status:** Proposed design · **CLI:** `llmmgr` · **Targets:** Linux x86_64 + Apple Silicon macOS (`darwin/aarch64`, Metal)
 
+> **Owner-approved managed Python amendment (§1, §3–§7).** Linux x86_64 Basalt and Strata may use a separate `managed-python` linkage class for direct, pinned prebuilt recipes. A private Python HTTP server and native worker share a supervised process group and loopback endpoint. Strata bundles its interpreter and CUDA libraries. Basalt requires host uv at install time, locked dependencies and host CUDA libraries. These installs carry no static portability guarantee and are excluded from signed release publishing. Local single-file Basalt v2 and self-contained Strata pack directories use the existing hashed model-set, lease and inventory contracts. Only the matching adapter may serve each pack. All other linkage policies remain unchanged.
+
 > **Owner-approved Darwin/Metal amendment:** `os = "darwin"` (`arch = "aarch64"`) and `backend = "metal"` are supported alongside Linux x86_64 under the same Python-free, subprocess-isolated architecture. Prebuilt macOS Metal engines (`mode = "prebuilt"`, `linkage = "prebuilt-upstream"`, no `glibc_min`) consume verified official upstream Mach-O bundles with bundled `@rpath` dylibs and macOS system frameworks only. Because Darwin lacks Linux `Pdeathsig`, the Darwin process supervisor pairs `Setpgid` with a pipe-monitored crash-cleanup watchdog so abrupt manager death terminates the engine process group cleanly.
 
 > Users choose what they want to run. The manager determines how to run it well, while keeping every important decision inspectable and overridable.

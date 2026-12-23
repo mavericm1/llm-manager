@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -298,6 +299,25 @@ func (s *Supervisor) startAttempt(
 	// exec.Command with individual validated arguments — never a shell
 	// (ARCHITECTURE.md §7 step 3); the adapter supplied the explicit
 	// sanitized environment.
+	var configDir string
+	if len(spec.ConfigJSON) > 0 {
+		configDir, err = os.MkdirTemp("", "llmmgr-engine-")
+		if err != nil {
+			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: create engine config dir: %w", err)}
+		}
+		// Failed starts own their config until return. A ready handle
+		// takes ownership until its child has been reaped.
+		defer func() {
+			if configDir != "" {
+				_ = os.RemoveAll(configDir)
+			}
+		}()
+		path := filepath.Join(configDir, "config.json")
+		if err := os.WriteFile(path, spec.ConfigJSON, 0600); err != nil {
+			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: write engine config: %w", err)}
+		}
+		spec.Args = append(spec.Args, "--config", path)
+	}
 	cmd := exec.Command(spec.Executable, spec.Args...)
 	cmd.Env = spec.Env
 	cmd.Dir = spec.WorkDir
@@ -420,6 +440,7 @@ func (s *Supervisor) startAttempt(
 					return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: invalid transition %s → %s",
 						instanceID, h.State(), adapters.StateReady)}
 				}
+				h.configDir, configDir = configDir, ""
 				go h.finalize()
 				return attemptResult{outcome: attemptReady, handle: h}
 			case adapters.HealthFailed:

@@ -812,3 +812,28 @@ func TestExplicitAllLayersOverBudgetIsAdvisory(t *testing.T) {
 		t.Fatalf("expected advisory fit with all layers preserved: %+v", dec.Selected)
 	}
 }
+
+func TestInstalledPackCompatibility(t *testing.T) {
+	req := baseRequest(withRTX3090(baseSnapshot()), smallModel())
+	req.Model.Format = "strata"
+	a := baseArtifact("strata", "prebuilt-cuda12", "cuda")
+	a.Adapter = "strata"
+	a.Linkage = store.LinkageManagedPython
+	in := installRecord(a)
+	in.Compatibility = &store.CompatibilitySummary{OS: a.OS, Arch: a.Arch, Backend: a.Backend, Linkage: a.Linkage, Formats: []string{"strata"}, GlibcMin: "2.34", CUDA: a.CUDA}
+	req.Inventory.Installs[in.Digest] = in
+	if _, err := Resolve(req); err != nil {
+		t.Fatal(err)
+	}
+	in.Compatibility.CUDA.SMTargets = []string{"120"}
+	in.Compatibility.CUDA.PTXTargets = nil
+	if _, err := Resolve(req); err == nil {
+		t.Fatal("accepted Blackwell-only worker on Ampere")
+	}
+	req.Inventory.Installs = map[string]store.EngineInstall{}
+	cpu := installRecord(mustCPU())
+	req.Inventory.Installs[cpu.Digest] = cpu
+	if _, err := Resolve(req); err == nil {
+		t.Fatal("selected an unrelated engine for a Strata pack")
+	}
+}

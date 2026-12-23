@@ -92,10 +92,10 @@ LOADER_DISCOVERY_VALUES = ("volk", "linked")
 # "prebuilt-upstream" (owner-approved Option 1 amendment, ARCHITECTURE.md
 # §5) classifies a verified official upstream Linux release binary and is
 # only valid with mode = "prebuilt" (enforced cross-field below).
-LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream", "managed-python")
 # Linkage classes that run against the host glibc runtime and therefore
 # require an explicit glibc_min floor.
-GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream", "managed-python")
 TOOLCHAIN_VALUE = "nix:pkgsStatic"
 # How the executable is produced (owner-approved prebuilt-first amendment,
 # ARCHITECTURE.md §1/§4): "build" compiles from pinned source, "prebuilt"
@@ -925,10 +925,10 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
     # Owner-approved Option 1 amendment (ARCHITECTURE.md §5): the
     # "prebuilt-upstream" class classifies a verified official upstream
     # Linux release binary and is only valid with mode = "prebuilt".
-    if linkage == "prebuilt-upstream" and mode != "prebuilt":
+    if linkage in ("prebuilt-upstream", "managed-python") and mode != "prebuilt":
         fail(
             errors,
-            f"{where}: linkage 'prebuilt-upstream' is only valid with "
+            f"{where}: linkage '{linkage}' is only valid with "
             "mode = \"prebuilt\" (it classifies a verified official "
             "upstream release binary; mode = \"build\" artifacts must be "
             "'fully-static' or 'driver-dependent')",

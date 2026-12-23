@@ -15,6 +15,9 @@ import (
 // Nix-style overrides) or unrelated environment state: it is the exact,
 // minimal environment the engine needs.
 type CmdSpec struct {
+	// ConfigJSON, when present, is passed via --config in a private
+	// directory owned by the supervisor for this spawn attempt.
+	ConfigJSON []byte
 	// Executable is the absolute path of the engine executable.
 	Executable string
 	// Args is the argument vector (argv[0] is the executable name,

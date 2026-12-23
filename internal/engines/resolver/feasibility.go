@@ -156,6 +156,14 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 		return *f, nil
 	}
 
+	// Pack engines manage expert residency themselves. Their on-disk
+	// size may exceed RAM and VRAM, and they do not accept layer counts.
+	if f.artifact.Linkage == store.LinkageManagedPython {
+		f.fit = FitUncertain
+		f.notes = append(f.notes, "the engine manages pack residency and CUDA placement. No GPU layer count is proposed")
+		return *f, nil
+	}
+
 	// -1 explicitly requests all layers. Preserve that choice just like a
 	// positive layer count when the estimate exceeds the current VRAM snapshot.
 	explicitLayers := req.Options.GPULayers != nil && *req.Options.GPULayers != 0

@@ -533,6 +533,10 @@ func (s *extractState) writeSymlink(name, linkname string) error {
 	if _, err := config.EnsureWithinRoot(s.destDir, resolved); err != nil {
 		return fmt.Errorf("%w: symlink %q target %q escapes the destination root: %w", ErrUnsafeEntry, name, linkname, err)
 	}
+	// A symlink may be the first archive entry under an implicit directory.
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("installer: create symlink parent: %w", err)
+	}
 	if err := os.Symlink(linkname, target); err != nil {
 		return fmt.Errorf("installer: create symlink %s: %w", target, err)
 	}

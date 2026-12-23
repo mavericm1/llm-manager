@@ -120,7 +120,7 @@ func engineInstallPrebuiltCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	activate := fs.Bool("activate", false, "promote the new install to its family's active pointer")
 	force := fs.Bool("force", false, "activate even when the family is pinned to another digest")
-	asset := fs.String("asset", "", "use this local file as the pinned upstream asset (offline install; must hash to the recipe's pinned sha256)")
+	asset := fs.String("asset", "", "use this local file as the pinned upstream asset (must match the recipe SHA-256, Basalt still needs uv)")
 	var companions stringListFlag
 	fs.Var(&companions, "companion", "local file for one companion archive (repeatable, in recipe order)")
 	noNixOSPatch := fs.Bool("no-nixos-patch", false, "skip the NixOS interpreter/RUNPATH compatibility patch for prebuilt-upstream executables")
@@ -131,13 +131,17 @@ func engineInstallPrebuiltCommand(app *App, args []string) int {
 
 Install a Recipe Schema v1 mode = "prebuilt" recipe directly: the pinned
 official upstream release asset is SHA-256-verified, safely extracted
-(in-root symlinks allowed for linkage "prebuilt-upstream") and installed
+(in-root symlinks allowed for "prebuilt-upstream" and Strata) and installed
 under engines/<name>/<variant>/<version>/<digest>/ with origin
 "prebuilt-upstream".
 
   # Short name from the recipes embedded in this binary (zero checkout):
   llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
   llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
+
+  # Linux x86_64 managed Python servers. Basalt needs uv on PATH.
+  llmmgr engine install-prebuilt basalt/prebuilt-cuda13
+  llmmgr engine install-prebuilt strata/prebuilt-cuda12
 
   # Or a recipe file on disk (verbatim historical form):
   llmmgr engine install-prebuilt recipes/llama.cpp/prebuilt-upstream-llama-vulkan.toml

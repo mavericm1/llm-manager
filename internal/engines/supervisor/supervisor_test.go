@@ -744,3 +744,34 @@ func equalStates(a, b []adapters.InstanceState) bool {
 	}
 	return true
 }
+
+type configAdapter struct{ *helperAdapter }
+
+func (a configAdapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.CmdSpec, error) {
+	spec, err := a.helperAdapter.BuildCmd(w, host, port)
+	spec.ConfigJSON = []byte(`{"model_name":"test"}`)
+	return spec, err
+}
+
+func TestSupervisorPrivateConfigLifetime(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	sup, reg, _ := newTestSupervisor(t, nil)
+	mustRegister(t, reg, configAdapter{helperAdapterFor("ready-after-ticks", "--ticks", "1")})
+	h, err := sup.Start(t.Context(), helperWorkload("config-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopHandle(t, h) })
+	files, err := filepath.Glob(filepath.Join(tmp, "llmmgr-engine-*", "config.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("configs: %v %v", files, err)
+	}
+	if data, err := os.ReadFile(files[0]); err != nil || string(data) != `{"model_name":"test"}` {
+		t.Fatalf("config: %q %v", data, err)
+	}
+	stopHandle(t, h)
+	if _, err := os.Stat(filepath.Dir(files[0])); !os.IsNotExist(err) {
+		t.Fatalf("config left after stop: %v", err)
+	}
+}

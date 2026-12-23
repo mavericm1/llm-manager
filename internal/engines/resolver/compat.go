@@ -75,7 +75,7 @@ func buildPool(req Request) []candidate {
 		pool = append(pool, candidate{
 			artifact:  synthesizedArtifact(in),
 			install:   &install,
-			synthetic: true,
+			synthetic: in.Compatibility == nil,
 		})
 	}
 	return pool
@@ -87,7 +87,7 @@ func buildPool(req Request) []candidate {
 // blocks, OS/arch) stay empty; stage 1 skips the checks that need them and
 // records the caveat.
 func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
-	return store.RegistryArtifact{
+	a := store.RegistryArtifact{
 		Name:             in.Name,
 		Variant:          in.Variant,
 		UpstreamVersion:  in.UpstreamVersion,
@@ -102,6 +102,10 @@ func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
 		SHA256:           in.Digest,
 		ExecutableSHA256: in.ExecutableSHA256,
 	}
+	if c := in.Compatibility; c != nil {
+		a.OS, a.Arch, a.CPUFeatures, a.GlibcMin, a.Formats, a.CUDA = c.OS, c.Arch, c.CPUFeatures, c.GlibcMin, c.Formats, c.CUDA
+	}
+	return a
 }
 
 // filterCompatible runs stage 1 over the pool. Every failure produces one
@@ -189,6 +193,17 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		}
 	}
 
+	// Older local installs have no format metadata. Never route a pack to
+	// such an engine, or an ordinary model to a Python pack adapter.
+	pack := req.Model.Format == "strata" || req.Model.Format == "basalt"
+	if a.Linkage == store.LinkageManagedPython && req.Options.GPULayers != nil {
+		return fail(StageCompatibility, "%s manages CUDA placement and does not support gpu_layers", a.Name)
+	}
+	if pack || a.Linkage == store.LinkageManagedPython {
+		if !pack || a.Linkage != store.LinkageManagedPython || a.Adapter != req.Model.Format || c.synthetic {
+			return fail(StageCompatibility, "model format %q requires its matching pack adapter and recipe", req.Model.Format)
+		}
+	}
 	// Model format.
 	if req.Model.Format != "" && !c.synthetic && !containsString(a.Formats, req.Model.Format) {
 		return fail(StageCompatibility, "model format %q is not supported (supported formats: %s)", req.Model.Format, orList(a.Formats))
@@ -241,7 +256,7 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	// .md §5; owner-approved Option 1 amendment): both run against the host
 	// glibc runtime, so the host glibc version must be verified and meet the
 	// recorded minimum.
-	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream) && a.GlibcMin != "" && !c.synthetic {
+	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream || a.Linkage == store.LinkageManagedPython) && a.GlibcMin != "" && !c.synthetic {
 		if req.Host.Glibc.Confidence == hwdetect.ConfidenceUnknown {
 			return fail(StageCompatibility, "host glibc version unverified")
 		}

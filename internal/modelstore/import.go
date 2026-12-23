@@ -3,6 +3,7 @@ package modelstore
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -149,11 +150,22 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		}
 	}
 
-	// Parse and validate GGUF headers (1E) before anything else: a single
-	// file validates as before; a shard set validates its full consistency.
-	info, gerr := gguf.VerifyShardFiles(shardPaths)
-	if gerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: GGUF verification failed: %w", canon, gerr)
+	format := aliases.FormatGGUF
+	var metadata store.GGUFMetadata
+	if strings.EqualFold(filepath.Ext(canon), ".basalt") {
+		if mmprojCanon != "" {
+			return store.ModelSet{}, errors.New("modelstore: Basalt packs do not accept --mmproj")
+		}
+		if err := validateBasalt(canon); err != nil {
+			return store.ModelSet{}, err
+		}
+		format = "basalt"
+	} else {
+		info, gerr := gguf.VerifyShardFiles(shardPaths)
+		if gerr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: import %q: GGUF verification failed: %w", canon, gerr)
+		}
+		metadata = info.Primary.ToStoreMetadata()
 	}
 	if mmprojCanon != "" {
 		if _, perr := gguf.ParseFile(mmprojCanon); perr != nil {
@@ -170,7 +182,7 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		if m := shardFileNamePattern.FindStringSubmatch(repo); m != nil {
 			repo = m[1]
 		}
-		if ext := filepath.Ext(repo); strings.EqualFold(ext, ".gguf") {
+		if ext := filepath.Ext(repo); strings.EqualFold(ext, ".gguf") || format == "basalt" {
 			repo = strings.TrimSuffix(repo, ext)
 		}
 	}
@@ -281,11 +293,11 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		Repo:      repo,
 		Revision:  rev,
 		Quant:     aliases.NormalizeQuant(opts.Quant),
-		Format:    aliases.FormatGGUF,
+		Format:    format,
 		Origin:    origin,
 		BaseDir:   baseDir,
 		Members:   members,
-		Metadata:  info.Primary.ToStoreMetadata(),
+		Metadata:  metadata,
 
 		VerifiedOrigin: VerifiedOriginLocalImport,
 		CreatedAt:      now,
@@ -461,4 +473,28 @@ func sanitizeRepoName(s string) string {
 		out = strings.Trim(out[:80], "-.")
 	}
 	return out
+}
+
+// A multipart v3 file is not a complete set even if the first header is valid.
+func validateBasalt(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	var header [12]byte
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return fmt.Errorf("modelstore: Basalt header: %w", err)
+	}
+	if string(header[:8]) != "BASALTMF" || binary.LittleEndian.Uint32(header[8:]) != 2 {
+		return errors.New("expected a single-file BASALTMF v2 pack (multipart v3 is unsupported)")
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() <= 64<<10 {
+		return errors.New("truncated Basalt pack")
+	}
+	return nil
 }

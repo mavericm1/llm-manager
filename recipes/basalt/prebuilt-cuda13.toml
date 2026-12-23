@@ -1,0 +1,33 @@
+revision = 1
+variant = "prebuilt-cuda13"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/jesdga95/basalt/releases/download/v0.11.0/basalt-v0.11.0-linux-x64.tar.gz"]
+sha256 = "393250d0c20e77e64867fb1edc11b9703d5d31d4ea129343b500070515854fdc"
+archive_format = "tar.gz"
+executable_path = "basalt-v0.11.0-linux-x64/bin/basalt"
+executable_sha256 = "a800521d84f2d1353120210d5892ebb39d31cfc3e5059e9d5976f3b122c44eb7"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = ["avx2"]
+linkage = "managed-python"
+glibc_min = "2.38"
+formats = ["basalt"]
+
+[compatibility.cuda]
+toolkit_version = "13.0"
+min_driver_version = "580.95.05"
+sm_targets = ["120"]
+ptx_targets = []
+
+[package]
+executable = "basalt"
+adapter = "basalt"
+adapter_version = 1
+upstream_license = "MIT"
+license_files = ["LICENSE", "THIRD_PARTY_LICENSES"]

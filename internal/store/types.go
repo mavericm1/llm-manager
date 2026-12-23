@@ -51,6 +51,7 @@ const (
 const (
 	LinkageFullyStatic      = "fully-static"
 	LinkageDriverDependent  = "driver-dependent"
+	LinkageManagedPython    = "managed-python"
 	LinkagePrebuiltUpstream = "prebuilt-upstream"
 	LinkageExternal         = "external"
 )
@@ -173,9 +174,9 @@ func (c *CompatibilitySummary) Validate() error {
 		return fmt.Errorf("backend \"metal\" requires os \"darwin\", got %q", c.OS)
 	}
 	switch c.Linkage {
-	case LinkageFullyStatic, LinkageDriverDependent, LinkagePrebuiltUpstream:
+	case LinkageFullyStatic, LinkageDriverDependent, LinkagePrebuiltUpstream, LinkageManagedPython:
 	default:
-		return fmt.Errorf("linkage %q must be \"fully-static\", \"driver-dependent\" or \"prebuilt-upstream\"", c.Linkage)
+		return fmt.Errorf("linkage %q must be \"managed-python\", \"fully-static\", \"driver-dependent\" or \"prebuilt-upstream\"", c.Linkage)
 	}
 	if c.OS == "darwin" {
 		if c.GlibcMin != "" {
@@ -185,7 +186,7 @@ func (c *CompatibilitySummary) Validate() error {
 		if c.Linkage == LinkageFullyStatic && c.GlibcMin != "" {
 			return fmt.Errorf("glibc_min must be absent for linkage \"fully-static\"")
 		}
-		if (c.Linkage == LinkageDriverDependent || c.Linkage == LinkagePrebuiltUpstream) && c.GlibcMin == "" {
+		if (c.Linkage == LinkageDriverDependent || c.Linkage == LinkagePrebuiltUpstream || c.Linkage == LinkageManagedPython) && c.GlibcMin == "" {
 			return fmt.Errorf("glibc_min is required for linkage %q", c.Linkage)
 		}
 	}
@@ -625,6 +626,10 @@ type EngineInventoryDoc struct {
 
 // EngineInstall is one immutable installed engine package.
 type EngineInstall struct {
+	// Managed Python recipes retain their host requirements for offline resolution.
+	Compatibility       *CompatibilitySummary `json:"compatibility,omitempty"`
+	PythonRuntimeSHA256 string                `json:"python_runtime_sha256,omitempty"`
+
 	Digest           string `json:"digest"`
 	ExecutableSHA256 string `json:"executable_sha256"`
 	Name             string `json:"name"`
@@ -729,6 +734,15 @@ func (d *EngineInventoryDoc) Validate() error {
 	for key, in := range d.Installs {
 		if key != in.Digest {
 			return fmt.Errorf("engineInventory: install key %q does not match digest %q", key, in.Digest)
+		}
+		if in.Linkage == LinkageManagedPython {
+			c := in.Compatibility
+			if c == nil || c.Linkage != in.Linkage || c.Backend != "cuda" || c.OS != "linux" || c.Arch != "x86_64" || len(in.PythonRuntimeSHA256) != 64 || in.Origin != OriginPrebuiltUpstream {
+				return fmt.Errorf("engineInventory: invalid managed Python install %q", key)
+			}
+			if err := c.Validate(); err != nil {
+				return fmt.Errorf("engineInventory: invalid requirements for %q: %w", key, err)
+			}
 		}
 		if in.Origin != OriginRegistry && in.Origin != OriginLocalBuild && in.Origin != OriginPrebuiltUpstream {
 			return fmt.Errorf("engineInventory: install %q has origin %q, want registry|local-build|prebuilt-upstream", key, in.Origin)

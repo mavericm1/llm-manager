@@ -33,7 +33,7 @@ Commands:
   search               Search Hugging Face for model repositories: GGUF / safetensors (--format, --limit, --sort)
   quants               Inventory a repo's GGUF quants / safetensors snapshot with advisory host-fit hints
   pull                 Download a model without starting it
-  import               Register a local GGUF or safetensors snapshot dir by copy or symlink; --scan bulk-imports a directory tree
+  import               Register GGUF, safetensors, Basalt or Strata by copy or symlink. Use --scan for GGUF and safetensors
   list                 List local model sets
   inspect              Show a resolved model set: members, hashes, metadata, aliases
   rm                   Remove a model set

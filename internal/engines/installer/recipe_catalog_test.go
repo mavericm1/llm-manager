@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -840,5 +841,66 @@ func TestInstallFromPrebuiltRecipeFS(t *testing.T) {
 	unsafe.SourcePath = "../escape/source.toml"
 	if _, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, unsafe, PrebuiltRecipeOptions{}); err == nil {
 		t.Fatal("unsafe source path = nil error, want failure")
+	}
+}
+
+func TestManagedPythonPrerequisites(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Linux x86_64 packages")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	inst, _ := testInstaller(t)
+	for _, tc := range []struct{ selector, want string }{
+		{"basalt/prebuilt-cuda13", "requires uv"},
+		{"strata/prebuilt-cuda12", "missing-asset"},
+	} {
+		entry := lookupEmbedded(t, tc.selector)
+		_, err := inst.InstallFromPrebuiltRecipeFS(t.Context(), llmmanager.EmbeddedRecipes, entry, PrebuiltRecipeOptions{LocalAssetPath: filepath.Join(dir, "missing-asset")})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: expected %q before download, got %v", tc.selector, tc.want, err)
+		}
+	}
+	for _, version := range []string{"exit 1", "echo uv 0.9.0"} {
+		if err := os.WriteFile(filepath.Join(dir, "uv"), []byte("#!/bin/sh\n"+version+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		entry := lookupEmbedded(t, "basalt/prebuilt-cuda13")
+		_, err := inst.InstallFromPrebuiltRecipeFS(t.Context(), llmmanager.EmbeddedRecipes, entry, PrebuiltRecipeOptions{LocalAssetPath: filepath.Join(dir, "missing-asset")})
+		if err == nil || strings.Contains(err.Error(), "requires uv") != (version == "exit 1") {
+			t.Fatalf("%s: %v", version, err)
+		}
+	}
+}
+
+func TestManagedPythonEntryPointVerification(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"strata", "python/bin/python3.12", "serve/server.py"} {
+		file := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := filepath.Join(root, "strata")
+	digest, err := pythonRuntimeDigest("strata", exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := hashFileSHA256(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := store.EngineInstall{InstallDir: root, Executable: "strata", Adapter: "strata", ExecutableSHA256: worker, Linkage: store.LinkageManagedPython, PythonRuntimeSHA256: digest}
+	if err := verifyInstalledExecutable(in); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "serve/server.py"), []byte("changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyInstalledExecutable(in); !errors.Is(err, ErrExecutableDigestMismatch) {
+		t.Fatalf("modified server: %v", err)
 	}
 }

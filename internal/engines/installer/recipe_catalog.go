@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -77,14 +78,14 @@ func (e RecipeEntry) Key() string { return e.Name + "/" + e.Variant }
 // frozen recipe-schema contract and validated by the recipe validator and
 // scripts/build-engine.sh); everything else is strictly rejected.
 type catalogVariantDoc struct {
-	Revision      int                `toml:"revision"`
-	Variant       string             `toml:"variant"`
-	Mode          string             `toml:"mode"`
-	Patches       []string           `toml:"patches"`
-	Build         *catalogBuildTF    `toml:"build"`
-	Prebuilt      *recipePrebuiltTF  `toml:"prebuilt"`
-	Compatibility recipeCompatTF     `toml:"compatibility"`
-	Package       recipePackageTF    `toml:"package"`
+	Revision      int               `toml:"revision"`
+	Variant       string            `toml:"variant"`
+	Mode          string            `toml:"mode"`
+	Patches       []string          `toml:"patches"`
+	Build         *catalogBuildTF   `toml:"build"`
+	Prebuilt      *recipePrebuiltTF `toml:"prebuilt"`
+	Compatibility recipeCompatTF    `toml:"compatibility"`
+	Package       recipePackageTF   `toml:"package"`
 }
 
 // catalogBuildTF is the lenient [build] table projection (presence and
@@ -255,8 +256,8 @@ func discoverRecipeEntry(fsys fs.FS, sourcePath, variantPath string) (RecipeEntr
 	}
 	// The prebuilt-upstream linkage classifies an official upstream release
 	// binary and is only valid for mode = "prebuilt" (recipe-schema.md §5.3).
-	if compat.Linkage == store.LinkagePrebuiltUpstream && v.Mode != store.ModePrebuilt {
-		return RecipeEntry{}, fmt.Errorf("installer: recipe catalog: %s: linkage \"prebuilt-upstream\" is only valid for mode = \"prebuilt\" recipes", variantPath)
+	if (compat.Linkage == store.LinkagePrebuiltUpstream || compat.Linkage == store.LinkageManagedPython) && v.Mode != store.ModePrebuilt {
+		return RecipeEntry{}, fmt.Errorf("installer: recipe catalog: %s: linkage %q is only valid for mode = \"prebuilt\" recipes", variantPath, compat.Linkage)
 	}
 
 	if v.Package.Executable == "" {
@@ -413,6 +414,11 @@ func SyncKnownRecipes(ctx context.Context, stores *store.Manager, entries []Reci
 // glance so the user can see which recipes fit this machine.
 func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (compatible bool, reason string) {
 	c := entry.Compatibility
+	if c.Linkage == store.LinkageManagedPython && entry.Adapter == "basalt" {
+		if _, err := exec.LookPath("uv"); err != nil {
+			return false, "Basalt requires uv on PATH for installation"
+		}
+	}
 	if c.OS != "" && c.OS != host.OS {
 		return false, fmt.Sprintf("recipe targets %s but the host is %s", c.OS, orUnknown(host.OS))
 	}
@@ -427,7 +433,7 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 			return false, fmt.Sprintf("CPU missing required features: %s", strings.Join(missing, ", "))
 		}
 	}
-	if (c.Linkage == store.LinkageDriverDependent || c.Linkage == store.LinkagePrebuiltUpstream) && c.GlibcMin != "" {
+	if (c.Linkage == store.LinkageDriverDependent || c.Linkage == store.LinkagePrebuiltUpstream || c.Linkage == store.LinkageManagedPython) && c.GlibcMin != "" {
 		if host.Glibc.Confidence == hwdetect.ConfidenceUnknown {
 			return false, fmt.Sprintf("host glibc version unverified (required >= %s)", c.GlibcMin)
 		}
