@@ -588,8 +588,11 @@ func ApplyPlacementToOptions(adapterName string, base adapters.RuntimeOptions, p
 	case mistralrs.AdapterName:
 		return applyMistralrsPlacement(out, base, plan)
 	case vllm.AdapterName:
-		if plan.Backend != "cuda" || len(plan.GPUs) != 1 || len(base.ExtraArgs) > 0 {
-			return adapters.RuntimeOptions{}, fmt.Errorf("vllm requires one router-selected CUDA GPU and no extra arguments")
+		if len(base.ExtraArgs) == 0 && ((plan.Backend == "cpu" && len(plan.GPUs) == 0) || (plan.Backend == "metal" && len(plan.GPUs) <= 1)) {
+			return out, nil
+		}
+		if (plan.Backend != "cuda" && plan.Backend != "sycl" && plan.Backend != "rocm") || len(plan.GPUs) != 1 || len(base.ExtraArgs) > 0 {
+			return adapters.RuntimeOptions{}, fmt.Errorf("vllm requires CPU, Metal or one router-selected GPU and no extra arguments")
 		}
 		out.ExtraArgs = []string{"--device", strconv.Itoa(plan.GPUs[0].GPUIndex)}
 		return out, nil

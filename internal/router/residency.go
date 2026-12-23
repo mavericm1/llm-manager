@@ -254,7 +254,7 @@ type waitGroup struct {
 // placementRequest builds the 3F placement request for the group's workload.
 func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
 	return PlacementRequest{
-		ExclusiveGPU: g.workload.Engine.Adapter == vllm.AdapterName,
+		ExclusiveGPU: g.workload.Engine.Adapter == vllm.AdapterName && g.workload.Engine.Backend != "cpu" && g.workload.Engine.Backend != "metal",
 		Backend:      g.workload.Engine.Backend,
 		Estimate:     g.estimate,
 		Policy:       cfg.PlacementPolicy,

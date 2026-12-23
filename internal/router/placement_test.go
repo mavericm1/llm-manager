@@ -658,3 +658,21 @@ func TestVLLMExclusiveGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestVLLMPlacementBackends(t *testing.T) {
+	for _, backend := range []string{"cpu", "metal"} {
+		opts, err := ApplyPlacementToOptions("vllm", adapters.RuntimeOptions{}, PlacementPlan{Backend: backend})
+		if err != nil || len(opts.ExtraArgs) != 0 {
+			t.Fatalf("%s: %+v %v", backend, opts, err)
+		}
+	}
+	l := mustNewLedger(t, testGPU(0, 24*testGib))
+	plan := mustPlan(t, l, PlacementRequest{Backend: "cuda", Estimate: est(testGib)})
+	for _, backend := range []string{"rocm", "sycl"} {
+		plan.Backend = backend
+		opts, err := ApplyPlacementToOptions("vllm", adapters.RuntimeOptions{}, plan)
+		if err != nil || !hasArgPair(opts.ExtraArgs, "--device", "0") {
+			t.Fatalf("%s: %+v %v", backend, opts, err)
+		}
+	}
+}

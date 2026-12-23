@@ -15,7 +15,11 @@
 | `stable-diffusion.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-metal` | GGUF, safetensors | `prebuilt-upstream` (`sd-server`, `/v1/images/*`) | none (CPU) / Vulkan loader (`libvulkan.so.1`) / Apple Silicon Metal | Linux x86_64 (glibc ≥ 2.38), Apple Silicon macOS |
 | `stable-diffusion.cpp/prebuilt-rocm-master-1288` | GGUF, safetensors | `prebuilt-upstream` (`sd-server`, `/v1/images/*`) | ROCm 10.1.0 including hipBLASLt | Linux x86_64, glibc ≥ 2.39 |
 | `mistral.rs/prebuilt-cuda132-sm*`, `prebuilt-cuda133-sm90` | GGUF, safetensors | `prebuilt-upstream` | Driver ≥ 580.65.06, CUDA 13.2 for SM 80/86/89/100/120 or 13.3 for SM 90 | Linux x86_64, glibc ≥ 2.35 |
-| `vllm/prebuilt-cuda13` | safetensors | `managed-python` | NVIDIA driver ≥ 580.65.06, one CUDA GPU, C compiler | Linux x86_64, glibc ≥ 2.35 |
+| `vllm/prebuilt-cpu`, `prebuilt-cpu-arm64` | safetensors | `managed-python` | AVX2 on x86_64 | Linux x86_64 or AArch64, glibc ≥ 2.39 |
+| `vllm/prebuilt-cuda13`, `prebuilt-cuda13-arm64` | safetensors | `managed-python` | NVIDIA driver ≥ 580.65.06, one CUDA GPU, C compiler | Linux x86_64 or AArch64, glibc ≥ 2.35 |
+| `vllm/prebuilt-rocm` | safetensors | `managed-python` | AMD ROCm 10.1, see recipe for supported gfx targets | Linux x86_64, glibc ≥ 2.35 |
+| `vllm/prebuilt-xpu` | safetensors | `managed-python` | Intel XPU, SYCL and Level Zero | Linux x86_64, glibc ≥ 2.35 |
+| `vllm/prebuilt-metal`, `prebuilt-cpu-macos` | safetensors | `managed-python` | Apple Silicon | macOS 15 or later |
 | `seppia/prebuilt-cuda12`, `prebuilt-cuda13-v0.8.3` | GGUF, safetensors | `prebuilt-upstream` | NVIDIA driver + CUDA 12 (SM 80+) or CUDA 13.4 (driver ≥ 580.65.06) | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/vulkan`, `cuda12`, `rocm` | GGUF | Experimental `driver-dependent` source builds | AVX2, F16C, FMA and a matching GPU runtime | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
@@ -47,9 +51,9 @@ of three linkage classes — `fully-static`, `driver-dependent` and
 Option-1 amendment: a bundled `.so` tree resolved inside the immutable
 package root plus an allowlisted host base).
 
-## vLLM on one NVIDIA GPU
+## vLLM
 
-Use a local Hugging Face safetensors directory with model configuration, tokenizer and weights. Chat also requires a chat template. Choose a model that fits in GPU memory and works without remote Python code.
+Use a local Hugging Face safetensors directory with model configuration, tokenizer and weights. Chat also requires a chat template. Choose a model that fits in the selected device’s memory and works without remote Python code. Run `llmmgr engine recipes --no-sync` for the embedded catalog. The example uses CUDA. Substitute the variant for your platform from the table above.
 
 ```sh
 llmmgr engine install-prebuilt vllm/prebuilt-cuda13 --activate
@@ -64,9 +68,13 @@ llmmgr catalog add mychat mymodel --engine-policy vllm --ctx 4096
 llmmgr serve
 ```
 
-The first install needs network access. The manager verifies a pinned static uv archive, provisions private CPython 3.12.16 and installs vLLM 0.35.0 with hash-locked binary wheels. Allow about 9 GiB for the installation plus space for the uv cache and model files. The installation does not require a system Python or uv. NixOS hosts with stub-ld need `patchelf` during installation. Triton uses a C compiler at runtime. Some optimized kernels require additional tools.
+After registry publication, `llmmgr engine install vllm/prebuilt-cuda13` installs the signed version. The direct command above uses the exact recipe and lock embedded in the manager. Both paths verify uv, CPython and the wheel hashes. Neither requires a system Python or uv. Initial installation requires a network connection. Offline bundles cannot include these runtimes.
 
-The adapter runs offline on loopback, selects GPU 0 for foreground runs and uses eager execution with a GPU memory utilization target of 85%. With the router resource ledger enabled, the scheduler reserves one GPU exclusively. Partial layer offload, tensor splitting, GGUF, embeddings and vision are unsupported. Automatic engine selection skips vLLM. The recipe is for direct installation only and stays out of signed registry snapshots.
+vLLM 0.35.0 uses private CPython 3.12.16 except on ROCm, which uses 3.14.11. The AMD SDK Python module is extracted directly from its verified source archive. Metal uses vLLM’s macOS CPU wheel with the vLLM-Metal plugin, stable PyTorch and the released MLX-LM 0.32.2 wheel. This differs from upstream’s development Git pin. Validate your model on the target device before deployment.
+
+Allow about 9 GiB for CUDA plus cache and model files. ROCm includes multiple device libraries and can require considerably more space. NixOS hosts with stub-ld need `patchelf` during installation. Triton uses a C compiler at runtime.
+
+The adapter serves offline on loopback. CUDA, ROCm and Intel XPU use one GPU, defaulting to device 0. The router reserves that device exclusively. Apple Silicon Metal uses unified memory and CPU runs use host RAM. The adapter excludes partial offload, tensor splitting, GGUF, embeddings and vision. Automatic engine selection skips vLLM.
 
 ## Prebuilt-first policy: upstream release recipes now ship
 

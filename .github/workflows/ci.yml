@@ -165,3 +165,9 @@ jobs:
           set -euo pipefail
           /tmp/llmmgr-darwin-arm64 engine recipes --no-sync | tee /tmp/llmmgr-recipes.txt
           grep -q "llama.cpp/prebuilt-metal" /tmp/llmmgr-recipes.txt
+          grep -q "vllm/prebuilt-metal" /tmp/llmmgr-recipes.txt
+          grep -q "vllm/prebuilt-cpu-macos" /tmp/llmmgr-recipes.txt
+
+      - name: Install and verify the Apple Silicon vLLM runtime
+        timeout-minutes: 15
+        run: /tmp/llmmgr-darwin-arm64 engine install-prebuilt vllm/prebuilt-metal

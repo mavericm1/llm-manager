@@ -875,6 +875,17 @@ func TestVLLMRequiresExplicitSelection(t *testing.T) {
 	if dec, err := Resolve(req); err != nil {
 		t.Fatalf("%v: %+v", err, dec.Rejections)
 	}
+	delete(req.Inventory.Installs, in.Digest)
+	a.Mode, a.Linkage, a.Adapter, a.Formats = store.ModePrebuilt, store.LinkageManagedPython, "vllm", []string{"safetensors"}
+	req.Candidates = []store.RegistryArtifact{a}
+	if dec, err := Resolve(req); err != nil {
+		t.Fatalf("fresh signed version: %v: %+v", err, dec.Rejections)
+	}
+	in.Origin = store.OriginRegistry
+	req.Inventory.Installs[in.Digest] = in
+	if dec, err := Resolve(req); err != nil {
+		t.Fatalf("installed signed version: %v: %+v", err, dec.Rejections)
+	}
 	req.Model.Format = "gguf"
 	if _, err := Resolve(req); err == nil {
 		t.Fatal("selected vllm for GGUF")

@@ -73,8 +73,8 @@ RE_RFC3339_UTC = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9
 CHANNEL_VALUES = ("stable", "experimental")
 MODE_VALUES = ("build", "prebuilt")
 OS_VALUES = ("linux", "darwin")
-LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
-GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream", "managed-python")
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream", "managed-python")
 BACKEND_VALUES = ("cpu", "cuda", "vulkan", "sycl", "rocm", "metal")
 COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
 COMPANION_KEYS = {"urls", "sha256", "size", "archive_format"}
@@ -151,6 +151,11 @@ def load_artifact(path: Path) -> dict:
         fail(f"{where}: backend 'metal' requires os 'darwin', got '{artifact['os']}'")
     if artifact["linkage"] not in LINKAGE_VALUES:
         fail(f"{where}: 'linkage' must be one of {LINKAGE_VALUES}, got {artifact['linkage']!r}")
+    if artifact["linkage"] == "managed-python" or artifact["archive_format"] == "python-lock":
+        if (artifact["linkage"] != "managed-python" or artifact["archive_format"] != "python-lock"
+                or artifact["mode"] != "prebuilt" or artifact["name"] != "vllm"
+                or len(artifact.get("companions") or []) != (3 if artifact["backend"] == "rocm" else 2)):
+            fail(f"{where}: invalid managed Python artifact")
     if not RE_COMMIT.match(str(artifact["commit"])):
         fail(f"{where}: 'commit' must be a full 40-hex SHA, got {artifact['commit']!r}")
     if type(artifact["recipe_revision"]) is not int or artifact["recipe_revision"] < 1:
@@ -291,7 +296,7 @@ def check_publish_status(publish_status_path: Path, artifacts: list[dict]) -> No
 def minisign_sign(secret_key: Path, message: Path, sig_path: Path) -> None:
     """Detached Minisign signature over the exact raw snapshot bytes.
 
-    minisign 2.x: Ed25519 is the default key type — do NOT pass -E to -S.
+    Use an Ed25519 key generated with minisign -GEW. Do not pass -E to -S.
     The key file contents are never read or logged here.
     """
     minisign = shutil.which("minisign")

@@ -90,7 +90,7 @@ Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchma
 
 Use `llmmgr engine recipes` to see host compatibility for the recipes embedded in your binary. Text engines include `llama.cpp`, `ik_llama.cpp`, `mistral.rs` (GGUF and safetensors), `prism-llama.cpp`, `llamAmpere`, `llama-cpp-turboquant`, and `seppia` (CUDA safetensors/GGUF). Image generation uses `stable-diffusion.cpp` (`sd-server`, serving `POST /v1/images/generations` and `POST /v1/images/edits`). Linux x86_64 users can select Intel GPUs with `--backend sycl` and AMD GPUs with `--backend rocm` or `--backend hip`. CUDA, Vulkan, Metal and CPU availability also depends on the engine and platform. See [GPU runtime requirements](docs/hardware.md).
 
-[vLLM](docs/engines.md#vllm-on-one-nvidia-gpu) is available by explicit selection on Linux x86_64 with NVIDIA CUDA. Use `--engine vllm` with a compatible safetensors snapshot. The first install downloads a private Python runtime and CUDA wheels on demand.
+[vLLM](docs/engines.md#vllm) supports local safetensors snapshots by explicit selection with `--engine vllm`. The manager downloads a private Python runtime and verified wheels on first install. Recipes cover Linux CPU, CUDA, ROCm, Intel XPU and Apple Silicon CPU and Metal.
 
 [Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
 
@@ -114,9 +114,7 @@ flowchart LR
 ## Documentation
 
 - [Quickstart and build walkthrough](docs/quickstart.md) · [CLI reference](docs/cli.md) · [Terminal UI guide](docs/tui.md) · [Docker guide](docs/docker.md)
-- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm-on-one-nvidia-gpu) is available by explicit selection on Linux x86_64 with NVIDIA CUDA. Use `--engine vllm` with a compatible safetensors snapshot. The first install downloads a private Python runtime and CUDA wheels on demand.
-
-[Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
+- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm) · [Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
 - [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Changelog](CHANGELOG.md) · [Agent skills](skills/README.md) · [Evidence reports](docs/evidence/README.md)
 
 ## Contributing

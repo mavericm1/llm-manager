@@ -66,3 +66,26 @@ func TestGenerationHealth(t *testing.T) {
 		t.Fatal("unexpected error classification")
 	}
 }
+
+func TestBackendSelection(t *testing.T) {
+	for backend, want := range map[string]string{"cuda": "CUDA_VISIBLE_DEVICES=1", "rocm": "HIP_VISIBLE_DEVICES=1", "sycl": "ZE_AFFINITY_MASK=1", "metal": "VLLM_WORKER_MULTIPROC_METHOD=spawn", "cpu": "VLLM_CPU_KVCACHE_SPACE=4"} {
+		t.Run(backend, func(t *testing.T) {
+			w := snapshot()
+			w.Engine.Origin = adapters.OriginRegistry
+			w.Engine.Backend = backend
+			if backend == "metal" || backend == "cpu" {
+				w.Options.ExtraArgs = nil
+			}
+			cmd, err := (Adapter{}).BuildCmd(w, "127.0.0.1", 8123)
+			if err != nil || !slices.Contains(cmd.Env, want) {
+				t.Fatalf("%+v: %v", cmd, err)
+			}
+			if backend != "cuda" && strings.Contains(strings.Join(cmd.Env, " "), "CUDA_VISIBLE_DEVICES=") {
+				t.Fatal(cmd.Env)
+			}
+			if (backend == "metal" || backend == "cpu") && slices.Contains(cmd.Args, "--gpu-memory-utilization") {
+				t.Fatal(cmd.Args)
+			}
+		})
+	}
+}

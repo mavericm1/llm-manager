@@ -4,6 +4,38 @@
   "generated": "2026-12-22",
   "note": "Machine-readable publish/hold gate derived directly from docs/licensing/redistribution-review.md §1 (publish/hold table) and §8.3 (hard gate). 0H packaging (scripts/package-engine.sh) and snapshot signing (build/release/snapshot.py) must refuse to package or sign any target whose status is not exactly PUBLISH. mode == \"prebuilt\" targets point directly at verified official upstream release URLs with zero re-hosting or redistribution (ARCHITECTURE.md §1/§4/§5 Option 1 amendment).",
   "targets": {
+    "vllm/prebuilt-xpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-rocm": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-metal": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cuda13": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cuda13-arm64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cpu": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cpu-macos": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "vllm/prebuilt-cpu-arm64": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
     "llama.cpp/cpu-generic": {
       "status": "PUBLISH"
     },

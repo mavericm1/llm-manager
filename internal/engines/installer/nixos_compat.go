@@ -709,7 +709,13 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 		discoveredEntries = append(discoveredEntries, HostLibraryEntry{Library: name, Dirs: dirs})
 	}
 	combined := combineRunPath(current, extras...)
-	patch := exec.CommandContext(ctx, "patchelf", "--set-interpreter", nixLD, "--force-rpath", "--set-rpath", combined, execPath)
+	args := []string{"--set-interpreter", nixLD, "--force-rpath", "--set-rpath", combined}
+	if linkage == store.LinkageManagedPython && nixGCCLib != "" {
+		// CPU Torch extensions use their own RUNPATH. Load the host C++ runtime
+		// from the interpreter's verified search path before Python imports them.
+		args = append(args, "--add-needed", "libstdc++.so.6")
+	}
+	patch := exec.CommandContext(ctx, "patchelf", append(args, execPath)...)
 	if out, perr := patch.CombinedOutput(); perr != nil {
 		return NixOSCompatRecord{}, false, fmt.Errorf("installer: patchelf %s: %w: %s", execPath, perr, strings.TrimSpace(string(out)))
 	}

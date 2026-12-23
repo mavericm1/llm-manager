@@ -2,9 +2,7 @@ package installer
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -850,13 +848,11 @@ func TestVLLMRecipeAndRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := LookupRecipe(entries, "vllm/prebuilt-cuda13")
-	if err != nil || e.RecipeSHA256 != vllmRecipeSHA {
-		t.Fatalf("unexpected recipe: %+v, %v", e, err)
-	}
-	variant, err := llmmanager.EmbeddedRecipes.ReadFile(e.VariantPath)
-	if err != nil || !strings.Contains(string(variant), fmt.Sprintf("%x", sha256.Sum256(vllmRequirements))) {
-		t.Fatal("recipe must pin wheel lock")
+	for _, variant := range []string{"cpu", "cpu-arm64", "cpu-macos", "cuda13", "cuda13-arm64", "xpu", "rocm", "metal"} {
+		e, err := LookupRecipe(entries, "vllm/prebuilt-"+variant)
+		if err != nil || vllmLock(e.Variant, e.RecipeSHA256) == nil || vllmLock(e.Variant, "changed") != nil {
+			t.Fatalf("unexpected recipe: %+v, %v", e, err)
+		}
 	}
 	dir := t.TempDir()
 	for _, name := range []string{vllmPython, vllmEntry, "requirements.txt"} {
@@ -868,7 +864,7 @@ func TestVLLMRecipeAndRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sha, err := vllmRuntimeDigest(dir)
+	sha, err := vllmRuntimeDigest(dir, "cuda")
 	if err != nil {
 		t.Fatal(err)
 	}

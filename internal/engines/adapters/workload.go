@@ -315,7 +315,7 @@ func (e EngineRef) validate() error {
 	}
 	switch e.Linkage {
 	case store.LinkageManagedPython:
-		if e.Name != "vllm" || e.Adapter != "vllm" || e.Backend != "cuda" || e.Origin != OriginPrebuiltUpstream {
+		if e.Name != "vllm" || e.Adapter != "vllm" || (e.Backend != "cuda" && e.Backend != "cpu" && e.Backend != "metal" && e.Backend != "sycl" && e.Backend != "rocm") || (e.Origin != OriginPrebuiltUpstream && e.Origin != OriginRegistry) {
 			return fmt.Errorf("unsupported managed Python engine %q", e.Name)
 		}
 	case LinkageFullyStatic, LinkageDriverDependent, LinkageExternal, LinkagePrebuiltUpstream:

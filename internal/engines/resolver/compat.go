@@ -142,7 +142,7 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 
 	// Trust policy: revocation applies EVEN to pinned and installed
 	// digests (ARCHITECTURE.md §6 step 3, registry-schema.md §8 step 7).
-	if req.Revoked[a.SHA256] || (a.ExecutableSHA256 != "" && req.Revoked[a.ExecutableSHA256]) {
+	if a.Revoked(req.Revoked) || (c.install != nil && c.install.Revoked(req.Revoked)) {
 		return fail(StagePolicy, "digest is revoked; revocations reject pinned and installed engines too")
 	}
 
@@ -200,10 +200,10 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		return failModel("Engine-specific model packs are unsupported. Choose a GGUF or safetensors model.")
 	}
 	if a.Linkage == store.LinkageManagedPython {
-		if a.Name != "vllm" || a.Adapter != "vllm" || c.install == nil || c.synthetic || c.install.Origin != store.OriginPrebuiltUpstream {
+		if a.Name != "vllm" || a.Adapter != "vllm" || c.synthetic || (c.install != nil && c.install.Origin != store.OriginPrebuiltUpstream && c.install.Origin != store.OriginRegistry) {
 			return fail(StageCompatibility, "no managed Python adapter for %s in this build. Choose a compatible engine from llmmgr engine recipes", a.Name)
 		}
-		if req.Options.GPULayers != nil && *req.Options.GPULayers != -1 {
+		if a.Backend != "cpu" && req.Options.GPULayers != nil && *req.Options.GPULayers != -1 {
 			return fail(StageCompatibility, "vllm requires full GPU residency")
 		}
 		if req.EngineFamily != "vllm" {

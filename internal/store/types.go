@@ -206,7 +206,7 @@ func (c *CompatibilitySummary) validate(legacyPack bool) error {
 	switch c.Backend {
 	case "cpu", "cuda", "vulkan", "metal", "rocm":
 	case "hip", "sycl":
-		if c.Backend == "sycl" && c.Linkage != LinkageManagedPython {
+		if c.Backend == "sycl" && (c.Linkage != LinkageManagedPython || c.SYCL != nil) {
 			break
 		}
 		if c.Linkage != LinkageManagedPython || len(c.GPUTargets) == 0 {
@@ -220,18 +220,18 @@ func (c *CompatibilitySummary) validate(legacyPack bool) error {
 	default:
 		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"metal\", \"hip\", \"rocm\" or \"sycl\"", c.Backend)
 	}
-	nativeSYCL := c.Backend == "sycl" && c.Linkage != LinkageManagedPython
+	nativeSYCL := c.Backend == "sycl" && (c.Linkage != LinkageManagedPython || c.SYCL != nil)
 	if nativeSYCL || c.Backend == "rocm" {
-		if c.OS != "linux" || c.Arch != "x86_64" || (c.Linkage != LinkagePrebuiltUpstream && (c.Backend != "rocm" || c.Linkage != LinkageDriverDependent)) {
+		if c.OS != "linux" || c.Arch != "x86_64" || (c.Linkage != LinkageManagedPython && c.Linkage != LinkagePrebuiltUpstream && (c.Backend != "rocm" || c.Linkage != LinkageDriverDependent)) {
 			return fmt.Errorf("native %s requires Linux x86_64 and supported GPU linkage", c.Backend)
 		}
 	}
-	if len(c.GPUTargets) > 0 && (c.Linkage != LinkageManagedPython || (c.Backend != "hip" && c.Backend != "sycl")) {
+	if len(c.GPUTargets) > 0 && (nativeSYCL || c.Linkage != LinkageManagedPython || (c.Backend != "hip" && c.Backend != "sycl")) {
 		return fmt.Errorf("gpu_targets requires hip or sycl")
 	}
 	if c.Linkage == LinkageManagedPython {
-		linux := c.OS == "linux" && c.Arch == "x86_64"
-		mac := c.OS == "darwin" && c.Arch == "aarch64" && c.Backend == "metal"
+		linux := c.OS == "linux" && (c.Arch == "x86_64" || (c.Arch == "aarch64" && (c.Backend == "cpu" || c.Backend == "cuda")))
+		mac := c.OS == "darwin" && c.Arch == "aarch64" && (c.Backend == "metal" || c.Backend == "cpu")
 		if !linux && !mac {
 			return fmt.Errorf("unsupported managed Python platform")
 		}
@@ -727,6 +727,7 @@ type EngineInventoryDoc struct {
 type EngineInstall struct {
 	// Managed Python recipes retain their host requirements for offline resolution.
 	Compatibility       *CompatibilitySummary `json:"compatibility,omitempty"`
+	PythonInputSHA256   []string              `json:"python_input_sha256,omitempty"`
 	PythonRuntimeSHA256 string                `json:"python_runtime_sha256,omitempty"`
 
 	Digest           string `json:"digest"`
@@ -836,7 +837,7 @@ func (d *EngineInventoryDoc) Validate() error {
 		}
 		if in.Linkage == LinkageManagedPython {
 			c := in.Compatibility
-			if c == nil || c.Linkage != in.Linkage || c.Backend != in.Backend || in.Adapter != in.Name || len(in.PythonRuntimeSHA256) != 64 || in.Origin != OriginPrebuiltUpstream {
+			if c == nil || c.Linkage != in.Linkage || c.Backend != in.Backend || in.Adapter != in.Name || len(in.PythonRuntimeSHA256) != 64 || (in.Origin != OriginPrebuiltUpstream && (in.Origin != OriginRegistry || in.Name != "vllm")) {
 				return fmt.Errorf("engineInventory: invalid managed Python install %q", key)
 			}
 			if err := c.validateStored(in.Name); err != nil {
@@ -876,4 +877,63 @@ func (r ROCmInfo) ValidateTargets() error {
 		seen[target] = true
 	}
 	return nil
+}
+
+// ValidateManagedPython checks the signed transport contract. Direct recipes
+// carry their embedded lock separately and never enter this path.
+func (a RegistryArtifact) ValidateManagedPython() error {
+	if a.Linkage != LinkageManagedPython && a.ArchiveFormat != "python-lock" {
+		return nil
+	}
+	linux := a.OS == "linux" && ((a.Arch == "x86_64" && (a.Backend == "sycl" || a.Backend == "rocm")) ||
+		((a.Arch == "x86_64" || a.Arch == "aarch64") && (a.Backend == "cpu" || a.Backend == "cuda")))
+	mac := a.OS == "darwin" && a.Arch == "aarch64" && (a.Backend == "cpu" || a.Backend == "metal")
+	if (!linux && !mac) || a.Linkage != LinkageManagedPython || a.ArchiveFormat != "python-lock" ||
+		a.Mode != ModePrebuilt || a.Name != "vllm" || a.Adapter != "vllm" || a.AdapterVersion != 1 ||
+		a.Executable != "uv" || len(a.ExecutableSHA256) != 64 || a.Size < 1 || a.Size > 4<<20 ||
+		len(a.Formats) != 1 || a.Formats[0] != "safetensors" || len(a.Companions) != a.ManagedCompanionCount() {
+		return fmt.Errorf("invalid signed managed-python artifact for %s/%s", a.Name, a.Variant)
+	}
+	seen := map[string]bool{a.SHA256: true}
+	for _, c := range a.Companions {
+		if c.ArchiveFormat != "tar.gz" || seen[c.SHA256] {
+			return fmt.Errorf("invalid managed Python companion")
+		}
+		seen[c.SHA256] = true
+	}
+	return nil
+}
+
+// ManagedCompanionCount includes uv, CPython and the AMD SDK module on ROCm.
+func (a RegistryArtifact) ManagedCompanionCount() int {
+	if a.Backend == "rocm" {
+		return 3
+	}
+	return 2
+}
+
+// Revoked includes bootstrap dependencies even when the primary lock is unchanged.
+func (a RegistryArtifact) Revoked(digests map[string]bool) bool {
+	if digests[a.SHA256] || digests[a.ExecutableSHA256] {
+		return true
+	}
+	for _, comp := range a.Companions {
+		if digests[comp.SHA256] {
+			return true
+		}
+	}
+	return false
+}
+
+// Revoked checks the installed executable and all pinned bootstrap inputs.
+func (in EngineInstall) Revoked(digests map[string]bool) bool {
+	if digests[in.Digest] || (in.ExecutableSHA256 != "" && digests[in.ExecutableSHA256]) {
+		return true
+	}
+	for _, d := range in.PythonInputSHA256 {
+		if digests[d] {
+			return true
+		}
+	}
+	return false
 }

@@ -26,10 +26,10 @@ func (Adapter) Capabilities(e adapters.EngineRef) adapters.Capabilities {
 	return adapters.Capabilities{
 		Formats:           []string{"safetensors"},
 		Architectures:     e.SupportedArchitectures,
-		Backends:          []string{"cuda"},
+		Backends:          []string{"cuda", "metal", "rocm", "sycl", "cpu"},
 		Endpoints:         []adapters.Endpoint{adapters.EndpointHealth, adapters.EndpointModels, adapters.EndpointChatCompletions, adapters.EndpointCompletions},
 		SupportsStreaming: true,
-		SupportsGPULayers: true,
+		SupportsGPULayers: e.Backend != "cpu",
 	}
 }
 
@@ -48,8 +48,8 @@ func (a Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 	if !net.ParseIP(host).IsLoopback() || port < 1 || port > 65535 {
 		return empty, fmt.Errorf("vllm requires a loopback IP and valid port")
 	}
-	if w.Engine.Linkage != "managed-python" || w.Engine.Backend != "cuda" {
-		return empty, fmt.Errorf("vllm requires a managed CUDA runtime")
+	if w.Engine.Linkage != "managed-python" {
+		return empty, fmt.Errorf("vllm requires a managed Python runtime")
 	}
 	id := a.TranslateModelID("", w)
 	if strings.HasPrefix(id, "-") || strings.IndexFunc(id, unicode.IsControl) >= 0 {
@@ -72,14 +72,18 @@ func (a Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 		return empty, fmt.Errorf("vllm requires a local safetensors snapshot with config.json and tokenizer")
 	}
 	o := w.Options
-	if o.GPULayers != nil && *o.GPULayers != -1 {
+	backend := w.Engine.Backend
+	if backend == "cpu" && o.GPULayers != nil && *o.GPULayers != 0 {
+		return empty, fmt.Errorf("vllm CPU cannot offload GPU layers")
+	}
+	if backend != "cpu" && o.GPULayers != nil && *o.GPULayers != -1 {
 		return empty, fmt.Errorf("vllm requires full GPU residency")
 	}
 	gpu := "0"
 	if len(o.ExtraArgs) > 0 {
 		// Only the placement selector is accepted. Never forward arbitrary Python
 		// server flags that could change the listener, model or code loading.
-		if len(o.ExtraArgs) != 2 || o.ExtraArgs[0] != "--device" {
+		if backend == "cpu" || backend == "metal" || len(o.ExtraArgs) != 2 || o.ExtraArgs[0] != "--device" {
 			return empty, fmt.Errorf("vllm only supports --device N as an extra argument")
 		}
 		n, err := strconv.Atoi(o.ExtraArgs[1])
@@ -93,7 +97,9 @@ func (a Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 		"-IB", "-m", "vllm.entrypoints.cli.main", "serve", dir,
 		"--host", host, "--port", strconv.Itoa(port),
 		"--served-model-name", id, "--load-format", "safetensors",
-		"--gpu-memory-utilization", "0.85", "--enforce-eager",
+	}
+	if backend == "cuda" || backend == "rocm" || backend == "sycl" {
+		args = append(args, "--gpu-memory-utilization", "0.85", "--enforce-eager")
 	}
 	if o.ContextSize > 0 {
 		args = append(args, "--max-model-len", strconv.Itoa(o.ContextSize))
@@ -104,10 +110,24 @@ func (a Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 	if o.BatchSize > 0 {
 		args = append(args, "--max-num-batched-tokens", strconv.Itoa(o.BatchSize))
 	}
-	env := adapters.SanitizedEnv("CUDA_VISIBLE_DEVICES="+gpu, "HF_HUB_OFFLINE=1", "VLLM_NO_USAGE_STATS=1", "DO_NOT_TRACK=1", "PATH=/usr/bin:/bin:/run/current-system/sw/bin")
-	// NixOS exposes the driver here and has no /sbin/ldconfig for Triton.
-	if _, err := os.Stat("/run/opengl-driver/lib/libcuda.so.1"); err == nil {
-		env = append(env, "TRITON_LIBCUDA_PATH=/run/opengl-driver/lib")
+	env := adapters.SanitizedEnv("HF_HUB_OFFLINE=1", "VLLM_NO_USAGE_STATS=1", "DO_NOT_TRACK=1", "PATH=/usr/bin:/bin:/run/current-system/sw/bin")
+	switch backend {
+	case "cuda":
+		env = append(env, "CUDA_VISIBLE_DEVICES="+gpu)
+		// NixOS exposes the driver here and has no /sbin/ldconfig for Triton.
+		if _, err := os.Stat("/run/opengl-driver/lib/libcuda.so.1"); err == nil {
+			env = append(env, "TRITON_LIBCUDA_PATH=/run/opengl-driver/lib")
+		}
+	case "rocm":
+		env = append(env, "HIP_VISIBLE_DEVICES="+gpu)
+	case "sycl":
+		env = append(env, "ZE_AFFINITY_MASK="+gpu)
+	case "metal":
+		env = append(env, "VLLM_WORKER_MULTIPROC_METHOD=spawn")
+	case "cpu":
+		env = append(env, "VLLM_CPU_KVCACHE_SPACE=4")
+	default:
+		return empty, fmt.Errorf("unsupported vllm backend %q", backend)
 	}
 	if o.Threads > 0 {
 		env = append(env, "OMP_NUM_THREADS="+strconv.Itoa(o.Threads))

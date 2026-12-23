@@ -85,11 +85,11 @@ MODE_VALUES = ("build", "prebuilt")
 # §5) classifies a verified official upstream Linux release binary: only
 # valid with mode == "prebuilt" and requires glibc_min. "external" is
 # rejected: external binaries are an import-side classification.
-LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream")
-GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream")
+LINKAGE_VALUES = ("fully-static", "driver-dependent", "prebuilt-upstream", "managed-python")
+GLIBC_REQUIRED_LINKAGES = ("driver-dependent", "prebuilt-upstream", "managed-python")
 OS_VALUES = ("linux", "darwin")
 BACKEND_VALUES = ("cpu", "cuda", "vulkan", "sycl", "rocm", "metal")
-ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw")
+ARCHIVE_FORMAT_VALUES = ("tar.zst", "tar.gz", "tar.xz", "tar", "zip", "raw", "python-lock")
 # Companion archives (split upstream runtime bundles, e.g. llama.cpp's
 # cudart-*.tar.gz) are always real archives — never "raw".
 COMPANION_ARCHIVE_FORMAT_VALUES = ("tar.gz", "tar.zst", "tar.xz", "tar", "zip")
@@ -690,7 +690,7 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
     linkage = require_nonempty_str(artifact, "linkage", where, errors)
     if backend in ("sycl", "rocm") and (
         os_value != "linux" or arch != "x86_64" or not (
-            linkage == "prebuilt-upstream" or (backend == "rocm" and linkage == "driver-dependent")
+            linkage in ("prebuilt-upstream", "managed-python") or (backend == "rocm" and linkage == "driver-dependent")
         )
     ):
         fail(errors, f"{where}: native {backend} requires Linux x86_64 and supported GPU linkage")
@@ -879,6 +879,20 @@ def validate_artifact(artifact: object, index: int, errors: list[str]):
         )
 
     archive_format = require_nonempty_str(artifact, "archive_format", where, errors)
+    if linkage == "managed-python" or archive_format == "python-lock":
+        comps = artifact.get("companions")
+        linux = os_value == "linux" and (backend in ("cpu", "cuda") or
+                                         (arch == "x86_64" and backend in ("rocm", "sycl")))
+        mac = os_value == "darwin" and arch == "aarch64" and backend in ("metal", "cpu")
+        if (not (linux or mac) or linkage != "managed-python" or archive_format != "python-lock"
+                or artifact.get("mode") != "prebuilt" or artifact.get("name") != "vllm"
+                or artifact.get("adapter") != "vllm" or artifact.get("adapter_version") != 1
+                or artifact.get("formats") != ["safetensors"] or artifact.get("executable") != "uv"
+                or type(artifact.get("size")) is not int or artifact["size"] > 4 * 1024 * 1024
+                or not isinstance(comps, list) or len(comps) != (3 if backend == "rocm" else 2)
+                or any(not isinstance(c, dict) or c.get("archive_format") != "tar.gz" for c in comps)
+                or len({str(c.get("sha256")) for c in comps} | {str(artifact.get("sha256"))}) != len(comps) + 1):
+            fail(errors, f"{where}: invalid managed Python artifact")
     if archive_format is not None and archive_format not in ARCHIVE_FORMAT_VALUES:
         fail(
             errors,
@@ -1409,6 +1423,7 @@ def main(argv: list[str]) -> int:
         for artifact in artifacts
         if artifact["sha256"] in revoked_set
         or artifact["executable_sha256"] in revoked_set
+        or any(comp["sha256"] in revoked_set for comp in artifact.get("companions", []))
     ]
     active_count = len(artifacts) - len(revoked_artifacts)
     snapshot_sha = hashlib.sha256(index_bytes).hexdigest()

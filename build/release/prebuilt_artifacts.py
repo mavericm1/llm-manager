@@ -258,7 +258,44 @@ def build_artifact(
                 }
             )
         artifact["companions"] = companions
+    if artifact["linkage"] == "managed-python":
+        bind_python_lock(artifact)
     return artifact
+
+
+def bind_python_lock(artifact: dict) -> None:
+    """Use the exact wheel lock as the version identity, never a shared uv digest."""
+    variant = artifact["variant"]
+    if artifact["name"] != "vllm" or not re.fullmatch(r"prebuilt-[a-z0-9-]+", variant):
+        fail(f"unsupported managed Python recipe {variant}")
+    lock_name = f"vllm-{variant.removeprefix('prebuilt-')}-requirements.txt"
+    path = Path("internal/engines/installer") / lock_name
+    data = (REPO_ROOT / path).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    recipe = (DEFAULT_RECIPES_DIR / "vllm" / f"{variant}.toml").read_text()
+    uv = {k: artifact[k] for k in ("urls", "sha256", "size", "archive_format")}
+    companions = [uv, *artifact.get("companions", [])]
+    version = artifact["upstream_version"]
+    header = f"# llmmgr vllm {version} {variant} r{artifact['recipe_revision']} "
+    header += " ".join(c["sha256"] for c in companions) + "\n"
+    if not data.startswith(header.encode()) or f"{lock_name} SHA-256: {digest}" not in recipe:
+        fail(f"{variant}: wheel lock does not match the version, recipe or companions")
+    pins = data.decode().replace("\\\n", "").splitlines()[1:]
+    for line in pins:
+        if not line or line.startswith(("#", "--index-url https://", "--extra-index-url https://")):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+(?:==\S+| @ https://\S+\.whl)(?:\s+--hash=sha256:[0-9a-f]{64})+", line):
+            fail(f"{variant}: unpinned wheel requirement {line[:80]}")
+    ver = re.escape(version.removeprefix("v"))
+    if not any(re.match(rf"vllm(?:=={ver}(?:\+\S+)? | @ https://\S+/vllm-{ver}(?:%2B|\+|-))", pin) for pin in pins):
+        fail(f"{variant}: missing matching vLLM wheel")
+    revision = os.environ.get("GITHUB_SHA") or subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        fail("managed Python locks require an immutable Git revision")
+    artifact.update(archive_format="python-lock", sha256=digest, size=len(data),
+                    urls=[f"https://raw.githubusercontent.com/mavericm1/llm-manager/{revision}/{path}"],
+                    companions=companions)
 
 
 def emit_prebuilt_artifacts(
@@ -282,9 +319,6 @@ def emit_prebuilt_artifacts(
     for recipe_path in recipe_files:
         merged, recipe_sha = validate_recipe(recipe_path)
         if merged.get("mode") != "prebuilt":
-            continue
-        # Managed Python bootstraps are direct installs only (ARCHITECTURE §1).
-        if merged["compatibility"]["linkage"] == "managed-python":
             continue
         name = str(merged["name"])
         variant = str(merged["variant"])

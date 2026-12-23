@@ -173,7 +173,7 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	}
 	artifact := recipe.artifact
 	if artifact.Linkage == store.LinkageManagedPython {
-		if err := checkVLLMRecipe(recipe, opts.SkipNixOSPatch); err != nil {
+		if err := checkVLLMRecipe(ctx, recipe, opts.SkipNixOSPatch); err != nil {
 			return store.EngineInstall{}, err
 		}
 	}
@@ -191,6 +191,9 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	// here exactly as in the registry path), the pinned executable digest
 	// and every companion digest.
 	revokedDigests := []string{digest, artifact.SHA256}
+	if lock := vllmLock(artifact.Variant, recipe.recipeSHA256); lock != nil {
+		revokedDigests = append(revokedDigests, fmt.Sprintf("%x", sha256.Sum256(lock)))
+	}
 	if artifact.ExecutableSHA256 != "" {
 		revokedDigests = append(revokedDigests, artifact.ExecutableSHA256)
 	}
@@ -483,23 +486,23 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 	if artifact.ExecutableSHA256 != "" && got != artifact.ExecutableSHA256 {
 		return fail(fmt.Errorf("%w: %s/%s: recipe pins %s, extracted executable hashes to %s", ErrExecutableDigestMismatch, artifact.Name, artifact.Variant, artifact.ExecutableSHA256, got))
 	}
-	// Companions land beside the executable so $ORIGIN-relative loading
-	// finds them (the NixOS patch puts $ORIGIN first in the RUNPATH).
-	for i, companionPath := range companionPaths {
-		if err := in.extractCompanion(ctx, staged, execPath, i, artifact.Companions[i], companionPath, limits); err != nil {
-			return fail(err)
-		}
-	}
 	// A managed recipe extracts a static uv bootstrap. Patch the private
 	// interpreter and its CUDA tools instead of the bootstrap itself.
 	var applied bool
 	if artifact.Linkage == store.LinkageManagedPython {
-		execSHA, applied, err = prepareVLLM(ctx, staged, execPath, skipNixOSPatch, now)
+		execSHA, applied, err = prepareVLLM(ctx, staged, execPath, companionPaths, artifact.Backend, vllmLock(artifact.Variant, recipe.recipeSHA256), skipNixOSPatch, now)
 		if err != nil {
 			return fail(err)
 		}
-		artifact.ExecutablePath = vllmPython
+		artifact.ExecutablePath = vllmInterpreter(artifact.Backend)
 	} else {
+		// Companions land beside the executable so $ORIGIN-relative loading
+		// finds them (the NixOS patch puts $ORIGIN first in the RUNPATH).
+		for i, companionPath := range companionPaths {
+			if err := in.extractCompanion(ctx, staged, execPath, i, artifact.Companions[i], companionPath, limits); err != nil {
+				return fail(err)
+			}
+		}
 		var rec NixOSCompatRecord
 		rec, applied, err = applyNixOSCompat(ctx, staged, execPath, artifact.Linkage, artifact.Backend, skipNixOSPatch, now)
 		if err != nil {
@@ -588,8 +591,8 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 	compat := artifactCompatibility(artifact)
 	var runtimeSHA string
 	if artifact.Linkage == store.LinkageManagedPython {
-		artifact.ExecutablePath = vllmPython
-		runtimeSHA, err = vllmRuntimeDigest(installDir)
+		artifact.ExecutablePath = vllmInterpreter(artifact.Backend)
+		runtimeSHA, err = vllmRuntimeDigest(installDir, artifact.Backend)
 		if err != nil {
 			return store.EngineInstall{}, err
 		}
@@ -614,6 +617,14 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 		Linkage:             artifact.Linkage,
 		Backend:             artifact.Backend,
 		InstalledAt:         now.Format(time.RFC3339),
+	}
+	if artifact.Linkage == store.LinkageManagedPython {
+		record.PythonInputSHA256 = []string{artifact.ExecutableSHA256}
+		for _, comp := range artifact.Companions {
+			record.PythonInputSHA256 = append(record.PythonInputSHA256, comp.SHA256)
+		}
+		lock := vllmLock(artifact.Variant, recipe.recipeSHA256)
+		record.PythonInputSHA256 = append(record.PythonInputSHA256, artifact.SHA256, fmt.Sprintf("%x", sha256.Sum256(lock)))
 	}
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		if doc.Installs == nil {

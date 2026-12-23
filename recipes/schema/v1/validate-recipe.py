@@ -957,16 +957,16 @@ def validate_compatibility(variant_doc: dict, path: Path, mode, errors: list[str
     }
 
     if linkage == "managed-python":
-        linux = os_value == "linux" and arch == "x86_64"
-        mac = os_value == "darwin" and arch == "aarch64" and backend == "metal"
+        linux = os_value == "linux" and (arch == "x86_64" or (arch == "aarch64" and backend in ("cpu", "cuda")))
+        mac = os_value == "darwin" and arch == "aarch64" and backend in ("metal", "cpu")
         if not (linux or mac):
             fail(errors, f"{where}: unsupported managed Python platform")
         if any(fmt not in ("gguf", "safetensors") for fmt in formats or []):
             fail(errors, f"{where}: managed Python requires direct GGUF or safetensors support")
-    native_sycl = backend == "sycl" and linkage != "managed-python"
+    native_sycl = backend == "sycl" and (linkage != "managed-python" or "sycl" in compat)
     if native_sycl or backend == "rocm":
         if os_value != "linux" or arch != "x86_64" or not (
-            linkage == "prebuilt-upstream" or (backend == "rocm" and linkage == "driver-dependent")
+            linkage in ("prebuilt-upstream", "managed-python") or (backend == "rocm" and linkage == "driver-dependent")
         ):
             fail(errors, f"{where}: native {backend} requires Linux x86_64 and supported GPU linkage")
     if backend == "hip" or (backend == "sycl" and not native_sycl):

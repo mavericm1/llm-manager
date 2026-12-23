@@ -129,14 +129,14 @@ asset. Exact key set (unknown keys rejected):
 | `os` | string | REQUIRED. `"linux"` \| `"darwin"` (owner-approved Darwin/Metal amendment). |
 | `arch` | string | REQUIRED. `"x86_64"` \| `"aarch64"`. |
 | `backend` | string | REQUIRED. `"cpu"` \| `"cuda"` \| `"vulkan"` \| `"metal"` \| `"sycl"` \| `"rocm"`. |
-| `linkage` | string | REQUIRED. `"fully-static"` \| `"driver-dependent"` \| `"prebuilt-upstream"`. `"external"` and `"managed-python"` are **rejected** in signed registry snapshots (external binaries are an import-side classification and managed-python installs remain excluded from signed release publishing, ARCHITECTURE.md §5). `"prebuilt-upstream"` (owner-approved Option 1 amendment) is **only valid with `mode == "prebuilt"`** and REQUIRES `glibc_min` on `os == "linux"`; `mode == "build"` artifacts must be `"fully-static"` or `"driver-dependent"` (ARCHITECTURE.md §5). |
+| `linkage` | string | Required. `fully-static`, `driver-dependent`, `prebuilt-upstream` or `managed-python`. The last two require `mode = "prebuilt"`. External binaries remain ineligible. |
 | `cpu_features` | array of strings | REQUIRED (may be empty). Unique lowercase Linux `/proc/cpuinfo` flag names `^[a-z0-9]+(_[a-z0-9]+)*$` (e.g. `avx2`, `sse4_2`). Never inferred from variant labels. May be `[]` for upstream binaries that runtime-dispatch CPU backends. |
 | `formats` | array of strings | REQUIRED, non-empty. Unique model format strings `^[a-z0-9][a-z0-9._+-]*$` (e.g. `["gguf"]`). |
-| `glibc_min` | string | REQUIRED on `os == "linux"` **iff** `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`: minimum host glibc symbol version requirement `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`, `"2.38"`). **MUST BE ABSENT/OMITTED** when `linkage == "fully-static"` or `os == "darwin"`. |
+| `glibc_min` | string | REQUIRED on `os == "linux"` **iff** `linkage` is `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"`: minimum host glibc symbol version requirement `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`, `"2.38"`). **MUST BE ABSENT/OMITTED** when `linkage == "fully-static"` or `os == "darwin"`. |
 | `cuda` | object | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$`, unique), `ptx_targets` (array, same pattern, may be empty, unique). |
 | `vulkan` | object | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` \| `"linked"`). |
-| `sycl` | object | Required only for native `sycl` on Linux x86_64 with `prebuilt-upstream` linkage. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
-| `rocm` | object | Required only for `rocm` on Linux x86_64 with `driver-dependent` or `prebuilt-upstream` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
+| `sycl` | object | Required for `sycl` on Linux x86_64 with `prebuilt-upstream` linkage or managed Intel XPU. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
+| `rocm` | object | Required only for `rocm` on Linux x86_64 with `driver-dependent`, `prebuilt-upstream` or `managed-python` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
 
 ### 4.3 Capability metadata
 
@@ -149,13 +149,18 @@ asset. Exact key set (unknown keys rejected):
 
 | Key | Type | Rule |
 | --- | --- | --- |
-| `archive_format` | string | REQUIRED. `"tar.zst"` \| `"tar.gz"` \| `"tar.xz"` \| `"tar"` \| `"zip"` \| `"raw"`. `"raw"` means the asset is the bare executable (no archive). |
+| `archive_format` | string | REQUIRED. `"tar.zst"` \| `"tar.gz"` \| `"tar.xz"` \| `"tar"` \| `"zip"` \| `"raw"` \| `"python-lock"`. `"raw"` means the asset is the bare executable (no archive). |
 | `executable_path` | string | REQUIRED. Safe relative path of the executable inside the archive: no leading `/`, no `..` components, no empty components, no trailing `/`, no whitespace/NUL, no backslashes. When `archive_format == "raw"`, it **MUST equal** `executable`. |
 | `sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the archive/asset (or of the raw executable when `archive_format == "raw"`). |
 | `size` | integer | REQUIRED, `>= 1`. Archive/asset size in bytes. |
 | `executable_sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the executable binary. **Required here even though recipe schema v1 `[prebuilt].executable_sha256` is optional**: the index is published only after 0C/0G staging, when the digest is always known (recipe schema v1 §5.5). |
 | `urls` | array of strings | REQUIRED, non-empty. Unique `https://` URLs without whitespace, serving **identical bytes** (mirrors allowed). `mode == "prebuilt"`: points directly at the verified **upstream release asset** URL(s) (optional mirror allowed) — no self-hosting. `mode == "build"`: **project-hosted** release archives/mirrors (ARCHITECTURE.md §6). |
 | `companions` | array of objects | OPTIONAL, **only valid when `mode == "prebuilt"`** (owner-approved Option 1 amendment; default: absent). Split upstream runtime archives — e.g. `llama.cpp`'s `cudart-*.tar.gz` bundles — that `llmmgr` extracts into the **same immutable install directory** as the main asset. Each entry requires exactly `{ urls, sha256, size, archive_format }` (unknown keys rejected): `urls` non-empty array of unique `https://` URLs without whitespace serving identical bytes (optional mirror allowed); `sha256` 64-character lowercase hex digest; `size` integer `>= 1` (bytes); `archive_format` `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"tar"` \| `"zip"` (a companion is never `"raw"`). |
+
+**Signed Python versions.** The `python-lock` format and `managed-python` linkage require each other. Only prebuilt `vllm` adapter version 1 with safetensors is eligible. The primary asset is a hash-locked requirements file of at most 4 MiB at an immutable manager Git revision. Its SHA-256 identifies the installation. The first line is `# llmmgr vllm <upstream_version> <variant> r<recipe_revision> <uv_sha256> <python_sha256> [<rocm_sdk_sha256>]`. Companions are distinct tar.gz archives in that order. Executable metadata identifies uv in the first companion. Inventory records the actual private interpreter, verified entry point and input digests. Reject offline imports without the wheel payload.
+
+The project registry publishes `snapshot-managed.json` with all selected engines and `snapshot.json` for native readers. Each has a detached `.minisig`. Mixed releases reserve two increasing numbers with the full snapshot last. Managed-only releases retain the previous native snapshot. Default clients request the full snapshot first and retry the native path only on HTTP 404 for the document. A signature or validation failure is terminal. Custom registries keep the standard `snapshot.json` path.
+
 | `provenance` | object | REQUIRED. See §5. |
 
 ## 5. `provenance` object

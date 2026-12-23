@@ -978,8 +978,6 @@ class TestSnapshot(ReleaseTestBase):
             doc = json.loads(proc.stdout)
             if doc.get("mode") != "prebuilt":
                 continue
-            if doc["compatibility"]["linkage"] == "managed-python":
-                continue
             expected_count += 1
             pb = doc["prebuilt"]
             for url in pb["urls"]:
@@ -1005,6 +1003,14 @@ class TestSnapshot(ReleaseTestBase):
         artifact_files = sorted(out_dir.glob("*.artifact.json"))
         self.assertEqual(len(artifact_files), expected_count)
 
+        managed = [json.loads(f.read_text()) for f in artifact_files if "vllm" in f.name]
+        self.assertEqual(len(managed), 8)
+        self.assertEqual(len({a["sha256"] for a in managed}), len(managed))
+        for a in managed:
+            self.assertEqual(a["archive_format"], "python-lock")
+            self.assertEqual(len(a["companions"]), 3 if a["backend"] == "rocm" else 2)
+            self.assertIn("/internal/engines/installer/", a["urls"][0])
+            self.assertEqual(a["executable"], "uv")
         snap = self.tmp / "engines-stable-prebuilt-s1.json"
         proc = self.run_sign(
             artifact_files, snap,
