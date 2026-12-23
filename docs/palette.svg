@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 448" role="img" aria-labelledby="title">
 <title id="title">llmmgr command palette in a test terminal</title>
+<style>text { white-space: pre; }</style>
 <rect width="720" height="448" rx="12" fill="#101825"/>
 <g font-family="DejaVu Sans Mono, monospace" font-size="16" xml:space="preserve">
 <text x="26" y="31" fill="#d7e3f5" textLength="666" lengthAdjust="spacingAndGlyphs">╭───────────────────────────────────────────────────────────────────╮</text>
