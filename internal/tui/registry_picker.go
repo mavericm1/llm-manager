@@ -256,8 +256,12 @@ func (m *Model) installRegistrySelection(selected []store.RegistryArtifact) tea.
 				failures = append(failures, errors.New("registry channel changed"))
 				break
 			}
-			emit("install", fmt.Sprintf("%d/%d %s/%s", i+1, len(selected), a.Name, a.Variant), 0, 0, 0)
-			_, err := svc.InstallRegistryEngine(ctx, a.Name, a.Variant, a.SHA256, false, downloadEmitter(emit))
+			label := fmt.Sprintf("%d/%d %s/%s", i+1, len(selected), a.Name, a.Variant)
+			emit("install", label, 0, 0, 0)
+			progress := downloadEmitter(func(phase, _ string, percent float64, done, total int64) {
+				emit(fmt.Sprintf("%d/%d %s", i+1, len(selected), phase), label, percent, done, total)
+			})
+			_, err := svc.InstallRegistryEngine(ctx, a.Name, a.Variant, a.SHA256, false, progress)
 			if err != nil {
 				failures = append(failures, err)
 				continue

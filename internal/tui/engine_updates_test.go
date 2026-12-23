@@ -13,6 +13,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -371,5 +372,24 @@ func TestEngineFilter(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.tableRowCount() != 4 || m.engines.cursor != 0 {
 		t.Fatal("Esc did not restore all recipes")
+	}
+}
+
+func TestRegistryCompanionProgress(t *testing.T) {
+	a := store.RegistryArtifact{Size: 100, Companions: []store.CompanionArchive{{Size: 300}}}
+	var pct float64
+	progress := registryProgress(a, downloadEmitter(func(phase, detail string, p float64, done, total int64) {
+		pct = p
+		if total != 400 {
+			t.Errorf("total=%d", total)
+		}
+	}))
+	progress(download.ProgressEvent{Phase: download.PhaseComplete, BytesTransferred: 100, TotalBytes: 100})
+	if pct != 25 {
+		t.Fatalf("after main archive: %v", pct)
+	}
+	progress(download.ProgressEvent{Phase: download.PhaseDownloading, BytesTransferred: 100, TotalBytes: 300})
+	if pct != 50 {
+		t.Fatalf("during companion: %v", pct)
 	}
 }

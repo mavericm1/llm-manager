@@ -334,6 +334,9 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent:
 		truncate := false
 		claimed := int64(-1)
+		// Recipe assets often pin only a digest. HTTP sizes are display
+		// hints only and never replace the trusted verification inputs.
+		progressTotal := ts.req.ExpectedSize
 		if resp.StatusCode == http.StatusPartialContent {
 			cr, perr := parseContentRange(resp.Header.Get("Content-Range"))
 			if perr != nil {
@@ -357,6 +360,9 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 				return Result{}, outcomeNextMirror, nil
 			}
 			claimed = cr.end - cr.start + 1
+			if progressTotal <= 0 && cr.total > 0 {
+				progressTotal = cr.total
+			}
 		} else {
 			// 200 OK: the server ignored Range — truncate the .partial to 0,
 			// reset the resume point and write the full response from byte 0.
@@ -365,9 +371,12 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 			ts.resumedFrom = 0
 			if resp.ContentLength > 0 {
 				claimed = resp.ContentLength
+				if progressTotal <= 0 {
+					progressTotal = claimed
+				}
 			}
 		}
-		if err := streamToFile(ctx, resp, ts.partial, ts.offset, truncate, claimed, rawURL, ts.req.ExpectedSize, ts.emit, ts.gate); err != nil {
+		if err := streamToFile(ctx, resp, ts.partial, ts.offset, truncate, claimed, rawURL, progressTotal, ts.emit, ts.gate); err != nil {
 			ts.lastErr = err
 			if ctx.Err() != nil {
 				return Result{}, outcomeFatal, ctx.Err()
@@ -422,12 +431,16 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 // typed ErrDigestMismatch / ErrSizeMismatch is returned.
 func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Result, outcome, error) {
 	sizeNow := partialSize(ts.partial)
+	progressTotal := ts.req.ExpectedSize
+	if progressTotal <= 0 {
+		progressTotal = sizeNow
+	}
 	ts.emit(ProgressEvent{
 		Phase:            PhaseVerifying,
 		URL:              RedactURL(rawURL),
 		BytesTransferred: sizeNow,
 		ResumedFrom:      ts.resumedFrom,
-		TotalBytes:       ts.req.ExpectedSize,
+		TotalBytes:       progressTotal,
 	})
 
 	hash, size, err := hashFileCtx(ctx, ts.partial)
@@ -462,7 +475,7 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 		URL:              RedactURL(rawURL),
 		BytesTransferred: size,
 		ResumedFrom:      ts.resumedFrom,
-		TotalBytes:       ts.req.ExpectedSize,
+		TotalBytes:       progressTotal,
 	})
 	return Result{
 		DestPath:    ts.dest,

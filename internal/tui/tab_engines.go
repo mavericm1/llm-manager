@@ -578,18 +578,23 @@ func formatRecipeDetails(v RecipeView) string {
 	return b.String()
 }
 
-// downloadEmitter adapts a download.ProgressEvent onto the job emitter
-// with a byte-based percentage whenever the total is known.
+// Recipe downloads have no up-front size for companion archives. Label
+// each new file explicitly, including when the server omits its length.
 func downloadEmitter(emit jobEmitter) func(download.ProgressEvent) {
+	file := 1
 	return func(e download.ProgressEvent) {
-		percent := -1.0
-		if e.TotalBytes > 0 {
-			percent = float64(e.BytesTransferred) / float64(e.TotalBytes) * 100
-			if percent > 100 {
-				percent = 100
-			}
+		phase := string(e.Phase)
+		if e.Phase == download.PhaseComplete {
+			phase = "installing"
 		}
-		emit("download", e.URL, percent, e.BytesTransferred, e.TotalBytes)
+		if file > 1 {
+			phase = fmt.Sprintf("file %d %s", file, phase)
+		}
+		done := max(e.BytesTransferred, e.ResumedFrom)
+		emit(phase, "", downloadPercent(done, e.TotalBytes, 0, 0), done, e.TotalBytes)
+		if e.Phase == download.PhaseComplete {
+			file++
+		}
 	}
 }
 

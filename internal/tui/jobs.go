@@ -117,9 +117,7 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 		if j, ok := r.jobs[id]; ok && !j.Done {
 			j.Phase = phase
 			j.Detail = detail
-			if percent >= 0 {
-				j.Percent = percent
-			}
+			j.Percent = percent
 			j.BytesTransferred = bytesDone
 			j.TotalBytes = bytesTotal
 		}
@@ -253,6 +251,8 @@ func formatProgress(j jobProgress, width int) string {
 	}
 	if j.TotalBytes > 0 {
 		text += fmt.Sprintf(" · %s/%s", HumanBytes(j.BytesTransferred), HumanBytes(j.TotalBytes))
+	} else if j.BytesTransferred > 0 {
+		text = HumanBytes(j.BytesTransferred) + " · " + text
 	}
 	if j.Detail != "" {
 		text += " · " + sanitizeLogLine(j.Detail)
