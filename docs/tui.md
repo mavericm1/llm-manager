@@ -248,6 +248,10 @@ resume bookkeeping — dest, size and age), and **recent** completions/failures
 (a bounded in-session/journaled list). Pulls resume natively: re-pulling a
 reference resumes its `.partial` mid-file.
 
+After restart, files from one interrupted model pull share a resumable row.
+Press Enter for individual paths and sizes. Press `p` to resume the pinned
+selection or `D` to choose a single partial file to discard.
+
 The percentage covers the entire model, including shards, companion files,
 reused files and resumed bytes. When a file size is unknown, the percentage
 uses the number of verified files. At 100% the transfer is complete, and
@@ -284,7 +288,9 @@ endpoint URL (with optional masked bearer key).
 
 | Key | Action |
 | --- | --- |
-| `i` / `Enter` | focus prompt input and send a streaming chat turn |
+| `↑` / `↓`, mouse wheel | browse the endpoint model list before chatting. Press Enter or click a row to select |
+| `u` | unselect the model and keep the transcript and running engine |
+| `i` / `Enter` | focus prompt input when not browsing and send a streaming chat turn |
 | `t` | pick target (running router server, active engine instance, or custom URL) |
 | `m` | pick a model from `/v1/models` or auto-launch a local model |
 | `p` | edit endpoint, model, system prompt, temperature, `max_tokens`, and masked API key |
@@ -294,6 +300,10 @@ endpoint URL (with optional masked bearer key).
 | `r` | refresh discovered `/v1/models` |
 
 ### 5. Engines — installed packages & recipes
+
+Registry downloads report combined progress for an engine and its companion
+archives. Recipe downloads report each file separately using the HTTP size
+when available. For unknown sizes the progress row shows transferred bytes.
 
 Both views use two rows of clickable commands. Shared controls stay in the
 same positions when you switch views. At 80 columns, shorter labels

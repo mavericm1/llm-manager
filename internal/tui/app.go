@@ -977,7 +977,7 @@ func (m *Model) tabHint() string {
 		}
 		return "s search · f format · o sort · Enter quants · q quant ref · p pull · a alias · c catalog · D downloads"
 	case TabInfer:
-		return "i/Enter prompt · t target · m model · p params · x abort · c clear · j/k scroll · r refresh · q quit"
+		return "m model · u unselect · i prompt · t target · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
 			return "v installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"

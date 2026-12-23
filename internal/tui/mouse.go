@@ -313,6 +313,7 @@ func tabButtons(m *Model) []uiButton {
 			{Label: "[i Prompt]", Key: "i"},
 			{Label: "[t Target]", Key: "t"},
 			{Label: "[m Model]", Key: "m"},
+			{Label: "[u Unselect]", Key: "u"},
 			{Label: "[p Params]", Key: "p"},
 			{Label: "[x Abort]", Key: "x"},
 			{Label: "[c Clear]", Key: "c"},
@@ -871,6 +872,14 @@ func (m *Model) mouseLeftClick(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if msg.Y == m.height-1 && m.inputMode == "" {
 		cmd, _ := m.clickFooter(msg.X)
 		return m, cmd
+	}
+	if m.tab == TabInfer && !m.infer.inPrompt {
+		indices, cursor, page := m.inferList()
+		start, end := tableScrollWindow(cursor, len(indices), page)
+		// Header, tabs, actions, pane border and title, target, model, rule and list heading.
+		if offset := msg.Y - 9; offset >= 0 && start+offset < end {
+			return m, m.selectInferModel(indices[start+offset])
+		}
 	}
 	// Table rows (click selects, double-click dispatches Enter).
 	if geom := m.tableGeometry(); geom != nil {
