@@ -199,6 +199,27 @@ latest nightly. Other releases use versioned variant names. Existing versioned
 recipes participate in rotation unless pinned. Retirement affects future
 catalogs and snapshots only.
 
+For vLLM, the updater matches release tags with vLLM-Metal and checks the
+wheel set for all eight targets. It keeps the stable default if only a
+prerelease is available. A Metal-only nightly is ineligible until vLLM
+publishes the same tag. Run
+`nix develop --command python3 build/release/rotate_prebuilt.py --engine vllm`
+to see the versions without writing changes.
+
+For each new version, the updater runs `uv pip compile` for each target
+platform and Python version with source builds disabled. It checks direct
+wheel hashes against GitHub and runs an install dry run with required hashes.
+ROCm uses the release's Python ABI and SDK. Metal uses released MLX wheels
+in place of upstream Git dependencies. Review those substitutions and test
+on the target hardware before deployment. Unsupported runtime changes or a
+failed resolution leave the entire vLLM family unchanged.
+
+The update PR includes the recipes, publication entries and lock files in
+`internal/engines/installer/`. When the default moves, retained releases keep
+their dependency pins. The updater regenerates the lock header and recipe
+digest for the versioned variant. The normal release workflow signs each
+lock as a separate registry artifact.
+
 New versions reuse the approved variant set. The updater verifies new
 downloads, checks Linux ELF linkage or the Darwin ARM64 Mach-O header, and
 validates the candidate recipes. It separates prebuilt variants from any

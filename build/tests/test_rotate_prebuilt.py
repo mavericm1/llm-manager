@@ -85,6 +85,9 @@ class RotationTests(unittest.TestCase):
         groups = rotation.discover(root)
         for group in groups.values():
             base = rotation.template(group)
+            if base["engine"] == "vllm":
+                self.assertEqual(rotation.variants(base), {"prebuilt-" + t for t in rotation.vllm_locks.TARGETS})
+                continue
             for tag, family in group.items():
                 actual = {a["url"].split("/")[-1] for a in rotation.upstream.build_asset_plan(family)}
                 expected = {rotation.upstream.expected_name(a, tag)
@@ -94,6 +97,116 @@ class RotationTests(unittest.TestCase):
             {"template": rotation.upstream.asset_template("sd-master-123abcd-bin-linux.zip",
                                                            "master-15-123abcd")},
             "master-16-00aabbc"), "sd-master-00aabbc-bin-linux.zip")
+
+    def test_vllm_requires_matching_wheels_and_metal_tag(self):
+        locks = rotation.vllm_locks
+        shutil.copytree(rotation.artifacts.DEFAULT_RECIPES_DIR / "vllm", self.root / "vllm")
+        group = rotation.discover(self.root)["vllm"]
+        api = rotation.upstream.API_BASE + "/repos/vllm-project/"
+        query = "/releases?per_page=" + str(rotation.upstream.RELEASES_PAGE_SIZE)
+        releases, plugins = [], []
+        for day, tag in enumerate(["v90.0.0", "v91.0.0rc1", "v92.0.0", "v93.0.0"], 1):
+            assets = [{"name": f"vllm-{tag[1:]}{suffix}.whl", "digest": "sha256:" + "a"*64}
+                      for suffix in locks.WHEELS.values()]
+            releases.append(fixtures.make_release(tag, assets, f"2026-01-{day:02}T00:00:00Z"))
+            plugin = f"vllm_metal-{tag[1:]}-cp312-cp312-macosx_15_0_arm64.whl"
+            plugins.append({"tag_name": tag, "assets": [{"name": plugin, "digest": "sha256:" + "b"*64}]})
+        releases[-2]["assets"].pop()
+        plugins.pop()
+        transport = fixtures.FakeTransport({api + "vllm" + query: releases,
+                                            api + "vllm-metal" + query + "&page=1": plugins})
+        keep, found = rotation.select(group, self.policy, transport)
+        self.assertEqual(keep[:2], ["v90.0.0", "v91.0.0rc1"])
+        self.assertEqual(set(found), set(keep[:2]))
+        self.assertIn("%2Bcpu", found[keep[0]]["wheels"]["cpu"][0])
+        releases[0]["assets"][0].pop("digest")
+        with self.assertRaisesRegex(ValueError, "missing SHA-256"):
+            rotation.select(group, self.policy, transport)
+
+    def test_vllm_rotation_rebinds_retained_locks_and_prunes_retired_ones(self):
+        a = rotation.artifacts
+        shutil.copytree(a.DEFAULT_RECIPES_DIR / "vllm", self.root / "vllm")
+        group = rotation.discover(self.root)["vllm"]
+        current = rotation.template(group)["upstream_version"]
+        targets = json.loads(a.DEFAULT_PUBLISH_STATUS.read_text())["targets"]
+        locks = self.root.parent / "locks"
+        locks.mkdir()
+        for variant in rotation.variants(rotation.template(group)):
+            name = a.python_lock_name(variant)
+            shutil.copyfile(a.LOCK_DIR / name, locks / name)
+        original = (locks / "vllm-cpu-requirements.txt").read_bytes().split(b"\n", 1)[1]
+
+        def new_body(target, recipe, text, tag, *_):
+            if target == "metal":
+                raise ValueError("missing plugin")
+            return stub(target, recipe, text, tag)
+
+        def stub(target, recipe, text, tag, *_):
+            body = f"vllm=={tag[1:]} --hash=sha256:" + "a"*64 + "\n"
+            if target == "metal":
+                body += f"vllm-metal @ https://example.org/vllm_metal-{tag[1:]}-mac.whl --hash=sha256:" + "b"*64 + "\n"
+            return text, body
+
+        tag = "v90.0.0"
+        args = (self.root, group, [tag, current], {tag: {"wheels": {}}}, targets, None)
+        with mock.patch.object(rotation.upstream, "resolve_tag_commit", return_value="f"*40), \
+                mock.patch.object(rotation.vllm_locks, "resolve", side_effect=new_body) as resolver:
+            with self.assertRaisesRegex(ValueError, "missing plugin"):
+                rotation.rotate(*args, lock_dir=locks)
+            self.assertEqual(list(rotation.discover(self.root)["vllm"]), [current])
+            self.assertEqual(len(list(locks.iterdir())), 8)
+            resolver.side_effect = stub
+            resolver.reset_mock()
+            rotation.rotate(*args, lock_dir=locks)
+            self.assertEqual(resolver.call_count, 8)
+            retained = locks / f"vllm-cpu-{current}-requirements.txt"
+            self.assertEqual(retained.read_bytes().split(b"\n", 1)[1], original)
+            rotation.check_unique_artifacts(self.root, locks)
+            group = rotation.discover(self.root)["vllm"]
+            rotation.rotate(self.root, group, [tag], {}, targets, None, lock_dir=locks)
+            self.assertEqual(resolver.call_count, 8)
+            self.assertFalse(retained.exists())
+            self.assertNotIn(f"vllm/prebuilt-cpu-{current}", targets)
+            self.assertEqual(len(list(locks.iterdir())), 8)
+
+    def test_rocm_index_requires_tag_commit_and_supported_python(self):
+        locks = rotation.vllm_locks
+        commit = "f" * 40
+        index = locks.ROCM_INDEX + "/0.34.0/rocm100/"
+        for abi in ("312", "314", "313"):
+            with self.subTest(abi=abi):
+                transport = mock.Mock()
+                pages = {
+                    locks.ROCM_INDEX + "/0.34.0/": '<a href="rocm100/">',
+                    index + "vllm/": f'<a href="../../../{commit}/rocm100-wheels/'
+                                     f'vllm-0.34.0%2Brocm100-cp{abi}-cp{abi}-manylinux_2_34_x86_64.whl">',
+                    index + "rocm/": f'<a href="{locks.AMD}/rocm-10.0.0.tar.gz">',
+                }
+                transport.get_text.side_effect = pages.__getitem__
+                with self.assertRaisesRegex(ValueError, "no supported ROCm wheel"):
+                    locks.rocm_stack("0.34.0", "0" * 40, transport)
+                if abi == "313":
+                    with self.assertRaisesRegex(ValueError, "no supported ROCm wheel"):
+                        locks.rocm_stack("0.34.0", commit, transport)
+                else:
+                    self.assertEqual(locks.rocm_stack("0.34.0", commit, transport),
+                                     (index, "rocm100", abi, "10.0.0"))
+
+    def test_vllm_uv_rejects_wrong_upstream_hash(self):
+        def fake_uv(args, cwd, **kwargs):
+            if "compile" in args:
+                (cwd / "requirements.txt").write_text("vllm @ https://example.org/test.whl --hash=sha256:" + "a"*64)
+            return mock.Mock(returncode=0)
+
+        locks = rotation.vllm_locks
+        with mock.patch.object(locks.subprocess, "run", side_effect=fake_uv) as uv:
+            with self.assertRaisesRegex(ValueError, "wheel hash"):
+                locks.compile_lock("metal", {"os": "darwin", "backend": "metal"}, "3.12.16",
+                                   [], [], [("https://example.org/test.whl", "b"*64)])
+            self.assertIn("--no-build", uv.call_args.args[0])
+            self.assertIn("--require-hashes", uv.call_args.args[0])
+            self.assertIn("--no-deps", uv.call_args.args[0])
+            self.assertNotIn("GITHUB_TOKEN", uv.call_args.kwargs["env"])
 
     def test_shared_bootstraps_use_distinct_verified_locks(self):
         root = rotation.artifacts.DEFAULT_RECIPES_DIR
