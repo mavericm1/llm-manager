@@ -834,3 +834,26 @@ func TestRetiredPacksCannotBeSelectedOffline(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineLocalBuildChecksSavedPlatform(t *testing.T) {
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.AuthorizesNewInstalls = false
+	req.Host.OS, req.Host.Arch = "darwin", "aarch64"
+	a := mustCPU()
+	in := installRecord(a)
+	in.Origin = store.OriginLocalBuild
+	in.Compatibility = &store.CompatibilitySummary{
+		OS: a.OS, Arch: a.Arch, Backend: a.Backend, Linkage: a.Linkage, Formats: a.Formats,
+	}
+	req.Inventory.Installs[in.Digest] = in
+
+	dec, err := Resolve(req)
+	if err == nil || len(dec.Rejections) != 1 || !strings.Contains(dec.Rejections[0].Reason, "linux/x86_64 but the host is darwin/aarch64") {
+		t.Fatalf("expected a platform mismatch, got %+v, %v", dec, err)
+	}
+
+	in.Compatibility.OS, in.Compatibility.Arch = req.Host.OS, req.Host.Arch
+	if dec, err := Resolve(req); err != nil || dec.Selected == nil || dec.Selected.Artifact.SHA256 != in.Digest {
+		t.Fatalf("matching local build: %+v, %v", dec, err)
+	}
+}
