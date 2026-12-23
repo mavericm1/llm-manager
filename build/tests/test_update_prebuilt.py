@@ -461,7 +461,6 @@ class UpdatePrebuiltTests(unittest.TestCase):
         base = f"https://github.com/{OWNER}/{REPO}/releases/download"
         common = {
             "old_tag": pinned_tag,
-            "old_sha": OLD_SHA,
             "old_exe_sha": OLD_EXE_SHA,
             "base": base,
             "revision": revision,
@@ -471,15 +470,14 @@ class UpdatePrebuiltTests(unittest.TestCase):
                                    tag=pinned_tag),
             encoding="utf-8",
         )
-        (family / "prebuilt-cpu.toml").write_text(
-            VARIANT_CPU_TEMPLATE.format(**common), encoding="utf-8"
-        )
-        (family / "prebuilt-vulkan.toml").write_text(
-            VARIANT_VULKAN_TEMPLATE.format(**common), encoding="utf-8"
-        )
-        (family / "prebuilt-cuda12.toml").write_text(
-            VARIANT_CUDA_TEMPLATE.format(**common), encoding="utf-8"
-        )
+        # Rotation validates archive uniqueness across all releases and variants.
+        for variant, template in (("prebuilt-cpu", VARIANT_CPU_TEMPLATE),
+                                  ("prebuilt-vulkan", VARIANT_VULKAN_TEMPLATE),
+                                  ("prebuilt-cuda12", VARIANT_CUDA_TEMPLATE)):
+            digest = sha256_hex(f"{pinned_tag}/{variant}".encode())
+            (family / f"{variant}.toml").write_text(
+                template.format(old_sha=digest, **common), encoding="utf-8"
+            )
         return family
 
     def snapshot(self, family: Path) -> dict[str, bytes]:
