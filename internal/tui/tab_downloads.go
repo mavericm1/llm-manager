@@ -60,7 +60,8 @@ type downloadsState struct {
 // downloadHistory is one finished or failed pull recorded in the model.
 type downloadHistory struct {
 	// Ref is the pulled reference.
-	Ref string
+	Ref    string
+	MMProj string
 	// Display is the ModelDisplayID of the published set ("" on failure).
 	Display string
 	// Err is the failure message ("" on success).
@@ -74,8 +75,9 @@ type downloadRow struct {
 	Kind  string
 	JobID int // active jobs only (jobRunner.Cancel)
 
-	Ref   string // pull reference (active/recent rows)
-	Label string // rendered label (job label / dest base / ref)
+	MMProj string
+	Ref    string // pull reference (active/recent rows)
+	Label  string // rendered label (job label / dest base / ref)
 
 	// Live progress (active rows).
 	Phase       string
@@ -257,6 +259,7 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 		row := downloadRow{
 			Kind:         downloadKindExternal,
+			MMProj:       journalProjector(rec, modelsDir),
 			Ref:          label,
 			Label:        label,
 			Phase:        rec.Phase,
@@ -296,11 +299,12 @@ func (m *Model) downloadsRows() []downloadRow {
 	var recentRows []downloadRow
 	for _, h := range m.downloads.recent {
 		row := downloadRow{
-			Kind:  downloadKindRecent,
-			Ref:   h.Ref,
-			Label: h.Ref,
-			Err:   h.Err,
-			At:    h.At,
+			Kind:   downloadKindRecent,
+			Ref:    h.Ref,
+			MMProj: h.MMProj,
+			Label:  h.Ref,
+			Err:    h.Err,
+			At:     h.At,
 		}
 		if h.Err == "" {
 			row.Phase = "done: " + h.Display
@@ -330,6 +334,7 @@ func (m *Model) downloadsRows() []downloadRow {
 		}
 		row := downloadRow{
 			Kind:         downloadKindRecent,
+			MMProj:       journalProjector(rec, modelsDir),
 			Ref:          label,
 			Label:        label,
 			Err:          rec.Err,
@@ -401,7 +406,7 @@ func partialRows(modelsDir string, partials []PartialTransfer, activeDests, jobR
 			groups[key] = i
 			rows = append(rows, downloadRow{
 				Kind: downloadKindPartial, Ref: ref, Label: label, Org: org, Repo: repo,
-				DestPath: pt.DestPath, Age: pt.Age, ExpectedSize: pt.ExpectedSize,
+				MMProj: pt.MMProj, DestPath: pt.DestPath, Age: pt.Age, ExpectedSize: pt.ExpectedSize,
 			})
 		} else if rows[i].ExpectedSize > 0 && pt.ExpectedSize > 0 {
 			rows[i].ExpectedSize += pt.ExpectedSize
@@ -528,12 +533,17 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setStatusErr("no download selected")
 		return m, nil
 	}
-	switch key.String() {
+	action := key.String()
+	if action == "p" && row.Kind == downloadKindActive && row.Paused {
+		// Resume the existing job with its original plan and projector.
+		action = " "
+	}
+	switch action {
 	case "p": // pull / resume the selected ref (resumes .partial mid-file)
 		if row.Kind == downloadKindPartial && aliases.IsPLETable(row.DestPath) {
 			m.setStatus(aliases.PLETableWarning)
 		}
-		return m, m.openPullForm(row.Ref)
+		return m, m.pullForm(row.Ref, nil, row.MMProj)
 	case "x": // stop the selected active download (cancel its job)
 		if row.Kind == downloadKindExternal {
 			m.setStatusErr("download started outside the TUI (pid %d) — stop it in its terminal; its progress keeps updating here", row.PID)
@@ -739,6 +749,9 @@ func (m *Model) formatDownloadDetail(row downloadRow) string {
 		fmt.Fprintf(&b, "saved:   %s in %d partial file(s)\n", HumanBytes(row.Size), len(row.Partials))
 		if row.Err != "" {
 			fmt.Fprintf(&b, "last error: %s\n", row.Err)
+		}
+		if row.MMProj != "" {
+			fmt.Fprintf(&b, "vision:  %s\n", row.MMProj)
 		}
 		b.WriteString("Press p to resume the model pull.\n")
 		for _, pt := range row.Partials {

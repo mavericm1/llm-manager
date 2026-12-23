@@ -457,7 +457,7 @@ func TestHubMultiMMProjPicker(t *testing.T) {
 	projectors := []aliases.ProjectorSummary{
 		{Filename: "mmproj-BF16.gguf", RelativePath: "mmproj-BF16.gguf", Size: 1024 * 1024 * 500},
 		{Filename: "mmproj-F16.gguf", RelativePath: "mmproj-F16.gguf", Size: 1024 * 1024 * 600},
-		{Filename: "mmproj-Q8_0.gguf", RelativePath: "mmproj-Q8_0.gguf", Size: 1024 * 1024 * 300},
+		{Filename: "mmproj-F16.gguf", RelativePath: "other/mmproj-F16.gguf", Size: 1024 * 1024 * 300},
 	}
 
 	// Opening the pull form with multiple projectors uses a choice field
@@ -502,8 +502,8 @@ func TestHubMultiMMProjPicker(t *testing.T) {
 		t.Fatalf("picker actions = %d, want %d", len(pm.actions), len(projectors))
 	}
 	for i, p := range projectors {
-		if pm.actions[i].Title != p.Filename {
-			t.Errorf("picker action[%d].Title = %q, want %q", i, pm.actions[i].Title, p.Filename)
+		if pm.actions[i].Title != p.RelativePath {
+			t.Errorf("picker action[%d].Title = %q, want %q", i, pm.actions[i].Title, p.RelativePath)
 		}
 	}
 }
@@ -845,7 +845,10 @@ func TestPauseWholePull(t *testing.T) {
 	if row := m.downloadsRows()[0]; !row.Paused || row.Phase != "paused" || !strings.Contains(m.viewProgress(time.Now()), "paused") {
 		t.Error("paused pull still looks active")
 	}
-	m.Update(key(' '))
+	m.Update(key('p'))
+	if m.modal != nil {
+		t.Fatal("resuming a paused job should keep its existing plan")
+	}
 	for _, info := range tr.Snapshot() {
 		if info.Paused {
 			t.Errorf("%s still paused", info.DestPath)
@@ -910,4 +913,49 @@ func TestRestartGroupsInterruptedShards(t *testing.T) {
 	if got := formTextField(t, m.modal.(*formModal), "model ref"); got != want {
 		t.Fatalf("resume ref %q, want %q", got, want)
 	}
+}
+
+func TestResumeVisionProjector(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	rev := strings.Repeat("d", 40)
+	dir, err := paths.ModelDir("org", "repo", rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "model-Q4_K_M.gguf")
+	if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Existing journals can include the projector even if only weights are partial.
+	const projector = "vision/mmproj-BF16.gguf"
+	writer, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:Q4_K_M", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		m.modal = nil
+		m.Update(m.refreshDownloads()())
+		m.Update(key('p'))
+		form := m.modal.(*formModal)
+		if !formFieldBool(t, form, "include-vision") || formTextField(t, form, "mmproj") != want {
+			t.Fatalf("resume lost projector: vision=%v mmproj=%q", formFieldBool(t, form, "include-vision"), formTextField(t, form, "mmproj"))
+		}
+	}
+	writer.Update(download.ActivityUpdate{DestPath: filepath.Join(dir, projector)})
+	writer.Update(download.ActivityUpdate{DestPath: dest})
+	check(projector)
+
+	// A new pull selects a different projector but stops before that file starts.
+	next, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:Q4_K_M", "", 99999999, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Update(download.ActivityUpdate{DestPath: dest, MMProj: "other/mmproj-BF16.gguf"})
+	next.Finalize(download.ActivityFailed, "", context.Canceled)
+	check("other/mmproj-BF16.gguf")
 }

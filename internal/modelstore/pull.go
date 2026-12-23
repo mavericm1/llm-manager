@@ -51,6 +51,8 @@ const (
 
 // PullProgress is one pull progress notification (aggregate and per-file).
 type PullProgress struct {
+	// MMProj is known as soon as the plan resolves, even if its transfer is queued.
+	MMProj string
 	// Phase is the current pull stage.
 	Phase PullPhase
 	// RelativePath is the member relative path, or "" for set-level events.
@@ -130,7 +132,7 @@ type PullOptions struct {
 	// IncludeVision requests the vision projector (mmproj) member.
 	IncludeVision bool
 	// MMProjSelector disambiguates when the repository has more than one
-	// projector (substring match on basenames, must match exactly one).
+	// projector (exact repo path or unique substring of the basename).
 	MMProjSelector string
 	// Refresh forces the full pipeline even when a pinned-commit reference
 	// could be reused offline (ARCHITECTURE.md §2: "refreshing a moving
@@ -200,6 +202,7 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
+				MMProj:       p.MMProj,
 				Phase:        string(p.OverallPhase()),
 				Detail:       p.RelativePath,
 				DestPath:     p.DestPath,
@@ -248,13 +251,14 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Enrichment captured for progress events once the plan is resolved
 	// (canonical ref + per-member destination paths).
 	var destByRel map[string]string
-	canonicalRef := ""
+	var canonicalRef, mmproj string
 	emit := func(p PullProgress) {
 		if p.RelativePath != "" && destByRel != nil {
 			p.DestPath = destByRel[p.RelativePath]
 		}
 		if canonicalRef != "" {
 			p.CanonicalRef = canonicalRef
+			p.MMProj = mmproj
 		}
 		if opts.OnProgress != nil {
 			opts.OnProgress(p)
@@ -320,6 +324,9 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	destByRel = make(map[string]string, len(plan.Members))
 	for i, mem := range plan.Members {
 		destByRel[mem.RelativePath] = dests[i]
+		if mem.Role == aliases.RoleMMProj {
+			mmproj = mem.RelativePath
+		}
 	}
 
 	// Step 2: resolve missing trusted metadata via 1D probe (Hub queries;
@@ -716,12 +723,18 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 		projector := ""
 		for _, mem := range s.Members {
 			if mem.Role == aliases.RoleMMProj {
-				projector = filepath.Base(mem.RelativePath)
+				projector = mem.RelativePath
 			}
 		}
-		if (projector != "") != opts.IncludeVision ||
-			(opts.IncludeVision && !strings.Contains(strings.ToLower(projector), strings.ToLower(opts.MMProjSelector))) {
+		if (projector != "") != opts.IncludeVision {
 			continue
+		}
+		if sel := opts.MMProjSelector; opts.IncludeVision && sel != "" && projector != sel {
+			// A saved path must not reuse a different projector with the same basename.
+			if strings.HasSuffix(strings.ToLower(sel), ".gguf") ||
+				!strings.Contains(strings.ToLower(filepath.Base(projector)), strings.ToLower(sel)) {
+				continue
+			}
 		}
 		if found {
 			return store.ModelSet{}, false, nil // ambiguous: run the full pipeline

@@ -582,6 +582,10 @@ func (m *Model) openPullForm(prefillRef string) tea.Cmd {
 // known, the mmproj field is a selectable choice (plus an option to open the
 // vertical projector list on submit) so the user never has to type a filename.
 func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []aliases.ProjectorSummary) tea.Cmd {
+	return m.pullForm(prefillRef, projectors, "")
+}
+
+func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector string) tea.Cmd {
 	var mmprojField formField
 	multiProjector := len(projectors) > 1
 	switch {
@@ -589,20 +593,20 @@ func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []alias
 		opts := make([]string, 0, len(projectors)+1)
 		opts = append(opts, "(choose from list on submit)")
 		for _, p := range projectors {
-			opts = append(opts, fmt.Sprintf("%s (%s)", p.Filename, HumanBytes(p.Size)))
+			opts = append(opts, fmt.Sprintf("%s (%s)", p.RelativePath, HumanBytes(p.Size)))
 		}
 		mmprojField = newChoiceField("mmproj", opts, 0)
 	case len(projectors) == 1:
 		mmprojField = newTextField("mmproj", "", fmt.Sprintf("auto: %s (%s)", projectors[0].Filename, HumanBytes(projectors[0].Size)))
 	default:
-		mmprojField = newTextField("mmproj", "", "projector disambiguator (leave blank to pick from list if multiple)")
+		mmprojField = newTextField("mmproj", savedProjector, "projector disambiguator (leave blank to pick from list if multiple)")
 	}
 	f := &formModal{
 		title: "Pull model — every llmmgr pull flag",
 		fields: []formField{
 			newRequiredTextField("model ref", prefillRef, "alias · hf:<org>/<repo>[:<quant>][@<rev>] · local: · sha256:"),
 			newTextField("quant", "", "quantization override (merged with the reference quant)"),
-			newBoolField("include-vision", false),
+			newBoolField("include-vision", savedProjector != ""),
 			mmprojField,
 			newBoolField("refresh", false),
 		},
@@ -626,7 +630,7 @@ func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []alias
 					if idx <= 0 || idx > len(projectors) {
 						return m.openMMProjPicker(ref, opts, projectors)
 					}
-					opts.MMProj = projectors[idx-1].Filename
+					opts.MMProj = projectors[idx-1].RelativePath
 				}
 			} else {
 				opts.MMProj = strings.TrimSpace(values["mmproj"])
@@ -645,12 +649,12 @@ func (m *Model) openMMProjPicker(ref string, opts PullOpts, projectors []aliases
 	for _, proj := range projectors {
 		p := proj
 		actions = append(actions, paletteAction{
-			Title: p.Filename,
+			Title: p.RelativePath,
 			Hint:  HumanBytes(p.Size),
 			Run: func(m *Model) tea.Cmd {
 				picked := opts
 				picked.IncludeVision = true
-				picked.MMProj = p.Filename
+				picked.MMProj = p.RelativePath
 				return m.startPullJob(ref, picked)
 			},
 		})
@@ -707,6 +711,9 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		// bounded recent list (state mutations happen here, in
 		// Update — never in the job goroutine).
 		entry := downloadHistory{Ref: ref, At: time.Now()}
+		if opts.IncludeVision {
+			entry.MMProj = opts.MMProj
+		}
 		if err != nil {
 			entry.Err = err.Error()
 		} else if set, ok := value.(store.ModelSet); ok {

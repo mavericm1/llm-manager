@@ -55,6 +55,8 @@ type ActivityRecord struct {
 	CanonicalRef string `json:"canonical_ref,omitempty"`
 	// Label is the optional tracker-style label of the pull.
 	Label string `json:"label,omitempty"`
+	// MMProj is the resolved projector path, relative to the pinned model root.
+	MMProj string `json:"mmproj,omitempty"`
 	// Phase / Detail / DestPath describe the latest progress event.
 	Phase    string `json:"phase,omitempty"`
 	Detail   string `json:"detail,omitempty"`
@@ -92,6 +94,7 @@ func ActivityDir(cacheHome string) string {
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
 type ActivityUpdate struct {
+	MMProj       string
 	CanonicalRef string
 	Phase        string
 	Detail       string
@@ -166,6 +169,9 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
 		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
+	if u.MMProj != "" {
+		w.rec.MMProj = u.MMProj
+	}
 	if u.CanonicalRef != "" {
 		w.rec.CanonicalRef = u.CanonicalRef
 	}

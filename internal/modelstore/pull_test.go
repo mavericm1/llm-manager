@@ -324,6 +324,9 @@ func TestPullSplitShardsAndMMProj(t *testing.T) {
 			return
 		}
 		r := records[0]
+		if r.MMProj != "mmproj-model-f16.gguf" {
+			t.Errorf("journal projector = %q before all members finish", r.MMProj)
+		}
 		if r.TotalBytes != total || r.BytesDone < last || r.BytesDone > total {
 			t.Errorf("%s: Downloads shows %d/%d after %d bytes, want total %d", p.Phase, r.BytesDone, r.TotalBytes, last, total)
 		}
@@ -560,7 +563,7 @@ func TestPinnedReuseHonorsSelection(t *testing.T) {
 	hub.addFile("model-Q4_K_M.gguf", buildSyntheticGGUF(t, "llama", 3, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 2) }))
 	hub.addFile("model-Q8_0.gguf", buildSyntheticGGUF(t, "llama", 4, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 3) }))
 	hub.addFile("mmproj-model-f16.gguf", buildMMProjGGUF(t))
-	hub.addFile("mmproj-model-f32.gguf", buildMMProjGGUF(t))
+	hub.addFile("vision/mmproj-model-f32.gguf", buildMMProjGGUF(t))
 	ms, _ := newTestManager(t, srv.URL, nil)
 	ref := "hf:TestOrg/SharedRepo"
 	pin := "@" + hub.commit
@@ -576,6 +579,7 @@ func TestPinnedReuseHonorsSelection(t *testing.T) {
 		}
 	}
 	srv.Close()
+	mustPull(t, ms, ref+pin, PullOptions{Quant: "q4_k_m", IncludeVision: true, MMProjSelector: "vision/mmproj-model-f32.gguf"})
 	if set := mustPull(t, ms, ref+pin, PullOptions{Quant: "q4_k_m"}); set.SetDigest != first.SetDigest {
 		t.Error("offline lookup changed selection")
 	}

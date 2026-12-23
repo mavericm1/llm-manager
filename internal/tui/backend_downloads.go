@@ -192,7 +192,8 @@ func partialFamily(dest string) string {
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
 	// Quant is the original selection for this exact destination, when known.
-	Quant string
+	Quant  string
+	MMProj string
 	// JournalPath links files from the same pull, including non-sharded files.
 	JournalPath string
 	// PartialPath is the .partial file path.
@@ -211,6 +212,36 @@ type PartialTransfer struct {
 	ExpectedSize int64
 }
 
+// Older journals recorded the projector as a transfer destination only.
+// Recover it from this pull's own members, never from nearby files on disk.
+func journalProjector(rec download.ActivityRecord, modelsDir string) string {
+	if rec.MMProj != "" {
+		return rec.MMProj
+	}
+	org, repo, rev := partialOrgRepoRev(modelsDir, rec.DestPath)
+	if !aliases.IsCommitSHA(rev) {
+		return ""
+	}
+	root := filepath.Join(modelsDir, org, repo, rev)
+	dests := rec.DestPaths
+	if len(dests) == 0 {
+		dests = []string{rec.DestPath}
+	}
+	var found string
+	for _, dest := range dests {
+		name := strings.ToLower(filepath.Base(dest))
+		if !strings.HasSuffix(name, ".gguf") || !strings.Contains(name, "mmproj") {
+			continue
+		}
+		rel, err := filepath.Rel(root, dest)
+		if err != nil || !filepath.IsLocal(rel) || found != "" {
+			return ""
+		}
+		found = filepath.ToSlash(rel)
+	}
+	return found
+}
+
 // ListPartialTransfers scans the model store for staged .partial files and
 // joins them with the resume-identity bookkeeping entries of the downloads
 // cache directory (dest, size and age). It is strictly read-only.
@@ -223,6 +254,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 	type selection struct {
 		ref     aliases.Ref
 		journal string
+		mmproj  string
 	}
 	byFamily := make(map[string]selection)
 	for _, rec := range records { // newest first
@@ -240,10 +272,11 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 		if len(dests) == 0 {
 			dests = []string{rec.DestPath}
 		}
+		sel := selection{ref: ref, journal: rec.Path, mmproj: journalProjector(rec, paths.ModelsDir())}
 		for _, dest := range dests {
 			key := partialFamily(dest)
 			if _, ok := byFamily[key]; !ok {
-				byFamily[key] = selection{ref, rec.Path}
+				byFamily[key] = sel
 			}
 		}
 	}
@@ -269,6 +302,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 			org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), pt.DestPath)
 			if ref.Org == org && ref.Repo == repo && aliases.IsCommitSHA(rev) && (!aliases.IsCommitSHA(ref.Rev) || ref.Rev == rev) {
 				pt.Quant = ref.Quant
+				pt.MMProj = sel.mmproj
 				pt.JournalPath = sel.journal
 			}
 		}

@@ -395,6 +395,16 @@ func TestBuildMemberPlanSymlinksNotMembers(t *testing.T) {
 	}
 }
 
+func TestProjectorByRelativePath(t *testing.T) {
+	entries := []TreeEntry{{Path: "mmproj-f16.gguf"}, {Path: "vision/mmproj-f16.gguf"}}
+	for _, want := range []string{"mmproj-f16.gguf", "vision/mmproj-f16.gguf"} {
+		got, err := selectMMProj(entries, PlanOptions{IncludeVision: true, MMProjSelector: want})
+		if err != nil || got == nil || got.Path != want {
+			t.Fatalf("select %q: got %v, %v", want, got, err)
+		}
+	}
+}
+
 func TestBuildMemberPlanMMProj(t *testing.T) {
 	t.Parallel()
 	weight := ggufFile("repo-Q4_K_M.gguf", 100, testLFSOID)

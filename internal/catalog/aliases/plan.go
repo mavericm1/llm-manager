@@ -76,8 +76,8 @@ type PlanOptions struct {
 	// false, projector files in the tree are ignored.
 	IncludeVision bool
 	// MMProjSelector disambiguates when the tree contains more than one
-	// projector: it matches (case-insensitively, as a substring) the
-	// projector file basenames and must match exactly one.
+	// projector. Prefer an exact repository path, then a unique
+	// case-insensitive substring of the basename.
 	MMProjSelector string
 }
 
@@ -717,6 +717,9 @@ func selectMMProj(projectors []TreeEntry, opts PlanOptions) (*TreeEntry, error) 
 			sel := strings.ToLower(opts.MMProjSelector)
 			var matches []TreeEntry
 			for _, p := range projectors {
+				if p.Path == opts.MMProjSelector {
+					return &p, nil
+				}
 				if strings.Contains(strings.ToLower(path.Base(p.Path)), sel) {
 					matches = append(matches, p)
 				}

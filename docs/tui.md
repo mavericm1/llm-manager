@@ -249,8 +249,10 @@ resume bookkeeping — dest, size and age), and **recent** completions/failures
 reference resumes its `.partial` mid-file.
 
 After restart, files from one interrupted model pull share a resumable row.
-Press Enter for individual paths and sizes. Press `p` to resume the pinned
-selection or `D` to choose a single partial file to discard.
+Press Enter for individual paths, sizes and the saved vision projector.
+Press `p` to reopen the pull form with the pinned revision, quant and
+original projector path. For a paused job still running in this TUI,
+`p` resumes it directly. Press `D` to choose a single partial file to discard.
 
 The percentage covers the entire model, including shards, companion files,
 reused files and resumed bytes. When a file size is unknown, the percentage

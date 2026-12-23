@@ -3,7 +3,7 @@
 ## v0.5.6 (unreleased)
 
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
-- Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart.
+- Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart. Resuming a vision model restores the selected projector, even when several share a filename.
 - Added filtering to Engines and corrected progress for multi-archive installs and recipe downloads.
 - The TUI checks local model files at startup and when opening Models. In Infer, use the arrow keys or mouse to select a model and press `u` to unselect it without clearing the conversation.
 
