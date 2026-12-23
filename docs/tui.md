@@ -275,13 +275,17 @@ verification or model validation may still be running.
 | `r` | refresh the partial scan |
 | `Esc` | return to Hub search |
 
-**Revision checks are strictly read-only**: every local model set whose
-source is a Hub reference and whose revision is a pinned 40-hex commit is
-compared against the repository's current `main` commit (one resolution per
-org/repo, bounded concurrency, rendered as a viewer report). A newer
-revision is **never applied automatically** — the report explains how to
-update (re-pull with the new revision or without the pinned revision so the
-reference re-resolves to main).
+Press `u` to check all installed Hub models or `U` to check the selected
+repository. In the report, press `p` or click **Pull update**. If several
+updates are available, choose one from the searchable list. Review the
+revision, vision projector and affected catalog IDs before confirming.
+
+The pull uses the exact commit from the check and keeps the older files.
+After verification, the listed Hub entries switch to the new revision.
+Their IDs, engine policies and runtime settings stay intact. An explicit
+projector path follows the model if it pointed to the old set's projector.
+Digest pins, other branches, local imports and unrelated quants stay put.
+Resuming an interrupted update shows the catalog confirmation again.
 
 ### 4. Infer — interactive chat & streaming inference
 

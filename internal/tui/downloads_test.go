@@ -347,8 +347,8 @@ func TestCheckModelUpdatesStubHub(t *testing.T) {
 
 	// The report explains how to update (never automatically).
 	text := formatModelUpdateReports(reports)
-	if !strings.Contains(text, "NEWER") || !strings.Contains(text, "re-pull") ||
-		!strings.Contains(text, "NEVER applied automatically") {
+	if !strings.Contains(text, "NEWER") || !strings.Contains(text, "Press p") ||
+		newer.PullRef != "hf:testorg/newer-repo:Q4_K_M@"+newerSHA {
 		t.Errorf("report text = %q", text)
 	}
 }

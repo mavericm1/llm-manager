@@ -736,6 +736,9 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		}
 		set, _ := value.(store.ModelSet)
 		m.setStatus("pulled %s", ModelDisplayID(set))
+		if opts.update != nil && len(opts.update.Catalog) > 0 {
+			return m.finishModelUpdate(*opts.update, set)
+		}
 		if m.tab == TabModels {
 			m.models.filter = ""
 		}

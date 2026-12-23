@@ -46,6 +46,12 @@ type ModelUpdateReport struct {
 	// LocalRev / RemoteRev are 12-character shortened commit SHAs.
 	LocalRev  string
 	RemoteRev string
+	// PullRef keeps the complete checked commit, not the display abbreviation.
+	PullRef   string
+	MMProj    string
+	LocalSet  store.ModelSet
+	Catalog   []store.DownloadableModel
+	Installed bool
 	// Newer reports whether the Hub's main branch moved past LocalRev.
 	Newer bool
 	// Err is the resolution error, when any.
@@ -107,6 +113,16 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 	}
 	wg.Wait()
 
+	linked, err := s.modelUpdateCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	installed := make(map[string]bool)
+	for _, set := range sets {
+		if isPinnedHubSet(set) {
+			installed[updateRef(set, set.Revision)+"|"+setProjector(set)] = true
+		}
+	}
 	// One report row per pinned set (deterministic display-ID order).
 	sort.Slice(sets, func(i, j int) bool { return ModelDisplayID(sets[i]) < ModelDisplayID(sets[j]) })
 	reports := make([]ModelUpdateReport, 0, len(sets))
@@ -116,6 +132,8 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 		}
 		t := repoTarget{org: set.Org, repo: set.Repo}
 		r := ModelUpdateReport{
+			LocalSet:  set,
+			MMProj:    setProjector(set),
 			DisplayID: ModelDisplayID(set),
 			Org:       set.Org,
 			Repo:      set.Repo,
@@ -125,7 +143,12 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 			r.Err = e
 		} else if sha := remote[t]; sha != "" {
 			r.RemoteRev = shortRev(sha)
-			r.Newer = sha != set.Revision
+			if sha != set.Revision {
+				r.PullRef = updateRef(set, sha)
+				r.Catalog = linked[set.SetDigest]
+				r.Installed = installed[r.PullRef+"|"+r.MMProj]
+				r.Newer = !r.Installed || len(r.Catalog) > 0
+			}
 		}
 		reports = append(reports, r)
 	}
@@ -146,9 +169,7 @@ func shortRev(rev string) string {
 	return rev
 }
 
-// formatModelUpdateReports renders the revision-check report, including how
-// to update the sets whose upstream moved (re-pull with the new revision or
-// without the pinned revision — never automatically).
+// formatModelUpdateReports describes the checked revisions before any pull.
 func formatModelUpdateReports(reports []ModelUpdateReport) string {
 	var b strings.Builder
 	if len(reports) == 0 {
@@ -161,6 +182,12 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 		switch {
 		case r.Err != "":
 			status = "check failed: " + r.Err
+		case r.Installed:
+			status = "latest already installed (" + r.RemoteRev + ")"
+			if r.Newer {
+				status += " · catalog update available"
+				newer++
+			}
 		case r.Newer:
 			status = "NEWER — remote main is at " + r.RemoteRev
 			newer++
@@ -169,9 +196,8 @@ func formatModelUpdateReports(reports []ModelUpdateReport) string {
 	}
 	fmt.Fprintf(&b, "\n%d model set(s) checked · %d with a newer revision.\n", len(reports), newer)
 	if newer > 0 {
-		b.WriteString("\nUpdates are NEVER applied automatically. To update a set, re-pull it\n")
-		b.WriteString("with the new revision (hf:<org>/<repo>@<remote-rev>) or without the\n")
-		b.WriteString("pinned revision (hf:<org>/<repo>) so the reference re-resolves to main.\n")
+		b.WriteString("\nPress p to choose an update and review its catalog entries.\n")
+		b.WriteString("Only the selected model is updated after confirmation.\n")
 	}
 	return b.String()
 }
@@ -192,6 +218,7 @@ func partialFamily(dest string) string {
 // disk: a <dest>.partial file, optionally with its resume-identity
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
+	UpdateFrom string
 	// Quant is the original selection for this exact destination, when known.
 	Quant  string
 	MMProj string
@@ -253,9 +280,10 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 	// those records, but they still identify the quant for a staged file.
 	records, _ := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
 	type selection struct {
-		ref     aliases.Ref
-		journal string
-		mmproj  string
+		ref        aliases.Ref
+		journal    string
+		updateFrom string
+		mmproj     string
 	}
 	byFamily := make(map[string]selection)
 	for _, rec := range records { // newest first
@@ -273,7 +301,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 		if len(dests) == 0 {
 			dests = []string{rec.DestPath}
 		}
-		sel := selection{ref: ref, journal: rec.Path, mmproj: journalProjector(rec, paths.ModelsDir())}
+		sel := selection{ref: ref, journal: rec.Path, updateFrom: rec.UpdateFrom, mmproj: journalProjector(rec, paths.ModelsDir())}
 		for _, dest := range dests {
 			key := partialFamily(dest)
 			if _, ok := byFamily[key]; !ok {
@@ -304,6 +332,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 			if ref.Org == org && ref.Repo == repo && aliases.IsCommitSHA(rev) && (!aliases.IsCommitSHA(ref.Rev) || ref.Rev == rev) {
 				pt.Quant = ref.Quant
 				pt.MMProj = sel.mmproj
+				pt.UpdateFrom = sel.updateFrom
 				pt.JournalPath = sel.journal
 			}
 		}

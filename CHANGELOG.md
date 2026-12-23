@@ -5,6 +5,7 @@
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
 - Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart. Resuming a vision model restores the selected projector, even when several share a filename.
 - Stopping a download keeps its resumable row without adding a failure. In Downloads, press `D` to discard one or all partial files for that model.
+- Hub revision checks now offer a confirmed pull of the selected update and show which catalog entries will follow it.
 - Added filtering to Engines and corrected progress for multi-archive installs and recipe downloads.
 - The TUI checks local model files at startup and when opening Models. In Infer, use the arrow keys or mouse to select a model and press `u` to unselect it without clearing the conversation.
 

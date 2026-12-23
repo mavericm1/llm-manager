@@ -78,7 +78,7 @@ func helpText() string {
 	b.WriteString("  D           discard one or all partial files for the selected model\n")
 	b.WriteString("              (confirm first, completed files are kept)\n")
 	b.WriteString("  U / u       check the selected model / ALL local models for a newer\n")
-	b.WriteString("              Hub revision (READ-ONLY report — never auto-updates)\n")
+	b.WriteString("              Hub revision · p in the report reviews an update before pulling\n")
 	b.WriteString("  d           remove a finished row from the recent list (files untouched)\n\n")
 	b.WriteString(titleStyle.Render("Infer") + "\n")
 	b.WriteString("  i / enter   type and send a prompt (streaming /v1/chat/completions)\n")

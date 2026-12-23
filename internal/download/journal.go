@@ -58,6 +58,8 @@ type ActivityRecord struct {
 	Label string `json:"label,omitempty"`
 	// MMProj is the resolved projector path, relative to the pinned model root.
 	MMProj string `json:"mmproj,omitempty"`
+	// UpdateFrom identifies the previous local set for a resumable update.
+	UpdateFrom string `json:"update_from,omitempty"`
 	// Phase / Detail / DestPath describe the latest progress event.
 	Phase    string `json:"phase,omitempty"`
 	Detail   string `json:"detail,omitempty"`
@@ -95,6 +97,7 @@ func ActivityDir(cacheHome string) string {
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
 type ActivityUpdate struct {
+	UpdateFrom   string
 	MMProj       string
 	CanonicalRef string
 	Phase        string
@@ -170,6 +173,9 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
 		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
+	if u.UpdateFrom != "" {
+		w.rec.UpdateFrom = u.UpdateFrom
+	}
 	if u.MMProj != "" {
 		w.rec.MMProj = u.MMProj
 	}

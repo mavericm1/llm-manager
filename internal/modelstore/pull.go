@@ -126,6 +126,8 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 
 // PullOptions controls one pull.
 type PullOptions struct {
+	// UpdateFrom is the original set digest for the activity journal only.
+	UpdateFrom string
 	// Quant is an explicit CLI quantization override (merged with the
 	// reference/alias quant by 1C; conflicting values are rejected there).
 	Quant string
@@ -202,6 +204,7 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
+				UpdateFrom:   opts.UpdateFrom,
 				MMProj:       p.MMProj,
 				Phase:        string(p.OverallPhase()),
 				Detail:       p.RelativePath,

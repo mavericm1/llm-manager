@@ -543,6 +543,9 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if row.Kind == downloadKindPartial && aliases.IsPLETable(row.DestPath) {
 			m.setStatus(aliases.PLETableWarning)
 		}
+		if len(row.Partials) > 0 && row.Partials[0].UpdateFrom != "" {
+			return m, m.resumeModelUpdate(row)
+		}
 		return m, m.pullForm(row.Ref, nil, row.MMProj)
 	case "x": // stop the selected active download (cancel its job)
 		if row.Kind == downloadKindExternal {
@@ -701,12 +704,7 @@ func (m *Model) checkModelUpdatesJob(org, repo string) tea.Cmd {
 			}
 			reports = filtered
 		}
-		title := "Model revision check (read-only)"
-		if org != "" {
-			title = "Model revision check — " + org + "/" + repo
-		}
-		m.setStatus("checked %d model set(s) — read-only, nothing was updated", len(reports))
-		return m.openModal(newViewerModal(title, formatModelUpdateReports(reports), m.width, m.height))
+		return m.showModelUpdates(reports)
 	})
 }
 
