@@ -135,6 +135,8 @@ type Model struct {
 	// Keep mouse hit-testing aligned with the last frame even if a job
 	// finishes between rendering and the next click.
 	progressVisible bool
+	progressID      int
+	rotateAt        time.Time
 
 	// Global live state (refreshed by the tick).
 	hw        hwdetect.Snapshot
@@ -841,13 +843,7 @@ func (m *Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return "loading…"
 	}
-	progress := ""
-	for _, j := range m.jobs.snapshot() {
-		if !j.Done {
-			progress = formatProgress(j, m.width)
-			break
-		}
-	}
+	progress := m.viewProgress(time.Now())
 	m.progressVisible = progress != ""
 	height := m.layoutHeight()
 	if height == 0 {

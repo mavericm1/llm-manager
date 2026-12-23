@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -901,5 +902,49 @@ func TestJobProgressDuringFilterAndModal(t *testing.T) {
 	lines = strings.Split(m.View(), "\n")
 	if m.modal == nil || len(lines) != m.height || !strings.Contains(lines[m.height-1], "engine update") {
 		t.Fatal("expected progress below help modal")
+	}
+}
+
+func TestProgressRotation(t *testing.T) {
+	m := newTestModel(t, TabEngines)
+	m.width = 40
+	start := func(label string) tea.Cmd {
+		id, finish := m.jobs.start(label, func(context.Context, jobEmitter) (any, error) { return nil, nil })
+		m.jobs.jobs[id].Percent = 75
+		return finish
+	}
+	now := time.Unix(100, 0)
+	check := func(seconds int, count, label string) {
+		t.Helper()
+		row := m.viewProgress(now.Add(time.Duration(seconds) * time.Second))
+		plain := ansiSGR.ReplaceAllString(row, "")
+		if lipglossWidth(row) > m.width || !strings.HasPrefix(plain, count) || !strings.Contains(plain, label) ||
+			!strings.Contains(plain, "75%") || !strings.Contains(plain, "█") {
+			t.Fatalf("at %ds expected %q and %q in %q", seconds, count, label, plain)
+		}
+	}
+	first := start("pull first")
+	check(0, "█", "pull first")
+	second := start("pull second")
+	third := start("install engine")
+	check(1, "[1/3]", "install engine")
+	check(3, "[1/3]", "install engine")
+	check(4, "[2/3]", "pull second")
+	check(7, "[3/3]", "pull first")
+	check(10, "[1/3]", "install engine")
+	fourth := start("pull fourth")
+	check(11, "[2/4]", "install engine")
+	third()
+	check(12, "[2/3]", "pull second")
+	m.width = 10
+	check(13, "█", "")
+	m.width = 40
+	second()
+	check(14, "[2/2]", "pull first")
+	first()
+	check(15, "█", "pull fourth")
+	fourth()
+	if row := m.viewProgress(now.Add(16 * time.Second)); row != "" {
+		t.Fatalf("idle row = %q", row)
 	}
 }

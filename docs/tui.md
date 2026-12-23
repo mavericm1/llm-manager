@@ -58,9 +58,10 @@ llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running
   that would overflow the terminal width are dropped (the keyboard
   shortcuts stay available).
 - **Job progress** appears above the footer while a job is running and
-  below any open dialog. The newest active job gets the row. The meter
-  and percentage come first so long names and paths can be clipped on
-  narrow terminals. Transfers use bytes when the total is known and
+  below any open dialog. When several TUI jobs are running, the row
+  cycles through them every three seconds. `[2/3]` means the second of
+  three active jobs. The meter and percentage precede long names and
+  paths so they stay visible on narrow terminals. Transfers use bytes when the total is known and
   fall back to member counts when available.
 - **Footer** — the last status (`✓`/`✗`) or contextual key hints, plus the
   clickable `[? Help]` and `[: Palette]` quick buttons; while a `/` filter

@@ -9,6 +9,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -174,6 +175,41 @@ func (r *jobRunner) snapshot() []jobProgress {
 		}
 	}
 	return out
+}
+
+// viewProgress rotates the single progress row on the existing UI refresh.
+// Track the job by ID so changes elsewhere in the list don't interrupt its turn.
+func (m *Model) viewProgress(now time.Time) string {
+	active := slices.DeleteFunc(m.jobs.snapshot(), func(j jobProgress) bool { return j.Done })
+	if len(active) < 2 {
+		m.progressID = 0
+		m.rotateAt = time.Time{}
+		if len(active) == 0 {
+			return ""
+		}
+		return formatProgress(active[0], m.width)
+	}
+
+	// Snapshots are newest first. If the current job finished, advance
+	// immediately to the next older job, wrapping back to the newest.
+	i := slices.IndexFunc(active, func(j jobProgress) bool { return j.ID <= m.progressID })
+	if i < 0 {
+		i = 0
+	}
+	if active[i].ID == m.progressID && !now.Before(m.rotateAt) {
+		i = (i + 1) % len(active)
+	}
+	if active[i].ID != m.progressID {
+		m.progressID = active[i].ID
+		m.rotateAt = now.Add(3 * time.Second)
+	}
+
+	count := fmt.Sprintf("[%d/%d] ", i+1, len(active))
+	// Keep room for at least a one-cell meter and " 100%".
+	if m.width < len(count)+6 {
+		count = ""
+	}
+	return mutedStyle.Render(count) + formatProgress(active[i], m.width-len(count))
 }
 
 // formatProgress puts the meter and percentage first so a long model
