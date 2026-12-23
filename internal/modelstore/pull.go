@@ -219,7 +219,9 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 	}
 	set, err := m.pullInternal(ctx, input, opts)
 	if rec != nil {
-		if err != nil {
+		if errors.Is(err, context.Canceled) {
+			rec.Finalize(download.ActivityStopped, "", nil)
+		} else if err != nil {
 			rec.Finalize(download.ActivityFailed, "", err)
 		} else {
 			rec.Finalize(download.ActivityComplete, pullActivityDisplay(set), nil)

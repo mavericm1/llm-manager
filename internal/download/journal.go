@@ -38,6 +38,7 @@ const (
 	ActivityActive   = "active"
 	ActivityComplete = "complete"
 	ActivityFailed   = "failed"
+	ActivityStopped  = "stopped"
 )
 
 // ActivityRecord is one on-disk pull-activity record.
@@ -71,7 +72,7 @@ type ActivityRecord struct {
 	// MembersDone / MembersTotal are the pull member counters.
 	MembersDone  int `json:"members_done"`
 	MembersTotal int `json:"members_total"`
-	// Status is active|complete|failed; Display is the published set
+	// Status is active|complete|failed|stopped; Display is the published set
 	// identity on completion; Err is the terminal failure ("" on success).
 	Status    string    `json:"status"`
 	Display   string    `json:"display,omitempty"`
@@ -196,8 +197,7 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 }
 
-// Finalize marks the terminal status (complete with the published display
-// identity, or failed with the error) and writes the final record.
+// Finalize marks the terminal status (complete, stopped or failed) and writes the final record.
 func (w *ActivityWriter) Finalize(status, display string, err error) {
 	if w == nil {
 		return

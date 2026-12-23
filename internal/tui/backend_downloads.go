@@ -452,11 +452,17 @@ func (s *Service) ListExternalDownloads() []download.ActivityRecord {
 			} else if rec.UpdatedAt.Before(cutoff) && rec.Path != "" {
 				_ = os.Remove(rec.Path)
 			}
-		case download.ActivityComplete, download.ActivityFailed:
+		case download.ActivityComplete, download.ActivityFailed, download.ActivityStopped:
 			if rec.UpdatedAt.Before(cutoff) {
 				if rec.Path != "" {
 					_ = os.Remove(rec.Path)
 				}
+				continue
+			}
+			// The partial row represents a stopped pull. Older journals
+			// stored cancellations as failed with a wrapped context error.
+			if rec.Status == download.ActivityStopped || (rec.Status == download.ActivityFailed &&
+				(rec.Err == context.Canceled.Error() || strings.HasSuffix(rec.Err, ": "+context.Canceled.Error()))) {
 				continue
 			}
 			out = append(out, rec)

@@ -688,6 +688,13 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		opts.OnProgress = pullProgressEmitter(emit)
 		return svc.PullModel(ctx, ref, opts)
 	}, func(value any, err error) tea.Cmd {
+		if errors.Is(err, context.Canceled) {
+			m.setStatus("stopped %s — press p to resume", ref)
+			if m.tab == TabHub && m.hub.inDownloads {
+				return m.refreshDownloads()
+			}
+			return nil
+		}
 		// When include-vision was requested on a repo with multiple mmproj
 		// files and no unambiguous selector was given, fetch the projector
 		// list and present a picker modal instead of forcing the user to

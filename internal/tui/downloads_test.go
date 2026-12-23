@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -899,7 +900,7 @@ func TestRestartGroupsInterruptedShards(t *testing.T) {
 			t.Fatalf("missing %s in %s", name, detail)
 		}
 	}
-	writer.Finalize(download.ActivityFailed, "", context.Canceled)
+	writer.Finalize(download.ActivityFailed, "", errors.New("checksum mismatch"))
 	m.Update(m.refreshDownloads()())
 	if rows := m.downloadsRows(); len(rows) != 1 || rows[0].Err == "" {
 		t.Fatal("failed journal entry should merge into its resumable row")
@@ -1043,6 +1044,52 @@ func TestDiscardAllPartialsForSelectedModel(t *testing.T) {
 	for _, path := range kept {
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+func TestStopPullKeepsOnlyResumableRows(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	paths := m.svc.effPaths()
+	for _, repo := range []string{"one", "two"} {
+		dir := filepath.Join(paths.ModelsDir(), "org", repo, strings.Repeat("a", 40))
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(dir, "model.gguf")
+		if err := os.WriteFile(dest+".partial", []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ref := "hf:org/" + repo
+		// A previous version recorded a manual stop as a wrapped failure.
+		w, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), ref, "", os.Getpid(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Update(download.ActivityUpdate{DestPath: dest})
+		w.Finalize(download.ActivityFailed, "", errors.New("download model.gguf: context canceled"))
+
+		cmd := m.startPullJob(ref, PullOpts{})
+		m.Update(key('x')) // cancel before the worker contacts the Hub
+		_, refresh := m.Update(cmd())
+		if refresh != nil {
+			m.Update(refresh())
+		}
+		if m.statusIsErr || len(m.downloads.recent) != 0 {
+			t.Errorf("manual stop marked as failure: %s, history %+v", m.statusMsg, m.downloads.recent)
+		}
+	}
+	for _, view := range []*Model{m, newDownloadsTestModel(t)} {
+		view.svc = m.svc
+		view.Update(view.refreshDownloads()())
+		rows := view.downloadsRows()
+		if len(rows) != 2 {
+			t.Fatalf("stopping two models left %d rows, want two", len(rows))
+		}
+		for _, row := range rows {
+			if row.Kind != downloadKindPartial || row.Err != "" {
+				t.Errorf("stop should be resumable: %+v", row)
+			}
 		}
 	}
 }

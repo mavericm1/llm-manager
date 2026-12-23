@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -432,7 +433,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case jobResult:
 		handler, ok := m.pending[msg.ID]
 		delete(m.pending, msg.ID)
-		if msg.Err != nil {
+		if errors.Is(msg.Err, context.Canceled) {
+			m.setStatus("stopped %s", msg.Label)
+			m.addActivity(fmt.Sprintf("job %s stopped", msg.Label))
+		} else if msg.Err != nil {
 			m.setStatusErr("%s: %v", msg.Label, msg.Err)
 			m.addActivity(fmt.Sprintf("job %s failed: %v", msg.Label, msg.Err))
 		} else {
