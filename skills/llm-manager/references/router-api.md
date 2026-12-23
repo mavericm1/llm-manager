@@ -127,6 +127,17 @@ curl -fsS http://127.0.0.1:8080/v1/embeddings \
   -H 'Content-Type: application/json' \
   -d '{"model":"embedder","input":"hello world"}'
 
+# Image generation (stable-diffusion.cpp / sd-server):
+curl -fsS http://127.0.0.1:8080/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"flux-dev","prompt":"a red fox in snow","size":"512x512"}'
+
+# Image edits (multipart/form-data; model is a form field):
+curl -fsS http://127.0.0.1:8080/v1/images/edits \
+  -F 'model=flux-dev' \
+  -F 'image=@./input.png' \
+  -F 'prompt=add winter snow'
+
 # Metrics (JSON):
 curl -fsS -H "Authorization: Bearer $KEY" \
   'http://127.0.0.1:8080/metrics?format=json'
@@ -148,12 +159,14 @@ non-empty string when no key is set and the bind is loopback).
 | 400 | `missing_model` | Body lacks a top-level string `"model"` field |
 | 400 | `endpoint_unsupported` | The resolved engine does not serve that endpoint (check `capabilities` on `/v1/models`) |
 | 401 | `missing_api_key` / `invalid_api_key` | Add/fix the `Authorization: Bearer` header |
+| 404 | `not_found` | Unknown `/v1/*` route |
 | 404 | `model_not_found` | `"model"` is not a catalog id — `llmmgr catalog list --json` |
 | 413 | `request_too_large` | Body exceeds `--max-body-mb` (default 16 MiB) |
 | 429 | `queue_full` | Admission queue full (default 32) — retry shortly or raise `--max-queue` |
+| 502 | `upstream_error` | Resident engine endpoint unreachable or failed before response headers — check `llmmgr logs <instance>` |
 | 503 | `model_unavailable` | Entry configured but **not provisioned**; the message carries the actionable reason (e.g. "model X is not available locally; run 'llmmgr pull …'" or "run 'llmmgr import <path>' …", or an engine/runtime_options problem) |
 | 503 | `insufficient_capacity` | The workload can never fit the available devices — free memory or choose a smaller model/quant |
-| 503 | `engine_start_failed` | Engine spawn/readiness failed — details stay in the manager logs (`llmmgr logs <instance>`), never in the response |
+| 503 | `engine_start_failed` | Engine spawn/readiness failed — details stay in the manager logs (`llmmgr logs <instance>`), never in the response; incompatible weights include a safe model-format hint |
 | 503 | `router_closing` | Router is shutting down |
 | 504 | `load_timeout` | Cold-load wait expired (`--load-timeout`, default 3m) — raise it for large cold models |
 

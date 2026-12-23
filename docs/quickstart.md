@@ -13,9 +13,9 @@ onboarding: [`../AGENTGUIDE.md`](../AGENTGUIDE.md) (frozen).
 
 **Prerequisites**
 
-- Linux x86_64 with [Nix](https://nixos.org) (flakes enabled).
-- Docker — only for the `driver-dependent` `cuda12` engine build (step 2).
-- An NVIDIA driver — only to *run* CUDA engines.
+- Linux (`x86_64` or `aarch64`) or Apple Silicon macOS (`darwin/aarch64`) with [Nix](https://nixos.org) (flakes enabled), or a prebuilt release binary from [`scripts/install.sh`](../scripts/install.sh).
+- Docker — only for containerized `driver-dependent` GPU source builds (`cuda12`/`vulkan`/`rocm` in step 2).
+- Host GPU driver/runtime — only to *run* GPU engines (NVIDIA driver for CUDA, Vulkan ICD/loader, Intel Level Zero + oneAPI for SYCL, AMD `/dev/kfd` + ROCm/HIP for ROCm, or Apple Silicon Metal on macOS).
 
 Throughout this guide, `./result/bin/llmmgr` is the freshly built binary;
 `nix run .#llmmgr -- <args>` is an equivalent drop-in.
@@ -71,8 +71,9 @@ seeing what fits THIS machine:
 ./result/bin/llmmgr engine install-prebuilt mistral.rs/prebuilt-cpu --activate
 ```
 
-`engine recipes` probes CPU features, glibc, the NVIDIA driver/SM coverage and
-Vulkan, prints `yes` / `no: <reason>` per recipe, and syncs the catalog into
+`engine recipes` probes OS/arch, CPU features, glibc, NVIDIA CUDA driver/SM
+coverage, Vulkan, Intel SYCL/Level Zero, AMD ROCm/HIP, and Apple Metal, prints
+`yes` / `no: <reason>` per recipe, and syncs the catalog into
 `knownRecipes.json` (opt out with `--no-sync`; `--mode prebuilt|build`,
 `--recipes-dir <dir>` and `--json` are available). A `mode = "build"` short
 name (e.g. `ik_llama.cpp/cpu-avx2`) is refused with a pointer to
@@ -288,7 +289,8 @@ This is strictly the **last resort** and never overrides your trust decisions:
   replaced);
 - the model format must be supported by the recipe (a safetensors model skips
   GGUF-only engines), `--gpu-layers 0` restricts to CPU backends and a
-  non-zero `--gpu-layers` requires a GPU (cuda/vulkan) backend.
+  non-zero `--gpu-layers` requires a GPU (`cuda`/`vulkan`/`metal`/`sycl`/`rocm`)
+  backend.
 
 `--explain` prints the cold-start report: the hardware evidence, every
 rejected recipe with its concrete reason, and the selected
@@ -427,14 +429,16 @@ ssh user@target 'llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activat
 - `fully-static` CPU engines (llama.cpp `cpu-generic`/`cpu-avx2`,
   ik_llama.cpp `cpu-avx2`, mistral.rs `cpu-generic`) are static musl ELFs —
   they run on **any** x86_64 Linux distro as-is.
-- `prebuilt-upstream` engines (llama.cpp `prebuilt-cpu`/`prebuilt-vulkan`/
-  `prebuilt-cuda12`, mistral.rs `prebuilt-cpu`/`prebuilt-cuda128-sm86`,
-  llamAmpere `prebuilt-cuda12-sm86`) are
-  the official upstream release binaries: they need glibc ≥ 2.35 (Ubuntu
-  22.04-class or newer) and, for the GPU variants, the host NVIDIA driver /
-  Vulkan loader only — **zero CUDA toolkit / Vulkan SDK** on the target. On
-  bare **NixOS** the installer's compatibility patch (step 2) repoints the
-  interpreter and extends the RPATH automatically at install time.
+- `prebuilt-upstream` engines are the official upstream release binaries:
+  for example, `llama.cpp/prebuilt-cpu` and `mistral.rs/prebuilt-cpu`/`prebuilt-cuda128-*`
+  require glibc ≥ 2.35 (Ubuntu 22.04-class), while `llama.cpp/prebuilt-cuda12`,
+  `prebuilt-cuda13`, and `stable-diffusion.cpp/prebuilt-*` require glibc ≥ 2.38
+  (Ubuntu 24.04-class), and SYCL/ROCm builds require glibc ≥ 2.39 — check
+  `llmmgr engine recipes --no-sync` for exact per-recipe ceilings. GPU variants
+  need only the host GPU driver/runtime (for CUDA/Vulkan, **zero CUDA toolkit
+  or Vulkan SDK** on the target). On bare **NixOS** the installer's
+  compatibility patch (step 2) repoints the interpreter and extends the RPATH
+  automatically at install time.
 - The portable `cuda12` build needs glibc ≥ 2.35 (Ubuntu 22.04-class or
   newer) and the host NVIDIA driver only — **zero CUDA toolkit** on the
   target. On bare **NixOS** targets, use the `cuda12-nixos-local` re-staged
@@ -461,6 +465,6 @@ with zero network on the target:
 
 ---
 
-Next: [`contracts/`](contracts/) for the frozen schemas,
-[`evidence/`](evidence/) for the empirical build/portability proofs, and
+Next: [`contracts/`](contracts/README.md) for the frozen schemas,
+[`evidence/`](evidence/README.md) for the empirical build/portability proofs, and
 [`../ARCHITECTURE.md`](../ARCHITECTURE.md) for the full design.

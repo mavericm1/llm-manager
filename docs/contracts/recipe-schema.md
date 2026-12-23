@@ -220,13 +220,13 @@ Required fields (exact vocabulary — see §8 for the cross-workstream list):
 
 | Key | Type | Rule |
 | --- | --- | --- |
-| `os` | string | REQUIRED. Must be `"linux"` (mandatory in v1). |
+| `os` | string | REQUIRED. `"linux"` or `"darwin"` (owner-approved Darwin/Metal amendment, ARCHITECTURE.md). |
 | `arch` | string | REQUIRED. `"x86_64"` or `"aarch64"`. |
-| `backend` | string | REQUIRED. `"cpu"`, `"cuda"`, `"vulkan"`, `"metal"`, `"sycl"` or `"rocm"`. |
+| `backend` | string | REQUIRED. `"cpu"`, `"cuda"`, `"vulkan"`, `"metal"`, `"sycl"`, `"rocm"` (or legacy `"hip"` for `managed-python`). |
 | `cpu_features` | array of strings | REQUIRED (may be empty). Lowercase Linux `/proc/cpuinfo` flag names (`^[a-z0-9]+(_[a-z0-9]+)*$`, e.g. `avx2`, `f16c`, `sse4_2`). No duplicates. Never inferred from variant labels. |
-| `linkage` | string | REQUIRED. `"fully-static"`, `"driver-dependent"` or `"prebuilt-upstream"`. `"prebuilt-upstream"` (owner-approved Option 1 amendment, ARCHITECTURE.md §5) is **only valid when `mode == "prebuilt"`** — it classifies a verified official upstream Linux release binary — and REQUIRES `glibc_min` exactly like `"driver-dependent"`; a `mode == "build"` recipe must declare `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
+| `linkage` | string | REQUIRED. `"fully-static"`, `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"`. `"prebuilt-upstream"` (owner-approved Option 1 amendment, ARCHITECTURE.md §5) and `"managed-python"` (owner-approved amendment, excluded from signed releases) are **only valid when `mode == "prebuilt"`**; a `mode == "build"` recipe must declare `"fully-static"` or `"driver-dependent"`. `"external"` is **rejected** in v1 recipes: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). |
 | `formats` | array of strings | REQUIRED, non-empty. Model format strings (e.g. `["gguf"]`), `^[a-z0-9][a-z0-9._+-]*$`. |
-| `glibc_min` | string | REQUIRED **iff** `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`: the minimum host glibc symbol version requirement, `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`). **MUST BE ABSENT** when `linkage == "fully-static"`. |
+| `glibc_min` | string | REQUIRED on `os == "linux"` **iff** `linkage` is `"driver-dependent"`, `"prebuilt-upstream"` or `"managed-python"`: the minimum host glibc symbol version requirement, `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`, `"2.35"`, `"2.38"`). **MUST BE ABSENT** when `linkage == "fully-static"` or `os == "darwin"`. |
 | `cuda` | table | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$` e.g. `"75"`, `"90"`, `"120a"`, no duplicates), `ptx_targets` (array, same pattern, may be empty). |
 | `vulkan` | table | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` or `"linked"`). |
 | `sycl` | table | Required only for native `sycl` on Linux x86_64 with `prebuilt-upstream` linkage. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |

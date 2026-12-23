@@ -184,16 +184,17 @@ nil-vs-set pointer states and extra-arg counts are distinguished.
 
 ```go
 type Capabilities struct {
-    Formats                []string   // supported model formats; empty = none
-    Architectures          []string   // nil = unknown, empty = tested-none (§2.1)
-    Backends               []string
-    Endpoints              []Endpoint // health, models, chat.completions, completions, embeddings
-    SupportsVision         bool
-    SupportsEmbeddings     bool
-    SupportsFlashAttention bool
-    SupportsKVCacheQuant   bool
-    SupportsStreaming      bool
-    SupportsGPULayers      bool       // CPU-only engines must report false
+    Formats                 []string   // supported model formats; empty = none
+    Architectures           []string   // nil = unknown, empty = tested-none (§2.1)
+    Backends                []string
+    Endpoints               []Endpoint // health, models, chat.completions, completions, embeddings, images.generations, images.edits
+    SupportsVision          bool
+    SupportsEmbeddings      bool
+    SupportsFlashAttention  bool
+    SupportsKVCacheQuant    bool
+    SupportsStreaming       bool
+    SupportsGPULayers       bool       // CPU-only engines must report false
+    SupportsImageGeneration bool       // diffusion engines (sd-server)
 }
 ```
 
@@ -234,8 +235,8 @@ Narrow by design (ARCHITECTURE.md §7: "a narrow internal interface rather
 than a general plugin framework"). Adapters are compiled in and resolved by
 `(Name, Version)` through `Registry` (`Register`, `Lookup`, `Latest`);
 duplicate `(name, version)` registrations are rejected. One implementation
-exists per engine family (1K: `llama-server`; later: `ik_llama.cpp`,
-`mistral.rs`).
+exists per engine family (`llama-server`, `ik-llama-server`, `mistralrs`,
+`sd-server`, and `seppia`).
 
 - `BuildCmd` validates the workload and host/port, then produces a
   `CmdSpec`: the executable path, an argument vector of individual
