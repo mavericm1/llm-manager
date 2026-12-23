@@ -825,3 +825,32 @@ func TestConcurrentPullProgressMatchesFooter(t *testing.T) {
 	})
 	cmd()
 }
+
+func TestPauseWholePull(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	defer m.jobs.CancelAll()
+	ref := "hf:org/shards"
+	_, done := startBlockingPullJob(m, ref)
+	tr := m.svc.DownloadTracker()
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "one"})
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "two"})
+	tr.Register(download.TransferMeta{Label: "other", DestPath: "unrelated"})
+	m.Update(key(' '))
+	tr.Register(download.TransferMeta{Label: ref, DestPath: "queued"})
+	for _, info := range tr.Snapshot() {
+		if info.Paused != (info.Label == ref) {
+			t.Errorf("%s paused = %v", info.DestPath, info.Paused)
+		}
+	}
+	if row := m.downloadsRows()[0]; !row.Paused || row.Phase != "paused" || !strings.Contains(m.viewProgress(time.Now()), "paused") {
+		t.Error("paused pull still looks active")
+	}
+	m.Update(key(' '))
+	for _, info := range tr.Snapshot() {
+		if info.Paused {
+			t.Errorf("%s still paused", info.DestPath)
+		}
+	}
+	m.jobs.CancelAll()
+	<-done
+}

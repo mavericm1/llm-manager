@@ -277,3 +277,55 @@ func TestDownloadWithoutTrackerIsUnchanged(t *testing.T) {
 		t.Errorf("Transfers = %v, want nil without a tracker", got)
 	}
 }
+
+func TestPausedPullBlocksQueuedRequests(t *testing.T) {
+	tr := NewTracker()
+	const label = "model"
+	first := tr.Register(TransferMeta{Label: label})
+	if !tr.SetLabelPaused(label, true) {
+		t.Fatal("could not pause model")
+	}
+	tr.Unregister(first)
+	// No shard is currently registered. The next worker must still wait.
+	content := testPayload(t)
+	requests := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	c := newTestClient()
+	c.Tracker = tr
+	dest := filepath.Join(t.TempDir(), "shard")
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Download(ctx, Request{
+			URLs: []string{srv.URL + "/shard"}, DestPath: dest, Label: label,
+			ExpectedSHA256: hexSHA256(content), ExpectedSize: int64(len(content)),
+		})
+		done <- err
+	}()
+	for {
+		if info, ok := tr.FindByLabel(label); ok && info.Paused {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("queued shard never paused")
+		case err := <-done:
+			t.Fatalf("download ended before resume: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	select {
+	case <-requests:
+		t.Fatal("queued shard started a request while paused")
+	case <-time.After(50 * time.Millisecond):
+	}
+	tr.SetLabelPaused(label, false)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -270,6 +270,12 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
+			// A queued shard or retry may already be paused before its request.
+			if ts.gate != nil {
+				if err := ts.gate(); err != nil {
+					return Result{}, err
+				}
+			}
 			res, out, err := c.attemptOnce(ctx, ts, current)
 			if ts.urlOverride != "" {
 				current = ts.urlOverride
@@ -511,6 +517,12 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			// A pause may have arrived during a blocking network read.
+			if gate != nil {
+				if err := gate(); err != nil {
+					return err
+				}
+			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return fmt.Errorf("download: write %s: %w", partialPath, werr)
 			}

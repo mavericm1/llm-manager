@@ -680,6 +680,7 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		opts.Label = ref
 	}
 	return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
+		defer svc.DownloadTracker().SetLabelPaused(opts.Label, false)
 		opts.OnProgress = pullProgressEmitter(emit)
 		return svc.PullModel(ctx, ref, opts)
 	}, func(value any, err error) tea.Cmd {

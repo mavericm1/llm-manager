@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,7 +188,7 @@ func (m *Model) viewProgress(now time.Time) string {
 		if len(active) == 0 {
 			return ""
 		}
-		return formatProgress(active[0], m.width)
+		return m.jobLine(active[0], m.width)
 	}
 
 	// Snapshots are newest first. If the current job finished, advance
@@ -209,7 +210,15 @@ func (m *Model) viewProgress(now time.Time) string {
 	if m.width < len(count)+6 {
 		count = ""
 	}
-	return mutedStyle.Render(count) + formatProgress(active[i], m.width-len(count))
+	return mutedStyle.Render(count) + m.jobLine(active[i], m.width-len(count))
+}
+
+func (m *Model) jobLine(j jobProgress, width int) string {
+	if ref, pull := strings.CutPrefix(j.Label, "pull "); pull && m.svc.DownloadTracker().LabelPaused(ref) {
+		j.Label = "paused · " + ref
+		j.Phase = ""
+	}
+	return formatProgress(j, width)
 }
 
 // formatProgress puts the meter and percentage first so a long model

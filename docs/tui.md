@@ -183,6 +183,12 @@ recycled PID is never signalled.
 
 ### 2. Models — the local store
 
+At startup and each time you open or refresh Models, the TUI checks that
+each file exists at its configured location and matches its recorded size.
+It flags unavailable models and keeps their inventory entries. Press Enter
+to inspect the expected paths. Restore the files or correct the storage
+path in Config, then press F5 to recheck.
+
 | Key | Action |
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
@@ -253,7 +259,7 @@ verification or model validation may still be running.
 | `/` | filter (label / ref / phase / path) — `Esc` clears |
 | `p` | pull / resume the selected ref (opens the pull form when no ref is known) |
 | `x` | stop the selected active download (cancels the job; re-pull resumes from the `.partial`) |
-| `Space` | pause / resume the selected active download — the tracker pauses the streaming transfer **between chunk writes**; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
+| `Space` | pause / resume the selected active download — the tracker pauses **all files** in the selected pull between chunks, including queued transfers; when the transfer is not streaming yet (resolving/probing/verifying) it stops with a note that re-pulling resumes |
 | `Enter` | detail viewer (bytes, resumed-from, phase, elapsed, bookkeeping path) |
 | `D` | discard the selected partial (confirm; deletes the `.partial` **and** its bookkeeping — the next pull starts from byte 0; the final destination is never touched) |
 | `U` / `u` | check the selected model / **all** local models for a newer Hub revision (see below) |

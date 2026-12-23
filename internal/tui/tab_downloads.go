@@ -209,8 +209,12 @@ func (m *Model) downloadsRows() []downloadRow {
 			row.Org, row.Repo = hfRefOrgRepo(ref)
 			// Live tracker state (pause flag + resumed-from) when the
 			// member transfer is registered.
-			if info, ok := m.svc.DownloadTracker().FindByLabel(ref); ok {
-				row.Paused = info.Paused
+			tr := m.svc.DownloadTracker()
+			row.Paused = tr.LabelPaused(ref)
+			if row.Paused && !j.Canceled {
+				row.Phase = "paused"
+			}
+			if info, ok := tr.FindByLabel(ref); ok {
 				row.ResumedFrom = info.ResumedFrom
 			}
 			rows = append(rows, row)
@@ -519,21 +523,19 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		tr := m.svc.DownloadTracker()
-		info, registered := tr.FindByLabel(row.Ref)
-		if !registered {
+		if row.Paused {
+			tr.SetLabelPaused(row.Ref, false)
+			m.setStatus("resumed %s", row.Ref)
+			return m, nil
+		}
+		if !tr.SetLabelPaused(row.Ref, true) {
 			// Not streaming yet (resolving/probing/verifying): stop with
 			// a note — re-pulling resumes from the .partial.
 			m.jobs.Cancel(row.JobID)
 			m.setStatus("no active transfer to pause — stopped %s; re-pull (p) resumes from the .partial", row.Label)
 			return m, nil
 		}
-		if info.Paused {
-			tr.Unpause(info.ID)
-			m.setStatus("resumed %s", row.Ref)
-		} else {
-			tr.Pause(info.ID)
-			m.setStatus("paused %s — space resumes; the .partial stays resumable", row.Ref)
-		}
+		m.setStatus("paused %s — space resumes; the .partial stays resumable", row.Ref)
 		return m, nil
 	case "enter": // detail viewer
 		return m, m.openModal(newViewerModal("Download — "+row.Label, m.formatDownloadDetail(row), m.width, m.height))
