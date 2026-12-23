@@ -4,7 +4,7 @@
 
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
 - Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart. Resuming a vision model restores the selected projector, even when several share a filename.
-- Stopping a download keeps its resumable row without adding a failure. In Downloads, press `D` to discard one or all partial files for that model.
+- Stopping a download keeps its resumable row without adding a failure. In Downloads, press `D` to discard one partial file or the whole download, including completed shards and vision files. Shared files are kept.
 - GGUF updates distinguish same-quant releases by path and hash. Hub selections and resumed pulls keep the chosen file. The CLI accepts `pull --gguf-file`.
 - Hub revision checks now offer a confirmed pull of the selected update and show which catalog entries will follow it.
 - Added filtering to Engines and corrected progress for multi-archive installs and recipe downloads.

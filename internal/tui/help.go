@@ -75,7 +75,7 @@ func helpText() string {
 	b.WriteString("              transfer is not streaming yet)\n")
 	b.WriteString("  enter       detail viewer (bytes, resumed-from, phase, elapsed,\n")
 	b.WriteString("              bookkeeping path)\n")
-	b.WriteString("  D           discard one or all partial files for the selected model\n")
+	b.WriteString("  D           discard the download (including completed files) or one partial file\n")
 	b.WriteString("              (confirm first, completed files are kept)\n")
 	b.WriteString("  U / u       check the selected model / ALL local models for a newer\n")
 	b.WriteString("              Hub revision · p in the report reviews an update before pulling\n")

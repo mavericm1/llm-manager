@@ -15,8 +15,10 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -600,20 +602,20 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if len(row.Partials) == 1 {
-			return m, m.confirmDiscardPartials(row.Label, row.Partials)
+			return m, m.confirmDiscardPartials(row.Label, row.Partials, true)
 		}
 		actions := []paletteAction{{
-			Title: fmt.Sprintf("Discard all %d partial files", len(row.Partials)),
-			Hint:  HumanBytes(row.Size),
-			Run:   func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, row.Partials) },
+			Title: "Discard all files for this download",
+			Hint:  "includes completed files",
+			Run:   func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, row.Partials, true) },
 		}}
 		for _, pt := range row.Partials {
 			actions = append(actions, paletteAction{
 				Title: filepath.Base(pt.DestPath), Hint: HumanBytes(pt.Size),
-				Run: func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, []PartialTransfer{pt}) },
+				Run: func(m *Model) tea.Cmd { return m.confirmDiscardPartials(row.Label, []PartialTransfer{pt}, false) },
 			})
 		}
-		picker := newPickerModal("Discard partial files for this model", actions)
+		picker := newPickerModal("Discard download or one partial file", actions)
 		picker.cursor = 1 // Keep the first individual file selected by default.
 		return m, m.openModal(picker)
 	case "U": // check the selected model for a newer revision
@@ -656,8 +658,19 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) confirmDiscardPartials(label string, files []PartialTransfer) tea.Cmd {
+func (m *Model) confirmDiscardPartials(label string, files []PartialTransfer, all bool) tea.Cmd {
 	svc := m.svc
+	var completed map[string]os.FileInfo
+	if all {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var err error
+		completed, err = svc.completedForDiscard(ctx, files)
+		if err != nil {
+			m.setStatusErr("discard: %v", err)
+			return nil
+		}
+	}
 	var total int64
 	var listing strings.Builder
 	for _, pt := range files {
@@ -665,17 +678,28 @@ func (m *Model) confirmDiscardPartials(label string, files []PartialTransfer) te
 		fmt.Fprintf(&listing, "\n%s", pt.PartialPath)
 	}
 	target := filepath.Base(files[0].PartialPath)
-	if len(files) > 1 {
-		target = fmt.Sprintf("all %d partial files", len(files))
+	if all {
+		target = fmt.Sprintf("%d partial files", len(files))
+		if len(files) == 1 {
+			target = "1 partial file"
+		}
+		if len(completed) > 0 {
+			target = fmt.Sprintf("%d files including %d completed", len(files)+len(completed), len(completed))
+			listing.WriteString("\n\nCompleted files to remove")
+			for _, path := range slices.Sorted(maps.Keys(completed)) {
+				total += completed[path].Size()
+				fmt.Fprintf(&listing, "\n%s", path)
+			}
+		}
 	}
 	return m.openModal(&confirmModal{
-		title: "Discard partial files",
+		title: "Discard download files",
 		body: fmt.Sprintf("Discard %s (%s) for %s?\n\n"+
-			"These files will restart from zero. Completed files will be kept.\n%s",
+			"Only the files listed below and their resume data will be removed.\n%s",
 			target, HumanBytes(total), label, listing.String()),
 		onConfirm: func(m *Model) tea.Cmd {
-			return m.startJob("discard partials", func(ctx context.Context, _ jobEmitter) (any, error) {
-				return nil, svc.discardPartials(ctx, files)
+			return m.startJob("discard download", func(ctx context.Context, _ jobEmitter) (any, error) {
+				return nil, svc.discardPartials(ctx, files, completed)
 			}, func(_ any, err error) tea.Cmd {
 				if err != nil {
 					m.setStatusErr("discard: %v", err)

@@ -206,6 +206,7 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
 				CanonicalRef: p.CanonicalRef,
+				Downloaded:   p.Phase == PullPhaseComplete && p.RelativePath != "",
 				UpdateFrom:   opts.UpdateFrom,
 				GGUFFile:     opts.GGUFFile,
 				MMProj:       p.MMProj,

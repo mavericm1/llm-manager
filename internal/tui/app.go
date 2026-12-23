@@ -974,7 +974,7 @@ func (m *Model) tabHint() string {
 		return "enter inspect · r run · i import · I scan-import · p pull · a aliases · c catalog · e explain · b bench · o optimize · d remove · g/G top/bottom · / filter · ? help"
 	case TabHub:
 		if m.hub.inDownloads {
-			return "Esc hub · j/k move · p pull/resume · x stop · space pause/resume · Enter detail · D discard partial · U/u check updates · / filter · r refresh · d drop finished"
+			return "Esc hub · j/k move · p pull/resume · x stop · space pause/resume · Enter detail · D discard · U/u check updates · / filter · r refresh · d drop finished"
 		}
 		if m.hub.inQuants {
 			return "j/k move · Enter/p pull · a alias · c catalog · q other ref · D downloads · r reload · Esc back"

@@ -35,6 +35,12 @@ func ModelLockKey(org, repo, rev string) string {
 	return org + "/" + repo + "@" + rev
 }
 
+// LockModel serializes cleanup of interrupted downloads with Pull and Remove.
+// The caller must release the returned lock with Unlock.
+func (m *Manager) LockModel(ctx context.Context, org, repo, rev string) (*ModelLock, error) {
+	return acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(org, repo, rev))
+}
+
 // acquireModelLock acquires the exclusive per-model flock for key. The lock
 // file is <locksDir>/model-<sha256(key)>.lock; the key is hashed so any
 // safe or long identity maps to a fixed-size, filename-safe lock name.

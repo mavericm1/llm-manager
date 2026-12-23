@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -1093,5 +1094,122 @@ func TestStopPullKeepsOnlyResumableRows(t *testing.T) {
 				t.Errorf("stop should be resumable: %+v", row)
 			}
 		}
+	}
+}
+
+func TestDiscardDownloadIncludesCompletedMembers(t *testing.T) {
+	for _, mode := range []string{"discard", "resume", "legacy", "installed", "other interrupted pull", "changed", "single file"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newDownloadsTestModel(t)
+			paths := m.svc.effPaths()
+			rev := strings.Repeat("a", 40)
+			dir := filepath.Join(paths.ModelsDir(), "org", "repo", rev)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name string) string {
+				t.Helper()
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, []byte("stub"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			newPull := func(quant string) *download.ActivityWriter {
+				t.Helper()
+				w, err := download.NewActivityWriter(download.ActivityDir(paths.CacheHome()), "hf:org/repo:"+quant, "", os.Getpid(), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return w
+			}
+			reused := write("tokenizer.json")
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(reused, old, old); err != nil {
+				t.Fatal(err)
+			}
+			w := newPull("Q4_K_M")
+			partial := write("model-00001-of-00002.gguf.partial")
+			shard := write("model-00002-of-00002.gguf")
+			projector := write("mmproj-F16.gguf")
+			if mode == "installed" {
+				seedLocalModelSet(t, m, "org", "repo", rev, "Q8_0", "mmproj-F16.gguf", true, nil)
+			}
+			other := write("mmproj-BF16.gguf")
+			for _, p := range []string{shard, projector} {
+				w.Update(download.ActivityUpdate{DestPath: p, Downloaded: true})
+			}
+			w.Update(download.ActivityUpdate{DestPath: reused})
+			w.Update(download.ActivityUpdate{DestPath: strings.TrimSuffix(partial, ".partial")})
+			if mode == "single file" {
+				second := write("more.gguf.partial")
+				w.Update(download.ActivityUpdate{DestPath: strings.TrimSuffix(second, ".partial")})
+			}
+			w.Finalize(download.ActivityStopped, "", nil)
+			switch mode {
+			case "resume":
+				w = newPull("Q4_K_M")
+				for _, p := range []string{shard, projector, strings.TrimSuffix(partial, ".partial")} {
+					w.Update(download.ActivityUpdate{DestPath: p})
+				}
+				w.Finalize(download.ActivityStopped, "", nil)
+			case "legacy":
+				records, err := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
+				if err != nil || len(records) != 1 {
+					t.Fatalf("journal records: %v %v", records, err)
+				}
+				rec := records[0]
+				rec.Downloaded = nil
+				rec.StartedAt = time.Now().Add(-time.Minute)
+				data, err := json.Marshal(rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(w.Path(), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "other interrupted pull":
+				another := newPull("Q8_0")
+				another.Update(download.ActivityUpdate{DestPath: projector})
+				another.Update(download.ActivityUpdate{DestPath: strings.TrimSuffix(write("other.gguf.partial"), ".partial")})
+				another.Finalize(download.ActivityStopped, "", nil)
+			}
+			m.Update(m.refreshDownloads()())
+			m.downloads.filter = "model-00001"
+			m.Update(key('D'))
+			if mode == "single file" {
+				m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			}
+			c, ok := m.modal.(*confirmModal)
+			if !ok {
+				t.Fatalf("expected confirmation, got %T", m.modal)
+			}
+			keepProjector := mode == "installed" || mode == "other interrupted pull" || mode == "single file"
+			if strings.Contains(c.body, projector) == keepProjector || strings.Contains(c.body, reused) || strings.Contains(c.body, other) || strings.Contains(c.body, shard) == (mode == "single file") {
+				t.Fatalf("unexpected confirmation %s", c.body)
+			}
+			if !keepProjector && !strings.Contains(c.body, "12 B") {
+				t.Fatalf("missing total including completed files: %s", c.body)
+			}
+			if mode == "changed" {
+				if err := os.WriteFile(projector, []byte("replacement"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, cmd := m.Update(key('y'))
+			m.Update(cmd())
+			if m.statusIsErr != (mode == "changed") {
+				t.Fatalf("unexpected result: %s", m.statusMsg)
+			}
+			for path, keep := range map[string]bool{
+				other: true, reused: true, projector: keepProjector, shard: mode == "single file",
+				partial: mode == "single file" && !strings.Contains(c.body, partial),
+			} {
+				_, err := os.Stat(path)
+				if (keep || mode == "changed") != (err == nil) {
+					t.Errorf("unexpected file state for %s: %v", path, err)
+				}
+			}
+		})
 	}
 }

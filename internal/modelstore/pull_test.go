@@ -324,6 +324,9 @@ func TestPullSplitShardsAndMMProj(t *testing.T) {
 			return
 		}
 		r := records[0]
+		if p.Phase == PullPhaseComplete && p.RelativePath != "" && r.Downloaded[p.DestPath].Size != p.TotalBytes {
+			t.Errorf("missing completed file in journal: %s", p.RelativePath)
+		}
 		if r.MMProj != "mmproj-model-f16.gguf" {
 			t.Errorf("journal projector = %q before all members finish", r.MMProj)
 		}

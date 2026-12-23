@@ -25,6 +25,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -432,9 +433,21 @@ func (s *Service) partialBookkeepingIndex() (map[string]string, map[string]int64
 	return byDest, sizes
 }
 
+func (s *Service) completedForDiscard(ctx context.Context, files []PartialTransfer) (map[string]fs.FileInfo, error) {
+	paths := s.effPaths()
+	org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), files[0].DestPath)
+	selected := make(map[string]string)
+	for _, pt := range files {
+		if pt.JournalPath != "" {
+			selected[pt.DestPath] = pt.JournalPath
+		}
+	}
+	return modelstore.NewManager(paths, s.Stores(), nil, nil).DiscardableMembers(ctx, org, repo, rev, selected)
+}
+
 // Recheck every selected member after confirmation, before removing any files.
 // A pull may have resumed in another terminal while the picker was open.
-func (s *Service) discardPartials(ctx context.Context, files []PartialTransfer) error {
+func (s *Service) discardPartials(ctx context.Context, files []PartialTransfer, completed map[string]fs.FileInfo) error {
 	active := make(map[string]bool)
 	for _, tr := range s.DownloadTracker().Snapshot() {
 		active[partialFamily(tr.DestPath)] = true
@@ -451,9 +464,48 @@ func (s *Service) discardPartials(ctx context.Context, files []PartialTransfer) 
 		if active[partialFamily(pt.DestPath)] {
 			return fmt.Errorf("download is active, stop it before discarding files")
 		}
+	}
+	for dest := range completed {
+		if active[partialFamily(dest)] {
+			return fmt.Errorf("download is active, stop it before discarding files")
+		}
+	}
+	paths := s.effPaths()
+	org, repo, rev := partialOrgRepoRev(paths.ModelsDir(), files[0].DestPath)
+	if aliases.IsCommitSHA(rev) {
+		lockCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		lock, err := modelstore.NewManager(paths, s.Stores(), nil, nil).LockModel(lockCtx, org, repo, rev)
+		if err != nil {
+			return fmt.Errorf("cannot lock model for discard: %w", err)
+		}
+		defer lock.Unlock()
+	}
+	for _, pt := range files {
 		info, err := os.Lstat(pt.PartialPath)
 		if err != nil || !info.Mode().IsRegular() || info.Size() != pt.Size || !info.ModTime().Equal(pt.ModifiedAt) {
 			return fmt.Errorf("%s changed, refresh and try again", filepath.Base(pt.PartialPath))
+		}
+	}
+	if len(completed) > 0 {
+		current, err := s.completedForDiscard(ctx, files)
+		if err != nil {
+			return err
+		}
+		for path, old := range completed {
+			fi := current[path]
+			if fi == nil || !os.SameFile(old, fi) || old.Size() != fi.Size() || !old.ModTime().Equal(fi.ModTime()) {
+				return fmt.Errorf("%s changed or is in use, refresh and try again", filepath.Base(path))
+			}
+		}
+		// Leave the resumable row intact if removing a completed member fails.
+		for path := range completed {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil {
+				return fmt.Errorf("discard completed member: %w", err)
+			}
 		}
 	}
 	for i, pt := range files {
@@ -500,6 +552,21 @@ func (s *Service) DiscardPartialTransfer(partialPath string) error {
 // dead active records) are kept for the Downloads tab's recent history.
 const activityRecordRetention = 7 * 24 * time.Hour
 
+// Preserve the manifest for as long as a download can be resumed or discarded.
+func expiredActivity(rec download.ActivityRecord, cutoff time.Time) bool {
+	if !rec.UpdatedAt.Before(cutoff) {
+		return false
+	}
+	if rec.Status != download.ActivityComplete {
+		for _, dest := range rec.DestPaths {
+			if _, err := os.Lstat(dest + ".partial"); err == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ListExternalDownloads returns the pull-activity journal records written
 // by model pulls in OTHER processes (CLI `llmmgr pull` / `run`), plus this
 // process's own terminal records (the tab deduplicates against its live
@@ -525,11 +592,11 @@ func (s *Service) ListExternalDownloads() []download.ActivityRecord {
 		case download.ActivityActive:
 			if activityAlive(rec) {
 				out = append(out, rec)
-			} else if rec.UpdatedAt.Before(cutoff) && rec.Path != "" {
+			} else if expiredActivity(rec, cutoff) && rec.Path != "" {
 				_ = os.Remove(rec.Path)
 			}
 		case download.ActivityComplete, download.ActivityFailed, download.ActivityStopped:
-			if rec.UpdatedAt.Before(cutoff) {
+			if expiredActivity(rec, cutoff) {
 				if rec.Path != "" {
 					_ = os.Remove(rec.Path)
 				}

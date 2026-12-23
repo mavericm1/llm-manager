@@ -41,6 +41,13 @@ const (
 	ActivityStopped  = "stopped"
 )
 
+// DownloadedFile identifies a file published by this attempt, excluding
+// pre-existing members that the pull merely checked and reused.
+type DownloadedFile struct {
+	Size       int64     `json:"size"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
+
 // ActivityRecord is one on-disk pull-activity record.
 type ActivityRecord struct {
 	// PID / ProcStartTime identify the writing process (liveness is
@@ -68,6 +75,9 @@ type ActivityRecord struct {
 	// DestPaths remembers all members so a restarted UI can associate
 	// interrupted shards and companion files with this pull.
 	DestPaths []string `json:"dest_paths,omitempty"`
+	// An empty map distinguishes a new pull with no completions from a
+	// legacy record (nil) that didn't track individual completions.
+	Downloaded map[string]DownloadedFile `json:"downloaded"`
 	// Byte counters of the latest progress event.
 	BytesDone   int64 `json:"bytes_done"`
 	TotalBytes  int64 `json:"total_bytes"`
@@ -98,6 +108,7 @@ func ActivityDir(cacheHome string) string {
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
 type ActivityUpdate struct {
+	Downloaded   bool
 	GGUFFile     string
 	UpdateFrom   string
 	MMProj       string
@@ -149,6 +160,7 @@ func NewActivityWriter(dir, ref, label string, pid int, procStart uint64) (*Acti
 			Ref: ref, Label: label,
 			Phase: "resolving", Status: ActivityActive,
 			StartedAt: now, UpdatedAt: now,
+			Downloaded: make(map[string]DownloadedFile),
 		},
 	}
 	w.rec.Path = w.path
@@ -193,6 +205,12 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	w.rec.Detail = u.Detail
 	if u.DestPath != "" {
 		w.rec.DestPath = u.DestPath
+		if u.Downloaded {
+			if info, err := os.Lstat(u.DestPath); err == nil && info.Mode().IsRegular() {
+				w.rec.Downloaded[u.DestPath] = DownloadedFile{Size: info.Size(), ModifiedAt: info.ModTime()}
+				changed = true
+			}
+		}
 		if !w.seen[u.DestPath] {
 			w.seen[u.DestPath] = true
 			w.rec.DestPaths = append(w.rec.DestPaths, u.DestPath)
