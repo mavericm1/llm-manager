@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.3 (unreleased)
 
 - New GGUF imports keep copies, symlinks and projector combinations separate. Reimporting adds aliases and reports conflicts.
 - Pinned downloads respect quantization and vision options. Removing a model distinguishes identical filenames in different directories.
