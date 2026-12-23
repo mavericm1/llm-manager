@@ -857,3 +857,26 @@ func TestOfflineLocalBuildChecksSavedPlatform(t *testing.T) {
 		t.Fatalf("matching local build: %+v, %v", dec, err)
 	}
 }
+
+func TestVLLMRequiresExplicitSelection(t *testing.T) {
+	req := baseRequest(withRTX3090(baseSnapshot()), smallModel())
+	req.Model.Format = "safetensors"
+	a := baseArtifact("vllm", "prebuilt-cuda13", "cuda")
+	in := installRecord(a)
+	in.Adapter = "vllm"
+	in.Origin = store.OriginPrebuiltUpstream
+	in.Linkage = store.LinkageManagedPython
+	in.Compatibility = &store.CompatibilitySummary{OS: a.OS, Arch: a.Arch, Linkage: in.Linkage, Backend: a.Backend, CUDA: a.CUDA, Formats: []string{"safetensors"}}
+	req.Inventory.Installs[in.Digest] = in
+	if _, err := Resolve(req); err == nil {
+		t.Fatal("automatic selection included vllm")
+	}
+	req.EngineFamily = "vllm"
+	if dec, err := Resolve(req); err != nil {
+		t.Fatalf("%v: %+v", err, dec.Rejections)
+	}
+	req.Model.Format = "gguf"
+	if _, err := Resolve(req); err == nil {
+		t.Fatal("selected vllm for GGUF")
+	}
+}

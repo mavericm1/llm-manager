@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
@@ -253,11 +254,12 @@ type waitGroup struct {
 // placementRequest builds the 3F placement request for the group's workload.
 func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
 	return PlacementRequest{
-		Backend:     g.workload.Engine.Backend,
-		Estimate:    g.estimate,
-		Policy:      cfg.PlacementPolicy,
-		AllowedGPUs: cfg.AllowedGPUs,
-		LayerCount:  g.workload.ModelSet.Metadata.LayerCount,
+		ExclusiveGPU: g.workload.Engine.Adapter == vllm.AdapterName,
+		Backend:      g.workload.Engine.Backend,
+		Estimate:     g.estimate,
+		Policy:       cfg.PlacementPolicy,
+		AllowedGPUs:  cfg.AllowedGPUs,
+		LayerCount:   g.workload.ModelSet.Metadata.LayerCount,
 	}
 }
 

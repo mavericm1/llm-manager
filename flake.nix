@@ -156,6 +156,7 @@
               curl
               jq
               python3
+              uv # Regenerate the managed vLLM dependency lock
               shellcheck
               bash
               coreutils

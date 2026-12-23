@@ -686,8 +686,8 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 }
 
 // Managed Python requires a dedicated adapter that verifies and supervises
-// the private runtime. No such adapter ships with this build.
-var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available in this build")
+// the private runtime. Only the pinned direct vLLM recipe qualifies.
+var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available for this recipe")
 
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
@@ -696,7 +696,16 @@ var errNoPythonAdapter = errors.New("installer: no managed Python adapter is ava
 // directory (the stored record is never trusted blindly).
 func verifyInstalledExecutable(install store.EngineInstall) error {
 	if install.Linkage == store.LinkageManagedPython {
-		return errNoPythonAdapter
+		if install.Name != "vllm" || install.Adapter != "vllm" || install.ExecutablePath != vllmPython {
+			return errNoPythonAdapter
+		}
+		got, err := vllmRuntimeDigest(install.InstallDir)
+		if err != nil {
+			return err
+		}
+		if got != install.PythonRuntimeSHA256 {
+			return fmt.Errorf("%w: vllm runtime", ErrExecutableDigestMismatch)
+		}
 	}
 	rel, err := install.RelativeExecutablePath()
 	if err != nil {
@@ -742,6 +751,10 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 	if artifact.Linkage == store.LinkageManagedPython {
 		return errNoPythonAdapter
 	}
+	return validateArtifactFields(artifact)
+}
+
+func validateArtifactFields(artifact store.RegistryArtifact) error {
 	if artifact.Name == "" || artifact.Variant == "" {
 		return errors.New("installer: artifact is missing name or variant")
 	}

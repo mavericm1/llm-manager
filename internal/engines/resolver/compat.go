@@ -200,7 +200,15 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 		return failModel("Engine-specific model packs are unsupported. Choose a GGUF or safetensors model.")
 	}
 	if a.Linkage == store.LinkageManagedPython {
-		return fail(StageCompatibility, "no managed Python adapter for %s in this build. Choose a compatible engine from llmmgr engine recipes", a.Name)
+		if a.Name != "vllm" || a.Adapter != "vllm" || c.install == nil || c.synthetic || c.install.Origin != store.OriginPrebuiltUpstream {
+			return fail(StageCompatibility, "no managed Python adapter for %s in this build. Choose a compatible engine from llmmgr engine recipes", a.Name)
+		}
+		if req.Options.GPULayers != nil && *req.Options.GPULayers != -1 {
+			return fail(StageCompatibility, "vllm requires full GPU residency")
+		}
+		if req.EngineFamily != "vllm" {
+			return fail(StagePolicy, "vllm requires explicit engine selection")
+		}
 	}
 	if !c.synthetic {
 		caps := adapters.Capabilities{Formats: a.Formats, Architectures: a.SupportedArchitectures}
@@ -246,7 +254,7 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	// .md §5; owner-approved Option 1 amendment): both run against the host
 	// glibc runtime, so the host glibc version must be verified and meet the
 	// recorded minimum.
-	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream) && a.GlibcMin != "" && !c.synthetic {
+	if (a.Linkage == adapters.LinkageDriverDependent || a.Linkage == store.LinkagePrebuiltUpstream || a.Linkage == store.LinkageManagedPython) && a.GlibcMin != "" && !c.synthetic {
 		if req.Host.Glibc.Confidence == hwdetect.ConfidenceUnknown {
 			return fail(StageCompatibility, "host glibc version unverified")
 		}

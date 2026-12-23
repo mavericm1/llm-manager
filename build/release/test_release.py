@@ -962,7 +962,7 @@ class TestSnapshot(ReleaseTestBase):
         self.assertEqual(next_proc.returncode, 0, next_proc.stderr)
 
     def test_all_shipped_prebuilt_recipes_assemble_sign_and_validate(self) -> None:
-        # Offline end-to-end proof: emit .artifact.json for EVERY shipped
+        # Offline end-to-end proof: emit .artifact.json for every publishable
         # mode == "prebuilt" recipe under recipes/ using a synthetic
         # --sizes-json map, sign them into a single stable channel snapshot,
         # and validate with the frozen 0B validator (exit 0).
@@ -977,6 +977,8 @@ class TestSnapshot(ReleaseTestBase):
             )
             doc = json.loads(proc.stdout)
             if doc.get("mode") != "prebuilt":
+                continue
+            if doc["compatibility"]["linkage"] == "managed-python":
                 continue
             expected_count += 1
             pb = doc["prebuilt"]

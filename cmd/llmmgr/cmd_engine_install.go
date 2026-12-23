@@ -228,6 +228,9 @@ options:
 	if err != nil {
 		return fail(app, err)
 	}
+	if entry.Compatibility.Linkage == store.LinkageManagedPython {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr: first install downloads uv, private Python and locked CUDA wheels. Allow about 9 GiB plus download cache. Verification can take several minutes.")
+	}
 	pr := NewProgressRenderer(app.Stderr)
 	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, entry, installer.PrebuiltRecipeOptions{
 		Activate:            *activate,

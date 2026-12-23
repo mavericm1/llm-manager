@@ -176,6 +176,12 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 		if estUncertain(f.est) {
 			f.notes = append(f.notes, "the estimate itself is uncertain (unknown GGUF dimensions or KV type); the fit verdict is advisory")
 		}
+	case f.artifact.Adapter == "vllm":
+		if weights > budget {
+			return *f, rej("vllm needs all weights on one GPU (%s weights, %s available)", humanBytes(weights), humanBytes(budget))
+		}
+		f.fit = FitUncertain
+		f.notes = append(f.notes, "vllm requires full GPU residency and the estimated workload exceeds available VRAM")
 	case ramHoldsWeights && req.Options.GPULayers == nil:
 		// Partial offload: VRAM cannot hold the full estimate but host RAM
 		// can hold the weights, so propose a proportional layer split.

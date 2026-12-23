@@ -173,7 +173,9 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	}
 	artifact := recipe.artifact
 	if artifact.Linkage == store.LinkageManagedPython {
-		return store.EngineInstall{}, errNoPythonAdapter
+		if err := checkVLLMRecipe(recipe, opts.SkipNixOSPatch); err != nil {
+			return store.EngineInstall{}, err
+		}
 	}
 	if len(opts.LocalCompanionPaths) > len(recipe.companions) {
 		return store.EngineInstall{}, fmt.Errorf("installer: %d companion file(s) given but the recipe declares %d companion(s)", len(opts.LocalCompanionPaths), len(recipe.companions))
@@ -255,7 +257,7 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 
 	// The resolved artifact must now satisfy the full install-path
 	// validation (size, digests, formats, companion rules).
-	if err := validateArtifact(artifact); err != nil {
+	if err := validateArtifactFields(artifact); err != nil {
 		return store.EngineInstall{}, err
 	}
 
@@ -281,6 +283,12 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	}
 	promoted := false
 	if _, statErr := os.Stat(installDir); statErr == nil {
+		if artifact.Linkage == store.LinkageManagedPython {
+			// A verified inventory match already returned above. Never
+			// adopt an untracked environment at the expected location.
+			_ = os.RemoveAll(staged)
+			return store.EngineInstall{}, fmt.Errorf("installer: untracked managed runtime at %s", installDir)
+		}
 		// A concurrent/prior run already published this exact digest:
 		// drop the staging copy and reuse the published install.
 		_ = os.RemoveAll(staged)
@@ -482,17 +490,27 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 			return fail(err)
 		}
 	}
-	// NixOS interpreter/RPATH compatibility patch (NO-OP on non-NixOS
-	// hosts, non-prebuilt-upstream linkage or with SkipNixOSPatch).
-	compatRec, applied, err := applyNixOSCompat(ctx, staged, execPath, artifact.Linkage, artifact.Backend, skipNixOSPatch, now)
-	if err != nil {
-		return fail(err)
-	}
-	if applied {
-		if err := writeNixOSCompatRecord(staged, compatRec); err != nil {
+	// A managed recipe extracts a static uv bootstrap. Patch the private
+	// interpreter and its CUDA tools instead of the bootstrap itself.
+	var applied bool
+	if artifact.Linkage == store.LinkageManagedPython {
+		execSHA, applied, err = prepareVLLM(ctx, staged, execPath, skipNixOSPatch, now)
+		if err != nil {
 			return fail(err)
 		}
-		execSHA = compatRec.PatchedExecutableSHA256
+		artifact.ExecutablePath = vllmPython
+	} else {
+		var rec NixOSCompatRecord
+		rec, applied, err = applyNixOSCompat(ctx, staged, execPath, artifact.Linkage, artifact.Backend, skipNixOSPatch, now)
+		if err != nil {
+			return fail(err)
+		}
+		if applied {
+			if err := writeNixOSCompatRecord(staged, rec); err != nil {
+				return fail(err)
+			}
+			execSHA = rec.PatchedExecutableSHA256
+		}
 	}
 	// The provenance record preserves the recipe identity, the upstream
 	// pins and the license record inside the immutable install.
@@ -568,25 +586,34 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 
 	// 2. engineInventory: immutable install record + pointer rules.
 	compat := artifactCompatibility(artifact)
+	var runtimeSHA string
+	if artifact.Linkage == store.LinkageManagedPython {
+		artifact.ExecutablePath = vllmPython
+		runtimeSHA, err = vllmRuntimeDigest(installDir)
+		if err != nil {
+			return store.EngineInstall{}, err
+		}
+	}
 	record := store.EngineInstall{
-		Compatibility:    &compat,
-		Digest:           digest,
-		ExecutableSHA256: execSHA,
-		Name:             artifact.Name,
-		Variant:          artifact.Variant,
-		Version:          version,
-		UpstreamVersion:  artifact.UpstreamVersion,
-		Commit:           artifact.Commit,
-		RecipeRevision:   artifact.RecipeRevision,
-		Adapter:          artifact.Adapter,
-		AdapterVersion:   artifact.AdapterVersion,
-		Executable:       filepath.Base(artifact.ExecutablePath),
-		ExecutablePath:   filepath.ToSlash(artifact.ExecutablePath),
-		InstallDir:       installDir,
-		Origin:           store.OriginPrebuiltUpstream,
-		Linkage:          artifact.Linkage,
-		Backend:          artifact.Backend,
-		InstalledAt:      now.Format(time.RFC3339),
+		Compatibility:       &compat,
+		PythonRuntimeSHA256: runtimeSHA,
+		Digest:              digest,
+		ExecutableSHA256:    execSHA,
+		Name:                artifact.Name,
+		Variant:             artifact.Variant,
+		Version:             version,
+		UpstreamVersion:     artifact.UpstreamVersion,
+		Commit:              artifact.Commit,
+		RecipeRevision:      artifact.RecipeRevision,
+		Adapter:             artifact.Adapter,
+		AdapterVersion:      artifact.AdapterVersion,
+		Executable:          filepath.Base(artifact.ExecutablePath),
+		ExecutablePath:      filepath.ToSlash(artifact.ExecutablePath),
+		InstallDir:          installDir,
+		Origin:              store.OriginPrebuiltUpstream,
+		Linkage:             artifact.Linkage,
+		Backend:             artifact.Backend,
+		InstalledAt:         now.Format(time.RFC3339),
 	}
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		if doc.Installs == nil {

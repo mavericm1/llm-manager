@@ -76,6 +76,10 @@ func SelectEmbeddedPrebuiltRecipe(entries []installer.RecipeEntry, host hwdetect
 		if entry.Mode != store.ModePrebuilt {
 			continue // mode = "build" recipes are never auto-installed
 		}
+		if familyIsAuto && entry.Compatibility.Linkage == store.LinkageManagedPython {
+			rejections = append(rejections, RecipeRejection{entry.Key(), "managed Python requires explicit engine selection"})
+			continue
+		}
 		if !familyIsAuto && entry.Name != req.EngineFamily {
 			rejections = append(rejections, RecipeRejection{entry.Key(),
 				fmt.Sprintf("engine family filter %q does not match %q", req.EngineFamily, entry.Name)})

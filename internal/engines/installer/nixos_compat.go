@@ -623,7 +623,7 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 	if skip {
 		return NixOSCompatRecord{}, false, nil
 	}
-	if linkage != store.LinkagePrebuiltUpstream {
+	if linkage != store.LinkagePrebuiltUpstream && linkage != store.LinkageManagedPython {
 		return NixOSCompatRecord{}, false, nil
 	}
 	stub, err := isNixOSStubLD()
@@ -694,6 +694,10 @@ func applyNixOSCompat(ctx context.Context, packageRoot, execPath, linkage, backe
 		}
 	}
 	unresolved := unresolvedDependencyNames(unionNeededLibraries(elfs), localNames, coveredDirs)
+	if linkage == store.LinkageManagedPython {
+		// NumPy wheels load libz after the interpreter has been staged.
+		unresolved = append(unresolved, "libz.so.1")
+	}
 	discovered := discoverNixStoreLibraries(unresolved)
 	var discoveredEntries []HostLibraryEntry
 	for _, name := range unresolved {

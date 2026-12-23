@@ -283,6 +283,9 @@ def emit_prebuilt_artifacts(
         merged, recipe_sha = validate_recipe(recipe_path)
         if merged.get("mode") != "prebuilt":
             continue
+        # Managed Python bootstraps are direct installs only (ARCHITECTURE §1).
+        if merged["compatibility"]["linkage"] == "managed-python":
+            continue
         name = str(merged["name"])
         variant = str(merged["variant"])
         dir_name = recipe_path.parent.name

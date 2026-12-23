@@ -2,7 +2,9 @@ package installer
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -840,5 +842,48 @@ func TestInstallFromPrebuiltRecipeFS(t *testing.T) {
 	unsafe.SourcePath = "../escape/source.toml"
 	if _, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, unsafe, PrebuiltRecipeOptions{}); err == nil {
 		t.Fatal("unsafe source path = nil error, want failure")
+	}
+}
+
+func TestVLLMRecipeAndRuntime(t *testing.T) {
+	entries, err := DiscoverRecipes(llmmanager.EmbeddedRecipes, "recipes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := LookupRecipe(entries, "vllm/prebuilt-cuda13")
+	if err != nil || e.RecipeSHA256 != vllmRecipeSHA {
+		t.Fatalf("unexpected recipe: %+v, %v", e, err)
+	}
+	variant, err := llmmanager.EmbeddedRecipes.ReadFile(e.VariantPath)
+	if err != nil || !strings.Contains(string(variant), fmt.Sprintf("%x", sha256.Sum256(vllmRequirements))) {
+		t.Fatal("recipe must pin wheel lock")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{vllmPython, vllmEntry, "requirements.txt"} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sha, err := vllmRuntimeDigest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := hashFileSHA256(filepath.Join(dir, vllmPython))
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := store.EngineInstall{Name: "vllm", Adapter: "vllm", InstallDir: dir, ExecutablePath: vllmPython, Executable: "python3.12", ExecutableSHA256: exe, PythonRuntimeSHA256: sha, Linkage: store.LinkageManagedPython}
+	if err := verifyInstalledExecutable(install); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, vllmEntry), []byte("changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyInstalledExecutable(install); !errors.Is(err, ErrExecutableDigestMismatch) {
+		t.Fatalf("modified runtime: %v", err)
 	}
 }

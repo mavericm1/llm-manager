@@ -1,0 +1,35 @@
+# Private CPython 3.12.16 provisioned by the pinned static uv bootstrap.
+# vllm-requirements.txt SHA-256: 6ba65ef51892e56c3aab399dcd06377fd703c408fe194d97e005ac6017c07281
+revision = 1
+variant = "prebuilt-cuda13"
+mode = "prebuilt"
+patches = []
+
+[prebuilt]
+urls = ["https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-musl.tar.gz"]
+sha256 = "faea6f7a44be208b108a0356a889cad02491e558920276c8622cf8c9d2caca08"
+archive_format = "tar.gz"
+executable_path = "uv-x86_64-unknown-linux-musl/uv"
+executable_sha256 = "fa0da7c0e457a274625d0b25a6d843287049f9354434196ded3b863323ce50c5"
+
+[compatibility]
+os = "linux"
+arch = "x86_64"
+backend = "cuda"
+cpu_features = []
+linkage = "managed-python"
+glibc_min = "2.35"
+formats = ["safetensors"]
+
+[compatibility.cuda]
+toolkit_version = "13.0"
+min_driver_version = "580.65.06"
+sm_targets = ["75", "80", "86", "89", "90", "100", "120"]
+ptx_targets = []
+
+[package]
+executable = "uv"
+adapter = "vllm"
+adapter_version = 1
+upstream_license = "Apache-2.0"
+license_files = ["LICENSE"]

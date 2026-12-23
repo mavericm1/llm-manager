@@ -45,6 +45,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
@@ -141,6 +142,8 @@ type PlacementPlan struct {
 
 // PlacementRequest is one placement decision input.
 type PlacementRequest struct {
+	// ExclusiveGPU reserves one whole device for engines with dynamic KV caches.
+	ExclusiveGPU bool `json:"exclusive_gpu,omitempty"`
 	// Backend is the requested engine backend: "cpu", "cuda", "sycl", "rocm" or "vulkan".
 	Backend string `json:"backend"`
 	// Estimate is the advisory memory estimate for the workload
@@ -324,7 +327,7 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 		best := -1
 		for i := range candidates {
 			cap := deviceCapacityFor(candidates[i], accountReservations)
-			if cap < need {
+			if cap < need || (req.ExclusiveGPU && cap < candidates[i].UsableBytes) {
 				continue
 			}
 			if best < 0 {
@@ -339,6 +342,9 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 		if best >= 0 {
 			g := candidates[best]
 			cap := deviceCapacityFor(g, accountReservations)
+			if req.ExclusiveGPU {
+				need = g.UsableBytes
+			}
 			split := DeviceSplit{Device: g.ID, GPUIndex: g.Index, VRAMBytes: need, WeightRatio: 1.0}
 			return buildGPUPlan(req, PolicySingleFirst, []DeviceSplit{split}, overhead, hostOK,
 				fmt.Sprintf("single-%s placement: %s best fit (%d bytes of %d bytes bookable, %s)",
@@ -346,6 +352,9 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 		}
 	}
 
+	if req.ExclusiveGPU {
+		return PlacementPlan{}, fmt.Errorf("router: exclusive placement requires one free GPU with sufficient capacity: %w", ErrPlacementImpossible)
+	}
 	// Tensor split (explicit PolicyTensorSplit, or single-first exhausted):
 	// greedily select the FEWEST GPUs ordered by largest capacity
 	// (tie-break lower index) whose combined capacity covers the need
@@ -578,13 +587,19 @@ func ApplyPlacementToOptions(adapterName string, base adapters.RuntimeOptions, p
 		return applyLlamaPlacement(out, plan)
 	case mistralrs.AdapterName:
 		return applyMistralrsPlacement(out, base, plan)
+	case vllm.AdapterName:
+		if plan.Backend != "cuda" || len(plan.GPUs) != 1 || len(base.ExtraArgs) > 0 {
+			return adapters.RuntimeOptions{}, fmt.Errorf("vllm requires one router-selected CUDA GPU and no extra arguments")
+		}
+		out.ExtraArgs = []string{"--device", strconv.Itoa(plan.GPUs[0].GPUIndex)}
+		return out, nil
 	case seppia.AdapterName:
 		return applySeppiaPlacement(out, base, plan)
 	case sdcpp.AdapterName:
 		return applySdcppPlacement(out, plan)
 	default:
-		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q, %q, %q)",
-			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName, seppia.AdapterName, sdcpp.AdapterName)
+		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q, %q, %q, %q)",
+			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName, seppia.AdapterName, sdcpp.AdapterName, vllm.AdapterName)
 	}
 }
 

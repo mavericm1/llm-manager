@@ -632,3 +632,29 @@ func TestApplyPlacementToOptionsUnknownAdapter(t *testing.T) {
 		t.Error("unknown adapter accepted, want rejection")
 	}
 }
+
+func TestVLLMExclusiveGPU(t *testing.T) {
+	l := mustNewLedger(t, testGPU(0, 24*testGib), testGPU(1, 24*testGib))
+	p := mustPlan(t, l, PlacementRequest{Backend: "cuda", Estimate: est(testGib)})
+	if _, err := l.TryReserve("first", p.Allocations); err != nil {
+		t.Fatal(err)
+	}
+	req := PlacementRequest{Backend: "cuda", Estimate: est(testGib), ExclusiveGPU: true}
+	plan := mustPlan(t, l, req)
+	if len(plan.GPUs) != 1 || plan.GPUs[0].GPUIndex != 1 || plan.GPUs[0].VRAMBytes != 24*testGib {
+		t.Fatal(plan)
+	}
+	opts, err := ApplyPlacementToOptions("vllm", adapters.RuntimeOptions{}, plan)
+	if err != nil || !hasArgPair(opts.ExtraArgs, "--device", "1") {
+		t.Fatalf("%+v: %v", opts, err)
+	}
+	if _, err := l.TryReserve("second", plan.Allocations); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PlanPlacement(l, req); !errors.Is(err, ErrPlacementImpossible) {
+		t.Fatalf("shared GPU: %v", err)
+	}
+	if _, err := PlanPlacementForCapacity(l, req); err != nil {
+		t.Fatal(err)
+	}
+}
