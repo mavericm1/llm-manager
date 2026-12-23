@@ -465,7 +465,7 @@ func (d *ModelInventoryDoc) Validate() error {
 }
 
 // SharedMemberRefCounts counts how many sets reference each member
-// managed path (base directory plus member path), so removal of one quant can never delete a shared file
+// relative path, so removal of one quant can never delete a shared file
 // (such as an mmproj projector) still referenced by another set
 // (ARCHITECTURE.md §3).
 func (d *ModelInventoryDoc) SharedMemberRefCounts() map[string]int {
@@ -473,12 +473,11 @@ func (d *ModelInventoryDoc) SharedMemberRefCounts() map[string]int {
 	for _, set := range d.Sets {
 		seen := make(map[string]bool, len(set.Members))
 		for _, m := range set.Members {
-			key := filepath.Join(set.BaseDir, m.RelativePath)
-			if seen[key] {
+			if seen[m.RelativePath] {
 				continue // one set counts a path once
 			}
-			seen[key] = true
-			counts[key]++
+			seen[m.RelativePath] = true
+			counts[m.RelativePath]++
 		}
 	}
 	return counts

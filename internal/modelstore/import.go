@@ -102,7 +102,7 @@ type ImportOptions struct {
 // the reserved local namespace (ARCHITECTURE.md §3: "Give local imports a
 // reserved local namespace and content-based revision"): org "local", a
 // sanitized repo name, and a content-based revision derived from the
-// SHA-256 of the file content.
+// complete set digest, including any projector and symlink target.
 //
 // Split GGUF sets are discovered automatically: when srcPath names a shard
 // ("...-00001-of-00002.gguf"), EVERY sibling shard 00001..0000N is located
@@ -110,7 +110,7 @@ type ImportOptions struct {
 // gguf.VerifyShardFiles, and every shard is hashed and materialized (copy
 // or managed symlink) with role "model". A missing sibling shard fails the
 // import loudly — a split set is never partially imported. Single
-// non-split GGUF imports keep their exact historical behavior.
+// files use the same set-based revision as split models.
 //
 // The source file(s) must exist and be regular files; symlinks are resolved
 // to their canonical targets. GGUF headers are parsed and validated via 1E

@@ -518,8 +518,11 @@ func (a *Service) selectEngine(ctx context.Context, req Request) (selection, err
 		CommunityBenchmarks:   communityEvidence,
 	})
 
-	return selection{channel: channel, host: host, decision: decision, resolveErr: resolveErr,
-		embedded: decision.Selected == nil && !a.DisableEmbeddedAutoInstall && len(inventory.Installs) == 0 && len(view.Artifacts) == 0 && !embeddedAutoInstallPolicyBlocked(decision)}, nil
+	cold := len(inventory.Installs) == 0 && len(view.Artifacts) == 0
+	return selection{
+		channel: channel, host: host, decision: decision, resolveErr: resolveErr,
+		embedded: cold && decision.Selected == nil && !a.DisableEmbeddedAutoInstall && !embeddedAutoInstallPolicyBlocked(decision),
+	}, nil
 }
 
 // ExplainWorkload uses local inventory only, without refreshing or installing.

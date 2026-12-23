@@ -13,7 +13,12 @@ type WorkloadRequest = app.Request
 type CatalogEntryStatus = app.CatalogEntryStatus
 
 func (s *Service) workloads() *app.Service {
-	return &app.Service{Backend: s, Paths: s.effPaths(), Prober: s.prober, RecipesFS: s.cfg.RecipesFS, RecipesRoot: s.cfg.RecipesRoot, ProfileWarning: func(w string) { s.warn("warning: %s", w) }, Warn: s.warn, Stdout: io.Discard}
+	return &app.Service{
+		Backend: s, Paths: s.effPaths(), Prober: s.prober,
+		RecipesFS: s.cfg.RecipesFS, RecipesRoot: s.cfg.RecipesRoot,
+		ProfileWarning: func(w string) { s.warn("warning: %s", w) },
+		Warn:           s.warn, Stdout: io.Discard,
+	}
 }
 
 func (s *Service) ResolveWorkload(ctx context.Context, req WorkloadRequest) (adapters.Workload, error) {
