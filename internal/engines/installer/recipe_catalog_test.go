@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,15 +42,19 @@ func countMode(entries []RecipeEntry, mode string) int {
 }
 
 // TestDiscoverRecipesEmbeddedCatalog verifies the embedded FS carries all
-// 53 real shipped recipes (47 prebuilt + 6 build) with zero duplicate
+// shipped recipes with zero duplicate
 // (name, variant) keys, clean parsing and deterministic ordering.
 func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	entries := embeddedCatalog(t)
-	if len(entries) != 53 {
-		t.Fatalf("discovered %d recipes, want 53", len(entries))
+	files, err := fs.Glob(llmmanager.EmbeddedRecipes, "recipes/*/prebuilt-*.toml")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := countMode(entries, store.ModePrebuilt); got != 47 {
-		t.Errorf("prebuilt recipes = %d, want 47", got)
+	if len(entries) != len(files)+6 {
+		t.Fatalf("discovered %d recipes, want %d", len(entries), len(files)+6)
+	}
+	if got := countMode(entries, store.ModePrebuilt); got != len(files) {
+		t.Errorf("prebuilt recipes = %d, want %d", got, len(files))
 	}
 	if got := countMode(entries, store.ModeBuild); got != 6 {
 		t.Errorf("build recipes = %d, want 6", got)
@@ -85,10 +90,10 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 		byKey[e.Key()] = e
 	}
 	cpu := byKey["llama.cpp/prebuilt-cpu"]
-	if cpu.Mode != store.ModePrebuilt || cpu.UpstreamVersion != "b13494" || cpu.Revision != 1 {
+	if cpu.Mode != store.ModePrebuilt || cpu.UpstreamVersion == "" || cpu.Revision != 1 {
 		t.Errorf("llama.cpp/prebuilt-cpu identity = %+v", cpu)
 	}
-	if cpu.Commit != "22089e2be17c78565b3a63f3d3a2285ff008f83e" {
+	if len(cpu.Commit) != 40 {
 		t.Errorf("llama.cpp/prebuilt-cpu commit = %q", cpu.Commit)
 	}
 	if cpu.Adapter != "llama-server" || cpu.AdapterVersion != 1 {
@@ -105,10 +110,10 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	}
 
 	amp := byKey["llamAmpere/prebuilt-cuda12-sm86"]
-	if amp.Mode != store.ModePrebuilt || amp.UpstreamVersion != "v0.9.1.2" {
+	if amp.Mode != store.ModePrebuilt || amp.UpstreamVersion == "" {
 		t.Errorf("llamAmpere identity = %+v", amp)
 	}
-	if amp.Commit != "b28b4a0899f229143f2957a57367c45b089c4b55" {
+	if len(amp.Commit) != 40 {
 		t.Errorf("llamAmpere commit = %q", amp.Commit)
 	}
 	if amp.Compatibility.CUDA == nil || len(amp.Compatibility.CUDA.SMTargets) != 1 || amp.Compatibility.CUDA.SMTargets[0] != "86" {
@@ -151,7 +156,7 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	if arm.Compatibility.Arch != "aarch64" || arm.Compatibility.GlibcMin != "2.38" || arm.Compatibility.Backend != "cpu" {
 		t.Errorf("llama.cpp/prebuilt-cpu-aarch64 compatibility = %+v", arm.Compatibility)
 	}
-	if arm.UpstreamVersion != "b13494" || arm.Commit != "22089e2be17c78565b3a63f3d3a2285ff008f83e" {
+	if arm.UpstreamVersion != cpu.UpstreamVersion || arm.Commit != cpu.Commit {
 		t.Errorf("llama.cpp/prebuilt-cpu-aarch64 identity = %+v", arm)
 	}
 
@@ -212,7 +217,7 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	}
 
 	prism := byKey["prism-llama.cpp/prebuilt-cpu"]
-	if prism.Name != "prism-llama.cpp" || prism.UpstreamVersion != "prism-b12368-cefef7c" || prism.Commit != "cefef7c9d1415814ef2d00ca721ee1b8a6984d55" {
+	if prism.Name != "prism-llama.cpp" || prism.UpstreamVersion == "" || len(prism.Commit) != 40 {
 		t.Errorf("prism-llama.cpp/prebuilt-cpu identity = %+v", prism)
 	}
 	if prism.Adapter != "llama-server" || prism.AdapterVersion != 1 {
@@ -220,7 +225,7 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	}
 
 	tqp := byKey["llama-cpp-turboquant/prebuilt-vulkan"]
-	if tqp.UpstreamVersion != "tqp-v0.4.0" || tqp.Commit != "bcb85fc3ae85efa0f5f392c6c880dfc524923860" {
+	if tqp.UpstreamVersion == "" || len(tqp.Commit) != 40 {
 		t.Errorf("llama-cpp-turboquant/prebuilt-vulkan identity = %+v", tqp)
 	}
 	if tqp.Compatibility.Vulkan == nil || tqp.Compatibility.Vulkan.MinAPIVersion != "1.2.0" || tqp.Compatibility.Vulkan.LoaderDiscovery != "linked" {
@@ -356,8 +361,8 @@ func TestSyncKnownRecipes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncKnownRecipes: %v", err)
 	}
-	if n != 53 {
-		t.Fatalf("synced %d recipes, want 53", n)
+	if n != len(entries) {
+		t.Fatalf("synced %d recipes, want %d", n, len(entries))
 	}
 	doc, err := stores.KnownRecipes().Read(ctx)
 	if err != nil {
@@ -366,8 +371,8 @@ func TestSyncKnownRecipes(t *testing.T) {
 	if doc.Schema != 1 {
 		t.Errorf("schema = %d, want 1", doc.Schema)
 	}
-	if len(doc.Recipes) != 53 {
-		t.Fatalf("knownRecipes holds %d recipes, want 53", len(doc.Recipes))
+	if len(doc.Recipes) != len(entries) {
+		t.Fatalf("knownRecipes holds %d recipes, want %d", len(doc.Recipes), len(entries))
 	}
 	for key, kr := range doc.Recipes {
 		if key != kr.Name+"/"+kr.Variant {

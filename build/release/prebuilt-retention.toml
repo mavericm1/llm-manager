@@ -1,0 +1,17 @@
+[defaults]
+keep_stable = 2
+keep_nightly = 10
+# GitHub prereleases also count as nightly. Match rolling tags even when
+# GitHub calls them stable. Engine sections extend this expression.
+nightly_pattern = '(?i)(^|[-_.])(nightly|dev|snapshot|rolling)'
+
+[engines."llama.cpp"]
+nightly_pattern = '^b[0-9]+$'
+# Extra upstream tags already present in recipes/ to keep outside the window.
+pins = []
+
+[engines."prism-llama.cpp"]
+nightly_pattern = '^prism-b[0-9]+-'
+
+[engines."stable-diffusion.cpp"]
+nightly_pattern = '^master-'
