@@ -3,7 +3,6 @@ package router
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +24,8 @@ func TestExtractModel(t *testing.T) {
 		{"nested model ignored", `{"model":"outer","messages":[{"role":"user","content":"{\"model\":\"inner\"}"}]}`, "outer", false},
 		{"nested object model ignored", `{"meta":{"model":"deep"},"model":"top"}`, "top", false},
 		{"whitespace", "{\n  \"model\" : \"spaced\" \n}", "spaced", false},
+		{"escaped solidus", `{"model":"unsloth\/Qwen3-8B-GGUF","messages":[]}`, "unsloth/Qwen3-8B-GGUF", false},
+		{"escaped unicode", `{"model":"model-\u0041","messages":[]}`, "model-A", false},
 		{"base64 payload untouched", `{"model":"vis","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}]}`, "vis", false},
 		{"missing model", `{"messages":[]}`, "", true},
 		{"non-string model", `{"model":42}`, "", true},
@@ -50,8 +51,9 @@ func TestExtractModel(t *testing.T) {
 			}
 			// The span must address exactly the quoted value.
 			span := string([]byte(c.body)[m.spanStart:m.spanEnd])
-			if span != fmt.Sprintf("%q", c.wantID) {
-				t.Errorf("span = %q, want the quoted model value", span)
+			var decoded string
+			if err := json.Unmarshal([]byte(span), &decoded); err != nil || decoded != c.wantID {
+				t.Errorf("span = %q (decoded=%q, err=%v), want the quoted model value %q", span, decoded, err, c.wantID)
 			}
 		})
 	}
@@ -79,6 +81,16 @@ func TestRewriteModelID(t *testing.T) {
 	}
 	if !bytes.Contains(rewritten, []byte(`"stream":true`)) {
 		t.Errorf("rewrite disturbed the stream flag: %s", rewritten)
+	}
+
+	// Zero-copy MultiReader variant must produce byte-identical output and exact Content-Length.
+	r, n := rewriteModelReader([]byte(body), m, "weights-file.gguf")
+	streamed, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read rewriteModelReader: %v", err)
+	}
+	if int64(len(streamed)) != n || !bytes.Equal(streamed, rewritten) {
+		t.Errorf("rewriteModelReader len=%d (%q), want len=%d (%q)", n, streamed, len(rewritten), rewritten)
 	}
 }
 

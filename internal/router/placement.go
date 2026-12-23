@@ -43,6 +43,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
@@ -184,9 +185,9 @@ func planPlacement(ledger *ResourceLedger, req PlacementRequest, accountReservat
 		return PlacementPlan{}, errors.New("router: placement requires a resource ledger")
 	}
 	switch req.Backend {
-	case "cpu", "cuda", "vulkan", "sycl", "rocm":
+	case "cpu", "cuda", "vulkan", "sycl", "rocm", "metal":
 	default:
-		return PlacementPlan{}, fmt.Errorf("router: placement backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"sycl\" or \"rocm\"", req.Backend)
+		return PlacementPlan{}, fmt.Errorf("router: placement backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"sycl\", \"rocm\" or \"metal\"", req.Backend)
 	}
 	policy := req.Policy
 	if policy == "" {
@@ -211,7 +212,45 @@ func planPlacement(ledger *ResourceLedger, req PlacementRequest, accountReservat
 	if req.Backend == "cpu" || policy == PolicyCPUOnly {
 		return planCPUPlacement(devices, need, accountReservations)
 	}
+	// Apple Silicon Metal uses unified system memory (host-ram) when no
+	// discrete metal:* ledger devices are registered. Booking against
+	// host-ram directly prevents double-counting unified memory alongside
+	// CPU workloads.
+	if req.Backend == "metal" && !hasDeviceKind(devices, DeviceKindMetal) {
+		return planUnifiedMetalPlacement(devices, need, accountReservations)
+	}
 	return planGPUPlacement(devices, req, policy, need, accountReservations)
+}
+
+func hasDeviceKind(devices []DeviceCapacity, kind DeviceKind) bool {
+	for _, d := range devices {
+		if d.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// planUnifiedMetalPlacement books an Apple Silicon Metal workload against
+// host-ram (unified memory shared between CPU and GPU).
+func planUnifiedMetalPlacement(devices []DeviceCapacity, need uint64, accountReservations bool) (PlacementPlan, error) {
+	host, ok := findDevice(devices, HostRAMDeviceID)
+	if !ok {
+		return PlacementPlan{}, fmt.Errorf("router: metal placement impossible: the ledger has no %q device: %w", HostRAMDeviceID, ErrPlacementImpossible)
+	}
+	capacity := deviceCapacityFor(host, accountReservations)
+	if capacity < need {
+		return PlacementPlan{}, fmt.Errorf("router: metal placement impossible: %s needs %d bytes but unified memory offers %d bytes: %w",
+			HostRAMDeviceID, need, capacity, ErrPlacementImpossible)
+	}
+	return PlacementPlan{
+		Backend:      "metal",
+		Policy:       PolicySingleFirst,
+		HostRAMBytes: need,
+		Allocations:  []Allocation{{Device: HostRAMDeviceID, Bytes: need}},
+		Reason: fmt.Sprintf("unified metal placement: %d bytes booked on %s (%d bytes bookable)",
+			need, HostRAMDeviceID, capacity),
+	}, nil
 }
 
 // planCPUPlacement books the whole estimate on host-ram.
@@ -541,10 +580,21 @@ func ApplyPlacementToOptions(adapterName string, base adapters.RuntimeOptions, p
 		return applyMistralrsPlacement(out, base, plan)
 	case seppia.AdapterName:
 		return applySeppiaPlacement(out, base, plan)
+	case sdcpp.AdapterName:
+		return applySdcppPlacement(out, plan)
 	default:
-		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q, %q)",
-			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName, seppia.AdapterName)
+		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q, %q, %q)",
+			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName, seppia.AdapterName, sdcpp.AdapterName)
 	}
+}
+
+// applySdcppPlacement translates a placement plan for stable-diffusion.cpp's
+// sd-server, which runs on one device and does not accept tensor-split flags.
+func applySdcppPlacement(out adapters.RuntimeOptions, plan PlacementPlan) (adapters.RuntimeOptions, error) {
+	if len(plan.GPUs) > 1 {
+		return adapters.RuntimeOptions{}, errors.New("router: placement translation: sd-server does not support multi-GPU tensor splitting")
+	}
+	return out, nil
 }
 
 // applySeppiaPlacement translates a placement plan into seppia serve flags
@@ -572,6 +622,12 @@ func applySeppiaPlacement(out, base adapters.RuntimeOptions, plan PlacementPlan)
 // options (verified common flags of both engines).
 func applyLlamaPlacement(out adapters.RuntimeOptions, plan PlacementPlan) (adapters.RuntimeOptions, error) {
 	if len(plan.GPUs) == 0 {
+		// Unified Apple Silicon Metal shares host-ram without a discrete
+		// GPU ordinal: preserve the user's GPU offload options rather than
+		// forcing CPU-only (GPULayers = 0).
+		if plan.Backend == "metal" {
+			return out, nil
+		}
 		// CPU placement: no layer offload.
 		zero := 0
 		out.GPULayers = &zero
@@ -604,6 +660,11 @@ func applyLlamaPlacement(out adapters.RuntimeOptions, plan PlacementPlan) (adapt
 // takes an "ORD:NUM;..." device layer map).
 func applyMistralrsPlacement(out, base adapters.RuntimeOptions, plan PlacementPlan) (adapters.RuntimeOptions, error) {
 	if len(plan.GPUs) == 0 {
+		// Unified Apple Silicon Metal shares host-ram without a discrete
+		// GPU ordinal: preserve GPU execution rather than forcing --cpu.
+		if plan.Backend == "metal" {
+			return out, nil
+		}
 		// CPU placement: BuildCmd maps GPULayers 0 to --cpu.
 		zero := 0
 		out.GPULayers = &zero

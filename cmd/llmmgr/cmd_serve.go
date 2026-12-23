@@ -93,13 +93,18 @@ func serveCommand(app *App, args []string) int {
 	}
 	addr := net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 
-	// API key: flag → LLMMGR_API_KEY → the configured key env var.
+	// API key: flag → LLMMGR_API_KEY → the configured key env var →
+	// LLMMGR_ROUTER_API_KEY (double-M alias for the historical default
+	// LLMGR_ROUTER_API_KEY spelling).
 	key := *apiKey
 	if strings.TrimSpace(key) == "" {
 		key = strings.TrimSpace(os.Getenv("LLMMGR_API_KEY"))
 	}
 	if strings.TrimSpace(key) == "" {
 		key = app.Secrets().RouterAPIKey
+	}
+	if strings.TrimSpace(key) == "" && app.Config.Router.APIKeyEnv == "LLMGR_ROUTER_API_KEY" {
+		key = strings.TrimSpace(os.Getenv("LLMMGR_ROUTER_API_KEY"))
 	}
 
 	// Bind policy BEFORE binding (ARCHITECTURE.md §9: non-loopback binds
@@ -183,12 +188,25 @@ func serveCommand(app *App, args []string) int {
 	// (no ledger). The ledger books the documented 5% safety headroom
 	// (router.DefaultHeadroomPercent): UsableBytes is floored to 95% of
 	// the observed capacity so serve never books 100.0% of VRAM/RAM.
+	//
+	// Backends whose VRAM cannot be queried via hwdetect (Vulkan, SYCL,
+	// ROCm without reported VRAM) have no ledger device entries (honest
+	// absence, never fabricated capacity). When a provisioned catalog entry
+	// targets such a backend, fall back to slot-count scheduling with a
+	// clear warning rather than failing every inference request with 503.
 	if resolvedMaxLoaded > 1 {
 		snap, err := hwdetect.NewProber().Detect(ctx)
 		if err != nil {
 			return fail(app, fmt.Errorf("hardware probe for multi-model residency (max-loaded %d): %w", resolvedMaxLoaded, err))
 		}
-		routerCfg.Ledger = router.LedgerFromSnapshot(snap, router.DefaultHeadroomPercent)
+		ledger := router.LedgerFromSnapshot(snap, router.DefaultHeadroomPercent)
+		if untracked := untrackedLedgerBackend(entries, ledger); untracked != "" {
+			_, _ = fmt.Fprintf(app.Stderr,
+				"llmmgr: warning: backend %q reports no per-device VRAM capacity; running max-loaded %d with slot-count scheduling instead of VRAM ledger reservations\n",
+				untracked, resolvedMaxLoaded)
+		} else {
+			routerCfg.Ledger = ledger
+		}
 	}
 	// --max-body-mb scales both body bounds at the documented 4:1
 	// concurrent:request ratio (router defaults 64 MiB / 16 MiB).
@@ -219,7 +237,11 @@ func serveCommand(app *App, args []string) int {
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(entries), provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {
-		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
+		if routerCfg.Ledger != nil {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
+		} else {
+			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, slot-count admission)\n", resolvedMaxLoaded)
+		}
 	}
 	if key != "" {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: bearer API key enabled (never printed)")
@@ -227,7 +249,13 @@ func serveCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no API key configured; loopback-only bind policy applies")
 	}
 
-	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	reqBaseCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	srv := &http.Server{
+		Handler:           rt.Handler(),
+		ReadHeaderTimeout: 30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return reqBaseCtx },
+	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
@@ -264,22 +292,55 @@ func serveCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: shutting down")
 	}
 
-	// Clean shutdown: stop accepting, drain in-flight requests, close the
-	// router (which stops the resident engine) and shut every supervised
-	// engine down.
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer shutdownCancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	// Clean shutdown: stop accepting new connections and allow active
+	// requests a brief grace window before canceling long SSE streams, then
+	// close the router and shut down every supervised engine with their own
+	// bounded contexts so a slow stream cannot starve engine teardown.
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := srv.Shutdown(httpCtx); err != nil {
+		cancelRequests()
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: HTTP shutdown: %v\n", err)
 	}
-	if err := rt.Close(shutdownCtx); err != nil {
+	httpCancel()
+	cancelRequests()
+
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer closeCancel()
+	if err := rt.Close(closeCtx); err != nil {
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: router close: %v\n", err)
 	}
-	if err := sup.ShutdownAll(shutdownCtx); err != nil {
+	if err := sup.ShutdownAll(closeCtx); err != nil {
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: engine shutdown: %v\n", err)
 	}
 	_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
 	return 0
+}
+
+// untrackedLedgerBackend returns the first provisioned catalog backend that
+// needs GPU VRAM reservations but has no device entries in ledger (e.g.,
+// Vulkan/SYCL/ROCm when VRAM capacity is unreported). CPU and Metal (which
+// books unified memory on host-ram) are always tracked.
+func untrackedLedgerBackend(entries []router.CatalogEntry, ledger *router.ResourceLedger) string {
+	if ledger == nil {
+		return ""
+	}
+	kinds := map[router.DeviceKind]bool{}
+	for _, d := range ledger.Snapshot() {
+		kinds[d.Kind] = true
+	}
+	for _, e := range entries {
+		if !e.Provisioned {
+			continue
+		}
+		b := strings.TrimSpace(e.Workload.Engine.Backend)
+		if b == "" || b == "cpu" || b == "metal" {
+			continue
+		}
+		if !kinds[router.DeviceKind(b)] {
+			return b
+		}
+	}
+	return ""
 }
 
 // watchCatalogReload handles the SIGHUP catalog hot-reload loop until ctx
