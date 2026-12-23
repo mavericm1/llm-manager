@@ -252,12 +252,13 @@ def _assets_by_name(release: dict) -> dict[str, dict]:
     return by_name
 
 
-def resolve_target_release(transport, family: dict, tag: str | None = None) -> dict:
+def resolve_target_release(transport, family: dict, tag: str | None = None, *, releases=None) -> dict:
     """Resolve the target release for the family (newest covering, or --tag)."""
     owner, repo = cu.parse_repo_url(family["repo"])
-    releases = transport.get_json(
-        f"{cu.API_BASE}/repos/{owner}/{repo}/releases?per_page={cu.RELEASES_PAGE_SIZE}"
-    )
+    if releases is None:
+        releases = transport.get_json(
+            f"{cu.API_BASE}/repos/{owner}/{repo}/releases?per_page={cu.RELEASES_PAGE_SIZE}"
+        )
     if not isinstance(releases, list):
         raise UpdateError(
             "GitHub releases API returned an unexpected payload (expected an array)"
@@ -327,8 +328,7 @@ def _resolve_candidate(
 ) -> dict:
     """Map one pinned asset URL to its candidate in the target release."""
     name = pinned_url.rsplit("/", 1)[-1]
-    template = name.replace(old_tag, cu.TAG_PLACEHOLDER, 1) if old_tag in name else name
-    new_name = template.replace(cu.TAG_PLACEHOLDER, new_tag)
+    new_name = cu.expected_name({"template": cu.asset_template(name, old_tag)}, new_tag)
     asset = assets_by_name.get(new_name)
     if asset is None:
         raise UpdateError(
@@ -1029,6 +1029,7 @@ def update_family(
     token: str | None = None,
     out_report: str | None = None,
     stream=None,
+    releases=None,
 ) -> dict:
     """Update one prebuilt recipe family; returns the run report dict."""
     if transport is None:
@@ -1056,7 +1057,7 @@ def update_family(
         path = family_dir / f"{variant['name']}.toml"
         variant_docs[variant["name"]] = (path, _load_toml(path))
 
-    release = resolve_target_release(transport, family, tag=tag)
+    release = resolve_target_release(transport, family, tag=tag, releases=releases)
     new_tag = release["tag_name"]
     owner, repo = cu.parse_repo_url(family["repo"])
     new_commit = cu.resolve_tag_commit(transport, owner, repo, new_tag, family["repo"])
@@ -1270,6 +1271,10 @@ def update_family(
                     "verify_elf": verify_result,
                 }
             )
+
+            # Keep peak disk use to one variant plus its companions. Only
+            # digests and metadata are needed after this point.
+            shutil.rmtree(variant_dir)
 
         # --- source.toml --------------------------------------------------
         source_path = family_dir / "source.toml"

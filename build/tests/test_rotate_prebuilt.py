@@ -1,0 +1,139 @@
+"""Offline catalog rotation with real recipe validation and mocked release assets."""
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest import mock
+
+import test_update_prebuilt as fixtures
+
+sys.path.insert(0, str(fixtures.REPO_ROOT / "build" / "release"))
+import rotate_prebuilt as rotation
+
+
+class RotationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.UpdatePrebuiltTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.path = self.fixture.write_family()
+        self.root = self.fixture.root
+        self.policy = tomllib.loads(rotation.POLICY.read_text())
+        self.group = rotation.discover(self.root)["llama.cpp"]
+        self.targets = {f"llama.cpp/{v}": {"status": "PUBLISH", "mode": "prebuilt"}
+                        for v in rotation.variants(rotation.template(self.group))}
+
+    def release(self, tag, day, **kwargs):
+        assets = [{"name": name.replace("b200", tag)} for name in fixtures.ASSET_NAMES.values()]
+        return fixtures.make_release(tag, assets, f"2026-12-{day:02}T00:00:00Z", **kwargs)
+
+    def test_windows_pagination_pins_and_missing_companion(self):
+        batch = [self.release(f"b{n}", n) for n in range(1, 13)]
+        batch += [self.release("next", 14, prerelease=True), self.release("v9", 15, draft=True),
+                  self.release("b500", 16)]
+        batch[-1]["assets"].pop()
+        api = fixtures.FakeTransport({
+            fixtures.releases_url(): batch,
+            fixtures.releases_url() + "&page=2": [self.release(f"v{n}", n) for n in range(1, 4)],
+        })
+        self.policy["engines"]["llama.cpp"]["pins"] = ["b100"]
+        keep, _ = rotation.select(self.group, self.policy, api)
+        self.assertEqual(keep, ["v3", "v2", "next", *[f"b{i}" for i in range(12, 3, -1)], "b100"])
+
+    def test_incomplete_current_release_never_rolls_back(self):
+        current = self.release("b100", 12)
+        current["assets"].pop()
+        api = fixtures.FakeTransport({fixtures.releases_url(): [current, self.release("b99", 11)]})
+        with self.assertRaisesRegex(ValueError, "roll back"):
+            rotation.select(self.group, self.policy, api)
+
+    def test_rotate_then_prune_without_redownloading(self):
+        api = self.fixture.transport
+        download = self.fixture.asset_transport
+        keep, releases = rotation.select(self.group, self.policy, api)
+        self.assertEqual(keep, ["b200", "b100"])
+        with mock.patch.object(rotation.updater, "_run_verify_elf") as gate:
+            rotation.rotate(self.root, self.group, keep, releases, self.targets, api, download)
+            self.assertEqual(gate.call_count, 3)
+        self.assertEqual(len(download.calls), 4)
+        group = rotation.discover(self.root)["llama.cpp"]
+        self.assertEqual(rotation.template(group)["upstream_version"], "b200")
+        self.assertIn("llama.cpp/prebuilt-cpu-b100", self.targets)
+        rotation.rotate(self.root, group, ["b200"], releases, self.targets, api, download)
+        self.assertEqual(len(download.calls), 4)
+        self.assertEqual(len(self.targets), 3)
+        self.assertEqual(list(rotation.discover(self.root)["llama.cpp"]), ["b200"])
+
+    def test_failed_verification_and_hold_leave_family_untouched(self):
+        before = self.fixture.snapshot(self.path)
+        api = self.fixture.transport
+        _, releases = rotation.select(self.group, self.policy, api)
+        with mock.patch.object(rotation.updater, "_run_verify_elf",
+                               side_effect=rotation.updater.UpdateError("failed gate")):
+            with self.assertRaisesRegex(rotation.updater.UpdateError, "failed gate"):
+                rotation.rotate(self.root, self.group, ["b200"], releases, self.targets,
+                                api, self.fixture.asset_transport)
+        self.assertEqual(before, self.fixture.snapshot(self.path))
+        self.targets["llama.cpp/prebuilt-cpu"]["status"] = "HOLD"
+        with self.assertRaisesRegex(ValueError, "PUBLISH"):
+            rotation.rotate(self.root, self.group, ["b200"], releases, self.targets, api)
+        self.assertEqual(before, self.fixture.snapshot(self.path))
+
+    def test_real_catalog_layout_and_asset_templates(self):
+        root = rotation.artifacts.DEFAULT_RECIPES_DIR
+        groups = rotation.discover(root)
+        for group in groups.values():
+            base = rotation.template(group)
+            for tag, family in group.items():
+                actual = {a["url"].split("/")[-1] for a in rotation.upstream.build_asset_plan(family)}
+                expected = {rotation.upstream.expected_name(a, tag)
+                            for a in rotation.upstream.build_asset_plan(base)}
+                self.assertEqual(actual, expected)
+        self.assertEqual(rotation.upstream.expected_name(
+            {"template": rotation.upstream.asset_template("sd-master-123abcd-bin-linux.zip",
+                                                           "master-15-123abcd")},
+            "master-16-00aabbc"), "sd-master-00aabbc-bin-linux.zip")
+
+    def test_mixed_build_source_is_never_bumped(self):
+        build = self.path / "cpu-generic.toml"
+        build.write_text('variant = "cpu-generic"\nmode = "build"\n')
+        src = (self.path / "source.toml").read_bytes()
+        group = rotation.discover(self.root)["llama.cpp"]
+        api = self.fixture.transport
+        keep, releases = rotation.select(group, self.policy, api)
+        with mock.patch.object(rotation.updater, "_run_verify_elf"):
+            rotation.rotate(self.root, group, keep, releases, self.targets,
+                            api, self.fixture.asset_transport)
+        self.assertEqual((self.path / "source.toml").read_bytes(), src)
+        self.assertTrue(build.is_file())
+        self.assertEqual(rotation.upstream.load_family(self.path)["mode"], "build")
+
+    def test_dry_run_and_apply_existing_releases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "recipes"
+            for name in ("llamAmpere", "llamAmpere-v0.9.2"):
+                shutil.copytree(rotation.artifacts.DEFAULT_RECIPES_DIR / name, root / name)
+            status = Path(tmp) / "status.json"
+            shutil.copyfile(rotation.artifacts.DEFAULT_PUBLISH_STATUS, status)
+            releases = []
+            for day, (tag, family) in enumerate(rotation.discover(root)["llamAmpere"].items(), 1):
+                assets = [{"name": a["url"].split("/")[-1]} for a in rotation.upstream.build_asset_plan(family)]
+                releases.append(fixtures.make_release(tag, assets, str(day)))
+            with mock.patch.object(rotation.artifacts, "DEFAULT_RECIPES_DIR", root), \
+                    mock.patch.object(rotation.artifacts, "DEFAULT_PUBLISH_STATUS", status), \
+                    mock.patch.object(rotation.upstream.HttpTransport, "get_json", return_value=releases), \
+                    mock.patch.object(sys, "argv", ["rotate"]) as argv:
+                def current():
+                    return rotation.upstream.load_family(root / "llamAmpere")["upstream_version"]
+                self.assertEqual(rotation.main(), 0)
+                self.assertEqual(current(), "v0.9.1.2")
+                argv.append("--apply")
+                self.assertEqual(rotation.main(), 0)
+                self.assertEqual(current(), "v0.9.2")
+                saved = status.read_bytes()
+                self.assertEqual(rotation.main(), 0)
+                self.assertEqual(status.read_bytes(), saved)
+                self.assertIn("llamAmpere/prebuilt-cuda12-sm86-v0.9.1.2", json.loads(saved)["targets"])
