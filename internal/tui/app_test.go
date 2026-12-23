@@ -603,6 +603,7 @@ func TestServeFormPasswordFieldMasked(t *testing.T) {
 		t.Error("password mask not rendered in the serve form frame")
 	}
 }
+
 // ---------------------------------------------------------------------------
 // Fix 2: strict single-line table width clamping + compact tab strip.
 // ---------------------------------------------------------------------------
@@ -851,5 +852,54 @@ func TestUnifiedAliasesAndModelsCatalogLink(t *testing.T) {
 	}
 	if values["extra-arg"] != "--ple /tmp/ple.gguf" {
 		t.Errorf("extra-arg = %q, want --ple /tmp/ple.gguf", values["extra-arg"])
+	}
+}
+
+func TestJobProgressRow(t *testing.T) {
+	for i, name := range tabNames {
+		t.Run(name, func(t *testing.T) {
+			m := newTestModel(t, Tab(i))
+			m.width, m.height = 48, 16
+			idle := m.View()
+			idleBudget := m.bodyBudget()
+			id, finish := m.jobs.start("pull "+strings.Repeat("模型", 40), func(context.Context, jobEmitter) (any, error) {
+				return nil, nil
+			})
+			m.jobs.jobs[id].Percent = 42
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != m.height || m.bodyBudget() != idleBudget-1 {
+				t.Fatalf("active frame has %d rows and body budget %d", len(lines), m.bodyBudget())
+			}
+			row := lines[m.height-2]
+			if lipglossWidth(row) > m.width || !strings.Contains(row, "42%") || !strings.Contains(row, "█") || !strings.Contains(row, "pull") {
+				t.Fatalf("progress row = %q", row)
+			}
+			if lines[m.height-1] != m.viewFooter() || strings.Contains(lines[0], "42%") {
+				t.Fatalf("unexpected header or footer placement:\n%s", m.View())
+			}
+			finish()
+			if m.View() != idle {
+				t.Fatal("idle layout did not return after completion")
+			}
+		})
+	}
+}
+
+func TestJobProgressDuringFilterAndModal(t *testing.T) {
+	m := newTestModel(t, TabModels)
+	m.width, m.height = 80, 24
+	m.jobs.start("engine update", func(context.Context, jobEmitter) (any, error) { return nil, nil })
+	defer m.jobs.CancelAll()
+	m.inputMode = "filter"
+	lines := strings.Split(m.View(), "\n")
+	if !strings.Contains(lines[m.height-2], "engine update") || !strings.Contains(lines[m.height-1], "filter") {
+		t.Fatal("filter hid job progress")
+	}
+	m.inputMode = ""
+	_, spans := m.layoutFooter()
+	m = updateMouse(t, m, mousePress(spans[0].startX, m.height-1))
+	lines = strings.Split(m.View(), "\n")
+	if m.modal == nil || len(lines) != m.height || !strings.Contains(lines[m.height-1], "engine update") {
+		t.Fatal("expected progress below help modal")
 	}
 }

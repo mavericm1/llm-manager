@@ -520,7 +520,7 @@ func (m *Model) viewModels() string {
 	}
 	body := header + renderTable(
 		[]string{"model", "digest", "format", "size", "members", "aliases / catalog", "last used"},
-		rows, m.models.cursor, m.height-12, m.paneTableWidth())
+		rows, m.models.cursor, m.tableRows(), m.paneTableWidth())
 	if !m.models.loaded {
 		body += mutedStyle.Render("\nloading…")
 	}

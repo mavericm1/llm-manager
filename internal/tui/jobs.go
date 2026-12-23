@@ -18,7 +18,7 @@ import (
 )
 
 // jobProgress is one live progress snapshot of a running job (read by the
-// app tick for the header indicator and the job detail pane).
+// app for the progress row and the job detail pane).
 type jobProgress struct {
 	// ID is the job ID (jobRunner.Cancel and the Downloads tab match on it).
 	ID int
@@ -176,20 +176,43 @@ func (r *jobRunner) snapshot() []jobProgress {
 	return out
 }
 
-// formatProgress renders one job's progress line for the header.
-func formatProgress(j jobProgress) string {
-	elapsed := time.Since(j.StartedAt).Round(time.Second)
-	base := fmt.Sprintf("%s [%s] %s", j.Label, j.Phase, elapsed)
-	if j.Detail != "" {
-		base += " · " + j.Detail
+// formatProgress puts the meter and percentage first so a long model
+// reference or file path can never push them off the screen.
+func formatProgress(j jobProgress, width int) string {
+	percent := ""
+	if j.Percent >= 0 {
+		percent = fmt.Sprintf("%.0f%%", j.Percent)
+	}
+	barWidth := min(16, max(1, width/5))
+	prefix := progressBar(j.Percent, barWidth)
+	if percent != "" {
+		if width < barWidth+1+len(percent) {
+			return warnStyle.Render(truncateLine(percent, width))
+		}
+		prefix += " " + warnStyle.Render(percent)
+	}
+	available := width - lipglossWidth(prefix) - 1
+	if available <= 0 {
+		return prefix
+	}
+
+	text := sanitizeLogLine(j.Label)
+	if j.Phase != "" {
+		phase := " [" + sanitizeLogLine(j.Phase) + "]"
+		// Keep the operation name readable even on very narrow screens.
+		labelWidth := max(12, available-lipglossWidth(phase))
+		text = lipgloss.NewStyle().MaxWidth(labelWidth).Render(text) + phase
+	}
+	if !j.StartedAt.IsZero() {
+		text += " " + time.Since(j.StartedAt).Round(time.Second).String()
 	}
 	if j.TotalBytes > 0 {
-		base += fmt.Sprintf(" · %s/%s", HumanBytes(j.BytesTransferred), HumanBytes(j.TotalBytes))
+		text += fmt.Sprintf(" · %s/%s", HumanBytes(j.BytesTransferred), HumanBytes(j.TotalBytes))
 	}
-	if j.Percent >= 0 {
-		base += fmt.Sprintf(" · %.0f%%", j.Percent)
+	if j.Detail != "" {
+		text += " · " + sanitizeLogLine(j.Detail)
 	}
-	return base
+	return prefix + " " + warnStyle.MaxWidth(available).Render(text)
 }
 
 // progressBar renders a compact text progress bar.

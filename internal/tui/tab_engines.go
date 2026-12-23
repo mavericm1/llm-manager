@@ -933,7 +933,7 @@ func (m *Model) viewEngines() string {
 		}
 		header := mutedStyle.Render(truncateLine(m.engines.registryStatus+" · R check registry only · r reload local", m.paneTableWidth())) + "\n"
 		return pane("Installed Engines (engine list)", true, header+renderTable(
-			columns, rows, m.engines.cursor, m.engineTableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
+			columns, rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 	}
 	rows := make([][]string, 0, len(m.engines.recipes))
 	for _, v := range m.engines.recipes {
@@ -952,5 +952,5 @@ func (m *Model) viewEngines() string {
 	header := mutedStyle.Render(truncateLine(headerText, m.paneTableWidth())) + "\n"
 	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
-		rows, m.engines.cursor, m.engineTableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
+		rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }

@@ -493,10 +493,10 @@ func (m *Model) clickFooter(x int) (tea.Cmd, bool) {
 
 // Reserve the header, tab strip, action rows and footer.
 func (m *Model) bodyBudget() int {
-	return max(3, m.height-3-m.buttonBarHeight())
+	return max(3, m.layoutHeight()-3-m.buttonBarHeight())
 }
 
-func (m *Model) engineTableRows() int {
+func (m *Model) tableRows() int {
 	return max(1, m.bodyBudget()-8)
 }
 
@@ -504,7 +504,7 @@ func (m *Model) engineTableRows() int {
 // feed gets 8 rows (half the body on short terminals), the server/instance
 // panes share the rest.
 func (m *Model) dashboardLayoutBudget() (topHeight, activityHeight int) {
-	bodyHeight := m.height - 4
+	bodyHeight := m.bodyBudget()
 	if bodyHeight < 8 {
 		bodyHeight = 8
 	}
@@ -517,7 +517,7 @@ func (m *Model) dashboardLayoutBudget() (topHeight, activityHeight int) {
 
 // logsPaneHeight mirrors viewLogs's pane height budget.
 func (m *Model) logsPaneHeight() int {
-	h := m.height - 4
+	h := m.bodyBudget()
 	if h < 6 {
 		h = 6
 	}
@@ -577,7 +577,7 @@ func (m *Model) tableGeometry() *tableGeom {
 	case TabModels:
 		return &tableGeom{
 			firstRowY: 6 + boolInt(m.models.filter != ""),
-			maxRows:   m.height - 12,
+			maxRows:   m.tableRows(),
 			total:     len(m.models.sets),
 			minX:      0, maxX: m.width,
 		}
@@ -588,7 +588,7 @@ func (m *Model) tableGeometry() *tableGeom {
 			}
 			return &tableGeom{
 				firstRowY: 6 + boolInt(m.downloads.filter != ""),
-				maxRows:   m.height - 12,
+				maxRows:   m.tableRows(),
 				total:     len(m.downloadsRows()),
 				minX:      0, maxX: m.width,
 			}
@@ -601,7 +601,7 @@ func (m *Model) tableGeometry() *tableGeom {
 				// 6 fixed header rows + optional notes + blank line +
 				// the table header row.
 				firstRowY: 13 + boolInt(len(m.hub.quants.Report.Notes) > 0),
-				maxRows:   m.height - 16,
+				maxRows:   max(1, m.tableRows()-4),
 				total:     len(m.hub.quants.Report.Quants),
 				minX:      0, maxX: m.width,
 			}
@@ -611,14 +611,14 @@ func (m *Model) tableGeometry() *tableGeom {
 		}
 		return &tableGeom{
 			firstRowY: 7, // always-present header row + table header
-			maxRows:   m.height - 12,
+			maxRows:   m.tableRows(),
 			total:     len(m.hub.results),
 			minX:      0, maxX: m.width,
 		}
 	case TabEngines:
 		return &tableGeom{
 			firstRowY: 6 + m.buttonBarHeight(),
-			maxRows:   m.engineTableRows(),
+			maxRows:   m.tableRows(),
 			total:     m.tableRowCount(),
 			minX:      0, maxX: m.width,
 		}
@@ -628,7 +628,7 @@ func (m *Model) tableGeometry() *tableGeom {
 		}
 		return &tableGeom{
 			firstRowY: 6 + boolInt(m.catalog.filter != ""),
-			maxRows:   m.height - 12,
+			maxRows:   m.tableRows(),
 			total:     len(m.catalog.filteredRows()),
 			minX:      0, maxX: m.width,
 		}
@@ -636,14 +636,14 @@ func (m *Model) tableGeometry() *tableGeom {
 		if m.aliasesProfiles.view == 0 {
 			return &tableGeom{
 				firstRowY: 7,
-				maxRows:   m.height - 12,
+				maxRows:   m.tableRows(),
 				total:     len(m.aliasesProfiles.filteredUnified()),
 				minX:      0, maxX: m.width,
 			}
 		}
 		return &tableGeom{
 			firstRowY: 7,
-			maxRows:   m.height - 12,
+			maxRows:   m.tableRows(),
 			total:     len(m.aliasesProfiles.profiles),
 			minX:      0, maxX: m.width,
 		}
@@ -662,7 +662,7 @@ func (m *Model) tableGeometry() *tableGeom {
 		}
 		return &tableGeom{
 			firstRowY: 6 + boolInt(m.bench.filter != ""),
-			maxRows:   m.height - 12,
+			maxRows:   m.tableRows(),
 			total:     len(m.bench.records),
 			minX:      0, maxX: m.width,
 		}
@@ -808,7 +808,7 @@ func (m *Model) pageTable(dir int) tea.Cmd {
 	if total == 0 {
 		return nil
 	}
-	step := max(1, m.height-12)
+	step := m.tableRows()
 	if geom := m.tableGeometry(); geom != nil && geom.maxRows > 0 {
 		step = geom.maxRows
 	}

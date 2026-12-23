@@ -263,7 +263,7 @@ func TestProgressBar(t *testing.T) {
 
 func TestFormatProgress(t *testing.T) {
 	j := jobProgress{Label: "pull x", Phase: "download", Percent: 42.5, BytesTransferred: 1024, TotalBytes: 2048}
-	got := formatProgress(j)
+	got := formatProgress(j, 80)
 	if got == "" {
 		t.Fatalf("formatProgress empty")
 	}
@@ -464,6 +464,28 @@ func TestFormatCatalogEntryDetail(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("detail missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestProgressFitsNarrowTerminals(t *testing.T) {
+	j := jobProgress{
+		Label: "install-prebuilt " + strings.Repeat("引擎", 64),
+		Phase: "download", Detail: "file\n" + strings.Repeat("x", 200),
+	}
+	for _, percent := range []float64{-1, 0, 100} {
+		j.Percent = percent
+		for _, width := range []int{1, 4, 12, 24, 40, 80, 120} {
+			row := formatProgress(j, width)
+			if lipglossWidth(row) > width || strings.Contains(row, "\n") {
+				t.Errorf("row exceeds %d columns: %q", width, row)
+			}
+			if percent == 100 && width >= 12 && (!strings.Contains(row, "100%") || !strings.Contains(row, "█")) {
+				t.Errorf("missing transfer progress at width %d: %q", width, row)
+			}
+			if width >= 40 && (!strings.Contains(row, "install") || !strings.Contains(row, "[download]")) {
+				t.Errorf("missing label or phase at width %d: %q", width, row)
+			}
 		}
 	}
 }

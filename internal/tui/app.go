@@ -1,7 +1,7 @@
 package tui
 
 // The root Bubble Tea model: the persistent header (brand, hardware badge,
-// live server pill, active runs pill, job indicator), the tab strip, the
+// live server pill, active runs pill), the tab strip, the
 // ten tab views, the global keybindings, the modal stack and the
 // background-job plumbing.
 
@@ -131,6 +131,10 @@ type Model struct {
 
 	width, height int
 	tab           Tab
+
+	// Keep mouse hit-testing aligned with the last frame even if a job
+	// finishes between rendering and the next click.
+	progressVisible bool
 
 	// Global live state (refreshed by the tick).
 	hw        hwdetect.Snapshot
@@ -827,20 +831,41 @@ func (m *Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return "loading…"
 	}
-	header := m.viewHeader()
-	tabs := m.viewTabs()
-	bar := m.viewButtonBar()
-	body := m.viewTab()
-	footer := m.viewFooter()
-
-	// Keep the footer on the last row regardless of the action bar height.
-	body = fitToHeight(body, m.bodyBudget())
-
-	out := strings.Join([]string{header, tabs, bar, body, footer}, "\n")
-	if m.modal != nil {
-		out = m.modal.view(m.width, m.height)
+	progress := ""
+	for _, j := range m.jobs.snapshot() {
+		if !j.Done {
+			progress = formatProgress(j, m.width)
+			break
+		}
 	}
-	return out
+	m.progressVisible = progress != ""
+	height := m.layoutHeight()
+	if height == 0 {
+		return progress
+	}
+	if m.modal != nil {
+		out := m.modal.view(m.width, height)
+		if m.progressVisible {
+			return fitToHeight(out, height) + "\n" + progress
+		}
+		return out
+	}
+
+	// Leave the footer and its click targets on the last terminal row.
+	var rows []string
+	if height > 1 {
+		content := strings.Join([]string{m.viewHeader(), m.viewTabs(), m.viewButtonBar(), m.viewTab()}, "\n")
+		rows = append(rows, fitToHeight(content, height-1))
+	}
+	if m.progressVisible {
+		rows = append(rows, progress)
+	}
+	return strings.Join(append(rows, m.viewFooter()), "\n")
+}
+
+// layoutHeight excludes the optional job row from tab and modal layouts.
+func (m *Model) layoutHeight() int {
+	return m.height - boolInt(m.progressVisible)
 }
 
 // viewHeader renders the persistent top bar.
@@ -879,18 +904,7 @@ func (m *Model) viewHeader() string {
 		runsPill = pill(fmt.Sprintf("● %d running", runCount), "active")
 	}
 
-	// Job indicator.
-	jobPart := ""
-	active := m.jobs.snapshot()
-	for _, j := range active {
-		if !j.Done {
-			jobPart = "  " + warnStyle.Render("⠿ "+formatProgress(j)) + " " + progressBar(j.Percent, 16)
-			break
-		}
-	}
-
-	left := fmt.Sprintf("%s  %s  %s  %s", brand, hwBadge, serverPill, runsPill)
-	line := left + jobPart
+	line := fmt.Sprintf("%s  %s  %s  %s", brand, hwBadge, serverPill, runsPill)
 	// Trim to the terminal width.
 	if lipglossWidth(line) > m.width {
 		line = truncateLine(line, m.width)

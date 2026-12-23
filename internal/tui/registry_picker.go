@@ -165,7 +165,7 @@ func (p *registryPicker) view(width, height int) string {
 }
 
 func (p *registryPicker) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
-	page := registryPage(m.height)
+	page := registryPage(m.layoutHeight())
 	var key string
 	switch v := msg.(type) {
 	case tea.KeyMsg:

@@ -84,7 +84,7 @@ func (v *viewerModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 	header := v.headerLine()
 	closeW := lipglossWidth(buttonStyle.Render("[ Close ]"))
 	box := modalStyle.Render(header + "\n\n" + v.vp.View())
-	row, col, ok := modalContentPos(box, m.width, m.height, msg)
+	row, col, ok := modalContentPos(box, m.width, m.layoutHeight(), msg)
 	if !ok || row != 0 {
 		return nil, false
 	}

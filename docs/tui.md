@@ -38,18 +38,16 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% ███░░░
+llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
+██████░░░░░░░░░░ 42% pull org/model [download] 18s · 420 MiB/1 GiB
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
 ```
 
 - **Header** — brand + version, hardware badge (GPU / VRAM / RAM probe),
-  live `SERVE` pill (`○ stopped` / `● <address>`), active-runs pill, and a
-  background-job indicator: spinner, label, phase, percent and a progress
-  bar. Percentages are **byte-based** whenever a transfer total is known
-  (`BytesTransferred/TotalBytes`), with a member-count fallback otherwise.
+  live `SERVE` pill (`○ stopped` / `● <address>`), and active-runs pill.
 - **Tab strip** — ten tabs, `1`–`9` and `0` digits jump directly (`0` is
   the tenth tab, Config). On narrow terminals the strip automatically
   switches to compact `1:Dash … 0:Config` labels so **every** tab stays
@@ -59,6 +57,11 @@ llmmgr 0.5.5  [GPU: …]  ○ SERVE stopped  ● 0 running  ⠿ pull … 42% █
   button is clickable and dispatches the exact keyboard shortcut. Buttons
   that would overflow the terminal width are dropped (the keyboard
   shortcuts stay available).
+- **Job progress** appears above the footer while a job is running and
+  below any open dialog. The newest active job gets the row. The meter
+  and percentage come first so long names and paths can be clipped on
+  narrow terminals. Transfers use bytes when the total is known and
+  fall back to member counts when available.
 - **Footer** — the last status (`✓`/`✗`) or contextual key hints, plus the
   clickable `[? Help]` and `[: Palette]` quick buttons; while a `/` filter
   is active the footer becomes the inline filter bar.

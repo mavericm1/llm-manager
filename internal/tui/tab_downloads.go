@@ -724,7 +724,7 @@ func (m *Model) viewDownloads() string {
 	}
 	return pane("Hub · Downloads (transfers · partials · recent · Esc back)", true, header+renderTable(
 		[]string{"kind", "label", "phase / status", "progress", "size", "age"},
-		cells, m.downloads.cursor, m.height-12, m.paneTableWidth()), m.width, m.bodyBudget())
+		cells, m.downloads.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }
 
 // downloadRowCells renders one row's table cells.
