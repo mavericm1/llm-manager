@@ -199,38 +199,6 @@
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-cpu-aarch64-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-vulkan-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-cuda12-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-cuda13-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llama.cpp/prebuilt-metal-b13581": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
     "stable-diffusion.cpp/prebuilt-cpu-master-1281": {
       "status": "PUBLISH",
       "mode": "prebuilt"
@@ -240,10 +208,6 @@
       "mode": "prebuilt"
     },
     "stable-diffusion.cpp/prebuilt-metal-master-1281": {
-      "status": "PUBLISH",
-      "mode": "prebuilt"
-    },
-    "llamAmpere/prebuilt-cuda12-sm86-v0.9.2": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
@@ -332,6 +296,630 @@
       "mode": "prebuilt"
     },
     "stable-diffusion.cpp/prebuilt-rocm-master-1288": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llamAmpere/prebuilt-cuda12-sm86-v0.9.2.3": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama-cpp-turboquant/prebuilt-cpu-tqp-v0.3.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama-cpp-turboquant/prebuilt-vulkan-tqp-v0.3.0": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13648": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13647": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13646": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13645": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13644": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13643": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13642": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13641": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cpu-aarch64-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda12-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-cuda13-aarch64-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-metal-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "llama.cpp/prebuilt-vulkan-aarch64-b13640": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cpu-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cpu-aarch64-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm100-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm120-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm80-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm86-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm89-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda128-sm90-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda129-sm121-aarch64-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm100-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm120-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm80-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm86-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda132-sm89-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-cuda133-sm90-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "mistral.rs/prebuilt-metal-v0.9.4": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12368-cefef7c": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12368-cefef7c": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12368-cefef7c": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12368-cefef7c": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12368-cefef7c": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12335-2a9effa": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12335-2a9effa": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12335-2a9effa": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12335-2a9effa": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12335-2a9effa": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12303-ba8becb": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12303-ba8becb": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12303-ba8becb": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12303-ba8becb": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12303-ba8becb": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12232-f702476": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12232-f702476": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12232-f702476": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12232-f702476": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12232-f702476": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12220-41c86f7": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12220-41c86f7": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12220-41c86f7": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12220-41c86f7": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12220-41c86f7": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12178-03ec600": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12178-03ec600": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12178-03ec600": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12178-03ec600": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12178-03ec600": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b12128-d7b2896": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b12128-d7b2896": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b12128-d7b2896": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b12128-d7b2896": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b12128-d7b2896": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-prism-b10831-9d9efea": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-cpu-aarch64-prism-b10831-9d9efea": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-metal-prism-b10831-9d9efea": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-prism-b10831-9d9efea": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "prism-llama.cpp/prebuilt-vulkan-aarch64-prism-b10831-9d9efea": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "seppia/prebuilt-cuda12-v0.8.2": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1287-6e5e6da": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1287-6e5e6da": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1287-6e5e6da": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1286-5078b7a": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1286-5078b7a": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1286-5078b7a": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1285-bb0f1a6": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1285-bb0f1a6": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1285-bb0f1a6": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1284-a299e1b": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1284-a299e1b": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1284-a299e1b": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1283-9c4cbc6": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1283-9c4cbc6": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1283-9c4cbc6": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1282-96eeca1": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1282-96eeca1": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1282-96eeca1": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1280-e368242": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1280-e368242": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1280-e368242": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-cpu-master-1279-6e8dc5d": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-metal-master-1279-6e8dc5d": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "stable-diffusion.cpp/prebuilt-vulkan-master-1279-6e8dc5d": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     }
