@@ -101,7 +101,7 @@ type EngineRef struct {
 	Adapter string `json:"adapter"`
 	// AdapterVersion is the adapter contract version (1 in v1).
 	AdapterVersion int `json:"adapter_version"`
-	// Backend is "cpu", "cuda" or "vulkan" for registry/local-build/
+	// Backend is "cpu", "cuda", "vulkan", "sycl", "rocm" or "metal" for registry/local-build/
 	// prebuilt-upstream engines; may be empty for external binaries with
 	// unknown backend.
 	Backend string `json:"backend"`
@@ -320,9 +320,9 @@ func (e EngineRef) validate() error {
 	}
 	if e.Origin != OriginExternal {
 		switch e.Backend {
-		case "cpu", "cuda", "vulkan", "metal":
+		case "cpu", "cuda", "vulkan", "sycl", "rocm", "metal":
 		default:
-			return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\" or \"metal\" for origin %q", e.Backend, e.Origin)
+			return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"sycl\", \"rocm\" or \"metal\" for origin %q", e.Backend, e.Origin)
 		}
 	}
 	if hasControlChars(e.Name) || hasControlChars(e.Variant) || hasControlChars(e.Version) {

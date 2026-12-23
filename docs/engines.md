@@ -6,6 +6,15 @@
 | `llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU (resolver filters on `cpu_features`) | any x86_64 Linux |
 | `llama.cpp/cuda12` | GGUF | `driver-dependent` (CUDA 12.8.1 statically linked, glibc ≥ 2.35, standard loader) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
 | `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
+| `llama.cpp/prebuilt-sycl-fp16`, `prebuilt-sycl-fp32` | GGUF | `prebuilt-upstream` | Intel Level Zero, oneAPI 2026.2, OpenSSL 3 | Linux x86_64, glibc ≥ 2.39 |
+| `llama.cpp/rocm` | GGUF | `driver-dependent` | ROCm 6.4.4, RDNA 3/3.5/4 targets listed in the recipe | Linux x86_64, glibc ≥ 2.35 |
+| `prism-llama.cpp/prebuilt-sycl-fp16-b12389`, `prebuilt-sycl-fp32-b12389` | GGUF | `prebuilt-upstream` | Intel Level Zero and oneAPI 2025.3.3 | Linux x86_64, glibc ≥ 2.39 |
+| `prism-llama.cpp/prebuilt-rocm-b12389` | GGUF | `prebuilt-upstream` | ROCm 7.2 and OpenSSL 3 | Linux x86_64, glibc ≥ 2.39 |
+| `prism-llama.cpp/prebuilt-cuda124-b12389`, `prebuilt-cuda128-b12389`, `prebuilt-cuda133-b12389` | GGUF | `prebuilt-upstream` | Host CUDA 12.4, 12.8 or 13.3 runtime, cuBLAS, cuBLASLt and OpenSSL 3 | Linux x86_64, glibc ≥ 2.35 |
+| `stable-diffusion.cpp/prebuilt-rocm-master-1288` | GGUF, safetensors | `prebuilt-upstream` | ROCm 10.1.0 including hipBLASLt | Linux x86_64, glibc ≥ 2.39 |
+| `mistral.rs/prebuilt-cuda132-sm*`, `prebuilt-cuda133-sm90` | GGUF, safetensors | `prebuilt-upstream` | Driver ≥ 580.65.06, CUDA 13.2 for SM 80/86/89/100/120 or 13.3 for SM 90 | Linux x86_64, glibc ≥ 2.35 |
+| `seppia/prebuilt-cuda13-v0.8.3` | GGUF, safetensors | `prebuilt-upstream` | Driver ≥ 580.65.06, CUDA 13.4 | Linux x86_64, glibc ≥ 2.35 |
+| `ik_llama.cpp/vulkan`, `cuda12`, `rocm` | GGUF | Experimental `driver-dependent` source builds | AVX2, F16C, FMA and a matching GPU runtime | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
 | `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |
 | `llama.cpp/prebuilt-cpu` | GGUF | `prebuilt-upstream` (official release, glibc ≥ 2.35) | none | any x86_64 Linux (Ubuntu 22.04-class) |
@@ -167,7 +176,7 @@ The selection is strictly gated and never overrides your trust decisions:
   silently replaced by a different engine.
 - **The model format must be supported** by the recipe (a safetensors model
   skips GGUF-only engines), and `--gpu-layers 0` restricts selection to CPU
-  backends while a non-zero `--gpu-layers` requires a GPU (cuda/vulkan/metal)
+  backends while a non-zero `--gpu-layers` requires a GPU (cuda/vulkan/metal/sycl/rocm)
   backend.
 
 `--explain` prints the full cold-start report: the hardware evidence the

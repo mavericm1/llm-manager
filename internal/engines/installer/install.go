@@ -563,7 +563,9 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 // patch (the on-disk truth that verification re-checks).
 func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryArtifact, installDir, execSHA string, opts InstallOptions) (store.EngineInstall, error) {
 	now := in.nowUTC()
+	compat := artifactCompatibility(artifact)
 	record := store.EngineInstall{
+		Compatibility:    &compat,
 		Digest:           artifact.SHA256,
 		ExecutableSHA256: execSHA,
 		Name:             artifact.Name,
@@ -790,4 +792,22 @@ func validateArtifact(artifact store.RegistryArtifact) error {
 		}
 	}
 	return nil
+}
+
+// Keep the exact requirements of an installed artifact even after the
+// registry no longer lists that digest.
+func artifactCompatibility(a store.RegistryArtifact) store.CompatibilitySummary {
+	return store.CompatibilitySummary{
+		OS:          a.OS,
+		Arch:        a.Arch,
+		Backend:     a.Backend,
+		Linkage:     a.Linkage,
+		CPUFeatures: a.CPUFeatures,
+		Formats:     a.Formats,
+		GlibcMin:    a.GlibcMin,
+		CUDA:        a.CUDA,
+		Vulkan:      a.Vulkan,
+		SYCL:        a.SYCL,
+		ROCM:        a.ROCM,
+	}
 }

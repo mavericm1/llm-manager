@@ -22,11 +22,12 @@ TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 def discover(root):
     groups = {}
+    manual = set(tomllib.loads(POLICY.read_text()).get("manual_families", []))
     for path in upstream.discover_families(root):
         if path.is_symlink() or any(p.is_symlink() for p in path.glob("*.toml")):
             raise ValueError(f"symlink in recipe family {path}")
         family = upstream.load_family(path)
-        if family["mode"] == "prebuilt":
+        if family["mode"] == "prebuilt" and path.name not in manual:
             group = groups.setdefault(family["engine"], {})
             tag = family["upstream_version"]
             if tag in group or not TAG.fullmatch(tag):

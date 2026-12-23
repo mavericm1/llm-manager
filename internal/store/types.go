@@ -93,10 +93,11 @@ type KnownRecipe struct {
 
 // CompatibilitySummary is the shared compatibility vocabulary, frozen
 // identically across recipe schema v1 §8 and registry schema v1 §4.
-// glibc_min / cuda / vulkan follow the same conditional rules:
+// glibc_min / cuda / vulkan / sycl / rocm follow the same conditional rules:
 // glibc_min appears iff linkage == "driver-dependent" or
 // "prebuilt-upstream" (owner-approved Option 1 amendment), cuda iff backend
-// == "cuda", vulkan iff backend == "vulkan".
+// == "cuda", vulkan iff backend == "vulkan", sycl iff backend == "sycl",
+// rocm iff backend == "rocm".
 type CompatibilitySummary struct {
 	GPUTargets  []string    `json:"gpu_targets,omitempty"`
 	OS          string      `json:"os"`
@@ -108,6 +109,8 @@ type CompatibilitySummary struct {
 	GlibcMin    string      `json:"glibc_min,omitempty"`
 	CUDA        *CudaInfo   `json:"cuda,omitempty"`
 	Vulkan      *VulkanInfo `json:"vulkan,omitempty"`
+	SYCL        *SYCLInfo   `json:"sycl,omitempty"`
+	ROCM        *ROCmInfo   `json:"rocm,omitempty"`
 }
 
 // CudaInfo carries the CUDA requirement block (registry-schema.md §4.2).
@@ -122,6 +125,24 @@ type CudaInfo struct {
 type VulkanInfo struct {
 	MinAPIVersion   string `json:"min_api_version"`
 	LoaderDiscovery string `json:"loader_discovery"` // "volk" | "linked"
+}
+
+// SYCLInfo carries the Intel SYCL / Level Zero requirement block.
+// RuntimeVersion is the oneAPI release the engine was built and linked
+// against (the host runtime must provide the ABI generations it links);
+// LoaderDiscovery is "linked" when the engine DT_NEEDEDs libze_loader.so.1
+// directly (the upstream SYCL builds do).
+type SYCLInfo struct {
+	RuntimeVersion  string `json:"runtime_version"`
+	LoaderDiscovery string `json:"loader_discovery"` // "linked"
+}
+
+// ROCmInfo carries the AMD ROCm / HIP requirement block. RuntimeVersion is
+// the ROCm release the engine was built against (the HIP runtime ABI is
+// forward-compatible within the major line).
+type ROCmInfo struct {
+	GFXTargets     []string `json:"gfx_targets,omitempty"`
+	RuntimeVersion string   `json:"runtime_version"`
 }
 
 // NewKnownRecipesDoc returns the clean initialized schema-1 default.
@@ -183,8 +204,11 @@ func (c *CompatibilitySummary) validate(legacyPack bool) error {
 		return fmt.Errorf("arch %q must be \"x86_64\" or \"aarch64\"", c.Arch)
 	}
 	switch c.Backend {
-	case "cpu", "cuda", "vulkan", "metal":
+	case "cpu", "cuda", "vulkan", "metal", "rocm":
 	case "hip", "sycl":
+		if c.Backend == "sycl" && c.Linkage != LinkageManagedPython {
+			break
+		}
 		if c.Linkage != LinkageManagedPython || len(c.GPUTargets) == 0 {
 			return fmt.Errorf("%s requires a managed Python recipe with gpu_targets", c.Backend)
 		}
@@ -194,9 +218,15 @@ func (c *CompatibilitySummary) validate(legacyPack bool) error {
 			}
 		}
 	default:
-		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"metal\", \"hip\" or \"sycl\"", c.Backend)
+		return fmt.Errorf("backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"metal\", \"hip\", \"rocm\" or \"sycl\"", c.Backend)
 	}
-	if len(c.GPUTargets) > 0 && c.Backend != "hip" && c.Backend != "sycl" {
+	nativeSYCL := c.Backend == "sycl" && c.Linkage != LinkageManagedPython
+	if nativeSYCL || c.Backend == "rocm" {
+		if c.OS != "linux" || c.Arch != "x86_64" || (c.Linkage != LinkagePrebuiltUpstream && (c.Backend != "rocm" || c.Linkage != LinkageDriverDependent)) {
+			return fmt.Errorf("native %s requires Linux x86_64 and supported GPU linkage", c.Backend)
+		}
+	}
+	if len(c.GPUTargets) > 0 && (c.Linkage != LinkageManagedPython || (c.Backend != "hip" && c.Backend != "sycl")) {
 		return fmt.Errorf("gpu_targets requires hip or sycl")
 	}
 	if c.Linkage == LinkageManagedPython {
@@ -243,6 +273,18 @@ func (c *CompatibilitySummary) validate(legacyPack bool) error {
 	if c.Backend != "vulkan" && c.Vulkan != nil {
 		return fmt.Errorf("vulkan block must be absent for backend %q", c.Backend)
 	}
+	if nativeSYCL && c.SYCL == nil {
+		return fmt.Errorf("sycl block is required for backend \"sycl\"")
+	}
+	if !nativeSYCL && c.SYCL != nil {
+		return fmt.Errorf("sycl block must be absent for backend %q", c.Backend)
+	}
+	if c.Backend == "rocm" && c.ROCM == nil {
+		return fmt.Errorf("rocm block is required for backend \"rocm\"")
+	}
+	if c.Backend != "rocm" && c.ROCM != nil {
+		return fmt.Errorf("rocm block must be absent for backend %q", c.Backend)
+	}
 	if len(c.Formats) == 0 {
 		return fmt.Errorf("formats must be non-empty")
 	}
@@ -251,6 +293,20 @@ func (c *CompatibilitySummary) validate(legacyPack bool) error {
 	}
 	if c.Vulkan != nil && c.Vulkan.LoaderDiscovery != "volk" && c.Vulkan.LoaderDiscovery != "linked" {
 		return fmt.Errorf("vulkan.loader_discovery %q must be \"volk\" or \"linked\"", c.Vulkan.LoaderDiscovery)
+	}
+	if c.SYCL != nil && c.SYCL.RuntimeVersion == "" {
+		return fmt.Errorf("sycl.runtime_version must be non-empty")
+	}
+	if c.SYCL != nil && c.SYCL.LoaderDiscovery != "linked" {
+		return fmt.Errorf("sycl.loader_discovery %q must be \"linked\"", c.SYCL.LoaderDiscovery)
+	}
+	if c.ROCM != nil {
+		if err := c.ROCM.ValidateTargets(); err != nil {
+			return err
+		}
+	}
+	if c.ROCM != nil && c.ROCM.RuntimeVersion == "" {
+		return fmt.Errorf("rocm.runtime_version must be non-empty")
 	}
 	return nil
 }
@@ -580,6 +636,8 @@ type RegistryArtifact struct {
 	GlibcMin               string      `json:"glibc_min,omitempty"`
 	CUDA                   *CudaInfo   `json:"cuda,omitempty"`
 	Vulkan                 *VulkanInfo `json:"vulkan,omitempty"`
+	SYCL                   *SYCLInfo   `json:"sycl,omitempty"`
+	ROCM                   *ROCmInfo   `json:"rocm,omitempty"`
 	// Transport & verification (§4.4).
 	ArchiveFormat    string   `json:"archive_format"`
 	ExecutablePath   string   `json:"executable_path"`
@@ -801,6 +859,21 @@ func (d *EngineInventoryDoc) Validate() error {
 		if lease.PID <= 0 {
 			return fmt.Errorf("engineInventory: lease %q has invalid pid %d", lease.LeaseID, lease.PID)
 		}
+	}
+	return nil
+}
+
+// ValidateTargets checks optional, exact AMD code object processor names.
+func (r ROCmInfo) ValidateTargets() error {
+	if r.GFXTargets != nil && len(r.GFXTargets) == 0 {
+		return fmt.Errorf("rocm.gfx_targets must contain at least one entry when specified")
+	}
+	seen := make(map[string]bool)
+	for _, target := range r.GFXTargets {
+		if !strings.HasPrefix(target, "gfx") || len(target) <= 3 || strings.Trim(target[3:], "0123456789abcdef") != "" || seen[target] {
+			return fmt.Errorf("invalid or repeated rocm.gfx_targets entry %q", target)
+		}
+		seen[target] = true
 	}
 	return nil
 }

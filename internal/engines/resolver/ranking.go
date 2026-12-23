@@ -13,7 +13,7 @@ import (
 // (ARCHITECTURE.md §8 step 3, §12: a static heuristic, NEVER a speed
 // claim) and returns the sorted list:
 //
-//  1. Backend order: cuda (3) > vulkan (2) > cpu (1).
+//  1. Backend order: native GPU (3) > vulkan (2) > cpu (1).
 //  2. Fit quality: FitFull (3) > FitUncertain (2) > FitPartialOffload (1).
 //  3. Within cpu: validated avx2 over generic, then more verified required
 //     ISA features.
@@ -395,10 +395,12 @@ func lessFeasible(a, b feasible, req Request) bool {
 }
 
 // backendScore maps a backend onto the conservative v1 preference order
-// CUDA / Metal → Vulkan → CPU (ARCHITECTURE.md §8).
+// native GPU backends (CUDA / Metal / SYCL / ROCm) → Vulkan → CPU
+// (ARCHITECTURE.md §8; the metal/sycl/rocm extensions follow the metal
+// precedent of extending the native-GPU tier).
 func backendScore(backend string) int {
 	switch backend {
-	case "cuda", "metal":
+	case "cuda", "metal", "sycl", "rocm":
 		return 3
 	case "vulkan":
 		return 2
@@ -454,7 +456,7 @@ func installedScore(f feasible, req Request) int {
 // the order is the v1 static preference heuristic and never a speed claim
 // (ARCHITECTURE.md §12).
 func rankReason(sorted []feasible, req Request) string {
-	const heuristic = "v1 static preference heuristic (ARCHITECTURE.md §12: a static preference order, never a speed claim): backend cuda > vulkan > cpu, then fit full > uncertain > partial-offload, then validated AVX2 over generic, installed/pinned preference when updates are not authorized, then stable tie-breaks (name asc, variant asc, recipe revision desc, digest asc)."
+	const heuristic = "v1 static preference heuristic (ARCHITECTURE.md §12: a static preference order, never a speed claim): backend cuda/metal/sycl/rocm > vulkan > cpu, then fit full > uncertain > partial-offload, then validated AVX2 over generic, installed/pinned preference when updates are not authorized, then stable tie-breaks (name asc, variant asc, recipe revision desc, digest asc)."
 	top := sorted[0]
 	id := func(f feasible) string {
 		return fmt.Sprintf("%s/%s@%s", f.artifact.Name, f.artifact.Variant, shortDigest(f.artifact.SHA256))

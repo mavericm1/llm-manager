@@ -1,0 +1,26 @@
+diff --git a/ggml/src/ggml-cuda/nt4-common.cuh b/ggml/src/ggml-cuda/nt4-common.cuh
+index caabaf8..27f9575 100644
+--- a/ggml/src/ggml-cuda/nt4-common.cuh
++++ b/ggml/src/ggml-cuda/nt4-common.cuh
+@@ -1,0 +2,3 @@
++#if defined(GGML_USE_HIPBLAS) || defined(__HIP__)
++#include "vendors/hip.h"
++#else
+@@ -4,0 +8 @@
++#endif
+diff --git a/ggml/src/ggml-cuda/norm.cu b/ggml/src/ggml-cuda/norm.cu
+index e090ceb..ed70fbb 100644
+--- a/ggml/src/ggml-cuda/norm.cu
++++ b/ggml/src/ggml-cuda/norm.cu
+@@ -1492 +1492 @@ static __global__ void k_rms_norm_mul_mat_final_hc(const float * __restrict__ pa
+-        for (int k = 0; k < S; ++k) g[k] = __shfl_sync(0xffffffff, m, row0 + k);
++        for (int k = 0; k < S; ++k) g[k] = __shfl_sync(0xffffffff, m, row0 + k, 32);
+@@ -1510 +1510 @@ static __global__ void k_rms_norm_mul_mat_final_hc(const float * __restrict__ pa
+-        for (int k = 0; k < S; ++k) sum += __shfl_sync(0xffffffff, m, col0 + k*S);
++        for (int k = 0; k < S; ++k) sum += __shfl_sync(0xffffffff, m, col0 + k*S, 32);
+@@ -1517 +1517 @@ static __global__ void k_rms_norm_mul_mat_final_hc(const float * __restrict__ pa
+-            for (int k = 0; k < S; ++k) sum += __shfl_sync(0xffffffff, m, row0 + k);
++            for (int k = 0; k < S; ++k) sum += __shfl_sync(0xffffffff, m, row0 + k, 32);
+@@ -1523 +1523 @@ static __global__ void k_rms_norm_mul_mat_final_hc(const float * __restrict__ pa
+-            for (int k = 0; k < S; ++k) sum += __shfl_sync(0xffffffff, m, col0 + k*S);
++            for (int k = 0; k < S; ++k) sum += __shfl_sync(0xffffffff, m, col0 + k*S, 32);

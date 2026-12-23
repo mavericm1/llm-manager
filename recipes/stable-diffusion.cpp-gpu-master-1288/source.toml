@@ -1,0 +1,9 @@
+schema = 1
+name = "stable-diffusion.cpp"
+
+[source]
+repo = "https://github.com/leejet/stable-diffusion.cpp.git"
+commit = "addada676a2a1f23b49c69ad416185b72b74084d"
+upstream_version = "master-1288-addada6"
+submodules = []
+dep = []

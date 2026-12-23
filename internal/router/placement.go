@@ -115,7 +115,7 @@ type DeviceSplit struct {
 // directly consumable by ResourceLedger.TryReserve (GPU shares in
 // ascending index order, then the host RAM overhead allocation).
 type PlacementPlan struct {
-	// Backend is the placement backend: "cpu", "cuda" or "vulkan".
+	// Backend is the placement backend: "cpu", "cuda", "sycl", "rocm" or "vulkan".
 	Backend string `json:"backend"`
 	// Policy is the EFFECTIVE policy applied (a single-first request that
 	// had to split reports PolicyTensorSplit; CPU placements report
@@ -140,7 +140,7 @@ type PlacementPlan struct {
 
 // PlacementRequest is one placement decision input.
 type PlacementRequest struct {
-	// Backend is the requested engine backend: "cpu", "cuda" or "vulkan".
+	// Backend is the requested engine backend: "cpu", "cuda", "sycl", "rocm" or "vulkan".
 	Backend string `json:"backend"`
 	// Estimate is the advisory memory estimate for the workload
 	// (hwdetect.EstimateWorkloadMemory); TotalBytes is what must fit.
@@ -184,9 +184,9 @@ func planPlacement(ledger *ResourceLedger, req PlacementRequest, accountReservat
 		return PlacementPlan{}, errors.New("router: placement requires a resource ledger")
 	}
 	switch req.Backend {
-	case "cpu", "cuda", "vulkan":
+	case "cpu", "cuda", "vulkan", "sycl", "rocm":
 	default:
-		return PlacementPlan{}, fmt.Errorf("router: placement backend %q must be \"cpu\", \"cuda\" or \"vulkan\"", req.Backend)
+		return PlacementPlan{}, fmt.Errorf("router: placement backend %q must be \"cpu\", \"cuda\", \"vulkan\", \"sycl\" or \"rocm\"", req.Backend)
 	}
 	policy := req.Policy
 	if policy == "" {
@@ -235,12 +235,9 @@ func planCPUPlacement(devices []DeviceCapacity, need uint64, accountReservations
 	}, nil
 }
 
-// planGPUPlacement places a cuda/vulkan workload on GPU(s).
+// planGPUPlacement places a GPU workload on GPU(s).
 func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy PlacementPolicy, need uint64, accountReservations bool) (PlacementPlan, error) {
-	kind := DeviceKindCUDA
-	if req.Backend == "vulkan" {
-		kind = DeviceKindVulkan
-	}
+	kind := DeviceKind(req.Backend)
 
 	// Candidate GPUs: matching kind, inside AllowedGPUs when pinned.
 	// Indices that name no ledger device contribute no capacity.
@@ -277,7 +274,7 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 	}
 
 	var extraContext uint64 = cudaExtraGPUContextBytes
-	if kind == DeviceKindVulkan {
+	if kind != DeviceKindCUDA {
 		extraContext = vulkanExtraGPUContextBytes
 	}
 

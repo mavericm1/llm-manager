@@ -50,14 +50,14 @@ func TestDiscoverRecipesEmbeddedCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != len(files)+6 {
-		t.Fatalf("discovered %d recipes, want %d", len(entries), len(files)+6)
+	if len(entries) != len(files)+10 {
+		t.Fatalf("discovered %d recipes, want %d", len(entries), len(files)+10)
 	}
 	if got := countMode(entries, store.ModePrebuilt); got != len(files) {
 		t.Errorf("prebuilt recipes = %d, want %d", got, len(files))
 	}
-	if got := countMode(entries, store.ModeBuild); got != 6 {
-		t.Errorf("build recipes = %d, want 6", got)
+	if got := countMode(entries, store.ModeBuild); got != 10 {
+		t.Errorf("build recipes = %d, want 10", got)
 	}
 
 	// Zero duplicate (name, variant) keys across directories.

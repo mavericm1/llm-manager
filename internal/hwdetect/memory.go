@@ -140,6 +140,9 @@ func EstimateWorkloadMemory(weightsBytes uint64, meta store.GGUFMetadata, opts a
 	case "cuda":
 		est.DriverContextBytes = cudaDriverContextBytes
 		*notes = append(*notes, "CUDA driver context estimated at ~400 MiB (highly variable, ARCHITECTURE.md §8)")
+	case "rocm", "sycl":
+		est.Certainty = CertaintyUncertain
+		*notes = append(*notes, backend+" driver context size is unknown and excluded from the estimate")
 	case "vulkan":
 		est.DriverContextBytes = vulkanDriverContextBytes
 		*notes = append(*notes, "Vulkan driver context estimated at ~256 MiB (highly variable)")

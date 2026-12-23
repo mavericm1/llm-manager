@@ -77,10 +77,16 @@ func (e RecipeEntry) Key() string { return e.Name + "/" + e.Variant }
 // frozen recipe-schema contract and validated by the recipe validator and
 // scripts/build-engine.sh); everything else is strictly rejected.
 type catalogVariantDoc struct {
-	Revision      int               `toml:"revision"`
-	Variant       string            `toml:"variant"`
-	Mode          string            `toml:"mode"`
-	Patches       []string          `toml:"patches"`
+	Revision int    `toml:"revision"`
+	Variant  string `toml:"variant"`
+	Mode     string `toml:"mode"`
+	Patches  []struct {
+		File             string `toml:"file"`
+		SHA256           string `toml:"sha256"`
+		Purpose          string `toml:"purpose"`
+		UpstreamIssue    string `toml:"upstream_issue"`
+		RemovalCondition string `toml:"removal_condition"`
+	} `toml:"patches"`
 	Build         *catalogBuildTF   `toml:"build"`
 	Prebuilt      *recipePrebuiltTF `toml:"prebuilt"`
 	Compatibility recipeCompatTF    `toml:"compatibility"`
@@ -333,6 +339,20 @@ func catalogCompatSummary(v *catalogVariantDoc, variantPath string) (*store.Comp
 			LoaderDiscovery: vk.LoaderDiscovery,
 		}
 	}
+	if v.Compatibility.SYCL != nil {
+		sy := v.Compatibility.SYCL
+		c.SYCL = &store.SYCLInfo{
+			RuntimeVersion:  sy.RuntimeVersion,
+			LoaderDiscovery: sy.LoaderDiscovery,
+		}
+	}
+	if v.Compatibility.ROCM != nil {
+		roc := v.Compatibility.ROCM
+		c.ROCM = &store.ROCmInfo{
+			RuntimeVersion: roc.RuntimeVersion,
+			GFXTargets:     roc.GFXTargets,
+		}
+	}
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("installer: recipe catalog: %s: compatibility: %w", variantPath, err)
 	}
@@ -408,10 +428,12 @@ func SyncKnownRecipes(ctx context.Context, stores *store.Manager, entries []Reci
 // EvaluateRecipeCompatibility reports whether one recipe fits THIS host:
 // OS/arch, the required CPU ISA features, the glibc floor (driver-dependent
 // and prebuilt-upstream linkage), the NVIDIA driver version + SM/PTX
-// coverage (cuda backend) and the Vulkan loader/device availability
-// (vulkan backend). The reason is a concise, human-readable rejection
-// cause ("" when compatible) — `llmmgr engine recipes` prints it at a
-// glance so the user can see which recipes fit this machine.
+// coverage (cuda backend), the Vulkan loader/device availability (vulkan
+// backend), the SYCL Level Zero loader/device availability (sycl backend)
+// and the ROCm kfd interface/device availability (rocm backend). The reason
+// is a concise, human-readable rejection cause ("" when compatible) —
+// `llmmgr engine recipes` prints it at a glance so the user can see which
+// recipes fit this machine.
 func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (compatible bool, reason string) {
 	c := entry.Compatibility
 	if c.Linkage == store.LinkageManagedPython {
@@ -482,6 +504,32 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 		if c.Vulkan.LoaderDiscovery == "linked" && !host.Vulkan.LoaderPresent {
 			return false, "engine links the Vulkan loader but no Vulkan loader library was found on the host"
 		}
+	case "sycl":
+		if host.SYCL.Confidence != hwdetect.ConfidenceVerified {
+			return false, "SYCL capability unverified (sycl-ls missing, failed or timed out)"
+		}
+		if !host.SYCL.Available || len(host.SYCL.Devices) == 0 {
+			return false, "no verified SYCL (Level Zero) GPU available"
+		}
+		if c.SYCL == nil {
+			return false, "recipe has no [compatibility.sycl] block"
+		}
+		if c.SYCL.LoaderDiscovery == "linked" && !host.SYCL.LoaderPresent {
+			return false, "engine links the Level Zero loader but no Level Zero loader library was found on the host"
+		}
+	case "rocm":
+		if host.ROCM.Confidence != hwdetect.ConfidenceVerified {
+			return false, "ROCm capability unverified (rocminfo missing, failed or timed out)"
+		}
+		if !host.ROCM.Available || len(host.ROCM.GPUs) == 0 {
+			return false, "no verified ROCm GPU available"
+		}
+		if c.ROCM == nil {
+			return false, "recipe has no [compatibility.rocm] block"
+		}
+		if !host.ROCM.KernelInterfacePresent {
+			return false, "the AMD kfd kernel interface (/dev/kfd) is absent; the ROCm backend cannot run"
+		}
 	case "metal":
 		if host.Metal.Confidence != hwdetect.ConfidenceVerified {
 			return false, "Metal capability unverified (system_profiler missing, failed or timed out)"
@@ -491,6 +539,9 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 		}
 	default:
 		return false, fmt.Sprintf("unknown backend %q", orUnknown(c.Backend))
+	}
+	if err := host.CheckGPURuntime(entry.Name, c.Backend, c.CUDA, c.SYCL, c.ROCM); err != nil {
+		return false, err.Error()
 	}
 	return true, ""
 }

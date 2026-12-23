@@ -88,7 +88,7 @@ Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchma
 
 ## Engines and hardware
 
-Use `llmmgr engine recipes` to see host compatibility for the recipes embedded in your binary. GGUF engines include llama.cpp and ik_llama.cpp. mistral.rs also supports safetensors snapshots. Available CPU, CUDA, Vulkan and Metal variants depend on the engine and platform.
+Use `llmmgr engine recipes` to see host compatibility for the recipes embedded in your binary. GGUF engines include llama.cpp and ik_llama.cpp. mistral.rs also supports safetensors snapshots. Linux x86_64 users can select Intel GPUs with `--backend sycl` and AMD GPUs with `--backend rocm` or `--backend hip`. CUDA, Vulkan, Metal and CPU availability also depends on the engine and platform. See [GPU runtime requirements](docs/hardware.md).
 
 [Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
 

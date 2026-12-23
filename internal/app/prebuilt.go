@@ -57,16 +57,17 @@ type RecipeRejection struct {
 //   - the model format must be supported (req.Set.Format is one of the
 //     recipe's compatibility formats),
 //   - an explicit --gpu-layers 0 restricts selection to CPU backends and a
-//     non-zero --gpu-layers requires a GPU (cuda/vulkan) backend,
+//     non-zero --gpu-layers requires a GPU backend,
 //   - explicit --engine / --variant / --backend filters restrict STRICTLY:
 //     a non-matching recipe is rejected, never silently replaced,
-//   - ranking: backend cuda > vulkan > cpu, then prefer llama.cpp when the
+//   - ranking: backend native GPU > vulkan > cpu, then prefer llama.cpp when the
 //     engine family is auto, then Name asc, then Variant asc.
 //
 // It returns the winning entry (ok = true) or, when nothing fits, the empty
 // entry together with EVERY rejection and its reason (ok = false) so the
 // `--explain` report can show concrete constraints.
 func SelectEmbeddedPrebuiltRecipe(entries []installer.RecipeEntry, host hwdetect.Snapshot, req Request) (installer.RecipeEntry, []RecipeRejection, bool) {
+	req.Backend = resolver.NormalizeBackend(req.Backend)
 	familyIsAuto := req.EngineFamily == "" || req.EngineFamily == resolver.EngineFamilyAuto
 	var candidates []installer.RecipeEntry
 	var rejections []RecipeRejection
@@ -131,14 +132,14 @@ func gpuLayersBackendBlock(req Request, entry installer.RecipeEntry) (string, bo
 		}
 		return "", false
 	}
-	if backend != "cuda" && backend != "vulkan" && backend != "metal" {
-		return fmt.Sprintf("--gpu-layers %d requires a GPU backend (cuda/vulkan/metal) but the recipe is %q", *gl, backend), true
+	if backend != "cuda" && backend != "vulkan" && backend != "metal" && backend != "sycl" && backend != "rocm" {
+		return fmt.Sprintf("--gpu-layers %d requires a GPU backend (cuda/vulkan/metal/sycl/rocm) but the recipe is %q", *gl, backend), true
 	}
 	return "", false
 }
 
 // sortEmbeddedRecipes orders the compatible candidates by the cold-start
-// preference: backend cuda > vulkan > cpu, then — when the engine family is
+// preference: backend native GPU > vulkan > cpu, then — when the engine family is
 // auto — prefer llama.cpp, then Name asc, then Variant asc. (name, variant)
 // is unique per recipe, so this is a total order and the result is fully
 // deterministic.
@@ -161,12 +162,12 @@ func sortEmbeddedRecipes(entries []installer.RecipeEntry, familyIsAuto bool) {
 	})
 }
 
-// embeddedBackendRank is the cold-start backend preference order: cuda >
+// embeddedBackendRank is the cold-start backend preference order: native GPU >
 // vulkan > cpu (the same backend precedence the resolver's stage-3 ranking
 // uses, ARCHITECTURE.md §8 step 3).
 func embeddedBackendRank(backend string) int {
 	switch backend {
-	case "cuda", "metal":
+	case "cuda", "metal", "sycl", "rocm":
 		return 3
 	case "vulkan":
 		return 2

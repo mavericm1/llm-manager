@@ -12,7 +12,7 @@
 #                     /lib64/ld-linux-x86-64.so.2 on x86_64,
 #                     /lib/ld-linux-aarch64.so.1 on aarch64/arm64 — its
 #                     DT_NEEDED entries must be a subset of the per-backend
-#                     allowlist (cuda or vulkan), and every required
+#                     allowlist (cuda, vulkan or rocm), and every required
 #                     GLIBC_<ver> symbol version must be <= the recorded
 #                     --glibc-max ceiling (e.g. 2.35 for Ubuntu 22.04,
 #                     2.28 for AlmaLinux 8).
@@ -92,8 +92,9 @@ Options:
                                            --glibc-max — checked on the
                                            executable AND on every bundled
                                            .so / .so.* under --package-root.
-  --backend <name>     cpu | cuda | vulkan (default: cpu). driver-dependent
-                       requires cuda or vulkan.
+  --engine <name>      Engine family for scoped upstream runtime checks.
+  --backend <name>     cpu | cuda | vulkan | sycl | rocm (default: cpu).
+                       driver-dependent requires cuda, vulkan or rocm.
   --glibc-max <ver>    Maximum allowed required GLIBC_<ver> symbol version,
                        e.g. 2.35 (Ubuntu 22.04) or 2.28 (AlmaLinux 8).
                        Required for driver-dependent and prebuilt-upstream.
@@ -120,6 +121,7 @@ fail_usage() {
 }
 
 CLASS=""
+ENGINE=""
 BACKEND="cpu"
 GLIBC_MAX=""
 ARCH="x86_64"
@@ -135,6 +137,11 @@ while [ "$#" -gt 0 ]; do
     --class)
       [ "$#" -ge 2 ] || fail_usage "--class requires a value"
       CLASS="$2"
+      shift 2
+      ;;
+    --engine)
+      [ "$#" -ge 2 ] || fail_usage "--engine requires a value"
+      ENGINE="$2"
       shift 2
       ;;
     --backend)
@@ -182,14 +189,18 @@ case "$CLASS" in
 esac
 
 case "$BACKEND" in
-  cpu | cuda | vulkan) ;;
-  *) fail_usage "invalid --backend '$BACKEND' (expected cpu, cuda or vulkan)" ;;
+  cpu | cuda | vulkan | sycl | rocm) ;;
+  *) fail_usage "invalid --backend '$BACKEND' (expected cpu, cuda, vulkan, sycl or rocm)" ;;
 esac
+
+if [[ "$BACKEND" == sycl || "$BACKEND" == rocm ]] && [ "$ARCH" != x86_64 ]; then
+  fail_usage "SYCL and ROCm require Linux x86_64"
+fi
 
 if [ "$CLASS" = "driver-dependent" ]; then
   case "$BACKEND" in
-    cuda | vulkan) ;;
-    *) fail_usage "driver-dependent requires --backend cuda or --backend vulkan (got '$BACKEND')" ;;
+    cuda | vulkan | rocm) ;;
+    *) fail_usage "driver-dependent requires --backend cuda, vulkan or rocm (got '$BACKEND')" ;;
   esac
 fi
 
@@ -407,6 +418,18 @@ if [ "$CLASS" = "driver-dependent" ]; then
     vulkan)
       ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 "$LOADER_SONAME" libvulkan.so.1)
       ;;
+    rocm)
+      # AMD ROCm driver boundary: the HIP runtime and the BLAS library the
+      # HIP backend links directly (measured DT_NEEDED of the b13449 spike
+      # build, 2026-12-19: libamdhip64.so.6 + libhipblas.so.2; roc::rocblas
+      # is linked by the build system but --as-needed drops it — no direct
+      # symbol references — and it is NOT allowlisted). libgcc_s.so.1 stays
+      # dynamic: the clang HIP objects reference __truncsfhf2@@GCC_12.0.0,
+      # absent from Ubuntu 22.04's static libgcc. The host provides the ROCm
+      # runtime; none of these may be shipped inside the package.
+      ALLOWLIST=(libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 "$LOADER_SONAME"
+                 libgcc_s.so.1 libamdhip64.so.6 libhipblas.so.2)
+      ;;
     *)
       ALLOWLIST=() # unreachable: --backend validated above
       ;;
@@ -457,7 +480,25 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
   case "$BACKEND" in
     cuda) ALLOWLIST+=(libcuda.so.1) ;;
     vulkan) ALLOWLIST+=(libvulkan.so.1) ;;
+    # The official upstream SYCL release builds enable LLAMA_CONNECT, whose
+    # llama-server links OpenSSL directly (measured 2026-12-19 on b13494:
+    # DT_NEEDED libssl.so.3 + libcrypto.so.3 on the executable itself).
+    sycl)
+      ALLOWLIST+=(libssl.so.3 libcrypto.so.3 libze_loader.so.1 libOpenCL.so.1
+        libsycl.so.8 libsycl.so.9 libdnnl.so.3 libtbb.so.12 libiomp5.so
+        libimf.so libsvml.so libirng.so libintlc.so.5 libmkl_sycl_blas.so.5
+        libmkl_sycl_blas.so.6 libmkl_intel_ilp64.so.2 libmkl_intel_ilp64.so.3
+        libmkl_tbb_thread.so.2 libmkl_intel_thread.so.3 libmkl_core.so.2 libmkl_core.so.3)
+      ;;
+    rocm) ALLOWLIST+=(libamdhip64.so.7 libhipblas.so.3 librocblas.so.5 libhipblaslt.so.1) ;;
   esac
+  if [[ "$ENGINE" == prism-llama.cpp && "$ARCH" == x86_64 ]]; then
+    case "$BACKEND" in
+      cuda) ALLOWLIST+=(libssl.so.3 libcrypto.so.3 libcudart.so.12 libcudart.so.13
+        libcublas.so.12 libcublas.so.13 libcublasLt.so.12 libcublasLt.so.13) ;;
+      rocm) ALLOWLIST+=(libssl.so.3 libcrypto.so.3) ;;
+    esac
+  fi
 
   # RPATH/RUNPATH: every entry must be "$ORIGIN" or
   # "$ORIGIN/<relative-subpath>" — no absolute host paths, no empty
@@ -628,6 +669,20 @@ if [ "$CLASS" = "prebuilt-upstream" ]; then
       so_needed="${so_needed%%\]*}"
       if [[ "$so_needed" == libpython* ]]; then
         err "bundled library '$so_rel' has a libpython* DT_NEEDED: $so_needed (engine bundles must not depend on a Python interpreter)"
+      fi
+      # The accelerated packages load their GPU code through plugins. Check
+      # those objects as well as the server stub before approving the bundle.
+      if [[ "$BACKEND" == sycl || "$BACKEND" == rocm || ( "$ENGINE" == prism-llama.cpp && "$BACKEND" == cuda ) ]]; then
+        case "$so_needed" in
+          */* | '') err "invalid dependency in '$so_rel': $so_needed"; continue ;;
+        esac
+        for allowed in "${ALLOWLIST[@]}"; do
+          if [ "$so_needed" = "$allowed" ]; then continue 2; fi
+        done
+        candidate="$(dirname "$so_file")/$so_needed"
+        if [ ! -f "$candidate" ] || ! is_in_package_root "$(realpath "$candidate")"; then
+          err "bundled library '$so_rel' needs unapproved host library '$so_needed'"
+        fi
       fi
     done < <(printf '%s\n' "$so_dynamic" | grep '(NEEDED)' || true)
     check_glibc_ceiling "$so_file" "$so_rel"

@@ -58,6 +58,12 @@ INVALID_CASES = {
     "cuda-missing-cuda-object": "requires a '[compatibility.cuda]' table",
     "cuda-object-on-cpu": "must be omitted unless",
     "vulkan-missing-object": "requires a '[compatibility.vulkan]' table",
+    # Intel SYCL / AMD ROCm backend extension
+    "sycl-missing-object": "requires a '[compatibility.sycl]' table",
+    "rocm-missing-object": "requires a '[compatibility.rocm]' table",
+    "sycl-object-on-cpu": "must be omitted unless",
+    "rocm-object-on-cpu": "must be omitted unless",
+    "sycl-bad-loader": "'loader_discovery' must be one of",
     "patch-missing-removal-condition": "missing required key 'removal_condition'",
     "patch-bad-sha256": "'sha256' must be a 64-character lowercase hex digest",
     "patch-traversal-file": "path traversal",
@@ -108,6 +114,8 @@ PREBUILT_MODE_FIXTURES = (
     # owner-approved Option 1 amendment: prebuilt-upstream linkage class
     "prebuilt-upstream-llama-vulkan",
     "prebuilt-upstream-llama-cuda-companion",
+    # Intel SYCL backend extension
+    "prebuilt-sycl-fp16",
 )
 
 

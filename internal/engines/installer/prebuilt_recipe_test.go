@@ -148,6 +148,18 @@ func newPrebuiltFixture(t *testing.T, opts prebuiltFixtureOpts) *prebuiltFixture
 	compatTable := "os = \"linux\"\narch = \"x86_64\"\nbackend = \"" + opts.backend + "\"\ncpu_features = []\nlinkage = \"" + opts.linkage + "\"\nformats = [\"gguf\"]" + glibc + "\n"
 	backendTable := ""
 	switch opts.backend {
+	case "rocm":
+		backendTable = `
+[compatibility.rocm]
+runtime_version = "7.2"
+gfx_targets = ["gfx1100"]
+`
+	case "sycl":
+		backendTable = `
+[compatibility.sycl]
+runtime_version = "2025.3.3"
+loader_discovery = "linked"
+`
 	case "vulkan":
 		backendTable = "\n[compatibility.vulkan]\nmin_api_version = \"1.2.0\"\nloader_discovery = \"linked\"\n"
 	case "cuda":
@@ -653,5 +665,32 @@ func TestManagedPythonRequiresDedicatedAdapter(t *testing.T) {
 	}
 	if err := verifyInstalledExecutable(store.EngineInstall{Linkage: store.LinkageManagedPython}); !errors.Is(err, errNoPythonAdapter) {
 		t.Fatalf("legacy install must not be activated: %v", err)
+	}
+}
+
+func TestNativeGPUInstallPersistsRequirements(t *testing.T) {
+	for _, backend := range []string{"sycl", "rocm"} {
+		t.Run(backend, func(t *testing.T) {
+			f := newPrebuiltFixture(t, prebuiltFixtureOpts{variant: "prebuilt-" + backend, backend: backend})
+			inst, _ := testInstaller(t)
+			rec, err := inst.InstallFromPrebuiltRecipe(t.Context(), f.variantPath, f.installOpts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := inst.Stores.EngineInventory().Read(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := doc.Installs[rec.Digest].Compatibility
+			if c == nil || c.Validate() != nil || c.Backend != backend {
+				t.Fatalf("saved requirements: %+v", c)
+			}
+			if backend == "rocm" && (c.ROCM.RuntimeVersion != "7.2" || len(c.ROCM.GFXTargets) != 1 || c.ROCM.GFXTargets[0] != "gfx1100") {
+				t.Fatalf("lost ROCm requirements: %+v", c.ROCM)
+			}
+			if backend == "sycl" && (c.SYCL.RuntimeVersion != "2025.3.3" || c.SYCL.LoaderDiscovery != "linked") {
+				t.Fatalf("lost SYCL requirements: %+v", c.SYCL)
+			}
+		})
 	}
 }

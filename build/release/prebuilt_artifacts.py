@@ -235,10 +235,9 @@ def build_artifact(
     }
     if compat.get("glibc_min") is not None:
         artifact["glibc_min"] = str(compat["glibc_min"])
-    if compat.get("cuda") is not None:
-        artifact["cuda"] = compat["cuda"]
-    if compat.get("vulkan") is not None:
-        artifact["vulkan"] = compat["vulkan"]
+    backend = compat["backend"]
+    if backend in ("cuda", "vulkan", "sycl", "rocm"):
+        artifact[backend] = compat[backend]
 
     raw_companions = pb.get("companions") or []
     if raw_companions:

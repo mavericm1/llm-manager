@@ -147,6 +147,19 @@ func HardwareFingerprint(snap hwdetect.Snapshot) string {
 		writeFPString(h, "vkdrv", d.DriverInfo)
 	}
 
+	// Preserve existing keys on machines without these devices.
+	var accelerators []string
+	for _, d := range snap.SYCL.Devices {
+		accelerators = append(accelerators, "sycl/"+d.Name+"/"+d.DriverVersion)
+	}
+	for _, g := range snap.ROCM.GPUs {
+		accelerators = append(accelerators, "rocm/"+g.Name+"/"+g.MarketingName)
+	}
+	sort.Strings(accelerators)
+	for _, device := range accelerators {
+		writeFPString(h, "accelerator", device)
+	}
+
 	return hex.EncodeToString(h.Sum(nil))
 }
 

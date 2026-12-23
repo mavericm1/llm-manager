@@ -1,0 +1,20 @@
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index 920f9f3..c11bd5b 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -36 +36 @@ add_custom_command(
+-    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/build-info.cpp"
++    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp"
+@@ -38 +38 @@ add_custom_command(
+-    COMMAND ${CMAKE_COMMAND} -DMSVC=${MSVC} -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
++    COMMAND ${CMAKE_COMMAND} -DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp -DMSVC=${MSVC} -DCMAKE_C_COMPILER_VERSION=${CMAKE_C_COMPILER_VERSION}
+@@ -46 +46 @@ set(TARGET build_info)
+-add_library(${TARGET} OBJECT build-info.cpp)
++add_library(${TARGET} OBJECT "${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp")
+diff --git a/common/cmake/build-info-gen-cpp.cmake b/common/cmake/build-info-gen-cpp.cmake
+index fbc92b5..9e4c18c 100644
+--- a/common/cmake/build-info-gen-cpp.cmake
++++ b/common/cmake/build-info-gen-cpp.cmake
+@@ -4 +4 @@ set(TEMPLATE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/common/build-info.cpp.in")
+-set(OUTPUT_FILE   "${CMAKE_CURRENT_SOURCE_DIR}/common/build-info.cpp")
++# OUTPUT_FILE is provided by the parent build.

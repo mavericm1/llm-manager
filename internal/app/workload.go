@@ -71,7 +71,7 @@ type Request struct {
 	EngineFamily string
 	// Variant is an optional explicit variant filter.
 	Variant string
-	// Backend is an optional explicit backend filter ("cpu"/"cuda"/"vulkan").
+	// Backend is an optional explicit backend filter (including the "hip" alias for "rocm").
 	Backend string
 	// Channel is the registry channel; "" defaults to stable.
 	Channel string

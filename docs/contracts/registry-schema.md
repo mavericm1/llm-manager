@@ -128,13 +128,15 @@ asset. Exact key set (unknown keys rejected):
 | --- | --- | --- |
 | `os` | string | REQUIRED. Must be `"linux"` (mandatory in v1). |
 | `arch` | string | REQUIRED. `"x86_64"` \| `"aarch64"`. |
-| `backend` | string | REQUIRED. `"cpu"` \| `"cuda"` \| `"vulkan"`. |
+| `backend` | string | REQUIRED. `"cpu"` \| `"cuda"` \| `"vulkan"` \| `"metal"` \| `"sycl"` \| `"rocm"`. |
 | `linkage` | string | REQUIRED. `"fully-static"` \| `"driver-dependent"` \| `"prebuilt-upstream"`. `"external"` is **rejected**: external binaries are an import-side classification and cannot be relabeled as official packages (ARCHITECTURE.md §5). `"prebuilt-upstream"` (owner-approved Option 1 amendment) is **only valid with `mode == "prebuilt"`** — it classifies a verified official upstream Linux release binary — and REQUIRES `glibc_min` exactly like `"driver-dependent"`; `mode == "build"` artifacts must be `"fully-static"` or `"driver-dependent"` (ARCHITECTURE.md §5). |
 | `cpu_features` | array of strings | REQUIRED (may be empty). Unique lowercase Linux `/proc/cpuinfo` flag names `^[a-z0-9]+(_[a-z0-9]+)*$` (e.g. `avx2`, `sse4_2`). Never inferred from variant labels. May be `[]` for upstream binaries that runtime-dispatch CPU backends. |
 | `formats` | array of strings | REQUIRED, non-empty. Unique model format strings `^[a-z0-9][a-z0-9._+-]*$` (e.g. `["gguf"]`). |
 | `glibc_min` | string | REQUIRED **iff** `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`: minimum host glibc symbol version requirement `^[0-9]+\.[0-9]+$` (e.g. `"2.28"`). **MUST BE ABSENT/OMITTED** when `linkage == "fully-static"`. |
 | `cuda` | object | REQUIRED **iff** `backend == "cuda"`; **MUST BE ABSENT** otherwise. Fields: `toolkit_version` (non-empty string), `min_driver_version` (non-empty string), `sm_targets` (non-empty array, entries `^[0-9]+[a-z]?$`, unique), `ptx_targets` (array, same pattern, may be empty, unique). |
 | `vulkan` | object | REQUIRED **iff** `backend == "vulkan"`; **MUST BE ABSENT** otherwise. Fields: `min_api_version` (non-empty string, e.g. `"1.3.0"`), `loader_discovery` (`"volk"` \| `"linked"`). |
+| `sycl` | object | Required only for native `sycl` on Linux x86_64 with `prebuilt-upstream` linkage. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
+| `rocm` | object | Required only for `rocm` on Linux x86_64 with `driver-dependent` or `prebuilt-upstream` linkage. Specify `runtime_version` and optionally `gfx_targets`, a nonempty array of distinct AMD processor names matching `^gfx[0-9a-f]+$`. |
 
 ### 4.3 Capability metadata
 
