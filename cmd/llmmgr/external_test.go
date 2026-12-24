@@ -372,6 +372,10 @@ func TestEngineExternalListShowValidateExplainAndNonExecution(t *testing.T) {
 		}
 
 		// 2. show text + JSON (verifying symlink target, digests, operator-declared label)
+		wantResolvedBin, err := filepath.EvalSymlinks(realBin)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%s): %v", realBin, err)
+		}
 		app.Stdout = &safeBuffer{}
 		if code := dispatchCLI(app, "engine", "external", "show", "my-ext"); code != 0 {
 			t.Fatalf("show = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
@@ -379,7 +383,7 @@ func TestEngineExternalListShowValidateExplainAndNonExecution(t *testing.T) {
 		showOut := app.Stdout.(*safeBuffer).String()
 		for _, want := range []string{
 			"external:my-ext",
-			"symlink target: " + realBin,
+			"symlink target: " + wantResolvedBin,
 			"executable sha256:",
 			"config digest:",
 			"identity digest:",

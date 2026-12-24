@@ -445,8 +445,12 @@ func TestExplainExternalWorkload(t *testing.T) {
 	if expl.ConfigPath != svc.Paths.ExternalEnginesFile() {
 		t.Errorf("ConfigPath = %q, want %q", expl.ConfigPath, svc.Paths.ExternalEnginesFile())
 	}
-	if expl.Status.Status != "available" || expl.Status.ResolvedExecutable != realBin {
-		t.Errorf("Status = %+v, want available resolving to %s", expl.Status, realBin)
+	wantResolvedBin, err := filepath.EvalSymlinks(realBin)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%s): %v", realBin, err)
+	}
+	if expl.Status.Status != "available" || expl.Status.ResolvedExecutable != wantResolvedBin {
+		t.Errorf("Status = %+v, want available resolving to %s", expl.Status, wantResolvedBin)
 	}
 	if expl.EffectiveOptions.ContextSize != 2048 {
 		t.Errorf("EffectiveOptions.ContextSize = %d, want 2048 (default)", expl.EffectiveOptions.ContextSize)
@@ -471,7 +475,7 @@ func TestExplainExternalWorkload(t *testing.T) {
 	for _, want := range []string{
 		svc.Paths.ExternalEnginesFile(),
 		"External engine: explain-srv",
-		"symlink target: " + realBin,
+		"symlink target: " + wantResolvedBin,
 		"executable sha256: " + expl.EngineRef.ExecutableSHA256,
 		"working directory: " + workDir,
 		"backend: cuda",
