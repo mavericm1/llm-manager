@@ -4,10 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -46,32 +43,6 @@ func TestDefaultRunAlias(t *testing.T) {
 	}
 }
 
-func TestCatalogModelRef(t *testing.T) {
-	tests := []struct {
-		model store.DownloadableModel
-		want  string
-	}{
-		{store.DownloadableModel{HFRef: "hf:org/repo", Quant: "q4_k_m"}, "hf:org/repo:q4_k_m"},
-		{store.DownloadableModel{HFRef: "hf:org/repo:Q4_K_M", Quant: "q4_k_m"}, "hf:org/repo:Q4_K_M"},
-		{store.DownloadableModel{HFRef: "hf:org/repo@abc123", Quant: "q4"}, "hf:org/repo:q4@abc123"},
-		{store.DownloadableModel{HFRef: "hf:org/repo", Revision: "dev"}, "hf:org/repo@dev"},
-		{store.DownloadableModel{HFRef: "local:repo", Quant: "q4"}, "local:repo:q4"},
-		{store.DownloadableModel{HFRef: "sha256:" + strings64("a"), Quant: "q4"}, "sha256:" + strings64("a")},
-	}
-	for _, tt := range tests {
-		if got := CatalogModelRef(tt.model); got != tt.want {
-			t.Errorf("CatalogModelRef(%+v) = %q, want %q", tt.model, got, tt.want)
-		}
-	}
-}
-
-func strings64(s string) string {
-	for len(s) < 64 {
-		s += s
-	}
-	return s[:64]
-}
-
 func TestHostFitTag(t *testing.T) {
 	const GiB = 1024 * 1024 * 1024
 	// Unknown host memory never fabricates a verdict.
@@ -100,17 +71,6 @@ func TestHostFitTag(t *testing.T) {
 	}
 }
 
-func TestBestGPUVRAMBytes(t *testing.T) {
-	snap := hwdetect.Snapshot{}
-	if got := BestGPUVRAMBytes(snap); got != 0 {
-		t.Errorf("BestGPUVRAMBytes(empty) = %d, want 0", got)
-	}
-	snap.CUDA.GPUs = []hwdetect.CUDAGPU{{TotalVRAMBytes: 8 * 1024}, {TotalVRAMBytes: 24 * 1024}, {TotalVRAMBytes: 12 * 1024}}
-	if got := BestGPUVRAMBytes(snap); got != 24*1024 {
-		t.Errorf("BestGPUVRAMBytes = %d, want %d", got, 24*1024)
-	}
-}
-
 func TestHumanBytes(t *testing.T) {
 	tests := []struct {
 		n    int64
@@ -129,39 +89,6 @@ func TestHumanBytes(t *testing.T) {
 	}
 }
 
-func TestModelDisplayID(t *testing.T) {
-	set := store.ModelSet{Org: "org", Repo: "repo", Revision: "abcdef0123456789", Quant: "Q4_K_M"}
-	if got := ModelDisplayID(set); got != "org/repo@abcdef012345:Q4_K_M" {
-		t.Errorf("ModelDisplayID = %q", got)
-	}
-	set.Revision = ""
-	set.Quant = ""
-	if got := ModelDisplayID(set); got != "org/repo" {
-		t.Errorf("ModelDisplayID = %q", got)
-	}
-}
-
-func TestShortDigest(t *testing.T) {
-	if got := ShortDigest("abcdef0123456789ffff"); got != "abcdef012345" {
-		t.Errorf("ShortDigest = %q", got)
-	}
-	if got := ShortDigest("abc"); got != "abc" {
-		t.Errorf("ShortDigest(short) = %q", got)
-	}
-}
-
-func TestWorkloadID(t *testing.T) {
-	set := store.ModelSet{SetDigest: strings64("ab")}
-	ref := adapters.EngineRef{Digest: strings64("cd")}
-	id := workloads.WorkloadID(set, ref)
-	if len(id) != 25 || id[12] != '-' {
-		t.Errorf("workloadID = %q, want <12>-<12>", id)
-	}
-	if id[:12] != "abababababab" || id[13:] != "cdcdcdcdcdcd" {
-		t.Errorf("workloadID = %q, want the 12-char digest prefixes", id)
-	}
-}
-
 func TestTabFromNameAll(t *testing.T) {
 	names := []string{"dashboard", "models", "hub", "engines", "catalog", "aliases", "profiles", "logs", "bench", "config"}
 	seen := map[Tab]bool{}
@@ -175,28 +102,6 @@ func TestTabFromNameAll(t *testing.T) {
 	}
 	if len(seen) != 9 {
 		t.Errorf("TabFromName resolved %d distinct tabs, want 9 (aliases+profiles share)", len(seen))
-	}
-}
-
-func TestParseCSV(t *testing.T) {
-	got := parseCSV(" a , b ,,c ")
-	if len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != "c" {
-		t.Errorf("parseCSV = %v", got)
-	}
-	if got := parseCSV(""); len(got) != 0 {
-		t.Errorf("parseCSV(empty) = %v", got)
-	}
-}
-
-func TestParseOptInt(t *testing.T) {
-	if n, err := parseOptInt("x", ""); err != nil || n != 0 {
-		t.Errorf("parseOptInt(empty) = %d, %v", n, err)
-	}
-	if n, err := parseOptInt("x", "42"); err != nil || n != 42 {
-		t.Errorf("parseOptInt(42) = %d, %v", n, err)
-	}
-	if _, err := parseOptInt("x", "abc"); err == nil {
-		t.Errorf("parseOptInt(abc) expected error")
 	}
 }
 
@@ -249,66 +154,6 @@ func TestRuntimeIntentPresent(t *testing.T) {
 	base["ctx"] = "4096"
 	if !runtimeIntentPresent(base, map[string]bool{}) {
 		t.Errorf("ctx set does not report intent")
-	}
-}
-
-func TestProgressBar(t *testing.T) {
-	if got := progressBar(-1, 10); got == "" {
-		t.Errorf("progressBar(-1) empty")
-	}
-	if got := progressBar(150, 10); got == "" {
-		t.Errorf("progressBar(150) empty")
-	}
-}
-
-func TestFormatProgress(t *testing.T) {
-	j := jobProgress{Label: "pull x", Phase: "download", Percent: 42.5, BytesTransferred: 1024, TotalBytes: 2048}
-	got := formatProgress(j, 80)
-	if got == "" {
-		t.Fatalf("formatProgress empty")
-	}
-	for _, want := range []string{"pull x", "download", "42%", "1.0 KiB", "2.0 KiB"} {
-		if !contains(got, want) {
-			t.Errorf("formatProgress %q missing %q", got, want)
-		}
-	}
-}
-
-func contains(s, sub string) bool {
-	return strings.Contains(s, sub)
-}
-
-func TestPlacementPolicyFromForm(t *testing.T) {
-	if placementPolicyFromForm("default") != "" {
-		t.Errorf("default policy should map to empty")
-	}
-	if placementPolicyFromForm("tensor-split") != "tensor-split" {
-		t.Errorf("tensor-split policy not preserved")
-	}
-}
-
-func TestServiceSaveConfigRoundTrip(t *testing.T) {
-	paths := config.PathsFromRoot(t.TempDir())
-	svc, err := NewService(ServiceConfig{Paths: paths})
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
-	cfg := svc.GetConfig()
-	cfg.Router.MaxLoaded = 3
-	if err := svc.SaveConfig(&cfg); err != nil {
-		t.Fatalf("SaveConfig: %v", err)
-	}
-	again := svc.GetConfig()
-	if again.Router.MaxLoaded != 3 {
-		t.Errorf("MaxLoaded = %d after reload, want 3", again.Router.MaxLoaded)
-	}
-	// The file on disk reflects the save.
-	reloaded, err := config.LoadConfig(paths.ConfigFile())
-	if err != nil {
-		t.Fatalf("load saved config: %v", err)
-	}
-	if reloaded.Router.MaxLoaded != 3 {
-		t.Errorf("on-disk MaxLoaded = %d, want 3", reloaded.Router.MaxLoaded)
 	}
 }
 

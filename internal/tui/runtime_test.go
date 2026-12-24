@@ -34,6 +34,7 @@ func newTestRuntime(t *testing.T) (*Service, *RuntimeManager) {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
+	svc.prober = sharedTUIProber
 	return svc, NewRuntimeManager(svc)
 }
 

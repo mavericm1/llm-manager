@@ -362,29 +362,6 @@ func (r *RuntimeManager) ServerStatus() ServerStatus {
 	return st
 }
 
-// ProbeEndpoint performs a quick HTTP GET against an engine endpoint's
-// /healthz and returns the latency and status summary.
-func (r *RuntimeManager) ProbeEndpoint(ctx context.Context, endpoint string) (string, error) {
-	endpoint = strings.TrimSpace(endpoint)
-	if endpoint == "" {
-		return "", errors.New("tui: endpoint is empty")
-	}
-	url := strings.TrimRight(endpoint, "/") + "/healthz"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("tui: probe %s: %w", url, err)
-	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	start := time.Now()
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("tui: probe %s: %w", url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return fmt.Sprintf("HTTP %d in %s", resp.StatusCode, time.Since(start).Round(time.Millisecond)), nil
-}
-
-// ProbeServer performs an authenticated GET against a path of the RUNNING
 // ServerAPIKey returns the in-memory bearer key of the running router server
 // (empty when auth is disabled or the server is stopped). Never logged or
 // rendered by the TUI.
