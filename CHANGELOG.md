@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.7
+
+- Interactive pulls now offer optional DFlash, MTP, LoRA and imatrix GGUF files with their sizes. Use `--companion` to select files, `--companions-only` for separate repositories or `--no-companions` to skip the prompt.
+- Catalog and Run now list local draft files and support embedded MTP. Use Ctrl+L on `draft-model` to browse other repositories. The CLI accepts `--spec-type` and `--draft-model` for runs, catalog entries and profiles.
+- Resuming interrupted pulls restores companion selections. Downloaded companions can be shared across models without changing the model digest.
+
 ## v0.5.6
 
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
