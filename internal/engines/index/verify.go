@@ -534,61 +534,31 @@ func validateArtifact(a *store.RegistryArtifact, raw json.RawMessage, index int)
 	} else if requiresGlibc {
 		return fmt.Errorf("%w: %s: linkage %q on linux requires 'glibc_min' (the minimum host glibc symbol version requirement)", ErrSchemaInvalid, where, a.Linkage)
 	}
-	// cuda: REQUIRED iff backend == "cuda"; MUST BE ABSENT otherwise.
-	if cond.CUDA != nil {
-		if a.Backend != "cuda" {
-			return fmt.Errorf("%w: %s: 'cuda' must be omitted unless backend == \"cuda\" (backend is %q)", ErrSchemaInvalid, where, a.Backend)
+	// Conditional backend metadata blocks: each REQUIRED iff backend matches.
+	for _, blk := range []struct {
+		name     string
+		raw      json.RawMessage
+		fields   string
+		validate func() error
+	}{
+		{"cuda", cond.CUDA, "{ toolkit_version, min_driver_version, sm_targets, ptx_targets }", func() error { return validateCUDA(a.CUDA) }},
+		{"vulkan", cond.Vulkan, "{ min_api_version, loader_discovery }", func() error { return validateVulkan(a.Vulkan) }},
+		{"sycl", cond.SYCL, "{ runtime_version, loader_discovery }", func() error { return validateSYCL(a.SYCL) }},
+		{"rocm", cond.ROCM, "{ runtime_version }", func() error { return validateROCm(a.ROCM) }},
+	} {
+		if blk.raw != nil {
+			if a.Backend != blk.name {
+				return fmt.Errorf("%w: %s: %q must be omitted unless backend == %q (backend is %q)", ErrSchemaInvalid, where, blk.name, blk.name, a.Backend)
+			}
+			if isJSONNull(blk.raw) {
+				return fmt.Errorf("%w: %s: %q must be an object", ErrSchemaInvalid, where, blk.name)
+			}
+			if err := blk.validate(); err != nil {
+				return fmt.Errorf("%w: %s: %s: %v", ErrSchemaInvalid, where, blk.name, err)
+			}
+		} else if a.Backend == blk.name {
+			return fmt.Errorf("%w: %s: backend %q requires a %q object %s", ErrSchemaInvalid, where, blk.name, blk.name, blk.fields)
 		}
-		if isJSONNull(cond.CUDA) {
-			return fmt.Errorf("%w: %s: 'cuda' must be an object", ErrSchemaInvalid, where)
-		}
-		if err := validateCUDA(a.CUDA); err != nil {
-			return fmt.Errorf("%w: %s: cuda: %v", ErrSchemaInvalid, where, err)
-		}
-	} else if a.Backend == "cuda" {
-		return fmt.Errorf("%w: %s: backend 'cuda' requires a 'cuda' object { toolkit_version, min_driver_version, sm_targets, ptx_targets }", ErrSchemaInvalid, where)
-	}
-	// vulkan: REQUIRED iff backend == "vulkan"; MUST BE ABSENT otherwise.
-	if cond.Vulkan != nil {
-		if a.Backend != "vulkan" {
-			return fmt.Errorf("%w: %s: 'vulkan' must be omitted unless backend == \"vulkan\" (backend is %q)", ErrSchemaInvalid, where, a.Backend)
-		}
-		if isJSONNull(cond.Vulkan) {
-			return fmt.Errorf("%w: %s: 'vulkan' must be an object", ErrSchemaInvalid, where)
-		}
-		if err := validateVulkan(a.Vulkan); err != nil {
-			return fmt.Errorf("%w: %s: vulkan: %v", ErrSchemaInvalid, where, err)
-		}
-	} else if a.Backend == "vulkan" {
-		return fmt.Errorf("%w: %s: backend 'vulkan' requires a 'vulkan' object { min_api_version, loader_discovery }", ErrSchemaInvalid, where)
-	}
-	// sycl: REQUIRED iff backend == "sycl"; MUST BE ABSENT otherwise.
-	if cond.SYCL != nil {
-		if a.Backend != "sycl" {
-			return fmt.Errorf("%w: %s: 'sycl' must be omitted unless backend == \"sycl\" (backend is %q)", ErrSchemaInvalid, where, a.Backend)
-		}
-		if isJSONNull(cond.SYCL) {
-			return fmt.Errorf("%w: %s: 'sycl' must be an object", ErrSchemaInvalid, where)
-		}
-		if err := validateSYCL(a.SYCL); err != nil {
-			return fmt.Errorf("%w: %s: sycl: %v", ErrSchemaInvalid, where, err)
-		}
-	} else if a.Backend == "sycl" {
-		return fmt.Errorf("%w: %s: backend 'sycl' requires a 'sycl' object { runtime_version, loader_discovery }", ErrSchemaInvalid, where)
-	}
-	// rocm: REQUIRED iff backend == "rocm"; MUST BE ABSENT otherwise.
-	if cond.ROCM != nil {
-		if a.Backend != "rocm" {
-			return fmt.Errorf("%w: %s: 'rocm' must be omitted unless backend == \"rocm\" (backend is %q)", ErrSchemaInvalid, where, a.Backend)
-		}
-		if isJSONNull(cond.ROCM) {
-			return fmt.Errorf("%w: %s: 'rocm' must be an object", ErrSchemaInvalid, where)
-		}
-		if err := validateROCm(a.ROCM); err != nil {
-			return fmt.Errorf("%w: %s: rocm: %v", ErrSchemaInvalid, where, err)
-		}
-	} else if a.Backend == "rocm" {
-		return fmt.Errorf("%w: %s: backend 'rocm' requires a 'rocm' object { runtime_version }", ErrSchemaInvalid, where)
 	}
 
 	// Transport & verification (§4.4).

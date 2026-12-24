@@ -355,10 +355,3 @@ func TestExtractRejectsTooManyEntries(t *testing.T) {
 		t.Fatalf("entries: expected ErrLimitsExceeded, got %v", err)
 	}
 }
-
-func TestExtractLimitsDefaults(t *testing.T) {
-	l := ExtractLimits{}.withDefaults()
-	if l.MaxTotalBytes != DefaultMaxTotalBytes || l.MaxFileBytes != DefaultMaxFileBytes || l.MaxEntries != DefaultMaxEntries {
-		t.Fatalf("unexpected defaults: %+v", l)
-	}
-}

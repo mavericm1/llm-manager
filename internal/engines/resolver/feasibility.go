@@ -221,63 +221,34 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 	return *f, nil
 }
 
-// vulkanFit classifies a Vulkan candidate. vulkaninfo --summary does not
-// reliably report free VRAM (ARCHITECTURE.md §8), so the fit is
-// FitUncertain with an explicit advisory note; only demonstrable
-// impossibility (weights exceed verified host RAM and no VRAM is known)
-// rejects — never falsely hard-block.
+// unreportedVRAMFit classifies a GPU backend whose probe does not reliably
+// report free VRAM (Vulkan, SYCL, ROCm): FitUncertain unless weights exceed
+// verified host RAM.
+func (f *feasible) unreportedVRAMFit(req Request, weights uint64, backendLabel, probeNote string) (feasible, *Rejection) {
+	mem := req.Host.Memory
+	if mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0 && weights > mem.TotalBytes {
+		f.fit = FitImpossible
+		return *f, &Rejection{
+			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
+			Stage:  StageFeasibility,
+			Reason: fmt.Sprintf("model weights %s exceed host memory %s and no %s device VRAM is reported", humanBytes(weights), humanBytes(mem.TotalBytes), backendLabel),
+		}
+	}
+	f.fit = FitUncertain
+	f.notes = append(f.notes, probeNote+"; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
+	return *f, nil
+}
+
 func (f *feasible) vulkanFit(req Request, weights uint64) (feasible, *Rejection) {
-	mem := req.Host.Memory
-	if mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0 && weights > mem.TotalBytes {
-		f.fit = FitImpossible
-		return *f, &Rejection{
-			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
-			Stage:  StageFeasibility,
-			Reason: fmt.Sprintf("model weights %s exceed host memory %s and no Vulkan device VRAM is reported", humanBytes(weights), humanBytes(mem.TotalBytes)),
-		}
-	}
-	f.fit = FitUncertain
-	f.notes = append(f.notes, "vulkaninfo --summary does not reliably report free VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
-	return *f, nil
+	return f.unreportedVRAMFit(req, weights, "Vulkan", "vulkaninfo --summary does not reliably report free VRAM")
 }
 
-// syclFit classifies an Intel SYCL candidate. sycl-ls does not report device
-// VRAM (unlike nvidia-smi for CUDA), so the fit is FitUncertain with an
-// explicit advisory note — mirroring vulkanFit; only demonstrable
-// impossibility (weights exceed verified host RAM and no VRAM is known)
-// rejects, never falsely hard-block.
 func (f *feasible) syclFit(req Request, weights uint64) (feasible, *Rejection) {
-	mem := req.Host.Memory
-	if mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0 && weights > mem.TotalBytes {
-		f.fit = FitImpossible
-		return *f, &Rejection{
-			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
-			Stage:  StageFeasibility,
-			Reason: fmt.Sprintf("model weights %s exceed host memory %s and no SYCL device VRAM is reported", humanBytes(weights), humanBytes(mem.TotalBytes)),
-		}
-	}
-	f.fit = FitUncertain
-	f.notes = append(f.notes, "sycl-ls does not report device VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
-	return *f, nil
+	return f.unreportedVRAMFit(req, weights, "SYCL", "sycl-ls does not report device VRAM")
 }
 
-// rocmFit classifies an AMD ROCm candidate. The hwdetect ROCm probe does not
-// report device VRAM, so the fit is FitUncertain with an explicit advisory
-// note — mirroring vulkanFit; only demonstrable impossibility (weights
-// exceed verified host RAM) rejects, never falsely hard-block.
 func (f *feasible) rocmFit(req Request, weights uint64) (feasible, *Rejection) {
-	mem := req.Host.Memory
-	if mem.Confidence == hwdetect.ConfidenceVerified && mem.TotalBytes > 0 && weights > mem.TotalBytes {
-		f.fit = FitImpossible
-		return *f, &Rejection{
-			Name: f.artifact.Name, Variant: f.artifact.Variant, Digest: f.artifact.SHA256,
-			Stage:  StageFeasibility,
-			Reason: fmt.Sprintf("model weights %s exceed host memory %s and no ROCm device VRAM is reported", humanBytes(weights), humanBytes(mem.TotalBytes)),
-		}
-	}
-	f.fit = FitUncertain
-	f.notes = append(f.notes, "the ROCm probe does not report device VRAM; the device-memory fit is advisory only (ARCHITECTURE.md §8) — actual allocation failures are surfaced promptly by the supervisor")
-	return *f, nil
+	return f.unreportedVRAMFit(req, weights, "ROCm", "the ROCm probe does not report device VRAM")
 }
 
 // metalFit classifies an Apple Metal candidate against Apple Silicon unified

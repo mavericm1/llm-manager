@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -69,17 +70,8 @@ type PublicKey struct {
 	Key   ed25519.PublicKey // exactly 32 bytes
 }
 
-// HexKeyID returns the key identifier as 16 lowercase hex characters
-// (the identifier printed in the public key file's comment line).
-func (k PublicKey) HexKeyID() string {
-	const hexDigits = "0123456789abcdef"
-	out := make([]byte, 16)
-	for i, b := range k.KeyID {
-		out[2*i] = hexDigits[b>>4]
-		out[2*i+1] = hexDigits[b&0x0f]
-	}
-	return string(out)
-}
+// HexKeyID returns the key identifier as 16 lowercase hex characters.
+func (k PublicKey) HexKeyID() string { return hex.EncodeToString(k.KeyID[:]) }
 
 // ParsePublicKey parses the standard 2-line Minisign Ed25519 public key
 // format: an "untrusted comment: <text>" line followed by one base64 line
@@ -177,15 +169,7 @@ type VerifiedSig struct {
 }
 
 // HexKeyID returns the verifying key's identifier as 16 hex characters.
-func (v VerifiedSig) HexKeyID() string {
-	const hexDigits = "0123456789abcdef"
-	out := make([]byte, 16)
-	for i, b := range v.KeyID {
-		out[2*i] = hexDigits[b>>4]
-		out[2*i+1] = hexDigits[b&0x0f]
-	}
-	return string(out)
-}
+func (v VerifiedSig) HexKeyID() string { return hex.EncodeToString(v.KeyID[:]) }
 
 // VerifyMinisign verifies a detached Minisign signature over message
 // against any of the trusted public keys (overlapping key rotation: keys

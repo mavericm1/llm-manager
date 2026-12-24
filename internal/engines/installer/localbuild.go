@@ -601,57 +601,23 @@ func (in *Installer) InstallLocalBuild(ctx context.Context, stagedDir string, op
 	}
 	defer release()
 
-	// Pin fast-fail BEFORE any staging: a pin on a different digest blocks
-	// unforced activation (the authoritative check re-runs inside the
-	// engineInventory transaction).
-	if opts.Activate && !opts.Force {
-		doc, rerr := in.Stores.EngineInventory().Read(ctx)
-		if rerr != nil {
-			return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", rerr)
-		}
-		if ptr, ok := doc.Pointers[m.Name+"/"+m.Variant]; ok &&
-			ptr.PinnedDigest != "" && ptr.PinnedDigest != build.digest && ptr.ActiveDigest != "" {
-			return store.EngineInstall{}, fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, m.Name, m.Variant, ptr.PinnedDigest)
-		}
+	if err := in.checkPinConflict(ctx, m.Name, m.Variant, build.digest, opts.Activate, opts.Force); err != nil {
+		return store.EngineInstall{}, err
 	}
-
-	// Idempotent reuse of an already-installed, on-disk-verified build.
-	if existing, done, ierr := in.localBuildIdempotent(ctx, build, opts); ierr != nil || done {
+	if existing, done, ierr := in.reuseInstalledDigest(ctx, build.digest, opts.Activate, opts.Force); ierr != nil || done {
 		return existing, ierr
 	}
 
-	// Stage the package into a sibling temp directory under engines/ and
-	// verify the copied executable once more.
 	staged, err := in.stageLocalBuild(build, opts)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
 
-	// Atomic promotion into the immutable install path.
-	installDir, err := in.Paths.EngineInstallDir(m.Name, m.Variant, build.version, build.digest)
+	installDir, promoted, err := in.promoteStagedDir(staged, m.Name, m.Variant, build.version, build.digest, m.Linkage)
 	if err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: resolve local install dir: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(installDir), 0o755); err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: create parent of %s: %w", installDir, err)
-	}
-	promoted := false
-	if _, statErr := os.Stat(installDir); statErr == nil {
-		// A concurrent/prior run already published this exact digest:
-		// drop the staging copy and reuse the published install.
-		_ = os.RemoveAll(staged)
-	} else if err := os.Rename(staged, installDir); err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: promote staged local build to %s: %w", installDir, err)
-	} else {
-		promoted = true
+		return store.EngineInstall{}, err
 	}
 
-	// Commit knownRecipes → engineInventory in the canonical lock order.
-	// If the commit refuses, undo this call's promotion so no unrecorded
-	// install directory survives.
 	record, err := in.commitLocalBuild(ctx, build, installDir, opts)
 	if err != nil {
 		if promoted {
@@ -660,31 +626,6 @@ func (in *Installer) InstallLocalBuild(ctx context.Context, stagedDir string, op
 		return store.EngineInstall{}, err
 	}
 	return record, nil
-}
-
-// localBuildIdempotent returns the existing record when this exact local
-// build (same local digest) is already installed and verified on disk,
-// optionally applying the activation rules. It reports done=true when the
-// caller can return immediately.
-func (in *Installer) localBuildIdempotent(ctx context.Context, build *stagedBuild, opts LocalBuildOptions) (store.EngineInstall, bool, error) {
-	doc, err := in.Stores.EngineInventory().Read(ctx)
-	if err != nil {
-		return store.EngineInstall{}, false, fmt.Errorf("installer: read engineInventory: %w", err)
-	}
-	existing, ok := doc.Installs[build.digest]
-	if !ok {
-		return store.EngineInstall{}, false, nil
-	}
-	if err := verifyInstalledExecutable(existing); err != nil {
-		return store.EngineInstall{}, false, fmt.Errorf("installer: existing local build %s failed verification: %w", build.digest, err)
-	}
-	if !opts.Activate {
-		return existing, true, nil
-	}
-	if err := in.activateDigest(ctx, existing.Name, existing.Variant, build.digest, InstallOptions{Force: opts.Force}); err != nil {
-		return store.EngineInstall{}, false, err
-	}
-	return existing, true, nil
 }
 
 // stageLocalBuild copies the validated staged package into a fresh staging
@@ -836,29 +777,7 @@ func (in *Installer) commitLocalBuild(ctx context.Context, build *stagedBuild, i
 		InstalledAt:      now.Format(time.RFC3339),
 	}
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
-		if doc.Installs == nil {
-			doc.Installs = map[string]store.EngineInstall{}
-		}
-		doc.Installs[build.digest] = record
-		key := m.Name + "/" + m.Variant
-		if doc.Pointers == nil {
-			doc.Pointers = map[string]store.EnginePointer{}
-		}
-		ptr := doc.Pointers[key]
-		if ptr.ActiveDigest == "" {
-			// First install for this family: it becomes active.
-			ptr.ActiveDigest = build.digest
-		} else if opts.Activate {
-			if ptr.PinnedDigest != "" && ptr.PinnedDigest != build.digest && !opts.Force {
-				return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
-			}
-			if ptr.ActiveDigest != build.digest {
-				ptr.LastKnownGoodDigest = ptr.ActiveDigest
-			}
-			ptr.ActiveDigest = build.digest
-		}
-		doc.Pointers[key] = ptr
-		return nil
+		return applyInstallRecord(doc, m.Name+"/"+m.Variant, build.digest, record, opts.Activate, opts.Force, false)
 	})
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("installer: commit engineInventory: %w", err)
