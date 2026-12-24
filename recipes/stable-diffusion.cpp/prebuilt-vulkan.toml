@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1288-addada6/sd-master-addada6-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
+  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1300-43c763e/sd-master-43c763e-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
 ]
-sha256 = "c2eec01e4a797e1c1d07d6cf14f020d012c68f7ecfa1211835f2eb4050bae503"
+sha256 = "ef01d5a1198d1a4cf838edfb9bf5eadf7d172887b363b750658b407f10f6b5c0"
 archive_format = "zip"
 executable_path = "sd-server"
-executable_sha256 = "ef6b3d1a896577211f44dc0637ecbe7dd4611a708aec994d349dc8626954e2a6"
+executable_sha256 = "52a663b8e5c0cf6ef890f3cfd592e55faec8af7813429f833b534df0ac9d9b51"
 
 [compatibility]
 os = "linux"
