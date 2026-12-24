@@ -92,34 +92,45 @@ def serve_dir(directory: pathlib.Path) -> tuple[http.server.ThreadingHTTPServer,
     return server, f"http://127.0.0.1:{port}"
 
 
+_SHARED_DIST_TMP: pathlib.Path | None = None
+_SHARED_DIST_DIR: pathlib.Path | None = None
+
+
+def setUpModule() -> None:
+    global _SHARED_DIST_TMP, _SHARED_DIST_DIR
+    _SHARED_DIST_TMP = pathlib.Path(tempfile.mkdtemp(prefix="llmmgr-release-test-"))
+    _SHARED_DIST_DIR = _SHARED_DIST_TMP / "dist"
+    proc = run(
+        [
+            str(PACKAGE_SCRIPT),
+            "--version",
+            VERSION,
+            "--target",
+            "all",
+            "--out-dir",
+            str(_SHARED_DIST_DIR),
+        ],
+        cwd=REPO_ROOT,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"package-llmmgr.sh failed ({proc.returncode}):\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        )
+
+
+def tearDownModule() -> None:
+    if _SHARED_DIST_TMP is not None:
+        shutil.rmtree(_SHARED_DIST_TMP, ignore_errors=True)
+
+
 class ReleasePackagingTest(unittest.TestCase):
     """Test 1: multi-platform packaging, checksums, linkage gates, magic."""
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="llmmgr-release-test-"))
-        cls.out_dir = cls.tmp / "dist"
-        proc = run(
-            [
-                str(PACKAGE_SCRIPT),
-                "--version",
-                VERSION,
-                "--target",
-                "all",
-                "--out-dir",
-                str(cls.out_dir),
-            ],
-            cwd=REPO_ROOT,
-        )
-        if proc.returncode != 0:
-            raise AssertionError(
-                f"package-llmmgr.sh failed ({proc.returncode}):\n"
-                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-            )
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+        assert _SHARED_DIST_DIR is not None
+        cls.out_dir = _SHARED_DIST_DIR
 
     def test_all_nine_assets_plus_manifest_exist(self) -> None:
         expected = {"SHA256SUMS.txt"}
@@ -176,33 +187,15 @@ class InstallScriptLoopbackTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        # One packaging run feeds the happy-path, tamper and override tests.
-        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="llmmgr-install-test-"))
-        cls.assets = cls.tmp / "assets"
-        proc = run(
-            [
-                str(PACKAGE_SCRIPT),
-                "--version",
-                VERSION,
-                "--target",
-                "all",
-                "--out-dir",
-                str(cls.assets),
-            ],
-            cwd=REPO_ROOT,
-        )
-        if proc.returncode != 0:
-            raise AssertionError(
-                f"package-llmmgr.sh failed ({proc.returncode}):\n"
-                f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-            )
+        assert _SHARED_DIST_TMP is not None and _SHARED_DIST_DIR is not None
+        cls.tmp = _SHARED_DIST_TMP
+        cls.assets = _SHARED_DIST_DIR
         cls.server, cls.base_url = serve_dir(cls.assets)
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls.server.shutdown()
         cls.server.server_close()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def _install_env(self, install_dir: pathlib.Path) -> dict[str, str]:
         # Minimal, hermetic environment: neutral HOME, loopback release URL.
