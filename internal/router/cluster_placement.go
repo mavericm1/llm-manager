@@ -11,6 +11,9 @@ import (
 // Only public discovery metadata, identity and scheduling hints cross
 // the wire. CatalogEntry itself contains sensitive local paths and options.
 type nodeState struct {
+	// A local routing lookup only builds the requested offer. Keep the
+	// occupied slots separately to avoid counting active requests twice.
+	resident  map[assignment]bool
 	MaxLoaded int              `json:"max_loaded"`
 	Queued    int              `json:"queued"`
 	Models    map[string]offer `json:"models"`
@@ -67,7 +70,13 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	state.MaxLoaded = s.cfg.MaxLoaded
 	state.Queued = s.queuedCountLocked()
 	state.Busy = state.Queued
+	if rt.cluster != nil && rt.cluster.cfg.Master {
+		state.resident = make(map[assignment]bool, len(s.slots))
+	}
 	for _, slot := range s.slots {
+		if state.resident != nil {
+			state.resident[assignment{id: slot.workload.PublicModelID, digest: slot.workload.ModelSet.SetDigest}] = true
+		}
 		state.Busy += slot.inFlight
 	}
 	s.mu.Unlock()
@@ -211,7 +220,7 @@ func (c *cluster) score(p provider) (priority, load int) {
 			continue
 		}
 		sent += count
-		if statusRank(n.Models[k.id].Model.Status) >= 2 {
+		if !n.resident[k] && statusRank(n.Models[k.id].Model.Status) >= 2 {
 			occupied++
 		}
 	}
@@ -289,7 +298,15 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	if best.node == nil {
 		c.mu.Unlock()
-		route.writeError(w, 400, errTypeInvalidRequest, "unsupported_endpoint", "model", "Model does not support this operation.")
+		if retryDigest != "" {
+			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
+			return
+		}
+		code := "unsupported_endpoint"
+		if route.api == 0 {
+			code = "endpoint_unsupported"
+		}
+		route.writeError(w, 400, errTypeInvalidRequest, code, "model", "Model does not support this operation.")
 		return
 	}
 	key := best.key()

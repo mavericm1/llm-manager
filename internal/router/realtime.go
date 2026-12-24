@@ -113,11 +113,33 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	defer transport.CloseIdleConnections()
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
+		if remote != nil && ctx.Err() == nil {
+			rt.cluster.drop(remote)
+		}
 		failed()
 		return
 	}
 	closeBackend := sync.OnceFunc(func() { _ = resp.Body.Close() })
 	defer closeBackend()
+	// Preserve actionable worker admission errors without exposing a raw
+	// upstream body, session credentials or untrusted response headers.
+	if remote != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+		switch resp.StatusCode {
+		case http.StatusBadRequest:
+			route.writeError(w, 400, errTypeInvalidRequest, "unsupported_endpoint", "model", "Worker does not support Realtime.")
+		case http.StatusConflict, http.StatusNotFound:
+			route.writeError(w, resp.StatusCode, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
+		case http.StatusTooManyRequests:
+			route.writeAcquireError(w, entry, ErrQueueFull)
+		case http.StatusServiceUnavailable:
+			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The worker could not serve this model.")
+		case http.StatusGatewayTimeout:
+			route.writeAcquireError(w, CatalogEntry{PublicID: id}, ErrLoadTimeout)
+		default:
+			failed()
+		}
+		return
+	}
 	backend, ok := resp.Body.(io.ReadWriteCloser)
 	digest := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	accept := base64.StdEncoding.EncodeToString(digest[:])

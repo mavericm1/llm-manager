@@ -397,15 +397,21 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		if !ok {
 			return
 		}
-		if done != nil {
-			defer done()
-		}
 		if remote == nil {
+			if done != nil {
+				defer done()
+			}
 			entry = selected
 			break
 		}
 		dest := remote.target(m.id)
-		if !rt.proxyTo(route, rec, r, dest, bytes.NewReader(body), int64(len(body)), release, nil) {
+		// Release this assignment before resolving a fallback, including
+		// when ReverseProxy aborts a stream with http.ErrAbortHandler.
+		dialFailed := func() bool {
+			defer done()
+			return rt.proxyTo(route, rec, r, dest, bytes.NewReader(body), int64(len(body)), release, nil)
+		}()
+		if !dialFailed {
 			return
 		}
 		if retryDigest != "" {

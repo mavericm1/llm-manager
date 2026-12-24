@@ -64,6 +64,9 @@ func (m *Model) clusterSelection() string {
 	idx := min(m.dash.clusterCursor, m.clusterRowCount()-1)
 	if m.dash.models {
 		model := c.Models[idx]
+		if model.Status == router.StatusConflict {
+			return fmt.Sprintf("%s · conflicting model digests\nWorkers   %s\nUse distinct model IDs or matching weights.", displayID(model.ID), strings.Join(model.Conflicts, ", "))
+		}
 		return fmt.Sprintf("%s · %s\nReady on   %s\nAvailable  %s", displayID(model.ID), model.Status, orDash(strings.Join(model.Ready, ", ")), strings.Join(model.Providers, ", "))
 	}
 	node := c.Nodes[idx]
@@ -103,6 +106,10 @@ func (m *Model) viewCluster() string {
 		title = "Models"
 		headers = []string{"model", "status", "ready on", "available on"}
 		for _, model := range c.Models {
+			if model.Status == router.StatusConflict {
+				rows = append(rows, []string{displayID(model.ID), badge("err", "conflict"), "—", "hidden"})
+				continue
+			}
 			st := string(model.Status)
 			rows = append(rows, []string{displayID(model.ID), badge(statusClass(st), st), orDash(strings.Join(model.Ready, ", ")), strings.Join(model.Providers, ", ")})
 		}

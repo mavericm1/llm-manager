@@ -28,10 +28,15 @@ type ClusterNode struct {
 	Queued     int    `json:"queued"`
 }
 
+// StatusConflict is an operator-only status. Conflicting replicas never
+// appear as providers in the public catalog.
+const StatusConflict ModelStatus = "conflict"
+
 type ClusterModel struct {
 	ID        string      `json:"id"`
 	Status    ModelStatus `json:"status"`
 	Providers []string    `json:"providers"`
+	Conflicts []string    `json:"conflicts,omitempty"`
 	Ready     []string    `json:"ready"`
 }
 
@@ -83,9 +88,17 @@ func (rt *Router) ClusterStatus() *ClusterStatus {
 				m.Ready = append(m.Ready, name)
 			}
 		}
-		if len(m.Providers) > 0 {
-			snap.Models = append(snap.Models, m)
+		if len(m.Providers) == 0 {
+			// The ID was advertised, but no single digest can be selected.
+			m.Status = StatusConflict
+			for addr, p := range peers {
+				if _, ok := p.state.Models[id]; ok {
+					m.Conflicts = append(m.Conflicts, strings.TrimPrefix(addr, "http://"))
+				}
+			}
+			slices.Sort(m.Conflicts)
 		}
+		snap.Models = append(snap.Models, m)
 	}
 	return snap
 }

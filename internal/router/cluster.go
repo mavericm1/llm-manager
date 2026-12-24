@@ -39,6 +39,7 @@ type cluster struct {
 	changed    chan struct{}
 	mu         sync.Mutex
 	peers      map[string]*peer
+	verifying  map[string]*heartbeat
 	pending    map[assignment]int
 }
 
@@ -96,7 +97,7 @@ func newCluster(cfg ClusterConfig, host, apiKey string) (*cluster, error) {
 		return nil, err
 	}
 	if cfg.Master {
-		return &cluster{cfg: cfg, peers: make(map[string]*peer), pending: make(map[assignment]int)}, nil
+		return &cluster{cfg: cfg, peers: make(map[string]*peer), verifying: make(map[string]*heartbeat), pending: make(map[assignment]int)}, nil
 	}
 	cfg.Join = strings.TrimSuffix(cfg.Join, "/")
 	return &cluster{cfg: cfg, session: rand.Text(), changed: make(chan struct{}, 1)}, nil
@@ -204,8 +205,11 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	address := "http://" + net.JoinHostPort(host, strconv.Itoa(h.Port))
 	c := rt.cluster
+	c.mu.Lock()
 	if r.Method == http.MethodDelete {
-		c.mu.Lock()
+		if pending := c.verifying[address]; pending != nil && pending.Session == h.Session {
+			delete(c.verifying, address)
+		}
 		if p := c.peers[address]; p != nil && p.session == h.Session {
 			delete(c.peers, address)
 		}
@@ -213,6 +217,17 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// A leave or a newer registration can supersede this callback while
+	// the network request is in flight. Only its owner may publish it.
+	c.verifying[address] = &h
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.verifying[address] == &h {
+			delete(c.verifying, address)
+		}
+		c.mu.Unlock()
+	}()
 	// Verify the return path before advertising any models. Never accept
 	// arbitrary URLs, forwarded IP headers or a worker-supplied host name.
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -237,6 +252,11 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.mu.Lock()
+	if c.verifying[address] != &h || r.Context().Err() != nil {
+		c.mu.Unlock()
+		http.Error(w, "registration superseded", http.StatusConflict)
+		return
+	}
 	c.expireLocked(time.Now())
 	c.peers[address] = &peer{address: address, session: h.Session, expires: time.Now().Add(peerLifetime), state: state}
 	c.mu.Unlock()

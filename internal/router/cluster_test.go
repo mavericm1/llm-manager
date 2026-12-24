@@ -229,6 +229,10 @@ func TestClusterConflictsAndEndpointSelection(t *testing.T) {
 		t.Fatalf("ambiguous weights offered %v", got)
 	}
 	clusterChat(t, front, "same", 404)
+	models := master.ClusterStatus().Models
+	if len(models) != 1 || models[0].Status != StatusConflict || len(models[0].Conflicts) != 2 || len(models[0].Providers) != 0 {
+		t.Fatalf("missing operator conflict details: %+v", models)
+	}
 }
 
 func TestClusterDialFailureFallsBackToLocal(t *testing.T) {
@@ -446,5 +450,184 @@ func TestClusterWithoutCredentialsIsLoopbackOnly(t *testing.T) {
 	}
 	if err := (ClusterConfig{Join: "http://192.0.2.1:8080"}).Validate("localhost", ""); err == nil {
 		t.Fatal("remote master requires token")
+	}
+}
+
+func TestClusterLocalSpareSlotDuringActiveRequest(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	cfg := masterConfig()
+	cfg.MaxLoaded = 2
+	a, b, c := nativeEntry(t, "a", 0), nativeEntry(t, "b", 0), nativeEntry(t, "c", 0)
+	master, front := testRouter(t, cfg, local, a, b)
+	worker, back := testRouter(t, workerConfig(front), other, b, c)
+	lease, err := worker.sched.Acquire(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	joinWorker(t, worker, back)
+	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+	if !ok || remote != nil {
+		t.Fatal("expected local assignment")
+	}
+	defer done()
+	active, err := master.sched.Acquire(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Release()
+	clusterChat(t, front, "b", 200)
+	if local.startCount() != 2 || other.startCount() != 1 {
+		t.Fatal("evicted worker despite spare local slot")
+	}
+}
+
+func TestClusterLeaveSupersedesHeartbeat(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, _ := testRouter(t, masterConfig(), loader)
+	started, resume := make(chan struct{}), make(chan struct{})
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-resume
+		_ = json.NewEncoder(w).Encode(nodeState{Models: map[string]offer{}, MaxLoaded: 1})
+	}))
+	defer worker.Close()
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	body, _ := json.Marshal(heartbeat{Port: worker.Listener.Addr().(*net.TCPAddr).Port, Session: strings.Repeat("a", 32)})
+	send := func(method string) int {
+		req := httptest.NewRequest(method, clusterPath+"/heartbeat", strings.NewReader(string(body)))
+		req.RemoteAddr = "127.0.0.1:12345"
+		w := httptest.NewRecorder()
+		master.acceptHeartbeat(w, req)
+		return w.Code
+	}
+	done := make(chan int, 1)
+	go func() { done <- send("POST") }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing worker callback")
+	}
+	if send("DELETE") != 204 {
+		t.Fatal("leave failed")
+	}
+	unblock()
+	if <-done != 409 || len(master.ClusterStatus().Nodes) != 1 {
+		t.Fatal("late callback resurrected worker")
+	}
+}
+
+func TestClusterRealtimeFailure(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	cfg := masterConfig()
+	cfg.APIKey = "test"
+	master, front := testRouter(t, cfg, loader)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "private diagnostics", http.StatusTooManyRequests)
+	}))
+	defer worker.Close()
+	state := master.localState([]CatalogEntry{nativeEntry(t, "org/voice", Realtime)})
+	master.cluster.peers[worker.URL] = &peer{address: worker.URL, session: "example", expires: time.Now().Add(peerLifetime), state: state}
+	for _, want := range []int{429, 502, 404} {
+		resp, err := front.Client().Do(realtimeRequest(front.URL))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != want || strings.Contains(string(data), "private diagnostics") {
+			t.Fatalf("expected %d, got %s %s", want, resp.Status, data)
+		}
+		worker.Close()
+	}
+}
+
+func TestClusterDialFailureReleasesBeforeFallback(t *testing.T) {
+	gate, _ := newGateLoader(t)
+	model := nativeEntry(t, "same", 0)
+	master, front := testRouter(t, masterConfig(), gate, model)
+	unblock := sync.OnceFunc(gate.open)
+	defer unblock()
+	remoteModel := model
+	remoteModel.NativeAPIs = Messages
+	state := master.localState([]CatalogEntry{remoteModel})
+	o := state.Models["same"]
+	o.Model.Status = StatusReady
+	state.Models["same"] = o
+	dead := httptest.NewServer(http.NotFoundHandler())
+	dead.Close()
+	add := func() {
+		master.cluster.mu.Lock()
+		defer master.cluster.mu.Unlock()
+		master.cluster.peers[dead.URL] = &peer{address: dead.URL, state: state, session: "test", expires: time.Now().Add(peerLifetime)}
+	}
+	add()
+	resp := postJSON(t, front, "/v1/messages", chatBody("same", false))
+	_ = resp.Body.Close()
+	if resp.StatusCode != 503 {
+		t.Fatalf("retry lacked endpoint: %s", resp.Status)
+	}
+	add()
+	done := make(chan int, 1)
+	go func() {
+		resp, err := front.Client().Post(front.URL+"/v1/chat/completions", "application/json", strings.NewReader(chatBody("same", false)))
+		if err != nil {
+			done <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		done <- resp.StatusCode
+	}()
+	until := time.Now().Add(3 * time.Second)
+	for gate.startCount() == 0 {
+		if time.Now().After(until) {
+			t.Fatal("fallback never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	master.cluster.mu.Lock()
+	for key := range master.cluster.pending {
+		if key.address != "" {
+			t.Error("dead worker still has pending request")
+		}
+	}
+	master.cluster.mu.Unlock()
+	unblock()
+	if <-done != 200 {
+		t.Fatal("fallback failed")
+	}
+}
+
+func TestClusterDrainNotification(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	cfg := Config{Cluster: ClusterConfig{Join: "http://localhost:8000"}, MinResidency: time.Nanosecond}
+	a := nativeEntry(t, "a", 0)
+	worker, _ := testRouter(t, cfg, loader, a)
+	active, err := worker.sched.Acquire(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Release()
+	select {
+	case <-worker.cluster.changed:
+	default:
+	}
+	worker.sched.mu.Lock()
+	marked := worker.sched.makeRoomLocked()
+	worker.sched.mu.Unlock()
+	if !marked {
+		t.Fatal("expected active slot to drain")
+	}
+	select {
+	case <-worker.cluster.changed:
+	default:
+		t.Fatal("no drain notification")
+	}
+	state := worker.localState([]CatalogEntry{a})
+	p := provider{node: &peer{state: state}, offer: state.Models["a"]}
+	if priority, _ := worker.cluster.score(p); priority != 6 {
+		t.Fatal("draining replica still preferred")
 	}
 }

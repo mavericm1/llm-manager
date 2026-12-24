@@ -61,9 +61,9 @@ func clusterCommand(app *App, args []string) int {
 	for _, n := range c.Nodes {
 		_, _ = fmt.Fprintf(out, "%s\t%d/%d\t%d\t%d\t%ds\n", n.Address, n.Occupied, n.MaxLoaded, n.Active, n.Queued, n.AgeSeconds)
 	}
-	_, _ = fmt.Fprintln(out, "\nMODEL\tSTATUS\tPROVIDERS\tREADY ON")
+	_, _ = fmt.Fprintln(out, "\nMODEL\tSTATUS\tPROVIDERS\tREADY ON\tCONFLICTS")
 	for _, m := range c.Models {
-		_, _ = fmt.Fprintf(out, "%q\t%s\t%s\t%s\n", m.ID, m.Status, strings.Join(m.Providers, ", "), strings.Join(m.Ready, ", "))
+		_, _ = fmt.Fprintf(out, "%q\t%s\t%s\t%s\t%s\n", m.ID, m.Status, strings.Join(m.Providers, ", "), strings.Join(m.Ready, ", "), strings.Join(m.Conflicts, ", "))
 	}
 	if err := out.Flush(); err != nil {
 		return fail(app, err)
