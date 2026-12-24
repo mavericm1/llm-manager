@@ -9,16 +9,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
-
-// lockRetryInterval is how often a blocking flock acquisition re-checks
-// the context while waiting for the OS lock (mirrors internal/store).
-const lockRetryInterval = 5 * time.Millisecond
 
 // Store persists regenerable benchmark records under the XDG cache
 // directory: <CacheDir>/benchmarks/records.json, guarded by
@@ -216,49 +211,11 @@ func (s *Store) readDoc() (Document, error) {
 	return doc, nil
 }
 
-// acquireLockFile flocks path (creating it and its directory), honoring
-// context cancellation while contended.
 func acquireLockFile(ctx context.Context, path string, exclusive bool) (*os.File, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("bench: create lock dir: %w", err)
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("bench: open lock %s: %w", path, err)
-	}
-	how := syscall.LOCK_SH
-	if exclusive {
-		how = syscall.LOCK_EX
-	}
-	for {
-		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
-			_ = f.Close()
-			return nil, fmt.Errorf("bench: flock %s: %w", path, err)
-		}
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, fmt.Errorf("bench: acquire lock %s: %w", path, ctx.Err())
-		case <-time.After(lockRetryInterval):
-		}
-	}
+	return store.AcquireFileLock(ctx, path, exclusive)
 }
 
-// releaseLockFile unlocks and closes one lock file handle.
-func releaseLockFile(f *os.File) {
-	if f == nil {
-		return
-	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	_ = f.Close()
-}
+func releaseLockFile(f *os.File) { store.ReleaseFileLock(f) }
 
 // parseMeasuredAt parses an RFC 3339 MeasuredAt timestamp; ok reports
 // whether parsing succeeded.

@@ -846,26 +846,7 @@ func writeInlineMember(dest string, data []byte, expectedSHA256 string) (downloa
 	if expectedSHA256 != "" && got != expectedSHA256 {
 		return download.Result{}, fmt.Errorf("inline digest mismatch: expected %s, got %s", expectedSHA256, got)
 	}
-	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return download.Result{}, err
-	}
-	tmp, err := os.CreateTemp(dir, ".inline-*.tmp")
-	if err != nil {
-		return download.Result{}, err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return download.Result{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return download.Result{}, err
-	}
-	if err := os.Rename(tmpPath, dest); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := config.WriteFileAtomic("modelstore", dest, data); err != nil {
 		return download.Result{}, err
 	}
 	return download.Result{DestPath: dest, SHA256: got, Size: int64(len(data))}, nil

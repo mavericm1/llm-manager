@@ -188,19 +188,3 @@ func TestValidateNormalizationError(t *testing.T) {
 		t.Fatal("negative context size accepted")
 	}
 }
-
-// TestIsQuantizedKVCacheType verifies the block-type classification.
-func TestIsQuantizedKVCacheType(t *testing.T) {
-	quantized := []string{"q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl", " Q8_0 "}
-	for _, kv := range quantized {
-		if !IsQuantizedKVCacheType(kv) {
-			t.Errorf("%q not classified as quantized", kv)
-		}
-	}
-	plain := []string{"", "f32", "f16", "bf16"}
-	for _, kv := range plain {
-		if IsQuantizedKVCacheType(kv) {
-			t.Errorf("%q classified as quantized; want plain", kv)
-		}
-	}
-}

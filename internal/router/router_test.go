@@ -16,6 +16,7 @@ import (
 )
 
 func TestHealthzIndependentOfColdModelState(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "cold",
@@ -44,6 +45,7 @@ func TestHealthzIndependentOfColdModelState(t *testing.T) {
 }
 
 func TestUnbufferedSSEStreaming(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{
 			ChatReply:    "alpha beta gamma delta epsilon zeta",
@@ -119,6 +121,7 @@ func TestUnbufferedSSEStreaming(t *testing.T) {
 }
 
 func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{
 			ChatReply:    "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10",
@@ -199,6 +202,7 @@ func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
 }
 
 func TestModelIDTranslationRewritesBody(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{ChatReply: "deterministic reply"},
 	})
@@ -230,6 +234,7 @@ func TestModelIDTranslationRewritesBody(t *testing.T) {
 }
 
 func TestModelIDTranslationNoRewriteWhenEqual(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	// An adapter whose TranslateModelID returns the public ID unchanged:
 	// the bounded body bytes are preserved verbatim.
@@ -265,6 +270,7 @@ func (echoAdapter) TranslateModelID(publicID string, _ adapters.Workload) string
 }
 
 func TestHTTPErrorMapping(t *testing.T) {
+	t.Parallel()
 	// 504: load timeout through the HTTP surface.
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 3 * time.Second})
 	entry := CatalogEntry{
@@ -288,6 +294,7 @@ func TestHTTPErrorMapping(t *testing.T) {
 }
 
 func TestHTTP429QueueFull(t *testing.T) {
+	t.Parallel()
 	gate, _ := newGateLoader(t)
 	entry := CatalogEntry{
 		PublicID:     "queuefull",
@@ -339,6 +346,7 @@ func TestHTTP429QueueFull(t *testing.T) {
 }
 
 func TestMalformedModelFieldIs400(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "m400",
@@ -362,6 +370,7 @@ func TestMalformedModelFieldIs400(t *testing.T) {
 }
 
 func TestSharedAliasesUseResidentModelID(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := func(id string) CatalogEntry {
 		return CatalogEntry{PublicID: id, Workload: newTestWorkload(t, "shared", id), Capabilities: fake.DefaultCapabilities(), Provisioned: true, Adapter: llama.NewAdapter(nil)}

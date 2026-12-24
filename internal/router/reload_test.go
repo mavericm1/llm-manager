@@ -27,6 +27,7 @@ func provisionedEntry(t *testing.T, id string) CatalogEntry {
 // ---------------------------------------------------------------------------
 
 func TestReloadCatalogAddsModelImmediately(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{ChatReply: "reload test reply"},
 	})
@@ -70,6 +71,7 @@ func TestReloadCatalogAddsModelImmediately(t *testing.T) {
 }
 
 func TestReloadCatalogRemovesModel(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{ChatReply: "removal test reply"},
 	})
@@ -117,6 +119,7 @@ func TestReloadCatalogRemovesModel(t *testing.T) {
 }
 
 func TestReloadCatalogInvalidLeavesCatalogUntouched(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{ChatReply: "integrity test reply"},
 	})
@@ -157,6 +160,7 @@ func TestReloadCatalogInvalidLeavesCatalogUntouched(t *testing.T) {
 }
 
 func TestCatalogReplaceUnit(t *testing.T) {
+	t.Parallel()
 	w1 := newTestWorkload(t, "unit-1", "unit-1")
 	w2 := newTestWorkload(t, "unit-2", "unit-2")
 	c, err := NewCatalog(CatalogEntry{PublicID: "first", Workload: w1})
@@ -201,6 +205,7 @@ func TestCatalogReplaceUnit(t *testing.T) {
 // is atomically replaced completes fully — no truncation, no error, and the
 // resident slot keeps serving afterwards.
 func TestReloadCatalogDoesNotInterruptInFlightStream(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{
 			ChatReply:    "alpha beta gamma delta epsilon zeta eta theta",

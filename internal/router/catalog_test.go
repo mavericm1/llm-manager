@@ -15,6 +15,7 @@ import (
 )
 
 func TestCatalogValidationAndListing(t *testing.T) {
+	t.Parallel()
 	w1 := newTestWorkload(t, "one", "one")
 	w2 := newTestWorkload(t, "two", "two")
 
@@ -90,6 +91,7 @@ func modelsStatuses(t *testing.T, srv *httptest.Server) map[string]ModelStatus {
 }
 
 func TestModelStatusTransitions(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		StartDelay: 250 * time.Millisecond, // slow enough to observe "loading"
 	})
@@ -196,6 +198,7 @@ func TestModelStatusTransitions(t *testing.T) {
 }
 
 func TestUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "known",
@@ -252,6 +255,7 @@ func TestUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
 // on this metadata; llama-server advertises the same on its own
 // /v1/models and the router must not strip it.
 func TestModelsAdvertiseVisionModalities(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	caps := fake.DefaultCapabilities()
 
@@ -368,6 +372,7 @@ func TestModelsAdvertiseVisionModalities(t *testing.T) {
 }
 
 func TestUnprovisionedEntryIs503(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:       "not-ready",
@@ -394,6 +399,7 @@ func TestUnprovisionedEntryIs503(t *testing.T) {
 }
 
 func TestIncompatibleWeightsClientGuidance(t *testing.T) {
+	t.Parallel()
 	for _, class := range []adapters.ErrorClass{adapters.ErrClassIncompatibleWeights, adapters.ErrClassInsufficientMemory} {
 		t.Run(string(class), func(t *testing.T) {
 			const private = "/private/path/to/worker"

@@ -43,6 +43,7 @@ func waitMetrics(t *testing.T, rt *Router, desc string, pred func(MetricsSnapsho
 }
 
 func TestMetricsPrometheusExpositionFormat(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	prov := CatalogEntry{
 		PublicID:     "metrics-prov",
@@ -158,6 +159,7 @@ func TestMetricsPrometheusExpositionFormat(t *testing.T) {
 }
 
 func TestMetricsJSONFormat(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "json-metrics",
@@ -227,6 +229,7 @@ func TestMetricsJSONFormat(t *testing.T) {
 }
 
 func TestMetricsBearerAuthEnforced(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	_, srv := testRouter(t, Config{APIKey: "secret-metrics-key"}, loader)
 
@@ -278,6 +281,7 @@ func TestMetricsBearerAuthEnforced(t *testing.T) {
 }
 
 func TestStatusRecorderImplicitOK(t *testing.T) {
+	t.Parallel()
 	rec := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
 	if _, err := rec.Write([]byte("ok")); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -293,6 +297,7 @@ func TestStatusRecorderImplicitOK(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestMetricsRequestAndColdLoadCounters(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{ChatReply: "deterministic reply"},
 	})
@@ -357,6 +362,7 @@ func TestMetricsRequestAndColdLoadCounters(t *testing.T) {
 }
 
 func TestMetricsLoadFailureCounter(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		StartErr: errors.New("injected spawn failure"),
 	})
@@ -394,6 +400,7 @@ func TestMetricsLoadFailureCounter(t *testing.T) {
 }
 
 func TestMetricsQueueRejectCounter(t *testing.T) {
+	t.Parallel()
 	gate, _ := newGateLoader(t)
 	entry := CatalogEntry{
 		PublicID:     "reject-model",
@@ -437,6 +444,7 @@ func TestMetricsQueueRejectCounter(t *testing.T) {
 }
 
 func TestMetricsEvictionCounter(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		Server: fake.ServerConfig{ChatReply: "eviction test reply"},
 	})
@@ -497,6 +505,7 @@ func TestMetricsEvictionCounter(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestMetricsDeviceLedgerGauges(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	ledger, err := NewResourceLedger([]DeviceCapacity{
 		{ID: HostRAMDeviceID, Kind: DeviceKindRAM, Index: 0, Name: "System RAM",
