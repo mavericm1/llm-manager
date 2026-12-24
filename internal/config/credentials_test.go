@@ -48,4 +48,13 @@ func TestRouterCredentials(t *testing.T) {
 	if _, err := p.LoadCredentials(); err == nil || strings.Contains(err.Error(), "private-value") {
 		t.Fatal("malformed TOML must fail safely")
 	}
+	if err := os.Remove(p.CredentialsFile()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p.CredentialsFile(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.LoadCredentials(); err == nil || !strings.Contains(err.Error(), "config: read credentials.toml:") {
+		t.Fatalf("expected wrapped read error, got %v", err)
+	}
 }

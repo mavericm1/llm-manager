@@ -110,11 +110,11 @@ func serveCommand(app *App, args []string) int {
 	}
 	switch {
 	case *standalone:
-		override = &config.ClusterConfig{Role: "standalone"}
+		override = &config.ClusterConfig{Role: config.ClusterRoleStandalone}
 	case *master:
-		override = &config.ClusterConfig{Role: "master"}
+		override = &config.ClusterConfig{Role: config.ClusterRoleMaster}
 	case *join != "":
-		override = &config.ClusterConfig{Role: "worker", Join: *join}
+		override = &config.ClusterConfig{Role: config.ClusterRoleWorker, Join: *join}
 	}
 	cluster, err := internalapp.ResolveCluster(app.Config.Cluster, override, bindHost, credentials)
 	if err != nil {

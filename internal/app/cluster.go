@@ -25,10 +25,10 @@ func ResolveCluster(saved config.ClusterConfig, override *config.ClusterConfig, 
 		return router.ClusterConfig{}, err
 	}
 	bindErr := router.ValidateBindPolicy(host, credentials.APIKey)
-	if saved.Role == "" || saved.Role == "standalone" {
+	if !saved.Role.IsClustered() {
 		return router.ClusterConfig{}, bindErr
 	}
-	c := router.ClusterConfig{Master: saved.Role == "master", Join: saved.Join, Token: credentials.ClusterToken}
+	c := router.ClusterConfig{Master: saved.Role == config.ClusterRoleMaster, Join: saved.Join, Token: credentials.ClusterToken}
 	return c, errors.Join(bindErr, c.Validate(host, credentials.APIKey))
 }
 
@@ -56,7 +56,7 @@ func RouterMetrics(ctx context.Context, addr, key string) (router.MetricsSnapsho
 	if !ip.IsLoopback() {
 		addresses, err := net.InterfaceAddrs()
 		if err != nil {
-			return snap, err
+			return snap, fmt.Errorf("app: list local network addresses: %w", err)
 		}
 		found := false
 		for _, a := range addresses {
@@ -73,7 +73,7 @@ func RouterMetrics(ctx context.Context, addr, key string) (router.MetricsSnapsho
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort(host, port)+"/metrics?format=json&cluster=1", nil)
 	if err != nil {
-		return snap, err
+		return snap, fmt.Errorf("app: build router metrics request: %w", err)
 	}
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -81,7 +81,7 @@ func RouterMetrics(ctx context.Context, addr, key string) (router.MetricsSnapsho
 	transport := &http.Transport{DisableKeepAlives: true}
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		return snap, err
+		return snap, fmt.Errorf("app: query router metrics: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -89,8 +89,10 @@ func RouterMetrics(ctx context.Context, addr, key string) (router.MetricsSnapsho
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return snap, err
+		return snap, fmt.Errorf("app: read router metrics response: %w", err)
 	}
-	err = json.Unmarshal(data, &snap)
-	return snap, err
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return snap, fmt.Errorf("app: decode router metrics: %w", err)
+	}
+	return snap, nil
 }

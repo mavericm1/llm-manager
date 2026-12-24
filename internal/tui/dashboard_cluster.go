@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
 
@@ -18,7 +19,7 @@ func (m *Model) openClusterMonitor() tea.Cmd {
 }
 
 func clusterSummary(c *router.ClusterStatus) string {
-	if c.Role == "worker" {
+	if c.Role == config.ClusterRoleWorker {
 		state := "retrying"
 		if c.Registered {
 			state = "registered"
@@ -97,7 +98,7 @@ func (m *Model) viewCluster() string {
 		if m.server.MetricsUnavailable {
 			msg = "Metrics unavailable. Check the local router and its API key."
 		}
-		return pane("Cluster", true, fmt.Sprintf("%s\n\nSaved defaults   %s · %s\n%s\n\n[C] Edit router & cluster defaults    [c] Back", msg, cfg.Cluster.Role, cfg.Router.Bind, m.savedCredentialNote(cfg)), m.width, m.bodyBudget())
+		return pane("Cluster", true, fmt.Sprintf("%s\n\nSaved defaults   %s · %s\n%s\n\n[C] Edit router & cluster defaults    [c] Back", msg, cfg.Cluster.Role.Normalized(), cfg.Router.Bind, m.savedCredentialNote(cfg)), m.width, m.bodyBudget())
 	}
 	title := "Nodes"
 	headers := []string{"node", "seen", "slots", "active", "queued", "ready models"}

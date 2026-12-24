@@ -8,6 +8,7 @@ import (
 	"text/tabwriter"
 
 	internalapp "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 func clusterCommand(app *App, args []string) int {
@@ -53,7 +54,7 @@ func clusterCommand(app *App, args []string) int {
 		return 0
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "%s  nodes %d  models %d\n", c.Role, len(c.Nodes), len(c.Models))
-	if c.Role == "worker" {
+	if c.Role == config.ClusterRoleWorker {
 		_, _ = fmt.Fprintf(app.Stdout, "master %s  registered %t\n", c.Master, c.Registered)
 	}
 	out := tabwriter.NewWriter(app.Stdout, 0, 4, 2, ' ', 0)

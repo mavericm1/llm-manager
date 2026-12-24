@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 const (
@@ -65,28 +67,34 @@ func (cfg ClusterConfig) NeedsToken(host string) bool {
 	return (cfg.Master || cfg.Join != "") && !IsLoopbackHost(host)
 }
 
+// ValidateClusterToken checks token syntax and separation from the router API
+// key when a token is configured.
+func ValidateClusterToken(token, apiKey string) error {
+	if token == "" {
+		return nil
+	}
+	if strings.ContainsAny(token, " \t\r\n,") {
+		return errors.New("cluster tokens cannot contain whitespace or commas")
+	}
+	if token == apiKey {
+		return errors.New("use a cluster token distinct from the router API key")
+	}
+	return nil
+}
+
 func (cfg ClusterConfig) Validate(host, apiKey string) error {
 	if cfg.Master && cfg.Join != "" {
 		return errors.New("choose either --cluster-master or --join")
 	}
 	if cfg.Join != "" {
-		u, err := url.Parse(cfg.Join)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(cfg.Join, "#") || strings.HasSuffix(u.Host, ":") {
-			return errors.New("--join requires an http(s) origin without credentials, path, query or fragment")
-		}
-		if u.Port() != "" {
-			if n, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || n == 0 {
-				return errors.New("--join requires a port between 1 and 65535")
-			}
+		if err := config.ValidateClusterJoinURL("--join", cfg.Join); err != nil {
+			return err
 		}
 	}
 	if cfg.Token == "" && cfg.NeedsToken(host) {
 		return errors.New("warning: non-loopback clustering requires a cluster token (LLMMGR_CLUSTER_TOKEN or credentials.toml)")
 	}
-	if cfg.Token != "" && (strings.ContainsAny(cfg.Token, " \t\r\n,") || cfg.Token == apiKey) {
-		return errors.New("use a cluster token distinct from the API key, without whitespace or commas")
-	}
-	return nil
+	return ValidateClusterToken(cfg.Token, apiKey)
 }
 
 func newCluster(cfg ClusterConfig, host, apiKey string) (*cluster, error) {

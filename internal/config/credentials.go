@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +28,7 @@ func (p Paths) LoadCredentials() (RouterCredentials, error) {
 		return c, nil
 	}
 	if err != nil {
-		return c, err
+		return c, fmt.Errorf("config: read credentials.toml: %w", err)
 	}
 	// TOML diagnostics can include literal input. Never propagate them.
 	md, err := toml.Decode(string(data), &c)

@@ -98,7 +98,7 @@ type DownloadConfig struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Schema:  SchemaVersion,
-		Cluster: ClusterConfig{Role: "standalone"},
+		Cluster: ClusterConfig{Role: ClusterRoleStandalone},
 		Router: RouterConfig{
 			Bind:           "127.0.0.1:8080",
 			MaxLoaded:      1,

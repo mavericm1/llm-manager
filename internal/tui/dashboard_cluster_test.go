@@ -184,6 +184,9 @@ func TestClusterCredentialEditorAndWarnings(t *testing.T) {
 	if _, ok := f.submitForm(m); !ok {
 		t.Fatal("save failed")
 	}
+	if m.statusIsErr || m.statusMsg != "config.toml saved" {
+		t.Fatalf("unexpected save status: err=%v msg=%q", m.statusIsErr, m.statusMsg)
+	}
 	p := m.svc.Paths()
 	saved, err := p.LoadCredentials()
 	if err != nil || saved.APIKey != "private-key" || saved.ClusterToken != "private-token" {
@@ -203,16 +206,55 @@ func TestClusterCredentialEditorAndWarnings(t *testing.T) {
 	if strings.Contains(f.view(120, 40), "private-") {
 		t.Fatal("override visible")
 	}
+	// Saving credentials while the router is running should surface the restart notice.
 	m.modal = nil
+	m.server.Running = true
 	m.routerConfigForm(true)
 	f = m.modal.(*formModal)
 	if strings.Contains(f.view(120, 40), "private-") {
 		t.Fatal("saved values visible")
 	}
+	f.findField("cluster_token").input.SetValue("private-token-2")
+	if _, ok := f.submitForm(m); !ok {
+		t.Fatal("save while running failed")
+	}
+	if m.statusIsErr || !strings.Contains(m.statusMsg, "restart the router") {
+		t.Fatalf("expected restart notice, got err=%v msg=%q", m.statusIsErr, m.statusMsg)
+	}
+	// External modification after opening the form must still be rejected as stale.
+	m.modal = nil
+	m.routerConfigForm(true)
+	f = m.modal.(*formModal)
+	if err := p.SaveCredentials(config.RouterCredentials{APIKey: "private-key", ClusterToken: "external-token"}); err != nil {
+		t.Fatal(err)
+	}
+	f.findField("cluster_token").input.SetValue("stale-token")
+	if _, ok := f.submitForm(m); !ok {
+		t.Fatal("stale submit should invoke handler")
+	}
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "credentials.toml changed") {
+		t.Fatalf("expected stale credentials error, got err=%v msg=%q", m.statusIsErr, m.statusMsg)
+	}
+	// Reopening and clearing both credentials on a non-loopback bind saves cleanly and warns.
+	m.modal = nil
+	m.server.Running = false
+	m.routerConfigForm(true)
+	f = m.modal.(*formModal)
 	f.findField("router_api_key").input.SetValue("")
 	f.findField("cluster_token").input.SetValue("")
-	f.submitForm(m)
+	if _, ok := f.submitForm(m); !ok {
+		t.Fatal("clear submit failed")
+	}
+	if m.statusIsErr || !strings.Contains(m.statusMsg, "Saved · Warning") {
+		t.Fatalf("expected saved warning status, got err=%v msg=%q", m.statusIsErr, m.statusMsg)
+	}
 	if saved, err = p.LoadCredentials(); err != nil || saved != (config.RouterCredentials{}) || !strings.Contains(m.viewConfig(), "Warning") {
 		t.Fatal("clear failed")
+	}
+	// Empty ClusterRole behaves like standalone and does not warn on cluster token syntax.
+	emptyRoleCfg := config.DefaultConfig()
+	emptyRoleCfg.Cluster.Role = ""
+	if note := credentialNote(*emptyRoleCfg, config.RouterCredentials{APIKey: "k", ClusterToken: "k"}, nil); strings.HasPrefix(note, "Warning") {
+		t.Fatalf("unexpected warning for omitted role: %q", note)
 	}
 }

@@ -48,13 +48,13 @@ func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) openConfigForm() tea.Cmd { return m.routerConfigForm(false) }
 
 func clusterRoleField(c config.ClusterConfig) formField {
-	roles := []string{"standalone", "master", "worker"}
-	return newChoiceField("cluster.role", roles, slices.Index(roles, c.Role))
+	roles := []string{string(config.ClusterRoleStandalone), string(config.ClusterRoleMaster), string(config.ClusterRoleWorker)}
+	return newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
 }
 
 func clusterFromForm(values map[string]string) config.ClusterConfig {
-	c := config.ClusterConfig{Role: values["cluster.role"]}
-	if c.Role == "worker" {
+	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"])}
+	if c.Role == config.ClusterRoleWorker {
 		c.Join = strings.TrimSpace(values["cluster.join"])
 	}
 	return c
@@ -72,8 +72,8 @@ func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formMo
 	var apiKey, token string
 	if f != nil {
 		role := f.findField("cluster.role")
-		cfg.Cluster = config.ClusterConfig{Role: role.options[role.idx]}
-		if cfg.Cluster.Role == "worker" {
+		cfg.Cluster = config.ClusterConfig{Role: config.ClusterRole(role.options[role.idx])}
+		if cfg.Cluster.Role == config.ClusterRoleWorker {
 			cfg.Cluster.Join = f.findField("cluster.join").text()
 		}
 		if bind := f.findField("router.bind"); bind != nil {
@@ -88,9 +88,9 @@ func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formMo
 		}
 	}
 	c := saved.Resolve(cfg.Router, apiKey, token)
-	cluster := router.ClusterConfig{Master: cfg.Cluster.Role == "master", Join: cfg.Cluster.Join}
+	cluster := router.ClusterConfig{Master: cfg.Cluster.Role == config.ClusterRoleMaster, Join: cfg.Cluster.Join, Token: c.ClusterToken}
 	var missing []string
-	if !router.IsLoopbackHost(host) && c.APIKey == "" {
+	if router.ValidateBindPolicy(host, c.APIKey) != nil {
 		missing = append(missing, "router API key")
 	}
 	if cluster.NeedsToken(host) && c.ClusterToken == "" {
@@ -99,11 +99,10 @@ func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formMo
 	if len(missing) > 0 {
 		return "Warning: non-loopback requires " + strings.Join(missing, " and ")
 	}
-	if cfg.Cluster.Role != "standalone" && strings.ContainsAny(c.ClusterToken, " \t\n\r,") {
-		return "Warning: cluster tokens cannot contain whitespace or commas"
-	}
-	if c.APIKey != "" && c.APIKey == c.ClusterToken && cfg.Cluster.Role != "standalone" {
-		return "Warning: use a separate cluster token and router API key"
+	if cfg.Cluster.Role.IsClustered() {
+		if err := router.ValidateClusterToken(c.ClusterToken, c.APIKey); err != nil {
+			return "Warning: " + err.Error()
+		}
 	}
 	return fmt.Sprintf("Router API key set: %s · Cluster token set: %s", yesNo(c.APIKey != ""), yesNo(c.ClusterToken != ""))
 }
@@ -195,26 +194,8 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 				next.Download.HFEndpoint = strings.TrimSpace(values["download.hf_endpoint"])
 				next.Download.TokenEnv = strings.TrimSpace(values["download.token_env"])
 			}
-			svc := m.svc
 			edited := config.RouterCredentials{APIKey: values["router_api_key"], ClusterToken: values["cluster_token"]}
-			if err := svc.saveRouterSettings(&next, saved, edited); err != nil {
-				m.setStatusErr("config: %v", err)
-				return nil
-			}
-			if edited != saved {
-				if current, err := svc.Paths().LoadCredentials(); err != nil || current != saved {
-					m.setStatusErr("credentials.toml changed or unreadable · reopen the editor")
-					return nil
-				}
-				if err := svc.Paths().SaveCredentials(edited); err != nil {
-					m.setStatusErr("credentials: %v", err)
-					return nil
-				}
-				svc.mu.Lock()
-				svc.credentials, svc.credentialsErr = edited, nil
-				svc.mu.Unlock()
-			}
-			if err := svc.SaveConfig(&next); err != nil {
+			if err := m.svc.saveRouterSettings(&next, saved, edited); err != nil {
 				m.setStatusErr("config: %v", err)
 				return nil
 			}
@@ -322,8 +303,8 @@ func (m *Model) viewConfig() string {
 
 	p := m.svc.Paths()
 	cfg := m.svc.GetConfig()
-	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role, cfg.Router.Bind, cfg.Router.MaxLoaded)
-	if cfg.Cluster.Role == "worker" {
+	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role.Normalized(), cfg.Router.Bind, cfg.Router.MaxLoaded)
+	if cfg.Cluster.Role == config.ClusterRoleWorker {
 		fmt.Fprintf(&b, "  cluster.join: %s\n", cfg.Cluster.Join)
 	}
 	fmt.Fprintf(&b, "  %s\n\n", m.savedCredentialNote(cfg))

@@ -48,7 +48,7 @@ non-absolute variables fall back to the documented defaults
 (ARCHITECTURE.md §3):
 
 ```text
-~/.config/llm-manager/       config.toml, aliases.toml
+~/.config/llm-manager/       config.toml, aliases.toml, credentials.toml (optional, 0600)
 ~/.local/share/llm-manager/
   models/<org>/<repo>/<rev>/<files...>
   engines/<name>/<variant>/<version>/<sha>/
@@ -70,6 +70,7 @@ Path accessors (all on `config.Paths`):
 | --- | --- |
 | `ConfigFile()` | `<config>/config.toml` |
 | `AliasesFile()` | `<config>/aliases.toml` |
+| `CredentialsFile()` | `<config>/credentials.toml` (optional, mode `0600`) |
 | `ModelsDir()` | `<data>/models` |
 | `ModelDir(org, repo, rev)` | `<data>/models/<org>/<repo>/<rev>` (validated) |
 | `EnginesDir()` | `<data>/engines` |

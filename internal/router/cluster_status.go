@@ -7,16 +7,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // ClusterStatus is the operator view. Never serialize peers or heartbeat
 // payloads directly, since they include the worker session credential.
 type ClusterStatus struct {
-	Role       string         `json:"role"`
-	Master     string         `json:"master,omitempty"`
-	Registered bool           `json:"registered,omitempty"`
-	Nodes      []ClusterNode  `json:"nodes"`
-	Models     []ClusterModel `json:"models"`
+	Role       config.ClusterRole `json:"role"`
+	Master     string             `json:"master,omitempty"`
+	Registered bool               `json:"registered,omitempty"`
+	Nodes      []ClusterNode      `json:"nodes"`
+	Models     []ClusterModel     `json:"models"`
 }
 
 type ClusterNode struct {
@@ -54,9 +56,9 @@ func (rt *Router) ClusterStatus() *ClusterStatus {
 	peers := maps.Clone(c.peers)
 	registered := c.registered
 	c.mu.Unlock()
-	snap := &ClusterStatus{Role: "master", Models: []ClusterModel{}}
+	snap := &ClusterStatus{Role: config.ClusterRoleMaster, Models: []ClusterModel{}}
 	if !c.cfg.Master {
-		snap.Role = "worker"
+		snap.Role = config.ClusterRoleWorker
 		snap.Master = c.cfg.Join
 		snap.Registered = registered
 	}
