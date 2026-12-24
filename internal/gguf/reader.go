@@ -159,10 +159,18 @@ func (p *parser) skip(n int64) error {
 }
 
 type parseState struct {
-	info                  Info
-	haveExplicitHeadDim   bool
-	haveExplicitKVHeads   bool
-	sawClipKey            bool
+	info                Info
+	haveExplicitHeadDim bool
+	haveExplicitKVHeads bool
+	sawClipKey          bool
+	projectorKeys       uint8
+	invalidProjector    bool
+	sawPooling          bool
+	rankPoolingKey      string
+	vocabSize           uint64
+	invalidFIM          bool
+	fimMarkers          uint8
+	fimIDs              [3]uint64 // one-based so zero denotes missing
 }
 
 func (p *parser) parse() (Info, error) {
@@ -234,7 +242,7 @@ func (p *parser) readValue(key []byte, st *parseState) error {
 	if err != nil {
 		return err
 	}
-	switch classifyKey(key) {
+	switch kind := classifyKey(key); kind {
 	case keyArchitecture:
 		if vt != TypeString {
 			return p.wrongType("general.architecture", vt, TypeString)
@@ -301,6 +309,48 @@ func (p *parser) readValue(key []byte, st *parseState) error {
 			return err
 		}
 		st.info.EmbeddingLength = v
+	case keyPoolingType:
+		// Require an unambiguous uint32 declaration. Do not reject other
+		// pooling conventions when importing models for unrelated tasks.
+		if st.sawPooling {
+			st.rankPoolingKey = ""
+			return p.skipValue(vt, 1)
+		}
+		st.sawPooling = true
+		if vt != TypeUInt32 {
+			return p.skipValue(vt, 1)
+		}
+		value, err := p.u32()
+		if err != nil {
+			return err
+		}
+		if value == 4 { // LLAMA_POOLING_TYPE_RANK
+			st.rankPoolingKey = string(key)
+		}
+	case keyDecision:
+		st.info.IsDecision = true
+		return p.skipValue(vt, 1)
+	case keyTokens:
+		if vt != TypeArray || st.vocabSize != 0 {
+			st.invalidFIM = true
+			return p.skipValue(vt, 1)
+		}
+		if err := p.skipArray(1, st); err != nil {
+			return err
+		}
+		if st.vocabSize == 0 {
+			st.invalidFIM = true
+		}
+	case keyFIMPre, keyFIMSuf, keyFIMMid:
+		if vt != TypeUInt32 || st.fimIDs[kind-keyFIMPre] != 0 {
+			st.invalidFIM = true
+			return p.skipValue(vt, 1)
+		}
+		id, err := p.u32()
+		if err != nil {
+			return err
+		}
+		st.fimIDs[kind-keyFIMPre] = uint64(id) + 1
 	case keySplitNo:
 		v, err := p.readSplitUint16("split.no", vt)
 		if err != nil {
@@ -325,10 +375,51 @@ func (p *parser) readValue(key []byte, st *parseState) error {
 	default:
 		if hasKeyPrefix(key, "clip.") {
 			st.sawClipKey = true
+			return p.readProjectorField(key, vt, st)
 		}
 		return p.skipValue(vt, 1)
 	}
 	return nil
+}
+
+// Malformed or ambiguous optional projector metadata cannot establish
+// audio support. It need not block import for unrelated workloads.
+func (p *parser) readProjectorField(key []byte, vt uint32, st *parseState) error {
+	var flag *bool
+	var name *string
+	var bit uint8
+	switch string(key) {
+	case "clip.has_audio_encoder":
+		bit, flag = 1, &st.info.AudioInput
+	case "clip.has_gen_audio_encoder":
+		bit, flag = 2, &st.info.AudioOutput
+	case "clip.has_vision_encoder":
+		bit, flag = 4, &st.info.VisionInput
+	case "clip.audio.projector_type":
+		bit, name = 8, &st.info.AudioType
+	case "clip.gen.audio.projector_type":
+		bit, name = 16, &st.info.AudioGenType
+	case "clip.projector_type":
+		bit, name = 32, &st.info.ProjectorType
+	default:
+		return p.skipValue(vt, 1)
+	}
+	if st.projectorKeys&bit != 0 || flag != nil && vt != TypeBool || name != nil && vt != TypeString {
+		st.invalidProjector = true
+		return p.skipValue(vt, 1)
+	}
+	st.projectorKeys |= bit
+	if flag != nil {
+		v, err := p.u8()
+		if v > 1 {
+			return fmt.Errorf("%w: invalid projector flag", ErrMalformedHeader)
+		}
+		*flag = v == 1
+		return err
+	}
+	v, err := p.readString()
+	*name = v
+	return err
 }
 
 func (p *parser) wrongType(key string, got, want uint32) error {
@@ -509,16 +600,16 @@ func (p *parser) skipValue(vt uint32, depth int) error {
 		_, err := p.u64()
 		return err
 	case TypeString:
-		return p.skipString()
+		return p.skipString(nil)
 	case TypeArray:
-		return p.skipArray(depth)
+		return p.skipArray(depth, nil)
 	default:
 		return fmt.Errorf("%w: unknown value type %d", ErrMalformedHeader, vt)
 	}
 }
 
 // skipString discards one length-prefixed string with a bounded copy.
-func (p *parser) skipString() error {
+func (p *parser) skipString(vocab *parseState) error {
 	n, err := p.u64()
 	if err != nil {
 		return err
@@ -531,6 +622,22 @@ func (p *parser) skipString() error {
 	}
 	if n == 0 {
 		return nil
+	}
+	// llama.cpp also recognizes these three same-length Qwen markers
+	// directly in the vocabulary. Avoid copying or retaining token strings.
+	if vocab != nil && n == uint64(len("<|fim_prefix|>")) && int64(n) <= p.remaining {
+		token, err := p.br.Peek(int(n))
+		if err != nil {
+			return wrapSkipErr(err)
+		}
+		switch string(token) {
+		case "<|fim_prefix|>":
+			vocab.fimMarkers |= 1
+		case "<|fim_suffix|>":
+			vocab.fimMarkers |= 2
+		case "<|fim_middle|>":
+			vocab.fimMarkers |= 4
+		}
 	}
 	return p.skip(int64(n))
 }
@@ -563,7 +670,7 @@ func elemSize(vt uint32) uint64 {
 
 // skipArray discards an array value (including nested arrays) without
 // allocating element slices.
-func (p *parser) skipArray(depth int) error {
+func (p *parser) skipArray(depth int, vocab *parseState) error {
 	if depth > p.lim.MaxArrayDepth {
 		return fmt.Errorf("%w: array nesting depth %d exceeds MaxArrayDepth %d", ErrHeaderLimitExceeded, depth, p.lim.MaxArrayDepth)
 	}
@@ -588,8 +695,11 @@ func (p *parser) skipArray(depth int) error {
 	case TypeString:
 		// String arrays (tokenizer.ggml.tokens, merges, ...) are skipped
 		// element-wise: each element is a bounded length-prefixed copy.
+		if vocab != nil {
+			vocab.vocabSize = count
+		}
 		for i := uint64(0); i < count; i++ {
-			if err := p.skipString(); err != nil {
+			if err := p.skipString(vocab); err != nil {
 				return err
 			}
 		}
@@ -611,7 +721,7 @@ func (p *parser) skipArray(depth int) error {
 			return fmt.Errorf("%w: array nesting depth %d exceeds MaxArrayDepth %d", ErrHeaderLimitExceeded, depth+1, p.lim.MaxArrayDepth)
 		}
 		for i := uint64(0); i < count; i++ {
-			if err := p.skipArray(depth + 1); err != nil {
+			if err := p.skipArray(depth+1, nil); err != nil {
 				return err
 			}
 		}
@@ -631,6 +741,19 @@ func (p *parser) skipArray(depth int) error {
 // general.architecture may appear in any order relative to <arch>.* keys.
 func (st *parseState) finalize() {
 	info := &st.info
+	if st.invalidProjector {
+		info.AudioInput, info.AudioOutput = false, false
+	}
+	info.IsRanker = info.Architecture != "" && st.rankPoolingKey == info.Architecture+".pooling_type"
+	if !st.invalidFIM {
+		pre, suf, mid := st.fimIDs[0], st.fimIDs[1], st.fimIDs[2]
+		if pre == 0 && suf == 0 && mid == 0 {
+			info.HasFIM = st.fimMarkers == 7
+		} else {
+			info.HasFIM = min(pre, suf, mid) > 0 && max(pre, suf, mid) <= st.vocabSize &&
+				pre != suf && pre != mid && suf != mid
+		}
+	}
 	// HeadDim: prefer explicit <arch>.attention.key_length; else derive
 	// EmbeddingLength / AttentionHeads when both > 0 and divisible.
 	if !st.haveExplicitHeadDim && info.EmbeddingLength > 0 && info.AttentionHeads > 0 && info.EmbeddingLength%info.AttentionHeads == 0 {
@@ -747,9 +870,15 @@ const (
 	keyHeadCountKV
 	keyKeyLength
 	keyEmbeddingLength
+	keyDecision
+	keyTokens
+	keyFIMPre
+	keyFIMSuf
+	keyFIMMid
 	keySplitNo
 	keySplitCount
 	keySplitTensorsCount
+	keyPoolingType
 )
 
 func classifyKey(key []byte) keyKind {
@@ -772,6 +901,18 @@ func classifyKey(key []byte) keyKind {
 		return keyKeyLength
 	case hasSuffix(key, ".embedding_length"):
 		return keyEmbeddingLength
+	case hasSuffix(key, ".pooling_type"):
+		return keyPoolingType
+	case hasSuffix(key, ".decision.type"):
+		return keyDecision
+	case equal(key, "tokenizer.ggml.tokens"):
+		return keyTokens
+	case equal(key, "tokenizer.ggml.fim_pre_token_id"):
+		return keyFIMPre
+	case equal(key, "tokenizer.ggml.fim_suf_token_id"):
+		return keyFIMSuf
+	case equal(key, "tokenizer.ggml.fim_mid_token_id"):
+		return keyFIMMid
 	case equal(key, "split.no"):
 		return keySplitNo
 	case equal(key, "split.count"):

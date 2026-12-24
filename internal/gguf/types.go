@@ -164,13 +164,24 @@ type Info struct {
 	HeadDim uint64
 	// SplitNo / SplitCount / SplitTensorCount describe split.* keys;
 	// HasSplit reports whether any split.* key was present.
-	HasSplit          bool
-	SplitNo           uint16
-	SplitCount        uint16
-	SplitTensorCount  uint64
+	HasSplit         bool
+	SplitNo          uint16
+	SplitCount       uint16
+	SplitTensorCount uint64
+	// HasFIM reports explicit, distinct in-vocabulary fill-in-the-middle
+	// token IDs or all three Qwen markers. It is not persisted.
+	HasFIM bool
+	// IsDecision flags a decision model declaration, even an unknown
+	// decision type. A type declaration alone cannot establish support.
+	IsDecision bool
+	// IsRanker requires explicit rank pooling for the declared architecture.
+	IsRanker bool
 	// IsProjector is true for clip / vision-projector architectures
 	// (general.architecture "clip" or "clip.*", or any "clip.*" key).
 	IsProjector bool
+	// Projector capabilities used only during catalog resolution.
+	AudioInput, AudioOutput, VisionInput   bool
+	AudioType, AudioGenType, ProjectorType string
 	// IsDrafter is true for speculative-decoding drafter architectures
 	// (general.architecture "dflash" or "dflash.*", e.g. the Muse Glimmer
 	// 1.5 DFlash-2 drafter files). Drafter files are auxiliary companions,
