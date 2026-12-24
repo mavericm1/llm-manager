@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -240,6 +241,10 @@ func parseOptInt(label, s string) (int, error) {
 // --kv-cache-type-k, --kv-cache-type-v, --embeddings, --vision and
 // --extra-arg, with sensible defaults pre-filled (empty = engine default).
 func runtimeFormFields() []formField {
+	draft := attachModelPicker(newTextField("draft-model", "", "absolute GGUF path · blank for embedded MTP · Ctrl+L to pick"), pickDraftModel)
+	draft.input.CharLimit = 0
+	extra := newTextField("extra-arg", "", "additional engine arguments, space-separated (e.g. --temp 1.0 --top-p 0.95)")
+	extra.input.CharLimit = 0
 	return []formField{
 		newTextField("ctx", "", "context window in tokens (empty = engine default)"),
 		newTextField("threads", "", "CPU thread count (empty = engine default)"),
@@ -251,7 +256,9 @@ func runtimeFormFields() []formField {
 		newChoiceField("kv-cache-type-v", kvCacheTypeOptions, 0),
 		newBoolField("embeddings", false),
 		newBoolField("vision", false),
-		newTextField("extra-arg", "", "additional engine arguments, space-separated (e.g. --temp 1.0 --top-p 0.95)"),
+		newChoiceField("spec-type", profiles.SpecTypes, 0),
+		draft,
+		extra,
 	}
 }
 
@@ -296,8 +303,8 @@ func runtimeOptionsFromForm(values map[string]string, checks map[string]bool) (a
 	}
 	opts.Embeddings = checks["embeddings"]
 	opts.Vision = checks["vision"]
-	opts.ExtraArgs = parseExtraArgs(values["extra-arg"])
-	return opts, nil
+	opts.ExtraArgs, err = profiles.SpecArgs(parseExtraArgs(values["extra-arg"]), values["spec-type"], strings.TrimSpace(values["draft-model"]))
+	return opts, err
 }
 
 // parseExtraArgs splits a user-entered extra-arg field into individual argv
@@ -409,6 +416,9 @@ func runtimeIntentPresent(values map[string]string, checks map[string]bool) bool
 			return true
 		}
 	}
+	if v := values["spec-type"]; v != "" && v != "default" {
+		return true
+	}
 	if v := strings.TrimSpace(values["flash-attention"]); v != "" && v != "engine default" {
 		return true
 	}
@@ -456,6 +466,7 @@ func (m *Model) openRunForm(prefillRef string) tea.Cmd {
 			return m.submitRunForm(values, checks)
 		},
 	}
+	m.configureDraftChoices(f)
 	return m.openModal(f)
 }
 
@@ -568,6 +579,7 @@ func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
 			return m.submitRunForm(values, checks)
 		},
 	}
+	m.configureDraftChoices(f)
 	return m.openModal(f)
 }
 
@@ -586,6 +598,11 @@ func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []alias
 }
 
 func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string) tea.Cmd {
+	return m.companionPullForm(prefillRef, projectors, savedProjector, ggufFile, nil, PullOpts{})
+}
+
+func (m *Model) companionPullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string, available []aliases.FileSummary, saved PullOpts) tea.Cmd {
+	selectedFiles := saved.Companions
 	var mmprojField formField
 	multiProjector := len(projectors) > 1
 	switch {
@@ -601,6 +618,7 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 	default:
 		mmprojField = newTextField("mmproj", savedProjector, "projector disambiguator (leave blank to pick from list if multiple)")
 	}
+	companionsChecked := available != nil
 	f := &formModal{
 		title: "Pull model — every llmmgr pull flag",
 		fields: []formField{
@@ -609,6 +627,7 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 			newTextField("gguf-file", ggufFile, "exact GGUF path within the repository (optional)"),
 			newBoolField("include-vision", savedProjector != ""),
 			mmprojField,
+			newBoolField("companions-only", saved.CompanionsOnly),
 			newBoolField("refresh", false),
 		},
 		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd {
@@ -618,15 +637,31 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 				return nil
 			}
 			opts := PullOpts{
-				GGUFFile:      strings.TrimSpace(values["gguf-file"]),
-				Quant:         strings.TrimSpace(values["quant"]),
-				IncludeVision: checks["include-vision"],
-				Refresh:       checks["refresh"],
+				Companions:     strings.Fields(values["companions"]),
+				CompanionsOnly: checks["companions-only"],
+				GGUFFile:       strings.TrimSpace(values["gguf-file"]),
+				Quant:          strings.TrimSpace(values["quant"]),
+				IncludeVision:  checks["include-vision"],
+				Refresh:        checks["refresh"],
+				offered:        companionsChecked,
 				// The tracker label lets the Downloads tab pause/resume
 				// the live member transfer of THIS pull by reference.
 				Label: ref,
 			}
-			if multiProjector {
+			if len(available) > 0 {
+				opts.Companions = selectedFiles
+			}
+			if opts.CompanionsOnly {
+				opts.GGUFFile = ""
+				opts.Quant = ""
+				opts.IncludeVision = false
+				opts.MMProj = ""
+				if parsed, err := aliases.ParseRef(ref); err == nil {
+					parsed.Quant = ""
+					ref = parsed.String()
+					opts.Label = ref
+				}
+			} else if multiProjector {
 				if opts.IncludeVision {
 					idx := choices["mmproj"]
 					if idx <= 0 || idx > len(projectors) {
@@ -634,13 +669,106 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 					}
 					opts.MMProj = projectors[idx-1].RelativePath
 				}
-			} else {
+			} else if opts.IncludeVision {
 				opts.MMProj = strings.TrimSpace(values["mmproj"])
 			}
 			return m.startPullJob(ref, opts)
 		},
 	}
+	if len(available) > 0 {
+		f.title = "Pull model"
+		summary := func() string {
+			var size int64
+			for _, file := range available {
+				if slices.Contains(selectedFiles, file.RelativePath) {
+					size += file.Size
+				}
+			}
+			return fmt.Sprintf("[ Choose · %d of %d selected · %s ]", len(selectedFiles), len(available), HumanBytes(size))
+		}
+		action := formField{Kind: fieldAction, Label: "Companion files", pickLabel: summary(), Hint: "Enter to select optional files", onPick: func(m *Model, parent *formModal) tea.Cmd {
+			picker := companionChecklist(prefillRef, available, selectedFiles, func(m *Model, paths []string) tea.Cmd {
+				selectedFiles = paths
+				field := parent.findField("Companion files")
+				field.pickLabel = summary()
+				field.Error = ""
+				return m.openModal(parent)
+			})
+			picker.onCancel = func(m *Model) tea.Cmd { return m.openModal(parent) }
+			return m.openModal(picker)
+		}}
+		f.fields = slices.Insert(f.fields, 1, action)
+		f.validate = func(values map[string]string) map[string]string {
+			if f.findField("companions-only").value && len(selectedFiles) == 0 {
+				return map[string]string{"Companion files": "Select at least one file for a companions-only pull."}
+			}
+			ref := strings.TrimSpace(values["model ref"])
+			if ref != prefillRef {
+				original, err := aliases.ParseRef(prefillRef)
+				edited, editErr := aliases.ParseRef(ref)
+				if err != nil || editErr != nil || original.Org != edited.Org || original.Repo != edited.Repo || original.Rev != edited.Rev {
+					return map[string]string{"model ref": "Reopen Pull for a different repository or revision."}
+				}
+			}
+			return nil
+		}
+	} else {
+		cf := attachModelPicker(newTextField("companions", "", "Ctrl+L to list files, or enter kinds / exact paths"), func(m *Model, parent *formModal) tea.Cmd {
+			return pickPullCompanions(m, parent, func() { companionsChecked = true })
+		})
+		if available != nil {
+			f.note = func(*formModal) string { return "No optional companions found · Ctrl+L to check again" }
+		}
+		cf.input.CharLimit = 0
+		cf.input.SetValue(strings.Join(saved.Companions, " "))
+		f.fields = slices.Insert(f.fields, 5, cf)
+	}
 	return m.openModal(f)
+}
+
+// pickPullCompanions looks up the current reference, including edits made
+// after the pull form opened. Ignore late results if the user moved on.
+func pickPullCompanions(m *Model, parent *formModal, onChecked func()) tea.Cmd {
+	field := parent.findField("companions")
+	model := parent.findField("model ref")
+	ref := model.text()
+	if ref == "" {
+		model.Error = "Enter a model reference to list companions"
+		parent.cursor = 0
+		return parent.focusInput()
+	}
+	svc := m.svc
+	parent.note = func(*formModal) string { return "Looking up companion files…" }
+	return m.startJob("companions "+ref, func(ctx context.Context, _ jobEmitter) (any, error) {
+		return svc.repoFiles(ctx, ref)
+	}, func(value any, err error) tea.Cmd {
+		if m.modal != parent || model.text() != ref {
+			return nil
+		}
+		parent.note = nil
+		if err != nil {
+			field.Error = truncateLine(err.Error(), 66)
+			return parent.focusInput()
+		}
+		field.Error = ""
+		files := value.(aliases.RepoQuantsReport).Companions
+		if len(files) == 0 {
+			if onChecked != nil {
+				onChecked()
+			}
+			parent.note = func(*formModal) string { return "No optional companions found for this reference" }
+			return parent.focusInput()
+		}
+		picker := companionChecklist(ref, files, strings.Fields(field.text()), func(m *Model, paths []string) tea.Cmd {
+			if onChecked != nil {
+				onChecked()
+			}
+			field.input.SetValue(strings.Join(paths, " "))
+			return m.openModal(parent)
+		})
+		picker.onCancel = func(m *Model) tea.Cmd { return m.openModal(parent) }
+		return m.openModal(picker)
+	})
 }
 
 // openMMProjPicker opens a filterable, mouse-clickable list of the
@@ -677,6 +805,90 @@ func pullProgressEmitter(emit jobEmitter) func(modelstore.PullProgress) {
 	}
 }
 
+// Companion variants often differ only in the quantization suffix.
+func companionLabel(name string, width int) string {
+	runes := []rune(name)
+	if len(runes) <= width {
+		return name
+	}
+	prefix := width / 3
+	return string(runes[:prefix]) + "…" + string(runes[len(runes)-(width-prefix-1):])
+}
+
+// offerCompanions lets users opt into any combination before transfer.
+// No files are selected implicitly, including when there is only one match.
+func (m *Model) offerCompanions(ref string, opts PullOpts, files []aliases.FileSummary) tea.Cmd {
+	opts.offered = true
+	picker := companionChecklist(ref, files, nil, func(m *Model, paths []string) tea.Cmd {
+		if opts.CompanionsOnly && len(paths) == 0 {
+			m.setStatus("No companions selected")
+			return nil
+		}
+		opts.Companions = paths
+		return m.startPullJob(ref, opts)
+	})
+	return m.openModal(picker)
+}
+
+// The master checkbox mirrors the individual files. Submit exact paths so
+// resuming a transfer cannot silently expand the selection.
+func companionChecklist(ref string, files []aliases.FileSummary, selected []string, submit func(*Model, []string) tea.Cmd) *formModal {
+	form := &formModal{title: "Companion files · " + truncateLine(ref, 42)}
+	counts := map[string]int{}
+	var totalBytes int64
+	for _, file := range files {
+		counts[aliases.CompanionKind(file.RelativePath)]++
+		totalBytes += file.Size
+	}
+	all := newBoolField("Select all", len(files) > 0)
+	all.caption = fmt.Sprintf("%d files · %s", len(files), HumanBytes(totalBytes))
+	if len(files) == 1 {
+		all.caption = "1 file · " + HumanBytes(totalBytes)
+	}
+	fields := []formField{all}
+	for i, file := range files {
+		kind := aliases.CompanionKind(file.RelativePath)
+		checked := slices.Contains(selected, "all") || slices.Contains(selected, file.RelativePath) || (counts[kind] == 1 && slices.Contains(selected, kind))
+		field := newBoolField(fmt.Sprintf("%d. %s", i+1, kind), checked)
+		field.Hint = companionLabel(file.RelativePath, 72)
+		field.caption = companionLabel(file.RelativePath, 38) + " · " + HumanBytes(file.Size)
+		fields = append(fields, field)
+		fields[0].value = fields[0].value && checked
+	}
+	form.fields = fields
+	form.onBoolToggle = func(f *formModal, idx int) {
+		group := f.fields
+		if idx == 0 {
+			for i := 1; i < len(group); i++ {
+				group[i].value = group[0].value
+			}
+		} else {
+			group[0].value = !slices.ContainsFunc(group[1:], func(field formField) bool { return !field.value })
+		}
+	}
+	form.note = func(f *formModal) string {
+		var total int64
+		count := 0
+		for i, field := range f.fields[1:] {
+			if field.value {
+				count++
+				total += files[i].Size
+			}
+		}
+		return fmt.Sprintf("%d selected · %s extra · Space toggles · Ctrl+S confirms", count, HumanBytes(total))
+	}
+	form.onSubmit = func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+		var paths []string
+		for i, field := range fields[1:] {
+			if checks[field.Label] {
+				paths = append(paths, files[i].RelativePath)
+			}
+		}
+		return submit(m, paths)
+	}
+	return form
+}
+
 // startPullJob executes a model pull in the background with live progress,
 // recent-history recording, and automatic multi-mmproj picker fallback when
 // include-vision hits an ambiguous projector repository.
@@ -686,7 +898,27 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		opts.Label = ref
 	}
 	return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
-		defer svc.DownloadTracker().SetLabelPaused(opts.Label, false)
+		defer func() {
+			tr := svc.DownloadTracker()
+			if _, active := tr.FindByLabel(opts.Label); !active {
+				tr.SetLabelPaused(opts.Label, false)
+			}
+		}()
+		if opts.update == nil && !opts.offered && len(opts.Companions) == 0 {
+			models, err := svc.ModelManager()
+			if err != nil {
+				return nil, err
+			}
+			emit("resolving", "Checking optional files", -1, 0, 0)
+			opts.preview, err = models.PreviewPull(ctx, ref, opts.storeOptions(""))
+			if err != nil {
+				return nil, err
+			}
+			opts.offered = true
+			if opts.preview != nil && len(opts.preview.Companions) > 0 {
+				return opts.preview, nil
+			}
+		}
 		opts.OnProgress = pullProgressEmitter(emit)
 		return svc.PullModel(ctx, ref, opts)
 	}, func(value any, err error) tea.Cmd {
@@ -696,6 +928,10 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 				return m.refreshDownloads()
 			}
 			return nil
+		}
+		if preview, ok := value.(*aliases.PullPreview); ok {
+			opts.CompanionsOnly = opts.CompanionsOnly || preview.CompanionsOnly
+			return m.offerCompanions(ref, opts, preview.Companions)
 		}
 		// When include-vision was requested on a repo with multiple mmproj
 		// files and no unambiguous selector was given, fetch the projector
@@ -719,7 +955,8 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		// Record the terminal outcome in the Downloads tab's
 		// bounded recent list (state mutations happen here, in
 		// Update — never in the job goroutine).
-		entry := downloadHistory{Ref: ref, GGUFFile: opts.GGUFFile, At: time.Now()}
+		entry := downloadHistory{Ref: ref, GGUFFile: opts.GGUFFile, Companions: opts.Companions,
+			CompanionsOnly: opts.CompanionsOnly, At: time.Now()}
 		if opts.IncludeVision {
 			entry.MMProj = opts.MMProj
 		}
@@ -737,6 +974,10 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 			return nil
 		}
 		set, _ := value.(store.ModelSet)
+		if opts.CompanionsOnly {
+			m.setStatus("Downloaded companions for %s", ref)
+			return m.refreshDownloads()
+		}
 		m.setStatus("pulled %s", ModelDisplayID(set))
 		if opts.update != nil && len(opts.update.Catalog) > 0 {
 			return m.finishModelUpdate(*opts.update, set)

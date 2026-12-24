@@ -328,16 +328,16 @@ schema (this document) and the registry index schema (0B):
 | `upstream_version` | upstream tag/release string (e.g. `"b13449"`) |
 | `commit` | full 40-character lowercase hex git commit SHA |
 | `recipe_revision` | positive integer (`>= 1`) — the recipe's `revision` |
-| `os` | `"linux"` (mandatory in v1) |
+| `os` | `"linux"` \| `"darwin"` (mandatory in v1) |
 | `arch` | `"x86_64"` \| `"aarch64"` (mandatory in v1) |
 | `backend` | `"cpu"` \| `"cuda"` \| `"vulkan"` \| `"metal"` \| `"sycl"` \| `"rocm"` |
-| `linkage` | `"fully-static"` \| `"driver-dependent"` \| `"prebuilt-upstream"` \| `"external"` (only `"fully-static"`, `"driver-dependent"` or — with `mode = "prebuilt"` only — `"prebuilt-upstream"` for official published artifacts; `"external"` is rejected in recipes) |
+| `linkage` | `"fully-static"` \| `"driver-dependent"` \| `"prebuilt-upstream"` \| `"managed-python"` \| `"external"` (only `"fully-static"`, `"driver-dependent"`, or — with `mode = "prebuilt"` only — `"prebuilt-upstream"` / `"managed-python"` for official published artifacts; `"external"` is rejected in recipes) |
 | `cpu_features` | array of lowercase Linux `/proc/cpuinfo` flag names (e.g. `[]` for `cpu-generic`; `["avx2","fma","f16c","bmi2"]` for `cpu-avx2`). Never infer flags from variant labels. |
 | `formats` | non-empty array of model format strings (e.g. `["gguf"]`) |
 | `adapter` | adapter identifier string (e.g. `"llama-server"`) |
 | `adapter_version` | positive integer (`1` in v1) |
 | `executable` | executable filename inside package (e.g. `"llama-server"`) |
-| `glibc_min` | string (e.g. `"2.28"` or `"2.35"`) — REQUIRED iff `linkage` is `"driver-dependent"` or `"prebuilt-upstream"`; MUST BE OMITTED/ABSENT when `linkage == "fully-static"` |
+| `glibc_min` | string (e.g. `"2.28"` or `"2.35"`) — REQUIRED iff `os == "linux"` and `linkage` is `"driver-dependent"`, `"prebuilt-upstream"`, or `"managed-python"`; MUST BE OMITTED/ABSENT when `linkage == "fully-static"` or `os == "darwin"` |
 | `cuda` | object REQUIRED iff `backend == "cuda"` (MUST BE ABSENT otherwise): `{ toolkit_version, min_driver_version, sm_targets: string[], ptx_targets: string[] }` |
 | `vulkan` | object REQUIRED iff `backend == "vulkan"` (MUST BE ABSENT otherwise): `{ min_api_version, loader_discovery: "volk" \| "linked" }` |
 | `sycl` | Required for `sycl` on Linux x86_64 with `prebuilt-upstream` linkage or managed Intel XPU. Specify the oneAPI `runtime_version` and `loader_discovery = "linked"`. |
@@ -413,9 +413,9 @@ the mapping is mechanical:
 }
 ```
 
-Rules: `glibc_min` appears iff `linkage` is `"driver-dependent"` or
-`"prebuilt-upstream"`; `cuda` appears iff `backend == "cuda"`; `vulkan`
-appears iff `backend == "vulkan"`. Native `sycl` and `rocm` carry their matching backend block. `upstream_license` appears iff set
+Rules: `glibc_min` appears iff `os == "linux"` and `linkage` is
+`"driver-dependent"`, `"prebuilt-upstream"`, or `"managed-python"`; `cuda`
+appears iff `backend == "cuda"`; `vulkan` appears iff `backend == "vulkan"`. Native `sycl` and `rocm` carry their matching backend block. `upstream_license` appears iff set
 (only possible for `mode = "prebuilt"`, §5.4). The archive SHA-256 and URL
 list are added later by 0H packaging; they are not part of the staged
 manifest.

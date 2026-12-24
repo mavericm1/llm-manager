@@ -113,6 +113,7 @@ func postMultipart(t *testing.T, srv *httptest.Server, path string, body []byte,
 // ---------------------------------------------------------------------------
 
 func TestImageGenerationsProxied(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "sd-image-model",
@@ -161,6 +162,7 @@ func TestImageGenerationsProxied(t *testing.T) {
 }
 
 func TestImageEditsMultipartPreserved(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "sd-image-model",
@@ -197,6 +199,7 @@ func TestImageEditsMultipartPreserved(t *testing.T) {
 }
 
 func TestImageEditsJSONAccepted(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "sd-image-model",
@@ -236,6 +239,7 @@ func TestImageEditsJSONAccepted(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestImageRequestsMissingModelIs400(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "sd-image-model",
@@ -280,6 +284,7 @@ func TestImageRequestsMissingModelIs400(t *testing.T) {
 }
 
 func TestImageRequestsUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "known-image-model",
@@ -310,6 +315,7 @@ func TestImageRequestsUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
 }
 
 func TestImageCapabilityGateBeforeResidency(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	// A chat-only model (no image endpoints in its capability record).
 	entry := CatalogEntry{
@@ -342,6 +348,7 @@ func TestImageCapabilityGateBeforeResidency(t *testing.T) {
 }
 
 func TestImageRequestsRequireBearerAuth(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "sd-image-model",
@@ -392,6 +399,7 @@ func TestImageRequestsRequireBearerAuth(t *testing.T) {
 }
 
 func TestImageRequestBodyTooLargeIs413(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "bounded-image-model",
@@ -432,6 +440,7 @@ func TestImageRequestBodyTooLargeIs413(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestModelsAdvertiseImageGeneration(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	imgCaps := imageCapabilities()
 
@@ -539,6 +548,7 @@ func TestModelsAdvertiseImageGeneration(t *testing.T) {
 // input only, and a chat model keeps its unchanged ["completion"] /
 // text-only advertisement.
 func TestModelsAdvertisePureImageGeneration(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 
 	// sd-server-shaped capabilities (mirrors the sdcpp adapter record):
@@ -658,6 +668,7 @@ func TestModelsAdvertisePureImageGeneration(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestExtractModelForRequestMultipart(t *testing.T) {
+	t.Parallel()
 	body, contentType := buildMultipartBody(t, "org/sd-model:gguf", true)
 	r := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
 	r.Header.Set("Content-Type", contentType)
@@ -691,6 +702,7 @@ func TestExtractModelForRequestMultipart(t *testing.T) {
 }
 
 func TestExtractModelForRequestJSONUnchanged(t *testing.T) {
+	t.Parallel()
 	body := []byte(`{"model":"org/sd-model:gguf","prompt":"x"}`)
 	r := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")

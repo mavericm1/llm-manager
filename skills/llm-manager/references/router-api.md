@@ -21,7 +21,8 @@ llmmgr serve [--host H] [--port P] [--api-key K] [--max-loaded N]
 - **Bind policy:** non-loopback binds (e.g. `0.0.0.0`, LAN IPs) are
   **rejected without a bearer API key** — validated before binding.
 - API key resolution: `--api-key` → `LLMMGR_API_KEY` → env named by
-  `router.api_key_env` (default `LLMGR_ROUTER_API_KEY`). Never printed.
+  `router.api_key_env` (default `LLMGR_ROUTER_API_KEY`) → `LLMMGR_ROUTER_API_KEY`
+  fallback alias. Never printed.
 - SIGHUP hot-reloads the catalog (`kill -HUP <pid>`): atomic swap, strictly
   no-download, active streams and residents untouched; a failed/invalid
   reload logs a warning and keeps the previous catalog.

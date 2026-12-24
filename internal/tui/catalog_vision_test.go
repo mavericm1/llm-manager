@@ -894,3 +894,82 @@ func TestPageUpAndPageDownAcrossListsAndForms(t *testing.T) {
 		t.Errorf("PgUp on formModal cursor = %d, want 0", fm.cursor)
 	}
 }
+
+func TestDraftPickerRunAndCatalog(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	dir := filepath.Join(m.svc.Paths().ModelsDir(), "provider", "other-repo")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(dir, "target-DFlash2-Q4.gguf")
+	if err := os.WriteFile(draft, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, catalog := range []bool{false, true} {
+		if catalog {
+			m.openCatalogForm(catalogPrefill{ID: "draft-test", Ref: "hf:test/model"})
+		} else {
+			m.openRunForm("hf:test/model")
+		}
+		fm := m.modal.(*formModal)
+		setFormCursor(t, fm, "draft-model")
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+		pm := m.modal.(*paletteModal)
+		pm.actions[0].Run(m)
+		field := fm.findField("spec-type")
+		if field.options[field.idx] != "draft-dflash2" || fm.findField("draft-model").text() != draft {
+			t.Fatal("draft picker did not populate both fields")
+		}
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	msg := cmd()
+	if jr, ok := msg.(jobResult); ok && jr.Err != nil {
+		t.Fatal(jr.Err)
+	}
+	doc, err := m.svc.Stores().DownloadableModels().Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := doc.Models["draft-test"]
+	opts, err := profiles.FromMap(entry.RuntimeOptions)
+	if err != nil || !slices.Equal(opts.ExtraArgs, []string{"--spec-type", "draft-dflash2", "--spec-draft-model", draft}) {
+		t.Fatalf("args %v, %v", opts.ExtraArgs, err)
+	}
+	m.openCatalogForm(catalogPrefillFromEntry(entry))
+	fm := m.modal.(*formModal)
+	if fm.findField("draft-model").text() != draft || fm.findField("extra-arg").text() != "" {
+		t.Fatal("draft selection failed to round trip")
+	}
+}
+
+func TestCatalogInlineDrafters(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	rev := strings.Repeat("a", 40)
+	seedLocalModelSet(t, m, "org", "model", rev, "q4_k_m", "", false, nil)
+	dir := filepath.Join(m.svc.Paths().ModelsDir(), "org", "model", rev)
+	for _, name := range []string{"draft-DFlash2.gguf", "mtp-head.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.openCatalogForm(catalogPrefill{Ref: "hf:org/model", Quant: "q4_k_m"})
+	fm := m.modal.(*formModal)
+	setFormCursor(t, fm, "spec-type")
+	spec := fm.findField("spec-type")
+	path := fm.findField("draft-model")
+	if len(spec.options) != len(profiles.SpecTypes)+2 {
+		t.Fatalf("choices: %v", spec.optionLabels)
+	}
+	for _, name := range []string{"mtp-head.gguf", "draft-DFlash2.gguf"} {
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		if path.text() != filepath.Join(dir, name) || !strings.Contains(spec.optionLabels[spec.idx], name) {
+			t.Errorf("choice %s, path %s", spec.optionLabels[spec.idx], path.text())
+		}
+	}
+	for range 3 {
+		m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	}
+	if spec.options[spec.idx] != "none" || path.text() != "" {
+		t.Fatal("disabling speculation should clear the file")
+	}
+}

@@ -13,6 +13,7 @@ import (
 )
 
 func TestExtractModel(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		body    string
@@ -60,6 +61,7 @@ func TestExtractModel(t *testing.T) {
 }
 
 func TestRewriteModelID(t *testing.T) {
+	t.Parallel()
 	body := `{"model":"public-id","messages":[{"role":"user","content":"data:image/png;base64,QUJDRA=="}],"stream":true}`
 	m, err := extractModel([]byte(body))
 	if err != nil {
@@ -95,6 +97,7 @@ func TestRewriteModelID(t *testing.T) {
 }
 
 func TestBodyLimiterPerRequestContentLength(t *testing.T) {
+	t.Parallel()
 	bl := NewBodyLimiter(1024, 64*1024)
 
 	// Declared Content-Length over the per-request limit: rejected
@@ -129,6 +132,7 @@ func TestBodyLimiterPerRequestContentLength(t *testing.T) {
 }
 
 func TestBodyLimiterChunkedOverLimit(t *testing.T) {
+	t.Parallel()
 	bl := NewBodyLimiter(4096, 64*1024)
 
 	// Chunked body (no declared Content-Length) exceeding the per-request
@@ -144,6 +148,7 @@ func TestBodyLimiterChunkedOverLimit(t *testing.T) {
 }
 
 func TestBodyLimiterGlobalConcurrentCap(t *testing.T) {
+	t.Parallel()
 	// Per-request limit is generous; the GLOBAL concurrent budget is the
 	// binding constraint.
 	bl := NewBodyLimiter(1<<20, 100*1024)
@@ -178,6 +183,7 @@ func TestBodyLimiterGlobalConcurrentCap(t *testing.T) {
 }
 
 func TestBodyLimitHTTP413(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:     "bounded",

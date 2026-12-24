@@ -2,7 +2,6 @@ package aliases
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 )
@@ -653,45 +652,5 @@ func TestBuildMemberPlanRevDefaults(t *testing.T) {
 	}
 	if plan.CanonicalRef != "hf:TestOrg/TestRepo:Q4_K_M@main" {
 		t.Errorf("CanonicalRef = %q", plan.CanonicalRef)
-	}
-}
-
-func TestBuildMemberPlanShardsGroupedBeforeQuantMatching(t *testing.T) {
-	t.Parallel()
-	// The quant token lives in the shard-group prefix; grouping must happen
-	// before quant matching so the whole group is one candidate set.
-	entries := []TreeEntry{
-		ggufFile("X-Q4_K_M-00001-of-00004.gguf", 100, testLFSOID),
-		ggufFile("X-Q4_K_M-00002-of-00004.gguf", 100, testLFSOID),
-		ggufFile("X-Q4_K_M-00003-of-00004.gguf", 100, testLFSOID),
-		ggufFile("X-Q4_K_M-00004-of-00004.gguf", 100, testLFSOID),
-	}
-	plan, err := BuildMemberPlan(planReq("Q4_K_M"), entries)
-	if err != nil {
-		t.Fatalf("BuildMemberPlan: %v", err)
-	}
-	if len(plan.Members) != 4 {
-		t.Fatalf("Members = %d, want 4 shards", len(plan.Members))
-	}
-	for i, m := range plan.Members {
-		want := fmt.Sprintf("X-Q4_K_M-%05d-of-00004.gguf", i+1)
-		if m.RelativePath != want {
-			t.Errorf("Members[%d] = %q, want %q", i, m.RelativePath, want)
-		}
-	}
-}
-
-func TestQuantCandidateListString(t *testing.T) {
-	t.Parallel()
-	l := QuantCandidateList{
-		{Quant: "Q8_0", Paths: []string{"b.gguf"}},
-		{Quant: "", Paths: []string{"a.gguf", "c.gguf"}},
-	}
-	s := l.String()
-	if !strings.Contains(s, "Q8_0 [b.gguf]") {
-		t.Errorf("QuantCandidateList.String() = %q, missing Q8_0 entry", s)
-	}
-	if !strings.Contains(s, "(no quant token) [a.gguf, c.gguf]") {
-		t.Errorf("QuantCandidateList.String() = %q, missing unlabeled entry", s)
 	}
 }

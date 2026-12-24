@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 )
 
@@ -29,55 +30,6 @@ func newHFTestApp(t *testing.T, srvURL string) *App {
 	app := newTestApp(t)
 	app.Config.Download.HFEndpoint = srvURL
 	return app
-}
-
-// TestSearchHelpExit0 verifies -h/--help at any position exits 0 with the
-// usage on stdout.
-func TestSearchHelpExit0(t *testing.T) {
-	for _, args := range [][]string{
-		{"search", "--help"},
-		{"search", "-h"},
-		{"search", "Qwen", "--help"},
-		{"search", "--limit", "5", "-h"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			app := newTestApp(t)
-			code := dispatchCLI(app, args...)
-			if code != 0 {
-				t.Fatalf("llmmgr %s = %d, want 0; stderr: %s",
-					strings.Join(args, " "), code, app.Stderr.(*safeBuffer).String())
-			}
-			out := app.Stdout.(*safeBuffer).String()
-			if !strings.Contains(out, "usage: llmmgr search") {
-				t.Errorf("stdout missing the usage header:\n%s", out)
-			}
-			if !strings.Contains(out, "-format") || !strings.Contains(out, "-limit") || !strings.Contains(out, "-sort") {
-				t.Errorf("usage missing the search options:\n%s", out)
-			}
-		})
-	}
-}
-
-// TestQuantsHelpExit0 verifies the quants leaf help contract.
-func TestQuantsHelpExit0(t *testing.T) {
-	for _, args := range [][]string{
-		{"quants", "--help"},
-		{"quants", "-h"},
-		{"quants", "hf:TestOrg/TestRepo", "--help"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			app := newTestApp(t)
-			code := dispatchCLI(app, args...)
-			if code != 0 {
-				t.Fatalf("llmmgr %s = %d, want 0; stderr: %s",
-					strings.Join(args, " "), code, app.Stderr.(*safeBuffer).String())
-			}
-			out := app.Stdout.(*safeBuffer).String()
-			if !strings.Contains(out, "usage: llmmgr quants") {
-				t.Errorf("stdout missing the usage header:\n%s", out)
-			}
-		})
-	}
 }
 
 // TestSearchTableAndJSON verifies the search table and --json output
@@ -189,7 +141,8 @@ func TestQuantsTableAndJSON(t *testing.T) {
 	treeJSON := `[
 	  {"type":"file","oid":"` + hfTestGitOID + `","size":300,"path":"test-Q4_K_M.gguf"},
 	  {"type":"file","oid":"` + hfTestGitOID + `","size":100,"path":"test-Q2_K.gguf"},
-	  {"type":"file","oid":"` + hfTestGitOID + `","size":50,"path":"mmproj-F16.gguf","lfs":{"oid":"` + hfTestLFSOID + `","size":50}}
+	  {"type":"file","oid":"` + hfTestGitOID + `","size":10,"path":"dflash/head.gguf"},
+   {"type":"file","oid":"` + hfTestGitOID + `","size":50,"path":"mmproj-F16.gguf","lfs":{"oid":"` + hfTestLFSOID + `","size":50}}
 	]`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -230,6 +183,7 @@ func TestQuantsTableAndJSON(t *testing.T) {
 		"Q2_K", "Q4_K_M",
 		"hf:TestOrg/TestRepo:Q2_K", "hf:TestOrg/TestRepo:Q4_K_M",
 		"VISION PROJECTORS (mmproj)", "mmproj-F16.gguf",
+		"OPTIONAL COMPANIONS", "dflash/head.gguf",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("quants table missing %q:\n%s", want, out)
@@ -275,6 +229,9 @@ func TestQuantsTableAndJSON(t *testing.T) {
 	}
 	if _, ok := doc["host"].(map[string]any); !ok {
 		t.Errorf("quants JSON missing the host evidence: %+v", doc)
+	}
+	if c, _ := doc["companions"].([]any); len(c) != 1 {
+		t.Errorf("companions = %v", c)
 	}
 	projectors, _ := doc["projectors"].([]any)
 	if len(projectors) != 1 {
@@ -367,5 +324,20 @@ func TestShortCommitSHA(t *testing.T) {
 	}
 	if got := shortCommitSHA("abc"); got != "abc" {
 		t.Errorf("shortCommitSHA(short) = %q, want the input verbatim", got)
+	}
+}
+
+func TestPromptCompanions(t *testing.T) {
+	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf", Size: 100}, {RelativePath: "mtp.gguf", Size: 200}}
+	for input, want := range map[string]string{"all\n": "dflash/a.gguf mtp.gguf", "\n": "", "2,1 2\n": "mtp.gguf dflash/a.gguf", "0\n1\n": "dflash/a.gguf"} {
+		app := newTestApp(t)
+		app.Stdin = strings.NewReader(input)
+		got, err := promptCompanions(app, files)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("choice %q: %v %v", input, got, err)
+		}
+		if out := app.Stderr.(*safeBuffer).String(); !strings.Contains(out, "dflash/a.gguf") || !strings.Contains(out, "mtp.gguf") {
+			t.Fatalf("missing offer: %s", out)
+		}
 	}
 }

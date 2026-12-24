@@ -87,6 +87,7 @@ func assertLedgerClean(t *testing.T, l *ResourceLedger) {
 // each with its own single-flight load, and a ready resident serves fresh
 // requests on the atomic fast path while the others are still cold-loading.
 func TestMultiSlotConcurrentCoexistence(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 300 * time.Millisecond})
 	entryA := ledgerEntry(t, ledgerWorkload(t, "multi-a", "cpu", 4096), nil)
 	entryB := ledgerEntry(t, ledgerWorkload(t, "multi-b", "cpu", 4096), nil)
@@ -217,6 +218,7 @@ func TestMultiSlotConcurrentCoexistence(t *testing.T) {
 // alone frees enough — while a later small model coexists with the resident
 // instead of evicting it (eviction is minimal, never reflexive).
 func TestLedgerLRVPackingAndSelectiveEviction(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t, testGPU(0, 24*testGib), testHostRAM(64*testGib))
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 10 * time.Millisecond})
 	entryA := ledgerEntry(t, ledgerWorkload(t, "pack-a", "cuda", 10*testGib), nil)
@@ -319,6 +321,7 @@ func TestLedgerLRVPackingAndSelectiveEviction(t *testing.T) {
 // eviction of healthy residents, zero loader invocations, zero ledger
 // reservations.
 func TestLedgerImpossiblePlacementFailsFast503(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t, testGPU(0, 24*testGib), testHostRAM(64*testGib))
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := ledgerEntry(t, ledgerWorkload(t, "impossible", "cuda", 40*testGib), nil)
@@ -380,6 +383,7 @@ func (f *flakyLoader) Start(ctx context.Context, w adapters.Workload) (adapters.
 // failure reserves cleanly again, and Close leaves the ledger provably
 // clean.
 func TestLedgerFailedLoadReleasesReservation(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t, testGPU(0, 24*testGib), testHostRAM(64*testGib))
 	inner, err := fake.NewLoader(fake.LoaderConfig{StartDelay: 10 * time.Millisecond})
 	if err != nil {
@@ -443,6 +447,7 @@ func TestLedgerFailedLoadReleasesReservation(t *testing.T) {
 // stream completes, A drains to zero in-flight, stops, its reservation is
 // released and C's placement books cleanly.
 func TestActiveStreamSurvivesEvictionPressure(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t, testGPU(0, 24*testGib), testHostRAM(64*testGib))
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{
 		StartDelay: 10 * time.Millisecond,
@@ -548,6 +553,7 @@ func TestActiveStreamSurvivesEvictionPressure(t *testing.T) {
 // flags "--split-mode layer --tensor-split 0.50,0.50", books both GPUs in
 // the ledger, and releases BOTH reservations on Close.
 func TestLedgerTensorSplitMultiGPU(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t,
 		testGPU(0, 24*testGib),
 		testGPU(1, 24*testGib),
@@ -623,6 +629,7 @@ func hasFlagPair(args []string, flag, value string) bool {
 // unloads after IdleTTL while B (touched later) stays resident, and B then
 // unloads on its OWN schedule — the slots never unload in lockstep.
 func TestPerSlotIdleTTL(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 10 * time.Millisecond})
 	entryA := ledgerEntry(t, ledgerWorkload(t, "ttl-a", "cpu", 4096), nil)
 	entryB := ledgerEntry(t, ledgerWorkload(t, "ttl-b", "cpu", 4096), nil)

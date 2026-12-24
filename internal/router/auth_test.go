@@ -11,6 +11,7 @@ import (
 )
 
 func TestIsLoopbackHost(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		host string
 		want bool
@@ -39,6 +40,7 @@ func TestIsLoopbackHost(t *testing.T) {
 }
 
 func TestValidateBindPolicy(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		host    string
 		apiKey  string
@@ -69,6 +71,7 @@ func TestValidateBindPolicy(t *testing.T) {
 }
 
 func TestNewRouterBindPolicy(t *testing.T) {
+	t.Parallel()
 	catalog, err := NewCatalog(CatalogEntry{PublicID: "m", Workload: newTestWorkload(t, "m", "m")})
 	if err != nil {
 		t.Fatalf("NewCatalog: %v", err)
@@ -93,6 +96,7 @@ func TestNewRouterBindPolicy(t *testing.T) {
 }
 
 func TestBearerAuthMiddleware(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:    "auth-model",
@@ -180,6 +184,7 @@ func TestBearerAuthMiddleware(t *testing.T) {
 }
 
 func TestNoKeyMeansNoAuth(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	entry := CatalogEntry{
 		PublicID:    "open-model",

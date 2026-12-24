@@ -24,15 +24,19 @@ Both aliases should resolve to the same digest. Removing either removes that set
 
 ## Select a model
 
-Hub references take the form `hf:org/repo:QUANT@revision`. A full commit pins the revision. Use `llmmgr quants hf:org/repo` to list options. Request vision with `pull --include-vision` and select among multiple projectors with `--mmproj`.
+Hub references take the form `hf:org/repo:QUANT@revision`. A full commit pins the revision. Use `llmmgr quants hf:org/repo` to list quants, projectors and optional companions. Use `--gguf-file <path>` when multiple GGUF files share the same quant label. Request vision with `pull --include-vision` and select among multiple projectors with `--mmproj`.
+
+Optional companion files (DFlash/MTP drafters, LoRA adapters, imatrix calibration files, and support files such as `config.json`, `generation_config.json`, `params`, and `template`) can be selected interactively, with `--companion <kind|path|all>`, or alone from separate repositories with `--companions-only`. Pass `--no-companions` to skip the interactive prompt. To configure llama.cpp speculative decoding, pass `--spec-type` and `--draft-model <abs-path>` to `run`, `bench`, `catalog add`, or `profile set`.
 
 A pulled repository name alone does not create a short alias. Use the full reference, an explicit alias, or an unambiguous digest prefix from `llmmgr list`. For an exact catalog target use `sha256:<full-set-digest>`. Router public IDs live in the catalog separately from local aliases.
 
 If a catalog entry shows **Model mismatch**, open it with Enter to see which files the engine accepts. Edit the ref to use a compatible model or change the engine policy to keep the current files. The entry stays saved.
 
-## Resume an interrupted download
+## Resume, discard and update downloads
 
-In Downloads, select the partial file and press `p`. llmmgr restores the quantization when it can match the original download record and pins the revision from the destination directory. If the record has expired, enter the original quantization in the pull form. From the CLI, repeat `llmmgr pull 'hf:org/repo:QUANT@commit'` with the original values. Use the same vision and projector options if applicable.
+In Downloads, interrupted multi-file pulls appear as one resumable row. Select it and press `p` to restore the quantization, exact `--gguf-file`, vision projector, and companion selections while pinning the commit from the destination directory. If the journal record has expired, enter the original quantization in the pull form. From the CLI, repeat `llmmgr pull 'hf:org/repo:QUANT@commit'` with the original flags.
+
+Press `D` on an interrupted row to discard either one partial file or the entire interrupted download (including its completed shards and projectors after confirmation; files shared by installed sets or completed pulls are kept). Press `U` (selected model) or `u` (all local models) to check Hub repositories for newer commits and pull updates with confirmed catalog switching.
 
 A Qwen4 file ending in `-PLE-Q4.gguf` or `-PLE-Q8_0.gguf` contains a lookup table. Downloading it alone leaves you without the model weights. Choose complete weights supported by your engine before starting a large transfer.
 

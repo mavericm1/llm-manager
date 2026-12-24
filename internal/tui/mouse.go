@@ -598,10 +598,10 @@ func (m *Model) tableGeometry() *tableGeom {
 			if m.hub.quants == nil {
 				return nil
 			}
+			r := m.hub.quants.Report
 			return &tableGeom{
-				// 6 fixed header rows + optional notes + blank line +
-				// the table header row.
-				firstRowY: 13 + boolInt(len(m.hub.quants.Report.Notes) > 0),
+				// Account for all optional lines above the quant table.
+				firstRowY: 13 + boolInt(len(r.Notes) > 0) + boolInt(len(r.Companions) > 0) + boolInt(m.hubQuantFile() != ""),
 				maxRows:   max(1, m.tableRows()-4),
 				total:     len(m.hub.quants.Report.Quants),
 				minX:      0, maxX: m.width,
@@ -703,63 +703,46 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// tableCursor returns the active tab's table cursor.
-func (m *Model) tableCursor() int {
+func (m *Model) activeCursorPtr() *int {
 	switch m.tab {
 	case TabDashboard:
-		return m.dash.cursor
+		return &m.dash.cursor
 	case TabModels:
-		return m.models.cursor
+		return &m.models.cursor
 	case TabHub:
 		if m.hub.inDownloads {
-			return m.downloads.cursor
+			return &m.downloads.cursor
 		}
 		if m.hub.inQuants {
-			return m.hub.quantCursor
+			return &m.hub.quantCursor
 		}
-		return m.hub.cursor
+		return &m.hub.cursor
 	case TabEngines:
-		return m.engines.cursor
+		return &m.engines.cursor
 	case TabCatalog:
-		return m.catalog.cursor
+		return &m.catalog.cursor
 	case TabAliasesProfiles:
-		return m.aliasesProfiles.cursor
+		return &m.aliasesProfiles.cursor
 	case TabLogs:
-		return m.logs.cursor
+		return &m.logs.cursor
 	case TabBench:
-		return m.bench.cursor
+		return &m.bench.cursor
+	}
+	return nil
+}
+
+// tableCursor returns the active tab's table cursor.
+func (m *Model) tableCursor() int {
+	if p := m.activeCursorPtr(); p != nil {
+		return *p
 	}
 	return 0
 }
 
 // setTableCursor sets the active tab's table cursor (clamped).
 func (m *Model) setTableCursor(row int) {
-	if row < 0 {
-		row = 0
-	}
-	switch m.tab {
-	case TabDashboard:
-		m.dash.cursor = row
-	case TabModels:
-		m.models.cursor = row
-	case TabHub:
-		if m.hub.inDownloads {
-			m.downloads.cursor = row
-		} else if m.hub.inQuants {
-			m.hub.quantCursor = row
-		} else {
-			m.hub.cursor = row
-		}
-	case TabEngines:
-		m.engines.cursor = row
-	case TabCatalog:
-		m.catalog.cursor = row
-	case TabAliasesProfiles:
-		m.aliasesProfiles.cursor = row
-	case TabLogs:
-		m.logs.cursor = row
-	case TabBench:
-		m.bench.cursor = row
+	if p := m.activeCursorPtr(); p != nil {
+		*p = max(0, row)
 	}
 }
 

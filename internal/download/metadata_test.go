@@ -69,6 +69,31 @@ func TestProbeMetadataLinkedHeaders(t *testing.T) {
 	}
 }
 
+func TestProbeMetadataSharesDownloadTransport(t *testing.T) {
+	t.Parallel()
+	// A HEAD followed by a GET should reuse the download connection. Using
+	// http.DefaultTransport for the probe exposes it to unrelated server cleanup.
+	var probeAddr atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			probeAddr.Store(r.RemoteAddr)
+		} else if r.RemoteAddr != probeAddr.Load() {
+			t.Error("GET did not reuse the HEAD connection")
+		}
+	}))
+	defer srv.Close()
+
+	c := &Client{AllowInsecureLoopback: true}
+	if _, err := c.ProbeMetadata(t.Context(), srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(t.Context(), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+}
+
 func TestProbeMetadataWeakEtag(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

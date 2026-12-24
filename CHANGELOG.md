@@ -1,7 +1,17 @@
 # Changelog
 
+## v0.5.7
+
+- Hub pulls now offer a **Companion files** submenu with individual selection, **Select all** and a size summary. GPT-OSS configuration, params and template files are available there.
+- Interactive pulls now offer optional DFlash, MTP, LoRA, imatrix and support files (`config.json`, `generation_config.json`, `params`, `template`) with their sizes. Use **Select all** or `--companion all` for every companion, `--companion` to select files, `--companions-only` for separate repositories or `--no-companions` to skip the prompt.
+- The Catalog companion guide previews engine arguments for drafting, vision and LoRA before saving.
+- Catalog and Run now list local draft files and support embedded MTP. Use Ctrl+L on `draft-model` to browse other repositories. The CLI accepts `--spec-type` and `--draft-model` for runs, benchmarks, catalog entries and profiles.
+- Resuming interrupted pulls restores companion selections. Downloaded companions can be shared across models without changing the model digest.
+- Compressed the 16 embedded vLLM wheel lockfiles into a single `zstd` archive (~5.8 MiB smaller binary), fixed concurrent multi-shard download journal write throttling, avoided redundant TUI inventory reloads and disk walks, and fixed vLLM GPU runtime checks, router exclusive-GPU placement, Darwin worker-group supervision, Companion Guide validation, and companion discard protection.
+
 ## v0.5.6
 
+- Automated paired vLLM and vLLM Metal release discovery, multi-ABI ROCm Python 3.12/3.14 support, and signed Python lock rotation (retaining vLLM v0.34.0 alongside v0.35.0 across all eight targets).
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
 - Model downloads now show overall progress, pause all shards together and resume from a single entry after a restart. Resuming a vision model restores the selected projector, even when several share a filename.
 - Stopping a download keeps its resumable row without adding a failure. In Downloads, press `D` to discard one partial file or the whole download, including completed shards and vision files. Shared files are kept.
@@ -11,6 +21,8 @@
 - The TUI checks local model files at startup and when opening Models. In Infer, use the arrow keys or mouse to select a model and press `u` to unselect it without clearing the conversation.
 
 ## v0.5.5
+
+- Added opt-in signed **vLLM** (`managed-python`) runtimes with private CPython and verified on-demand `uv` across eight targets (Linux x86_64/ARM64 CPU and CUDA 13, Linux x86_64 ROCm and Intel XPU, and Apple Silicon CPU and Metal), published via `snapshot-managed.json` with lock-identity verification.
 
 - Optimized router proxying (shared loopback transport, zero-copy model-ID rewriting, eager body-budget release, RFC 8259 JSON escape decoding, lock-free aborted-load teardown, exact idle-TTL timer scheduling, unified Apple Silicon Metal and `sd-server` multi-model placement, and SSE-safe graceful shutdown).
 - Accelerated GGUF header parsing with buffered reads, parallelized hardware probes, shared `hwdetect.Prober` caching across CLI commands, deduplicated catalog resolution & installer revocation checks, wired `download.concurrent` into sharded pulls, switched `import --copy` to single-pass hash+copy, parsed ELF headers in-process via `debug/elf` during NixOS compat patching, and streamed offline bundles with companion archive support.

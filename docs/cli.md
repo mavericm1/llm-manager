@@ -148,6 +148,8 @@ options:
     	registry channel: stable (default) or experimental
   -ctx int
     	context window in tokens (0 = engine default)
+  -draft-model string
+    	absolute draft GGUF path (optional for embedded MTP)
   -embeddings
     	request an embeddings-capable workload
   -engine string
@@ -176,6 +178,8 @@ options:
     	registry base URL (overrides config engine.registry_url)
   -slots int
     	parallel request slots (0 = engine default)
+  -spec-type string
+    	llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -startup-timeout duration
     	bound engine startup readiness timeout (default 5m)
   -threads int
@@ -230,12 +234,18 @@ options:
 usage: llmmgr pull [options] <model-ref>
 
 options:
+  -companion value
+    	optional companion: all, or repeat with dflash, mtp, lora, imatrix, config, params, template or an exact path
+  -companions-only
+    	download selected companions without weights or model registration
   -gguf-file string
     	exact repository path to a GGUF weight or shard when several sets share a quant
   -include-vision
     	include the vision projector (mmproj) member
   -mmproj string
     	projector disambiguator when the repository has several
+  -no-companions
+    	skip the interactive offer of optional companion files
   -quant string
     	quantization override (merged with the reference quant)
   -refresh
@@ -402,6 +412,8 @@ options:
     	context window in tokens (0 = engine default)
   -description string
     	human-readable description
+  -draft-model string
+    	absolute draft GGUF path (optional for embedded MTP)
   -embeddings
     	request an embeddings-capable workload
   -engine-policy string
@@ -426,6 +438,8 @@ options:
     	pinned revision or ref (default: main)
   -slots int
     	parallel request slots (0 = engine default)
+  -spec-type string
+    	llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -threads int
     	CPU thread count (0 = engine default)
   -vision
@@ -444,6 +458,8 @@ options:
     	context window in tokens (0 = engine default)
   -description string
     	human-readable profile description
+  -draft-model string
+    	absolute draft GGUF path (optional for embedded MTP)
   -embeddings
     	request an embeddings-capable workload
   -extra-arg value
@@ -458,6 +474,8 @@ options:
     	V-cache type (same vocabulary as --kv-cache-type-k)
   -slots int
     	parallel request slots (0 = engine default)
+  -spec-type string
+    	llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -threads int
     	CPU thread count (0 = engine default)
   -vision

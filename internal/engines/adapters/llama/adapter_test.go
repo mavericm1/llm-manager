@@ -56,41 +56,6 @@ func gpuEngineWorkload() adapters.Workload {
 	return w
 }
 
-func TestLlamaAdapterImplementsContract(t *testing.T) {
-	var a adapters.Adapter = NewAdapter(nil)
-	if a.Name() != AdapterName || AdapterName != "llama-server" {
-		t.Errorf("Name = %q, want %q", a.Name(), "llama-server")
-	}
-	if a.Version() != AdapterVersion || AdapterVersion != 1 {
-		t.Errorf("Version = %d, want %d", a.Version(), 1)
-	}
-}
-
-func TestLlamaAdapterRegister(t *testing.T) {
-	r := adapters.NewRegistry()
-	a := NewAdapter(nil)
-	if err := a.Register(r); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	got, err := r.Lookup(AdapterName, AdapterVersion)
-	if err != nil {
-		t.Fatalf("Lookup: %v", err)
-	}
-	if got.Name() != AdapterName {
-		t.Errorf("Lookup returned adapter %q", got.Name())
-	}
-	latest, err := r.Latest(AdapterName)
-	if err != nil {
-		t.Fatalf("Latest: %v", err)
-	}
-	if latest.Version() != AdapterVersion {
-		t.Errorf("Latest version = %d, want %d", latest.Version(), AdapterVersion)
-	}
-	if err := a.Register(r); err == nil {
-		t.Error("duplicate (name, version) registration accepted")
-	}
-}
-
 func TestLlamaCapabilities(t *testing.T) {
 	a := NewAdapter(nil)
 

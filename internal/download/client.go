@@ -140,15 +140,20 @@ var defaultDownloadTransport = &http.Transport{
 	ExpectContinueTimeout: 1 * time.Second,
 }
 
+// baseClient returns a copy so probes and downloads can set different redirect
+// policies while sharing the same transport.
+func (c *Client) baseClient() http.Client {
+	if c.HTTPClient != nil {
+		return *c.HTTPClient
+	}
+	return http.Client{Transport: defaultDownloadTransport}
+}
+
 // effectiveClient returns a shallow copy of the configured HTTP client with
 // the mandatory redirect policy enforced: bounded redirect count, HTTPS
 // enforcement on every hop, and explicit Authorization handling per origin.
 func (c *Client) effectiveClient(trusted string) *http.Client {
-	base := c.HTTPClient
-	if base == nil {
-		base = &http.Client{Transport: defaultDownloadTransport}
-	}
-	cc := *base // shallow copy: shares the Transport, isolates CheckRedirect
+	cc := c.baseClient()
 	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
 			return fmt.Errorf("download: too many redirects (> %d)", maxRedirects)

@@ -85,11 +85,15 @@ func spawnWatchdog(childPGID int) (*os.File, *exec.Cmd, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("supervisor: create group watchdog pipe: %w", err)
 	}
+	grace := strconv.Itoa(watchdogGraceMs)
+	if v := os.Getenv(watchdogGraceEnv); v != "" {
+		grace = v
+	}
 	wd := exec.Command(exe)
 	wd.Env = []string{
 		watchdogEnv + "=1",
 		watchdogPGIDEnv + "=" + strconv.Itoa(childPGID),
-		watchdogGraceEnv + "=" + strconv.Itoa(watchdogGraceMs),
+		watchdogGraceEnv + "=" + grace,
 	}
 	wd.ExtraFiles = []*os.File{r}
 	wd.SysProcAttr = &syscall.SysProcAttr{

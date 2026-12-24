@@ -434,6 +434,9 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 		newTextField("revision", pre.Revision, "pinned revision or ref (default: main)"),
 		newTextField("description", pre.Description, "human-readable description"),
 		newChoiceField("engine-policy", policyOpts, policyIdx),
+		{Kind: fieldAction, Label: "companions", pickLabel: "[ Set up vision, drafting and LoRA ]", Hint: "Enter to choose files and review engine arguments", onPick: func(m *Model, parent *formModal) tea.Cmd {
+			return m.openCompanionGuide(parent, state)
+		}},
 		newTextField("capabilities", strings.Join(pre.Capabilities, ","), "e.g. chat,completions,embeddings,vision,multimodal,image_generation"),
 		newBoolField("router-exposed", pre.RouterExposed),
 		newTextField("profile", pre.ProfileName, "named runtime profile persisted with the entry (optional)"),
@@ -533,6 +536,7 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 			return m.submitCatalogForm(pre.Existing, values, checks, choices, state.mmprojs)
 		},
 	}
+	m.configureDraftChoices(f)
 	return m.openModal(f)
 }
 
@@ -766,7 +770,10 @@ func applyPresetToForm(fields []formField, p presetOptions) {
 	setBool("embeddings", p.Embeddings)
 	setBool("vision", p.Vision)
 	if len(p.ExtraArgs) > 0 {
-		setText("extra-arg", formatExtraArgs(p.ExtraArgs))
+		mode, file, rest := profiles.SplitSpecArgs(p.ExtraArgs)
+		setChoice("spec-type", mode, profiles.SpecTypes)
+		setText("draft-model", file)
+		setText("extra-arg", formatExtraArgs(rest))
 	}
 }
 

@@ -38,7 +38,7 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.6  [GPU: …]  ○ SERVE stopped  ● 0 running
+llmmgr 0.5.7  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
@@ -236,6 +236,19 @@ selectable list of the available projectors (with file sizes) and opens a
 filterable picker modal on submit rather than requiring you to type a
 filename — including when pulling directly from search results or other
 tabs.
+
+Press **p** on a search result or quant to open **Pull model**. Click
+**Companion files** or focus it and press Enter to open the checklist.
+Space toggles individual files or **Select all**. Ctrl+S applies the selection
+and returns to the pull form. Esc discards submenu edits. The form shows the
+selected count and total size. Press Ctrl+S on the pull form to start downloading.
+
+The checklist includes DFlash, MTP, LoRA and imatrix files plus optional
+support files such as `config.json`, `generation_config.json`, `params` and
+`template`. Support files do not change engine settings. Other weight
+quantizations and vision projectors stay separate. If you see a
+**companions** text field, click **[Pick]** or press Ctrl+L to check the
+current reference.
 
 #### Hub → Downloads sub-view (`D` from Hub, `Esc` back; or `--tab downloads`)
 
@@ -435,6 +448,18 @@ including `auto`, and model settings stay intact.
 
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
+
+In the catalog add/edit form, open **companions** with Enter or a click.
+Choose a drafter, vision projector or LoRA adapter with the arrow keys.
+Local drafters come from the selected model directory. Shared files come
+from other directories and need a compatible target. Use **Embedded MTP**
+only when the model includes prediction heads. For DFlash files with
+ambiguous names, set the version explicitly.
+
+Press Ctrl+S to review the engine policy and generated arguments. Esc goes
+back without applying the preview. Confirm to update the editor, then press
+Ctrl+S to save. The next launch uses the saved options. Custom LoRA lists
+and scaled adapters remain in `extra-arg`. Imatrix data is for calibration.
 
 In the catalog add/edit form, toggling `vision` or `embeddings` automatically
 adds or removes the corresponding slug in `capabilities` (informational catalog

@@ -232,46 +232,148 @@ func (in *Installer) downloadCompanions(ctx context.Context, artifact store.Regi
 	return paths, nil
 }
 
-func (in *Installer) downloadCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive, onProgress func(download.ProgressEvent)) (string, error) {
+func (in *Installer) downloadVerifiedAsset(ctx context.Context, urls []string, filename, expectedSHA256 string, expectedSize int64, onProgress func(download.ProgressEvent)) (download.Result, error) {
 	destDir := in.Paths.DownloadsCacheDir()
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", fmt.Errorf("installer: create downloads cache dir: %w", err)
+		return download.Result{}, fmt.Errorf("installer: create downloads cache dir: %w", err)
 	}
-	dest := filepath.Join(destDir, fmt.Sprintf("engine-companion-%s-%d.%s", artifact.SHA256, index, comp.ArchiveFormat))
-	res, err := in.Downloads.Download(ctx, download.Request{
-		URLs:           comp.URLs,
-		DestPath:       dest,
+	return in.Downloads.Download(ctx, download.Request{
+		URLs:           urls,
+		DestPath:       filepath.Join(destDir, filename),
 		BookkeepingDir: destDir,
-		ExpectedSHA256: comp.SHA256,
-		ExpectedSize:   comp.Size,
+		ExpectedSHA256: expectedSHA256,
+		ExpectedSize:   expectedSize,
 		RequireSHA256:  true,
 		OnProgress:     onProgress,
 	})
+}
+
+func archiveExt(format string) string {
+	if format == FormatRaw {
+		return ".bin"
+	}
+	return "." + format
+}
+
+func (in *Installer) downloadCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive, onProgress func(download.ProgressEvent)) (string, error) {
+	name := fmt.Sprintf("engine-companion-%s-%d.%s", artifact.SHA256, index, comp.ArchiveFormat)
+	res, err := in.downloadVerifiedAsset(ctx, comp.URLs, name, comp.SHA256, comp.Size, onProgress)
 	if err != nil {
 		return "", fmt.Errorf("installer: download companion %d of %s/%s %s: %w", index, artifact.Name, artifact.Variant, artifact.SHA256, err)
 	}
 	return res.DestPath, nil
 }
 
-// preInstallGate runs the pin fast-fail and the idempotent-reuse check
-// shared by the online Install (before its download) and the offline
-// installVerifiedArchive path: a pin on a different digest blocks
-// unforced activation, and an already-installed, on-disk-verified
-// artifact is returned idempotently (optionally activated) instead of
-// being re-fetched. It reports done=true when the caller can return the
-// record immediately.
+func (in *Installer) checkPinConflict(ctx context.Context, name, variant, digest string, activate, force bool) error {
+	if !activate || force {
+		return nil
+	}
+	doc, err := in.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: read engineInventory: %w", err)
+	}
+	if ptr, ok := doc.Pointers[name+"/"+variant]; ok &&
+		ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && ptr.ActiveDigest != "" {
+		return fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, name, variant, ptr.PinnedDigest)
+	}
+	return nil
+}
+
+func (in *Installer) promoteStagedDir(staged, name, variant, version, digest, linkage string) (string, bool, error) {
+	installDir, err := in.Paths.EngineInstallDir(name, variant, version, digest)
+	if err != nil {
+		_ = os.RemoveAll(staged)
+		return "", false, fmt.Errorf("installer: resolve install dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(installDir), 0o755); err != nil {
+		_ = os.RemoveAll(staged)
+		return "", false, fmt.Errorf("installer: create parent of %s: %w", installDir, err)
+	}
+	if _, statErr := os.Stat(installDir); statErr == nil {
+		if linkage == store.LinkageManagedPython {
+			_ = os.RemoveAll(staged)
+			return "", false, fmt.Errorf("installer: untracked managed runtime at %s", installDir)
+		}
+		_ = os.RemoveAll(staged)
+		return installDir, false, nil
+	}
+	if err := os.Rename(staged, installDir); err != nil {
+		_ = os.RemoveAll(staged)
+		return "", false, fmt.Errorf("installer: promote staged install to %s: %w", installDir, err)
+	}
+	return installDir, true, nil
+}
+
+func (in *Installer) reuseInstalledDigest(ctx context.Context, digest string, activate, force bool) (store.EngineInstall, bool, error) {
+	doc, err := in.Stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return store.EngineInstall{}, false, fmt.Errorf("installer: read engineInventory: %w", err)
+	}
+	existing, ok := doc.Installs[digest]
+	if !ok {
+		return store.EngineInstall{}, false, nil
+	}
+	if err := verifyInstalledExecutable(existing); err != nil {
+		return store.EngineInstall{}, false, fmt.Errorf("installer: existing install %s failed verification: %w", digest, err)
+	}
+	if !activate {
+		return existing, true, nil
+	}
+	if err := in.activateDigest(ctx, existing.Name, existing.Variant, digest, InstallOptions{Force: force}); err != nil {
+		return store.EngineInstall{}, false, err
+	}
+	return existing, true, nil
+}
+
+func applyInstallRecord(doc *store.EngineInventoryDoc, key, digest string, record store.EngineInstall, activate, force, movePin bool) error {
+	if doc.Installs == nil {
+		doc.Installs = map[string]store.EngineInstall{}
+	}
+	doc.Installs[digest] = record
+	if doc.Pointers == nil {
+		doc.Pointers = map[string]store.EnginePointer{}
+	}
+	ptr := doc.Pointers[key]
+	if ptr.ActiveDigest == "" {
+		ptr.ActiveDigest = digest
+	} else if activate {
+		if ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && !force {
+			return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
+		}
+		if ptr.ActiveDigest != digest {
+			ptr.LastKnownGoodDigest = ptr.ActiveDigest
+		}
+		ptr.ActiveDigest = digest
+	}
+	if activate && force && movePin && ptr.PinnedDigest != "" {
+		ptr.PinnedDigest = digest
+	}
+	doc.Pointers[key] = ptr
+	return nil
+}
+
+func verifyLocalRegularFile(path, wantSHA256, label string) (int64, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return 0, fmt.Errorf("installer: %s: %w", label, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return 0, fmt.Errorf("installer: %s is not a regular file", label)
+	}
+	got, err := hashFileSHA256(path)
+	if err != nil {
+		return 0, fmt.Errorf("installer: hash %s: %w", label, err)
+	}
+	if got != wantSHA256 {
+		return 0, fmt.Errorf("%w: %s: recipe pins %s, file hashes to %s", ErrExecutableDigestMismatch, label, wantSHA256, got)
+	}
+	return fi.Size(), nil
+}
+
+// preInstallGate runs the pin fast-fail and the idempotent-reuse check.
 func (in *Installer) preInstallGate(ctx context.Context, artifact store.RegistryArtifact, opts InstallOptions) (store.EngineInstall, bool, error) {
-	// Fast-fail on a pin blocking activation BEFORE any network I/O (the
-	// authoritative check re-runs inside the engineInventory transaction).
-	if opts.Activate && !opts.Force {
-		doc, err := in.Stores.EngineInventory().Read(ctx)
-		if err != nil {
-			return store.EngineInstall{}, false, fmt.Errorf("installer: read engineInventory: %w", err)
-		}
-		if ptr, ok := doc.Pointers[artifact.Name+"/"+artifact.Variant]; ok &&
-			ptr.PinnedDigest != "" && ptr.PinnedDigest != artifact.SHA256 && ptr.ActiveDigest != "" {
-			return store.EngineInstall{}, false, fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, artifact.Name, artifact.Variant, ptr.PinnedDigest)
-		}
+	if err := in.checkPinConflict(ctx, artifact.Name, artifact.Variant, artifact.SHA256, opts.Activate, opts.Force); err != nil {
+		return store.EngineInstall{}, false, err
 	}
 	existing, err := in.idempotentHit(ctx, artifact, opts)
 	if err != nil {
@@ -337,41 +439,11 @@ func (in *Installer) installVerifiedArchiveWithCompanions(ctx context.Context, a
 		return store.EngineInstall{}, err
 	}
 
-	// Atomic promotion of the staging directory into the immutable
-	// install path.
-	version := VersionString(artifact)
-	installDir, err := in.Paths.EngineInstallDir(artifact.Name, artifact.Variant, version, artifact.SHA256)
+	installDir, promoted, err := in.promoteStagedDir(staged, artifact.Name, artifact.Variant, VersionString(artifact), artifact.SHA256, artifact.Linkage)
 	if err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: resolve install dir: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(installDir), 0o755); err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: create parent of %s: %w", installDir, err)
-	}
-	promoted := false
-	if _, statErr := os.Stat(installDir); statErr == nil {
-		if artifact.Linkage == store.LinkageManagedPython {
-			_ = os.RemoveAll(staged)
-			return store.EngineInstall{}, fmt.Errorf("installer: untracked managed runtime at %s", installDir)
-		}
-		// A concurrent/prior run already published this exact digest:
-		// drop the staging copy and reuse the published install.
-		_ = os.RemoveAll(staged)
-	} else if err := os.Rename(staged, installDir); err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: promote staged install to %s: %w", installDir, err)
-	} else {
-		promoted = true
+		return store.EngineInstall{}, err
 	}
 
-	// Commit the immutable install BEFORE changing pointers
-	// (ARCHITECTURE.md §6 step 5). If the commit refuses (e.g. a pin
-	// conflict detected authoritatively), undo this call's promotion so no
-	// unrecorded install directory survives. execSHA is the POST-patch
-	// executable digest when the NixOS compatibility patch was applied
-	// (the on-disk truth that verification re-checks), the signed digest
-	// otherwise.
 	record, err := in.commitInstall(ctx, artifact, installDir, execSHA, opts)
 	if err != nil {
 		if promoted {
@@ -418,24 +490,8 @@ func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryA
 // fallback handled by the 1D client) into the downloads cache. onProgress
 // (may be nil) is forwarded into the download request.
 func (in *Installer) downloadArchive(ctx context.Context, artifact store.RegistryArtifact, onProgress func(download.ProgressEvent)) (string, error) {
-	destDir := in.Paths.DownloadsCacheDir()
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", fmt.Errorf("installer: create downloads cache dir: %w", err)
-	}
-	ext := ".bin"
-	if artifact.ArchiveFormat != FormatRaw {
-		ext = "." + artifact.ArchiveFormat
-	}
-	dest := filepath.Join(destDir, fmt.Sprintf("engine-%s%s", artifact.SHA256, ext))
-	res, err := in.Downloads.Download(ctx, download.Request{
-		URLs:           artifact.URLs,
-		DestPath:       dest,
-		BookkeepingDir: destDir,
-		ExpectedSHA256: artifact.SHA256,
-		ExpectedSize:   artifact.Size,
-		RequireSHA256:  true,
-		OnProgress:     onProgress,
-	})
+	name := fmt.Sprintf("engine-%s%s", artifact.SHA256, archiveExt(artifact.ArchiveFormat))
+	res, err := in.downloadVerifiedAsset(ctx, artifact.URLs, name, artifact.SHA256, artifact.Size, onProgress)
 	if err != nil {
 		return "", fmt.Errorf("installer: download %s/%s %s: %w", artifact.Name, artifact.Variant, artifact.SHA256, err)
 	}
@@ -465,6 +521,7 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 		return "", "", fmt.Errorf("installer: create staging dir: %w", err)
 	}
 	format := artifact.ArchiveFormat
+	extractRoot := staged
 	var lock []byte
 	if artifact.Linkage == store.LinkageManagedPython {
 		lock, err = verifiedVLLMLock(artifact, archivePath)
@@ -472,13 +529,20 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 			_ = os.RemoveAll(staged)
 			return "", "", err
 		}
+		uvDir, uerr := os.MkdirTemp(staged, ".uv-bootstrap-")
+		if uerr != nil {
+			_ = os.RemoveAll(staged)
+			return "", "", fmt.Errorf("installer: create uv staging dir: %w", uerr)
+		}
+		defer func() { _ = os.RemoveAll(uvDir) }()
+		extractRoot = uvDir
 		format, archivePath = artifact.Companions[0].ArchiveFormat, companionPaths[0]
 	}
-	if err := Extract(ctx, format, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
+	if err := Extract(ctx, format, archivePath, extractRoot, artifact.ExecutablePath, limits); err != nil {
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
-	execPath := filepath.Join(staged, filepath.FromSlash(artifact.ExecutablePath))
+	execPath := filepath.Join(extractRoot, filepath.FromSlash(artifact.ExecutablePath))
 	if err := os.Chmod(execPath, 0o755); err != nil {
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
@@ -655,32 +719,7 @@ func (in *Installer) commitInstall(ctx context.Context, artifact store.RegistryA
 
 	}
 	err := in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
-		if doc.Installs == nil {
-			doc.Installs = map[string]store.EngineInstall{}
-		}
-		doc.Installs[artifact.SHA256] = record
-		key := artifact.Name + "/" + artifact.Variant
-		if doc.Pointers == nil {
-			doc.Pointers = map[string]store.EnginePointer{}
-		}
-		ptr := doc.Pointers[key]
-		if ptr.ActiveDigest == "" {
-			// First install for this family: it becomes active.
-			ptr.ActiveDigest = artifact.SHA256
-		} else if opts.Activate {
-			if ptr.PinnedDigest != "" && ptr.PinnedDigest != artifact.SHA256 && !opts.Force {
-				return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
-			}
-			if ptr.ActiveDigest != artifact.SHA256 {
-				ptr.LastKnownGoodDigest = ptr.ActiveDigest
-			}
-			ptr.ActiveDigest = artifact.SHA256
-		}
-		if opts.Activate && opts.Force && opts.MovePin && ptr.PinnedDigest != "" {
-			ptr.PinnedDigest = artifact.SHA256
-		}
-		doc.Pointers[key] = ptr
-		return nil
+		return applyInstallRecord(doc, artifact.Name+"/"+artifact.Variant, artifact.SHA256, record, opts.Activate, opts.Force, opts.MovePin)
 	})
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("installer: commit engineInventory: %w", err)

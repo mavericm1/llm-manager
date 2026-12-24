@@ -40,8 +40,10 @@ image, `llmmgr-<version>-linux-arm64` in the arm64 image), built by
 > For native Metal inference on Apple Silicon, use the `darwin-arm64`
 > binary instead: the one-line `install.sh` installer or
 > `nix run github:mavericm1/llm-manager -- ...` (the macOS `prebuilt-metal`
-> engine recipes for `llama.cpp`, `mistral.rs`, `prism-llama.cpp` and
-> `stable-diffusion.cpp` require the native macOS binary).
+> and `vllm/prebuilt-cpu-macos` engine recipes for `llama.cpp`, `mistral.rs`,
+> `prism-llama.cpp`, `stable-diffusion.cpp` and `vllm` require the native
+> macOS binary). Note also that the minimal production runtime container
+> excludes a host C compiler (`gcc`), which vLLM CUDA Triton needs at runtime.
 
 ## Quick start
 
@@ -299,7 +301,7 @@ docker build -t llmmgr:local .
 docker run --rm llmmgr:local --version
 
 # Inject version metadata:
-docker build --build-arg VERSION=0.5.6 \
+docker build --build-arg VERSION=0.5.7 \
              --build-arg COMMIT=$(git rev-parse --short HEAD) \
              --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
              -t llmmgr:local .
@@ -308,17 +310,17 @@ docker build --build-arg VERSION=0.5.6 \
 # binaries into a docker context (amd64/llmmgr + arm64/llmmgr) and build
 # both platforms — the `prebuilt` target resolves LLMMGR_BIN to
 # ${TARGETARCH}/llmmgr automatically:
-nix develop --command ./scripts/package-llmmgr.sh --version v0.5.6 --target all --out-dir /tmp/llmmgr-release
+nix develop --command ./scripts/package-llmmgr.sh --version v0.5.7 --target all --out-dir /tmp/llmmgr-release
 mkdir -p /tmp/llmmgr-context/amd64 /tmp/llmmgr-context/arm64
-cp /tmp/llmmgr-release/llmmgr-v0.5.6-linux-x86_64 /tmp/llmmgr-context/amd64/llmmgr
-cp /tmp/llmmgr-release/llmmgr-v0.5.6-linux-arm64  /tmp/llmmgr-context/arm64/llmmgr
+cp /tmp/llmmgr-release/llmmgr-v0.5.7-linux-x86_64 /tmp/llmmgr-context/amd64/llmmgr
+cp /tmp/llmmgr-release/llmmgr-v0.5.7-linux-arm64  /tmp/llmmgr-context/arm64/llmmgr
 docker buildx build -f Dockerfile --target prebuilt \
   --platform linux/amd64,linux/arm64 -t llmmgr:prebuilt /tmp/llmmgr-context
 
 # Single-arch local release build (no buildx): embed one raw release
 # binary via the explicit LLMMGR_BIN override:
 docker build -f Dockerfile --target prebuilt \
-  --build-arg LLMMGR_BIN=llmmgr-v0.5.6-linux-x86_64 \
+  --build-arg LLMMGR_BIN=llmmgr-v0.5.7-linux-x86_64 \
   -t llmmgr:prebuilt /tmp/llmmgr-release
 ```
 

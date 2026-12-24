@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -82,44 +83,11 @@ func loadSymlinkCache(path string) symlinkVerifyCacheDoc {
 // same directory → fsync → rename → directory fsync). Every failure is
 // ignored: the cache is disposable.
 func saveSymlinkCache(path string, doc symlinkVerifyCacheDoc) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, symlinkVerifyCacheFileName+".tmp.*")
-	if err != nil {
-		return
-	}
-	tmpPath := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return
-	}
-	_ = fsyncDir(dir)
+	_ = config.WriteFileAtomic("modelstore", path, data)
 }
 
 // lookupSymlinkCacheEntry returns the cached entry for target, if any.

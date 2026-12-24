@@ -2,11 +2,13 @@ package installer
 
 import (
 	"archive/tar"
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -67,6 +69,9 @@ func TestRegistryVLLMInstall(t *testing.T) {
 	if rec.Digest != a.SHA256 || rec.Origin != store.OriginRegistry || rec.ExecutablePath != vllmPython || rec.ExecutableSHA256 != sha256Hex(py) {
 		t.Fatal(rec)
 	}
+	if _, err := os.Stat(filepath.Join(rec.InstallDir, "bin/uv")); !os.IsNotExist(err) {
+		t.Fatalf("leftover bootstrap uv binary in install dir: %v", err)
+	}
 	srv.resetHits()
 	if _, err := in.Install(ctx, a, opts); err != nil || srv.hitCount() != 0 {
 		t.Fatalf("reuse failed: %v", err)
@@ -74,5 +79,41 @@ func TestRegistryVLLMInstall(t *testing.T) {
 	seedStableChannel(ctx, t, in.Stores, []string{comps[1].SHA256}, a)
 	if _, err := in.ResolveExecutable(ctx, rec.Digest); !errors.Is(err, ErrArtifactRevoked) {
 		t.Fatalf("revoked interpreter: %v", err)
+	}
+}
+
+func TestVLLMLocksArchiveMatchesDisk(t *testing.T) {
+	files, err := filepath.Glob("vllm-*-requirements.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no vllm-*-requirements.txt files found on disk")
+	}
+	digests := loadVLLMLockDigests()
+	if len(digests) != len(files) {
+		t.Fatalf("archive entries = %d, disk files = %d", len(digests), len(files))
+	}
+	for _, name := range files {
+		want, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := readVLLMLockFromArchive(name)
+		if !ok {
+			t.Fatalf("archive missing %s", name)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("archive entry %s differs from disk file", name)
+		}
+		if digests[name] != sha256Hex(want) {
+			t.Fatalf("cached digest for %s = %s, want %s", name, digests[name], sha256Hex(want))
+		}
+	}
+	if got := vllmRecipeFamily("prebuilt-vulkan"); got != "recipes/vllm" {
+		t.Fatalf("vllmRecipeFamily(prebuilt-vulkan) = %q, want recipes/vllm", got)
+	}
+	if got := vllmRecipeFamily("prebuilt-rocm-v0.34.0"); got != "recipes/vllm-v0.34.0" {
+		t.Fatalf("vllmRecipeFamily(prebuilt-rocm-v0.34.0) = %q, want recipes/vllm-v0.34.0", got)
 	}
 }

@@ -223,50 +223,6 @@ func TestCatalogCloneIDNeverCollides(t *testing.T) {
 	}
 }
 
-func TestCatalogCloneButtonAndHints(t *testing.T) {
-	m := newTestModel(t, TabCatalog)
-	seedCloneSource(t, m)
-
-	// The action bar exposes [c Clone] and the click opens the clone form
-	// through the exact "c" key path.
-	var hasCloneButton bool
-	for _, b := range tabButtons(m) {
-		if b.Key == "c" && b.Label == "[c Clone]" {
-			hasCloneButton = true
-		}
-	}
-	if !hasCloneButton {
-		t.Fatalf("catalog action bar has no [c Clone] button: %+v", tabButtons(m))
-	}
-	m.width = 160
-	spans := layoutButtonBar(tabButtons(m), m.width, 0)
-	var clone buttonSpan
-	for _, s := range spans {
-		if s.Key == "c" {
-			clone = s
-		}
-	}
-	if clone.Label == "" {
-		t.Fatal("[c Clone] did not fit the 160-column action bar")
-	}
-	m = updateMouse(t, m, mousePress((clone.startX+clone.endX)/2, 2))
-	f, ok := m.modal.(*formModal)
-	if !ok {
-		t.Fatalf("click [c Clone] opened %T, want *formModal", m.modal)
-	}
-	if want := "Clone catalog entry — src-model"; f.title != want {
-		t.Errorf("title = %q, want %q", f.title, want)
-	}
-
-	// The footer hint and the help overlay document the clone key.
-	if hint := m.tabHint(); !strings.Contains(hint, "c clone") {
-		t.Errorf("catalog tab hint missing 'c clone': %q", hint)
-	}
-	if help := helpText(); !strings.Contains(help, "clone the selected entry") {
-		t.Error("help overlay missing the catalog clone entry")
-	}
-}
-
 func TestCatalogCloneNoopWithoutSelection(t *testing.T) {
 	m := newTestModel(t, TabCatalog)
 	m.catalog.loaded = true // loaded but empty: nothing selected

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	llmmanager "github.com/mavericm1/llm-manager"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
@@ -183,13 +184,16 @@ func registryProgress(a store.RegistryArtifact, report func(download.ProgressEve
 	for _, comp := range a.Companions {
 		total += comp.Size
 	}
+	totalFiles := 1 + len(a.Companions)
 	var completed int64
+	var filesDone int
 	return func(e download.ProgressEvent) {
 		e.BytesTransferred = completed + max(e.BytesTransferred, e.ResumedFrom)
 		e.TotalBytes = total
 		if e.Phase == download.PhaseComplete {
 			completed = e.BytesTransferred
-			if completed < total {
+			filesDone++
+			if filesDone < totalFiles {
 				e.Phase = download.PhaseDownloading
 			}
 		}
@@ -569,66 +573,12 @@ func (s *Service) ImportEngineBundle(ctx context.Context, bundlePath string, opt
 	})
 }
 
-// pickFamilyArtifact selects the registry artifact for one
-// (name, variant[, digest]) selection, matching the CLI's exact behavior
-// (cmd/llmmgr/cmd_engine.go:pickFamilyArtifact): cold caches auto-refresh
-// once when trusted keys + registry URL are configured, and ambiguous
-// multi-artifact families require an explicit digest instead of silently
-// guessing.
 func (s *Service) pickFamilyArtifact(ctx context.Context, name, variant, digest string) (store.RegistryArtifact, error) {
-	ch := s.ChannelOrDefault()
 	idx, err := s.IndexClient()
 	if err != nil {
 		return store.RegistryArtifact{}, err
 	}
-	view, err := idx.Candidates(ctx, ch)
-	if err != nil {
-		return store.RegistryArtifact{}, err
-	}
-	cold := view.LastSnapshot == 0 && view.LastSHA256 == ""
-	canRefresh := len(idx.TrustedKeys) > 0 && strings.TrimSpace(idx.RegistryURL) != ""
-	if len(view.Artifacts) == 0 && (view.AuthorizesNewInstalls || (cold && canRefresh)) {
-		if _, rerr := idx.Refresh(ctx, ch); rerr == nil {
-			if view, err = idx.Candidates(ctx, ch); err != nil {
-				return store.RegistryArtifact{}, err
-			}
-		}
-	}
-	digest = strings.TrimSpace(digest)
-	var matches []store.RegistryArtifact
-	var available []string
-	for _, a := range view.Artifacts {
-		available = append(available, a.Name+"/"+a.Variant+"@"+ShortDigest(a.SHA256))
-		if a.Name == name && a.Variant == variant {
-			matches = append(matches, a)
-		}
-	}
-	if digest != "" {
-		for _, a := range matches {
-			if a.SHA256 == digest {
-				return a, nil
-			}
-		}
-		return store.RegistryArtifact{}, fmt.Errorf("tui: digest %s does not match any %s/%s artifact in channel %s",
-			ShortDigest(digest), name, variant, ch)
-	}
-	switch len(matches) {
-	case 0:
-		if len(available) == 0 {
-			return store.RegistryArtifact{}, fmt.Errorf("tui: channel %s lists no artifacts (refresh with R or configure --registry-url/--pubkey)", ch)
-		}
-		return store.RegistryArtifact{}, fmt.Errorf("tui: no %s/%s artifact in channel %s; available: %s",
-			name, variant, ch, strings.Join(available, ", "))
-	case 1:
-		return matches[0], nil
-	default:
-		digests := make([]string, 0, len(matches))
-		for _, a := range matches {
-			digests = append(digests, a.UpstreamVersion+"@"+ShortDigest(a.SHA256))
-		}
-		return store.RegistryArtifact{}, fmt.Errorf("tui: channel %s lists %d %s/%s artifacts (%s); specify digest to choose one",
-			ch, len(matches), name, variant, strings.Join(digests, ", "))
-	}
+	return internalapp.PickFamilyArtifact(ctx, idx, s.ChannelOrDefault(), name, variant, strings.TrimSpace(digest))
 }
 
 // findStagedPackage locates the single staged package directory under the

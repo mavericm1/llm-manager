@@ -543,34 +543,57 @@ class TestNativeIsaAudit(EngineBuildTestCase):
 class TestPrebuiltMode(EngineBuildTestCase):
     """Test 4: mode = "prebuilt" happy path + tamper/traversal/non-static."""
 
+    _cached_static_dir: Path | None = None
+    _cached_static_asset: Path | None = None
+    _cached_static_exe: Path | None = None
+    _cached_static_sha: str = ""
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._cached_static_dir is not None:
+            shutil.rmtree(cls._cached_static_dir, ignore_errors=True)
+            cls._cached_static_dir = None
+            cls._cached_static_asset = None
+            cls._cached_static_exe = None
+            cls._cached_static_sha = ""
+
     def make_static_asset(self) -> tuple[Path, Path, str]:
-        """Build a real static binary via the harness, then package exe +
-        LICENSE into a .tar.zst. Returns (asset_path, exe_path, archive_sha)."""
+        """Build a real static binary via the harness once per class, then
+        package exe + LICENSE into a .tar.zst."""
+        cls = type(self)
+        if cls._cached_static_asset is not None and cls._cached_static_exe is not None:
+            return cls._cached_static_asset, cls._cached_static_exe, cls._cached_static_sha
+        cache_tmp = Path(tempfile.mkdtemp(prefix="llmmgr-prebuilt-static-"))
+        cls._cached_static_dir = cache_tmp
         repo, sha = self.make_upstream_repo("upstream-for-asset")
-        recipe_dir = self.tmp / "recipes-asset" / "fake-engine"
+        recipe_dir = cache_tmp / "recipes-asset" / "fake-engine"
         variant_toml = write_recipe(recipe_dir, variant="cpu-generic", commit=sha)
-        asset_out = self.tmp / "out-asset"
+        asset_out = cache_tmp / "out-asset"
+        work_dir = cache_tmp / "work"
+        work_dir.mkdir()
         result = run_build(
-            variant_toml, asset_out, work_dir=self.work_dir, source_dir=repo
+            variant_toml, asset_out, work_dir=work_dir, source_dir=repo
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         staged = self.staged_dir(asset_out)
         exe = staged / "llama-server"
-        # Package <exe as llama-server> + LICENSE into a tar.zst.
-        pack = self.tmp / "pack"
+        pack = cache_tmp / "pack"
         pack.mkdir()
         shutil.copyfile(exe, pack / "llama-server")
         (pack / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
-        tar_path = self.tmp / "asset.tar"
+        tar_path = cache_tmp / "asset.tar"
         with tarfile.open(tar_path, "w") as tf:
             tf.add(pack / "llama-server", arcname="llama-server")
             tf.add(pack / "LICENSE", arcname="LICENSE")
-        asset = self.tmp / "asset.tar.zst"
+        asset = cache_tmp / "asset.tar.zst"
         subprocess.run(
             ["zstd", "-q", "-f", str(tar_path), "-o", str(asset)],
             check=True, capture_output=True,
         )
-        return asset, exe, sha256_file(asset)
+        cls._cached_static_asset = asset
+        cls._cached_static_exe = exe
+        cls._cached_static_sha = sha256_file(asset)
+        return asset, exe, cls._cached_static_sha
 
     def make_prebuilt_recipe(self, asset_sha: str, *, exe_sha: str | None = None,
                              bad_archive_sha: bool = False,
@@ -649,8 +672,7 @@ class TestPrebuiltMode(EngineBuildTestCase):
         self.assert_no_staged_output(self.out_dir)
 
     def test_prebuilt_path_traversal_rejected_before_extraction(self) -> None:
-        asset, _exe, archive_sha = self.make_static_asset()
-        # Rebuild an archive whose second entry escapes the extraction root.
+        # Build an archive whose second entry escapes the extraction root.
         tar_path = self.tmp / "evil.tar"
         with tarfile.open(tar_path, "w") as tf:
             info = tarfile.TarInfo("llama-server")

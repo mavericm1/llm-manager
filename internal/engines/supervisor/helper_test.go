@@ -158,7 +158,7 @@ func helperReadyAfterTicks(t *testing.T, args []string) {
 	}
 	ready := make(chan struct{})
 	go func() {
-		time.Sleep(time.Duration(ticks) * 100 * time.Millisecond)
+		time.Sleep(time.Duration(ticks) * 20 * time.Millisecond)
 		close(ready)
 	}()
 	helperServeReady(t, port, ready)

@@ -13,6 +13,7 @@ import (
 // An independent worker has no parent-death signal. Closing the manager
 // pipe without a clean sentinel must stop the entire group.
 func TestWatchdogPipeEOFStopsGroup(t *testing.T) {
+	t.Setenv(watchdogGraceEnv, "100")
 	port, err := ReserveLoopbackPort()
 	if err != nil {
 		t.Fatal(err)

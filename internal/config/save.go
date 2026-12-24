@@ -63,10 +63,10 @@ func SaveAliases(path string, al *Aliases) error {
 	return writeTOMLAtomic("config", path, data)
 }
 
-// writeTOMLAtomic writes data to path atomically: sibling temp file in the
+// WriteFileAtomic writes data to path atomically: sibling temp file in the
 // same directory, fsync the temp file, rename over the target, fsync the
 // parent directory. The temp file is removed on any error.
-func writeTOMLAtomic(label, path string, data []byte) error {
+func WriteFileAtomic(label, path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("%s: create dir %s: %w", label, dir, err)
@@ -95,6 +95,11 @@ func writeTOMLAtomic(label, path string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("%s: rename %s -> %s: %w", label, tmp, path, err)
 	}
+	return FsyncDir(label, dir)
+}
+
+// FsyncDir fsyncs dir so prior renames inside it are durable.
+func FsyncDir(label, dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("%s: open dir %s for fsync: %w", label, dir, err)
@@ -107,6 +112,29 @@ func writeTOMLAtomic(label, path string, data []byte) error {
 		return fmt.Errorf("%s: close dir %s: %w", label, dir, err)
 	}
 	return nil
+}
+
+// IsLowerHex reports whether s is a non-empty lowercase hexadecimal string.
+func IsLowerHex(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// IsLowerHexN reports whether s is a lowercase hexadecimal string of length n.
+func IsLowerHexN(s string, n int) bool {
+	return len(s) == n && IsLowerHex(s)
+}
+
+func writeTOMLAtomic(label, path string, data []byte) error {
+	return WriteFileAtomic(label, path, data)
 }
 
 func randToken() string {

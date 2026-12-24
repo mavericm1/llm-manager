@@ -82,6 +82,16 @@ func (m *Manager) Lookup(ctx context.Context, query string) (store.ModelSet, err
 	if err != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: lookup %q: %w", query, err)
 	}
+	return LookupInDoc(*doc, query)
+}
+
+// LookupInDoc resolves a model query against an already-loaded
+// ModelInventoryDoc without re-acquiring the inventory lock or re-parsing JSON.
+func LookupInDoc(doc store.ModelInventoryDoc, query string) (store.ModelSet, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return store.ModelSet{}, errors.New("modelstore: lookup: query must not be empty")
+	}
 
 	// 1. Exact set digest.
 	if isSHA256Hex(query) {

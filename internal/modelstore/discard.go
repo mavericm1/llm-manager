@@ -35,8 +35,22 @@ func (m *Manager) DiscardableMembers(ctx context.Context, org, repo, rev string,
 	// quant that shared this projector.
 	candidates := make(map[string]bool)
 	protected := make(map[string]bool)
+	rootPrefix := root + string(filepath.Separator)
 	for _, rec := range records {
-		if rec.Status == download.ActivityComplete || !strings.HasPrefix(rec.DestPath, root+string(filepath.Separator)) {
+		if rec.Status == download.ActivityComplete {
+			// Protect companion files (which are omitted from modelInventory.json)
+			// referenced by any completed pull under this repository revision.
+			for _, dest := range rec.DestPaths {
+				if strings.HasPrefix(dest, rootPrefix) {
+					protected[dest] = true
+				}
+			}
+			if strings.HasPrefix(rec.DestPath, rootPrefix) {
+				protected[rec.DestPath] = true
+			}
+			continue
+		}
+		if !strings.HasPrefix(rec.DestPath, rootPrefix) {
 			continue
 		}
 		ours, shared := false, false

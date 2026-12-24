@@ -32,64 +32,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 const (
-	// AdapterName is the adapter identifier this implementation registers
-	// under (EngineRef.Adapter).
-	AdapterName = "seppia"
-	// AdapterVersion is the frozen runtime adapter contract version this
-	// implementation satisfies (docs/contracts/runtime-adapter.md §12).
+	AdapterName    = "seppia"
 	AdapterVersion = 1
+	maxBatchSlots  = 64
 )
 
-const (
-	// maxHealthBodyBytes bounds the /readyz response body read (64 KiB).
-	maxHealthBodyBytes = 64 << 10
-	// maxStderrTailBytes bounds the stderr tail ParseError keeps.
-	maxStderrTailBytes = 64 << 10
-	// maxMessageBytes bounds the body excerpt embedded in HealthResult.
-	maxMessageBytes = 256
-	// maxBatchSlots is seppia's documented --max-batch upper bound (1..64).
-	maxBatchSlots = 64
-)
-
-// Compile-time proof that Adapter satisfies the frozen contract.
 var _ adapters.Adapter = (*Adapter)(nil)
 
-// Adapter implements adapters.Adapter for sfumato-ai/seppia.
 type Adapter struct {
 	client *http.Client
 }
 
-// NewAdapter returns a seppia adapter. client may be nil, in which case a
-// default client with a 5s timeout is used; HealthCheck still enforces the
-// contract's no-redirect policy per probe.
 func NewAdapter(client *http.Client) *Adapter {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	return &Adapter{client: client}
+	return &Adapter{client: adapters.DefaultHTTPClient(client)}
 }
 
-// Register adds the adapter to r under (AdapterName, AdapterVersion).
 func (a *Adapter) Register(r *adapters.Registry) error {
-	if a == nil {
-		return errors.New("seppia adapter: cannot register a nil adapter")
-	}
-	if r == nil {
-		return errors.New("seppia adapter: cannot register into a nil registry")
-	}
-	return r.Register(a)
+	return adapters.RegisterAdapter("seppia", a, r)
 }
 
 // Name implements adapters.Adapter.
@@ -149,7 +117,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	if port < 1 || port > 65535 {
 		return adapters.CmdSpec{}, fmt.Errorf("seppia adapter: port %d out of range 1..65535", port)
 	}
-	if err := validatePublicModelID(w.PublicModelID); err != nil {
+	if err := adapters.ValidatePublicModelID(w.PublicModelID); err != nil {
 		return adapters.CmdSpec{}, fmt.Errorf("seppia adapter: %w", err)
 	}
 	if err := a.Capabilities(w.Engine).ValidateWorkload(w); err != nil {
@@ -178,7 +146,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 		modelArg = primary
 		workDir = filepath.Dir(primary)
 	case "safetensors":
-		dir, serr := snapshotDirFor(w)
+		dir, serr := adapters.SnapshotDir(w)
 		if serr != nil {
 			return adapters.CmdSpec{}, fmt.Errorf("seppia adapter: %w", serr)
 		}
@@ -238,137 +206,15 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	}, nil
 }
 
-// snapshotDirFor locates the safetensors snapshot directory containing
-// config.json.
-func snapshotDirFor(w adapters.Workload) (string, error) {
-	for _, m := range w.Members {
-		if m.Role == adapters.RoleConfig && filepath.Base(m.RelativePath) == "config.json" {
-			return filepath.Dir(m.AbsPath), nil
-		}
-	}
-	return "", fmt.Errorf("workload %q: safetensors workload has no config.json member", w.ID)
-}
-
-func validatePublicModelID(id string) error {
-	for i := 0; i < len(id); i++ {
-		if id[i] < 0x20 || id[i] == 0x7f {
-			return fmt.Errorf("public_model_id %q contains control characters", id)
-		}
-	}
-	return nil
-}
-
-// HealthCheck implements adapters.Adapter: probes GET <endpoint>/readyz
-// with a bounded 64 KiB body read and no redirects.
-//
-// Verified against sfumato-ai/seppia v0.8.2 src/serve/http.cpp:
-//   - /readyz returns HTTP 200 {"status":"ok","ready":true,...} once the
-//     model is loaded and serving.
-//   - /readyz returns HTTP 503 {"status":"loading"|"draining","ready":false,...}
-//     while the model is still loading. (/health returns HTTP 200 even
-//     during load, so /readyz is the authoritative readiness probe.)
-//   - dial errors while ctx is live indicate the socket is not bound yet →
-//     HealthLoading.
 func (a *Adapter) HealthCheck(ctx context.Context, endpoint string) adapters.HealthResult {
-	if err := ctx.Err(); err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe canceled: " + err.Error(),
-			Err:     err,
-		}
-	}
-	url := strings.TrimSuffix(endpoint, "/") + "/readyz"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "invalid health endpoint " + strconv.Quote(endpoint) + ": " + err.Error(),
-			Err:     err,
-		}
-	}
-
-	client := *a.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return adapters.HealthResult{
-				State:   adapters.HealthFailed,
-				Message: "health probe canceled: " + ctxErr.Error(),
-				Err:     ctxErr,
-			}
-		}
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" {
-			return adapters.HealthResult{
-				State:   adapters.HealthLoading,
-				Message: "engine is still binding its socket: " + err.Error(),
-				Err:     err,
-			}
-		}
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe failed: " + err.Error(),
-			Err:     err,
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHealthBodyBytes))
-	text := strings.TrimSpace(string(body))
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		if readErr != nil {
-			return adapters.HealthResult{
-				State:      adapters.HealthFailed,
-				Message:    "health probe: unreadable response body: " + readErr.Error(),
-				StatusCode: resp.StatusCode,
-				Err:        readErr,
-			}
-		}
-		msg := "engine is ready"
-		if text != "" {
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthReady,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	case http.StatusServiceUnavailable:
-		msg := "engine is loading"
-		if text != "" {
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthLoading,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	default:
-		return adapters.HealthResult{
-			State:      adapters.HealthFailed,
-			Message:    fmt.Sprintf("health probe returned %d: %s", resp.StatusCode, boundedText(text, maxMessageBytes)),
-			StatusCode: resp.StatusCode,
-		}
-	}
+	return adapters.ProbeHealth(ctx, a.client, endpoint, "/readyz", nil, nil)
 }
 
-type errorPattern struct {
-	class   adapters.ErrorClass
-	summary string
-	markers []string
-}
-
-var errorPatterns = []errorPattern{
+var errorPatterns = []adapters.ErrorPattern{
 	{
-		class:   adapters.ErrClassAddressInUse,
-		summary: "port already bound; retry with a fresh ephemeral port",
-		markers: []string{
+		Class:   adapters.ErrClassAddressInUse,
+		Summary: "port already bound; retry with a fresh ephemeral port",
+		Markers: []string{
 			"address already in use",
 			"eaddrinuse",
 			"failed to bind",
@@ -376,9 +222,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassInsufficientMemory,
-		summary: "engine ran out of memory (RAM or VRAM)",
-		markers: []string{
+		Class:   adapters.ErrClassInsufficientMemory,
+		Summary: "engine ran out of memory (RAM or VRAM)",
+		Markers: []string{
 			"out of memory",
 			"cuda_error_out_of_memory",
 			"cudaerrormemoryallocation",
@@ -389,9 +235,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassUnsupportedDevice,
-		summary: "no usable CUDA device or driver",
-		markers: []string{
+		Class:   adapters.ErrClassUnsupportedDevice,
+		Summary: "no usable CUDA device or driver",
+		Markers: []string{
 			"no cuda-capable device",
 			"cuda driver",
 			"no cuda device",
@@ -402,9 +248,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassIncompatibleWeights,
-		summary: "model file set is incompatible with seppia (unsupported architecture, quant or corrupted weights)",
-		markers: []string{
+		Class:   adapters.ErrClassIncompatibleWeights,
+		Summary: "model file set is incompatible with seppia (unsupported architecture, quant or corrupted weights)",
+		Markers: []string{
 			"unsupported architecture",
 			"unknown architecture",
 			"unsupported model",
@@ -416,9 +262,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassModelNotFound,
-		summary: "engine could not find or open the model file set",
-		markers: []string{
+		Class:   adapters.ErrClassModelNotFound,
+		Summary: "engine could not find or open the model file set",
+		Markers: []string{
 			"no such file or directory",
 			"model not found",
 			"does not exist",
@@ -426,9 +272,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassInvalidArgs,
-		summary: "engine rejected the argument vector",
-		markers: []string{
+		Class:   adapters.ErrClassInvalidArgs,
+		Summary: "engine rejected the argument vector",
+		Markers: []string{
 			"unknown option",
 			"unknown flag",
 			"unknown argument",
@@ -440,34 +286,10 @@ var errorPatterns = []errorPattern{
 	},
 }
 
-// ParseError implements adapters.Adapter.
 func (a *Adapter) ParseError(stderrTail string) adapters.ClassifiedError {
-	tail := stderrTail
-	if len(tail) > maxStderrTailBytes {
-		tail = tail[len(tail)-maxStderrTailBytes:]
-	}
-	lower := strings.ToLower(tail)
-	for _, p := range errorPatterns {
-		for _, marker := range p.markers {
-			if strings.Contains(lower, marker) {
-				return adapters.ClassifiedError{
-					Class:      p.class,
-					Summary:    p.summary,
-					Retryable:  p.class == adapters.ErrClassAddressInUse,
-					StderrTail: tail,
-				}
-			}
-		}
-	}
-	return adapters.ClassifiedError{
-		Class:      adapters.ErrClassUnknown,
-		Summary:    "unclassified engine failure",
-		StderrTail: tail,
-	}
+	return adapters.ClassifyStderr(stderrTail, errorPatterns)
 }
 
-// TranslateModelID implements adapters.Adapter: BuildCmd passes
-// w.PublicModelID via --model-id, so seppia serves that exact ID.
 func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 	if w.PublicModelID != "" {
 		return w.PublicModelID
@@ -479,11 +301,4 @@ func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 		return filepath.Base(p)
 	}
 	return publicID
-}
-
-func boundedText(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
 }

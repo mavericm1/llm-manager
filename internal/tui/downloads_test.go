@@ -1213,3 +1213,179 @@ func TestDiscardDownloadIncludesCompletedMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestHubCompanionOnlyPicker(t *testing.T) {
+	m := newTestModel(t, TabHub)
+	commit := strings.Repeat("a", 40)
+	m.hub.quants = &QuantListing{Report: aliases.RepoQuantsReport{Org: "test", Repo: "drafts", ResolvedCommit: commit, Companions: []aliases.FileSummary{{RelativePath: "dflash/head.gguf"}}}}
+	m.updateHubQuants(tea.KeyMsg{Type: tea.KeyEnter})
+	fm := m.modal.(*formModal)
+	if !fm.findField("companions-only").value || fm.findField("model ref").text() != "hf:test/drafts@"+commit {
+		t.Fatal("expected pinned companion-only pull")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != fm || fm.findField("Companion files").Error == "" {
+		t.Fatal("expected missing file error")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	picker := m.modal.(*formModal)
+	if picker.fields[1].Hint != "dflash/head.gguf" {
+		t.Fatal("missing companion")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != fm || !fm.findField("companions-only").value || !strings.Contains(fm.view(100, 24), "1 of 1 selected") {
+		t.Fatal("missing companion-only selection")
+	}
+}
+
+func hubWithCompanionRepo(t *testing.T) *Model {
+	commit := strings.Repeat("a", 40)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/models/testorg/demo/revision/main":
+			_, _ = w.Write([]byte(`{"sha":"` + commit + `"}`))
+		case "/api/models/testorg/demo/tree/" + commit:
+			_, _ = w.Write([]byte(`[{"type":"file","path":"model-Q4_K_M.gguf","size":100},{"type":"file","path":"mtp-head.gguf","size":10},{"type":"file","path":"dflash/head.gguf","size":20}]`))
+		default:
+			t.Errorf("unexpected request %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := config.DefaultConfig()
+	cfg.Download.HFEndpoint = srv.URL
+	svc, err := NewService(ServiceConfig{Paths: config.PathsFromRoot(t.TempDir()), Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModel(t, TabHub)
+	m.svc = svc
+	return m
+}
+
+func TestHubSearchPullCompanions(t *testing.T) {
+	m := hubWithCompanionRepo(t)
+	m.hub.results = []aliases.SearchResult{{ID: "testorg/demo", CanonicalRef: "hf:testorg/demo"}}
+	m.hub.loaded = true
+	_, cmd := m.Update(key('p'))
+	if cmd != nil {
+		m.Update(cmd())
+	}
+	parent, ok := m.modal.(*formModal)
+	if !ok || parent.findField("Companion files") == nil || parent.findField("Select all") != nil || !strings.Contains(parent.view(100, 24), "0 of 2 selected") {
+		t.Fatalf("expected companion submenu: %T %s", m.modal, m.statusMsg)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	f := m.modal.(*formModal)
+	view := f.view(100, 24)
+	for _, label := range []string{"Select all", "mtp-head.gguf", "dflash/head.gguf", "0 selected"} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("missing %q in %s", label, view)
+		}
+	}
+	if parent.findField("model ref").text() != "hf:testorg/demo@"+strings.Repeat("a", 40) {
+		t.Fatal("missing pinned revision")
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if !strings.Contains(f.note(f), "2 selected") {
+		t.Fatal(f.note(f))
+	}
+	for _, label := range []string{"include-vision", "refresh", "companions-only"} {
+		if parent.findField(label).value {
+			t.Fatalf("Select all changed %s", label)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if f.findField("Select all").value || !strings.Contains(f.note(f), "1 selected") {
+		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != parent || !strings.Contains(parent.view(100, 24), "1 of 2 selected") {
+		t.Fatal("missing selection summary")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.modal.(*formModal).fields[2].value {
+		t.Fatal("missing saved selection")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != parent || !strings.Contains(parent.view(100, 24), "1 of 2 selected") {
+		t.Fatal("cancel changed selection")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != nil || m.hub.inQuants {
+		t.Fatal("expected to be back at search")
+	}
+
+}
+
+func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
+	m := hubWithCompanionRepo(t)
+	m.openPullForm("hf:testorg/demo:Q4_K_M")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m.Update(cmd())
+	f, ok := m.modal.(*formModal)
+	if !ok || len(f.fields) != 3 || f.fields[0].value || f.fields[1].value || f.fields[2].value {
+		t.Fatalf("expected two optional downloads, got %T, %s", m.modal, m.statusMsg)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if !strings.Contains(f.note(f), "2 selected") || !f.fields[1].value || !f.fields[2].value {
+		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if f.fields[0].value || !strings.Contains(f.note(f), "1 selected") {
+		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != nil {
+		t.Fatal("cancel did not close offer")
+	}
+}
+
+func TestCompanionChecklistSubmit(t *testing.T) {
+	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf"}, {RelativePath: "dflash/b.gguf"}, {RelativePath: "mtp.gguf"}}
+	for _, tc := range []struct {
+		toggles []int
+		want    string
+	}{
+		{[]int{0}, "dflash/a.gguf dflash/b.gguf mtp.gguf"},
+		{[]int{0, 2}, "dflash/a.gguf mtp.gguf"},
+		{[]int{1, 3}, "dflash/a.gguf mtp.gguf"},
+		{[]int{0, 0}, ""},
+	} {
+		got := "not submitted"
+		f := companionChecklist("hf:org/model", files, nil, func(_ *Model, paths []string) tea.Cmd { got = strings.Join(paths, " "); return nil })
+		for _, idx := range tc.toggles {
+			f.toggleBool(idx)
+		}
+		f.submitForm(nil)
+		if got != tc.want {
+			t.Errorf("toggles %v: got %q want %q", tc.toggles, got, tc.want)
+		}
+	}
+}
+
+func TestPullCompanionFieldPicker(t *testing.T) {
+	m := hubWithCompanionRepo(t)
+	m.openPullForm("hf:testorg/demo")
+	parent := m.modal.(*formModal)
+	if parent.findField("companions").onPick == nil {
+		t.Fatal("companions field has no picker")
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	m.Update(cmd())
+	picker := m.modal.(*formModal)
+	if picker.findField("Select all") == nil {
+		t.Fatal("picker did not open")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != parent || parent.findField("companions").text() != "dflash/head.gguf mtp-head.gguf" {
+		t.Fatal("did not return selected files to Pull")
+	}
+}

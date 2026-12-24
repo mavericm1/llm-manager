@@ -59,11 +59,14 @@ type QuantSummary struct {
 	PullRef string `json:"pull_ref"`
 }
 
-// ProjectorSummary is one vision projector (mmproj) file of a repository.
-type ProjectorSummary struct {
+// ProjectorSummary describes an mmproj file.
+type ProjectorSummary = FileSummary
+
+// FileSummary describes one optional file in a pinned repository.
+type FileSummary struct {
 	// Filename is the file basename.
 	Filename string `json:"filename"`
-	// RelativePath is the projector path relative to the repository root.
+	// RelativePath is the file path relative to the repository root.
 	RelativePath string `json:"relative_path"`
 	// Size is the file size in bytes (LFS size when reported > 0).
 	Size int64 `json:"size"`
@@ -91,6 +94,8 @@ type RepoQuantsReport struct {
 	Quants []QuantSummary `json:"quants"`
 	// Projectors lists the mmproj files, sorted by RelativePath ascending.
 	Projectors []ProjectorSummary `json:"projectors"`
+	// Companions lists optional files separately from runnable sets.
+	Companions []FileSummary `json:"companions,omitempty"`
 	// Notes records advisory caveats: excluded incomplete shard groups and
 	// explicit-quant references that still list every quant.
 	Notes []string `json:"notes,omitempty"`
@@ -146,6 +151,8 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 	seenPaths := make(map[string]bool, len(tree))
 	var weights, projectors, safetensors []TreeEntry
 	var auxNotes []string
+	var companions []FileSummary
+	hasGGUF := treeHasGGUFFiles(tree)
 	for _, e := range tree {
 		if err := validateTreePath(e.Path); err != nil {
 			return RepoQuantsReport{}, err
@@ -168,11 +175,14 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 			// draft heads, calibration imatrix data, LoRA adapters) are
 			// never standalone weight sets: excluded with an advisory note.
 			if kind := classifyAuxiliaryGGUF(e.Path); kind != "" {
+				companions = append(companions, fileSummary(e))
 				auxNotes = append(auxNotes, fmt.Sprintf(
-					"excluded %s: %s", auxKindDescription(kind), e.Path))
+					"excluded from weights, optional %s: %s", auxKindDescription(kind), e.Path))
 				continue
 			}
 			weights = append(weights, e)
+		case hasGGUF && SupportFileKind(e.Path) != "":
+			companions = append(companions, fileSummary(e))
 		case strings.HasSuffix(strings.ToLower(b), ".safetensors"):
 			// Weight tensor files only: model.safetensors.index.json is a
 			// JSON index, not a weight file, and never matches this suffix.
@@ -180,7 +190,9 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 		}
 	}
 
+	sort.Slice(companions, func(i, j int) bool { return companions[i].RelativePath < companions[j].RelativePath })
 	report := RepoQuantsReport{
+		Companions:     companions,
 		CanonicalRef:   ref.String(),
 		Org:            ref.Org,
 		Repo:           ref.Repo,
@@ -245,6 +257,8 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 			summary.Files = append(summary.Files, e.Path)
 		}
 		report.Quants = append(report.Quants, summary)
+	} else if len(companions) > 0 {
+		report.Format = FormatGGUF
 	} else {
 		// 5. Neither GGUF nor safetensors weights.
 		return RepoQuantsReport{}, fmt.Errorf("%w: %s/%s at %s", ErrNoRepoWeights, ref.Org, ref.Repo, resolvedCommit)
@@ -287,15 +301,11 @@ func (r *Resolver) ListRepoQuants(ctx context.Context, input string) (RepoQuants
 		return RepoQuantsReport{}, err
 	}
 	ref := exp.Ref
-	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
+	tree, err := r.pinTree(ctx, ref)
 	if err != nil {
 		return RepoQuantsReport{}, err
 	}
-	entries, err := r.hub.ListTree(ctx, ref.Org, ref.Repo, commit)
-	if err != nil {
-		return RepoQuantsReport{}, err
-	}
-	report, err := SummarizeRepoQuants(ref, commit, entries)
+	report, err := SummarizeRepoQuants(ref, tree.commit, tree.entries)
 	if err != nil {
 		return RepoQuantsReport{}, fmt.Errorf("quants %q: %w", input, err)
 	}
@@ -321,4 +331,8 @@ func entrySizeBytes(e TreeEntry) int64 {
 		return e.LFS.Size
 	}
 	return e.Size
+}
+
+func fileSummary(e TreeEntry) FileSummary {
+	return FileSummary{Filename: path.Base(e.Path), RelativePath: e.Path, Size: entrySizeBytes(e)}
 }

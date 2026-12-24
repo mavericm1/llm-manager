@@ -81,18 +81,8 @@ type Catalog struct {
 // duplicate PublicIDs and entries without a workload.
 func NewCatalog(entries ...CatalogEntry) (*Catalog, error) {
 	c := &Catalog{entries: make(map[string]CatalogEntry, len(entries))}
-	for i := range entries {
-		e := entries[i]
-		if strings.TrimSpace(e.PublicID) == "" {
-			return nil, fmt.Errorf("router: catalog entry %d has an empty public ID", i)
-		}
-		if _, exists := c.entries[e.PublicID]; exists {
-			return nil, fmt.Errorf("router: duplicate catalog entry for public ID %q", e.PublicID)
-		}
-		if e.Workload.ID == "" {
-			return nil, fmt.Errorf("router: catalog entry %q has no workload", e.PublicID)
-		}
-		c.entries[e.PublicID] = e
+	if err := c.Replace(entries...); err != nil {
+		return nil, err
 	}
 	return c, nil
 }

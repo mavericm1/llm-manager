@@ -49,77 +49,32 @@ package sdcpp
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 const (
-	// AdapterName is the adapter identifier this implementation registers
-	// under (EngineRef.Adapter).
-	AdapterName = "sd-server"
-	// AdapterVersion is the frozen runtime adapter contract version this
-	// implementation satisfies (docs/contracts/runtime-adapter.md §12:
-	// the contract is frozen at v1).
+	AdapterName    = "sd-server"
 	AdapterVersion = 1
 )
 
-const (
-	// maxHealthBodyBytes bounds the health response body read (64 KiB):
-	// a health probe must never buffer an unbounded body.
-	maxHealthBodyBytes = 64 << 10
-	// maxStderrTailBytes bounds the stderr tail ParseError keeps for
-	// diagnostics. Inputs are already bounded by the supervisor's
-	// diagnostic ring; this is a defensive second bound.
-	maxStderrTailBytes = 64 << 10
-	// maxMessageBytes bounds the body excerpt embedded in HealthResult
-	// messages so probe results stay one-line and small.
-	maxMessageBytes = 256
-)
-
-// Compile-time proof that Adapter satisfies the frozen contract.
 var _ adapters.Adapter = (*Adapter)(nil)
 
-// Adapter implements adapters.Adapter for stable-diffusion.cpp's
-// sd-server. One adapter implementation exists per engine family
-// (ARCHITECTURE.md §7); adapters are resolved by (Name, Version) through
-// adapters.Registry, and the sd-server record coexists side by side with
-// llama-server, ik-llama-server and mistralrs.
 type Adapter struct {
-	// client is the HTTP client used by HealthCheck. It is never nil
-	// (NewAdapter installs a default).
 	client *http.Client
 }
 
-// NewAdapter returns an sd-server adapter. client may be nil, in which
-// case a default client with a 5s timeout is used; a supplied client is
-// honored for its transport and timeout, while HealthCheck still enforces
-// the contract's no-redirect policy per probe.
 func NewAdapter(client *http.Client) *Adapter {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	return &Adapter{client: client}
+	return &Adapter{client: adapters.DefaultHTTPClient(client)}
 }
 
-// Register adds the adapter to r under (AdapterName, AdapterVersion).
-// Duplicate (name, version) registrations are rejected by the registry.
 func (a *Adapter) Register(r *adapters.Registry) error {
-	if a == nil {
-		return errors.New("sdcpp adapter: cannot register a nil adapter")
-	}
-	if r == nil {
-		return errors.New("sdcpp adapter: cannot register into a nil registry")
-	}
-	return r.Register(a)
+	return adapters.RegisterAdapter("sdcpp", a, r)
 }
 
 // Name implements adapters.Adapter.
@@ -301,124 +256,14 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 //   - canceled context → HealthFailed wrapping ctx.Err();
 //   - other terminal 4xx/5xx or malformed responses → HealthFailed.
 func (a *Adapter) HealthCheck(ctx context.Context, endpoint string) adapters.HealthResult {
-	if err := ctx.Err(); err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe canceled: " + err.Error(),
-			Err:     err,
-		}
-	}
-	url := strings.TrimSuffix(endpoint, "/") + "/"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "invalid health endpoint " + strconv.Quote(endpoint) + ": " + err.Error(),
-			Err:     err,
-		}
-	}
-
-	// Never follow redirects: a redirect from an unrelated listener must
-	// never be interpreted as engine readiness (ARCHITECTURE.md §7 step
-	// 2). The client is copied by value (http.Client is safe to copy; it
-	// holds no locks) so the configured transport and timeout are
-	// preserved while the no-redirect policy is enforced per probe.
-	client := *a.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return adapters.HealthResult{
-				State:   adapters.HealthFailed,
-				Message: "health probe canceled: " + ctxErr.Error(),
-				Err:     ctxErr,
-			}
-		}
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" {
-			// Connection refused / dial error: the engine is still
-			// loading or binding its socket — keep polling.
-			return adapters.HealthResult{
-				State:   adapters.HealthLoading,
-				Message: "engine is still binding its socket: " + err.Error(),
-				Err:     err,
-			}
-		}
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe failed: " + err.Error(),
-			Err:     err,
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHealthBodyBytes))
-	text := strings.TrimSpace(string(body))
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		if readErr != nil {
-			return adapters.HealthResult{
-				State:      adapters.HealthFailed,
-				Message:    "health probe: unreadable response body: " + readErr.Error(),
-				StatusCode: resp.StatusCode,
-				Err:        readErr,
-			}
-		}
-		msg := "engine is ready"
-		if text != "" {
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthReady,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	case http.StatusServiceUnavailable:
-		// 503 while the model loads: the raw body is the message.
-		msg := "engine is loading"
-		if text != "" {
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthLoading,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	default:
-		return adapters.HealthResult{
-			State:      adapters.HealthFailed,
-			Message:    fmt.Sprintf("health probe returned %d: %s", resp.StatusCode, boundedText(text, maxMessageBytes)),
-			StatusCode: resp.StatusCode,
-		}
-	}
+	return adapters.ProbeHealth(ctx, a.client, endpoint, "/", nil, nil)
 }
 
-// errorPattern is one ordered ParseError classification rule: the first
-// rule whose marker occurs in the (lowercased) stderr tail wins.
-type errorPattern struct {
-	class   adapters.ErrorClass
-	summary string
-	markers []string
-}
-
-// errorPatterns classifies real stable-diffusion.cpp (C++/ggml) stderr
-// failures. Markers marked (verified) were captured from the upstream
-// sources (examples/common/common.cpp parse_options: "error: unknown
-// argument: %s", "error: invalid parameter for argument ..."). Order
-// matters: the address-in-use check comes first because it is the only
-// retryable class and must win over co-occurring noise; memory comes
-// before device so "CUDA error: out of memory" is not misread as a device
-// problem; model file-set content failures (incompatible weights) come
-// before generic file-open failures (model not found).
-var errorPatterns = []errorPattern{
+var errorPatterns = []adapters.ErrorPattern{
 	{
-		class:   adapters.ErrClassAddressInUse,
-		summary: "port already bound; retry with a fresh ephemeral port",
-		markers: []string{
+		Class:   adapters.ErrClassAddressInUse,
+		Summary: "port already bound; retry with a fresh ephemeral port",
+		Markers: []string{
 			"address already in use",
 			"eaddrinuse",
 			"failed to bind",
@@ -426,10 +271,10 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassInsufficientMemory,
-		summary: "engine ran out of memory (RAM or VRAM)",
-		markers: []string{
-			"out of memory", // CUDA/ggml: "CUDA error: out of memory"
+		Class:   adapters.ErrClassInsufficientMemory,
+		Summary: "engine ran out of memory (RAM or VRAM)",
+		Markers: []string{
+			"out of memory",
 			"failed to allocate",
 			"cannot allocate memory",
 			"allocation failure",
@@ -437,9 +282,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassUnsupportedDevice,
-		summary: "no usable device or driver for the requested backend",
-		markers: []string{
+		Class:   adapters.ErrClassUnsupportedDevice,
+		Summary: "no usable device or driver for the requested backend",
+		Markers: []string{
 			"no cuda-capable device",
 			"no compatible gpu",
 			"no device found",
@@ -451,9 +296,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassIncompatibleWeights,
-		summary: "model file set is incompatible with this engine build (unknown architecture, unsupported quant or corrupted weights)",
-		markers: []string{
+		Class:   adapters.ErrClassIncompatibleWeights,
+		Summary: "model file set is incompatible with this engine build (unknown architecture, unsupported quant or corrupted weights)",
+		Markers: []string{
 			"failed to load model",
 			"unknown model architecture",
 			"unknown architecture",
@@ -465,9 +310,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassModelNotFound,
-		summary: "engine could not find or open the model file set",
-		markers: []string{
+		Class:   adapters.ErrClassModelNotFound,
+		Summary: "engine could not find or open the model file set",
+		Markers: []string{
 			"no such file or directory",
 			"model not found",
 			"could not find model",
@@ -475,11 +320,11 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassInvalidArgs,
-		summary: "engine rejected the argument vector",
-		markers: []string{
-			"unknown argument",               // verified: "error: unknown argument: %s"
-			"invalid parameter for argument", // verified: "error: invalid parameter for argument \"%s\": ..."
+		Class:   adapters.ErrClassInvalidArgs,
+		Summary: "engine rejected the argument vector",
+		Markers: []string{
+			"unknown argument",
+			"invalid parameter for argument",
 			"invalid value for",
 			"error: invalid",
 			"invalid argument",
@@ -487,53 +332,10 @@ var errorPatterns = []errorPattern{
 	},
 }
 
-// ParseError implements adapters.Adapter: it classifies a bounded stderr
-// tail from a failed sd-server process into one of the frozen error
-// classes (docs/contracts/runtime-adapter.md §8). Only
-// ErrClassAddressInUse is retryable (ephemeral port bind race,
-// ARCHITECTURE.md §7 step 2); every other class is terminal. The bounded
-// stderr tail the classification was derived from is preserved for
-// diagnostics.
 func (a *Adapter) ParseError(stderrTail string) adapters.ClassifiedError {
-	tail := stderrTail
-	if len(tail) > maxStderrTailBytes {
-		tail = tail[len(tail)-maxStderrTailBytes:]
-	}
-	lower := strings.ToLower(tail)
-	for _, p := range errorPatterns {
-		for _, marker := range p.markers {
-			if strings.Contains(lower, marker) {
-				return adapters.ClassifiedError{
-					Class:      p.class,
-					Summary:    p.summary,
-					Retryable:  p.class == adapters.ErrClassAddressInUse,
-					StderrTail: tail,
-				}
-			}
-		}
-	}
-	return adapters.ClassifiedError{
-		Class:      adapters.ErrClassUnknown,
-		Summary:    "unclassified engine failure",
-		StderrTail: tail,
-	}
+	return adapters.ClassifyStderr(stderrTail, errorPatterns)
 }
 
-// TranslateModelID implements adapters.Adapter: sd-server serves exactly
-// one resident model and has no alias flag — the "model" field of image
-// requests is advisory (the engine always serves its loaded model), so
-// the public ID passes through unchanged and the router never rewrites
-// the request body (ARCHITECTURE.md §9: "translating the public model ID
-// if the adapter requires it" — this adapter does not require it).
 func (*Adapter) TranslateModelID(publicID string, _ adapters.Workload) string {
 	return publicID
-}
-
-// boundedText truncates s to at most max bytes for one-line diagnostic
-// messages.
-func boundedText(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
 }

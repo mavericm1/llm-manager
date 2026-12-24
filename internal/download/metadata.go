@@ -50,9 +50,10 @@ func (c *Client) ProbeMetadata(ctx context.Context, rawURL string) (RemoteMetada
 		return RemoteMetadata{}, err
 	}
 
-	base := c.HTTPClient
-	if base == nil {
-		base = &http.Client{}
+	probeClient := c.baseClient()
+	// Inspect each redirect for LFS metadata before following it ourselves.
+	probeClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
 	meta := RemoteMetadata{Size: -1}
@@ -70,13 +71,6 @@ func (c *Client) ProbeMetadata(ctx context.Context, rawURL string) (RemoteMetada
 		}
 		if c.Token != "" && origin(current) == trusted {
 			req.Header.Set("Authorization", "Bearer "+c.Token)
-		}
-		// Never let the transport follow redirects implicitly: inspect each
-		// hop's headers ourselves so LFS metadata on the origin's 302 is
-		// seen and the token can never leak cross-origin.
-		probeClient := *base
-		probeClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
 		}
 		resp, derr := probeClient.Do(req)
 		if derr != nil {

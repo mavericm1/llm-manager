@@ -3,8 +3,11 @@ package aliases
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/safetensors"
@@ -38,6 +41,66 @@ func NewResolver(aliases *config.Aliases, hub *HubClient) *Resolver {
 	return r
 }
 
+// PullPreview keeps the displayed optional files and the eventual download
+// on the same repository snapshot, even if the branch moves during selection.
+type PullPreview struct {
+	ref            Ref
+	endpoint       string
+	commit         string
+	entries        []TreeEntry
+	Companions     []FileSummary
+	CompanionsOnly bool
+}
+
+func (r *Resolver) PreviewPull(ctx context.Context, input, quant string) (*PullPreview, error) {
+	exp, err := Expand(input, r.aliases, quant)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := r.pinTree(ctx, exp.Ref)
+	if err != nil {
+		return nil, err
+	}
+	if !treeHasGGUFFiles(tree.entries) {
+		return tree, nil
+	}
+	for _, entry := range tree.entries {
+		if entry.Type != TreeTypeFile || CompanionKind(entry.Path) == "" {
+			continue
+		}
+		if err := validateTreePath(entry.Path); err != nil {
+			return nil, err
+		}
+		tree.Companions = append(tree.Companions, fileSummary(entry))
+	}
+	sort.Slice(tree.Companions, func(i, j int) bool {
+		return tree.Companions[i].RelativePath < tree.Companions[j].RelativePath
+	})
+	if len(tree.Companions) > 0 {
+		sets, _, err := ggufSets(tree.entries)
+		if err != nil {
+			return nil, err
+		}
+		tree.CompanionsOnly = len(sets) == 0 && exp.Ref.Quant == ""
+	}
+	return tree, nil
+}
+
+func (r *Resolver) pinTree(ctx context.Context, ref Ref) (*PullPreview, error) {
+	if r.hub == nil {
+		return nil, errors.New("aliases: resolver: nil hub client")
+	}
+	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := r.hub.ListTree(ctx, ref.Org, ref.Repo, commit)
+	if err != nil {
+		return nil, err
+	}
+	return &PullPreview{ref: ref, endpoint: r.hub.BaseURL, commit: commit, entries: entries}, nil
+}
+
 // Resolve resolves a user input (alias name or hf: reference) with an
 // optional explicit CLI --quant override and format/vision options into a
 // pinned MemberPlan.
@@ -60,19 +123,21 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 		return MemberPlan{}, err
 	}
 	ref := exp.Ref
-	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
-	if err != nil {
-		return MemberPlan{}, err
+	tree := opts.Preview
+	if tree == nil {
+		tree, err = r.pinTree(ctx, ref)
+		if err != nil {
+			return MemberPlan{}, err
+		}
+	} else if tree.ref != ref || tree.endpoint != r.hub.BaseURL {
+		return MemberPlan{}, errors.New("pull selection no longer matches the previewed repository")
 	}
-	entries, err := r.hub.ListTree(ctx, ref.Org, ref.Repo, commit)
-	if err != nil {
-		return MemberPlan{}, err
-	}
+	commit, entries := tree.commit, tree.entries
 	format, ferr := selectPlanFormat(opts.Format, entries)
 	if ferr != nil {
 		return MemberPlan{}, ferr
 	}
-	if format == FormatSafetensors && opts.GGUFFile != "" {
+	if format == FormatSafetensors && (opts.GGUFFile != "" || len(opts.Companions) > 0 || opts.CompanionsOnly) {
 		return MemberPlan{}, fmt.Errorf("%w: GGUF file requested for a safetensors snapshot", ErrNoMatchingQuant)
 	}
 	if format == FormatSafetensors {
@@ -93,7 +158,41 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 	if err != nil {
 		return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
 	}
+	for i := range plan.Members {
+		mem := &plan.Members[i]
+		if mem.Role != RoleCompanion || SupportFileKind(mem.RelativePath) == "" || mem.ExpectedSHA256 != "" {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.Path != mem.RelativePath {
+				continue
+			}
+			raw, err := r.hub.FetchBoundedFile(ctx, mem.ResolveURL)
+			if err != nil {
+				return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
+			}
+			mem.ExpectedSHA256, err = verifiedSupportDigest(entry, raw)
+			if err != nil {
+				return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
+			}
+			mem.InlineBytes = raw
+			break
+		}
+	}
 	return plan, nil
+}
+
+// Small support files are often Git blobs with no LFS digest. Check the
+// pinned tree's Git object ID before deriving the downloader's SHA-256.
+func verifiedSupportDigest(entry TreeEntry, raw []byte) (string, error) {
+	blob := sha1.New()
+	_, _ = fmt.Fprintf(blob, "blob %d\x00", len(raw))
+	blob.Write(raw)
+	if int64(len(raw)) != entry.Size || fmt.Sprintf("%x", blob.Sum(nil)) != entry.GitOID {
+		return "", fmt.Errorf("support file %q does not match the pinned Git blob", entry.Path)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+
 }
 
 // resolveSafetensors builds the safetensors MemberPlan for an already

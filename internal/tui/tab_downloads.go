@@ -62,9 +62,11 @@ type downloadsState struct {
 // downloadHistory is one finished or failed pull recorded in the model.
 type downloadHistory struct {
 	// Ref is the pulled reference.
-	Ref      string
-	GGUFFile string
-	MMProj   string
+	Ref            string
+	Companions     []string
+	CompanionsOnly bool
+	GGUFFile       string
+	MMProj         string
 	// Display is the ModelDisplayID of the published set ("" on failure).
 	Display string
 	// Err is the failure message ("" on success).
@@ -78,10 +80,12 @@ type downloadRow struct {
 	Kind  string
 	JobID int // active jobs only (jobRunner.Cancel)
 
-	GGUFFile string
-	MMProj   string
-	Ref      string // pull reference (active/recent rows)
-	Label    string // rendered label (job label / dest base / ref)
+	Companions     []string
+	CompanionsOnly bool
+	GGUFFile       string
+	MMProj         string
+	Ref            string // pull reference (active/recent rows)
+	Label          string // rendered label (job label / dest base / ref)
 
 	// Live progress (active rows).
 	Phase       string
@@ -262,20 +266,22 @@ func (m *Model) downloadsRows() []downloadRow {
 			label = rec.CanonicalRef
 		}
 		row := downloadRow{
-			Kind:         downloadKindExternal,
-			GGUFFile:     rec.GGUFFile,
-			MMProj:       journalProjector(rec, modelsDir),
-			Ref:          label,
-			Label:        label,
-			Phase:        rec.Phase,
-			Detail:       rec.Detail,
-			BytesDone:    rec.BytesDone,
-			TotalBytes:   rec.TotalBytes,
-			ResumedFrom:  rec.ResumedFrom,
-			DestPath:     rec.DestPath,
-			StartedAt:    rec.StartedAt,
-			PID:          rec.PID,
-			ActivityPath: rec.Path,
+			Kind:           downloadKindExternal,
+			GGUFFile:       rec.GGUFFile,
+			Companions:     rec.Companions,
+			CompanionsOnly: rec.CompanionsOnly,
+			MMProj:         journalProjector(rec, modelsDir),
+			Ref:            label,
+			Label:          label,
+			Phase:          rec.Phase,
+			Detail:         rec.Detail,
+			BytesDone:      rec.BytesDone,
+			TotalBytes:     rec.TotalBytes,
+			ResumedFrom:    rec.ResumedFrom,
+			DestPath:       rec.DestPath,
+			StartedAt:      rec.StartedAt,
+			PID:            rec.PID,
+			ActivityPath:   rec.Path,
 		}
 		row.Percent = downloadPercent(row.BytesDone, row.TotalBytes, rec.MembersDone, rec.MembersTotal)
 		row.Org, row.Repo = hfRefOrgRepo(rec.CanonicalRef)
@@ -288,7 +294,11 @@ func (m *Model) downloadsRows() []downloadRow {
 	// An interrupted pull can finalize as failed on exit. Keep its error
 	// in the resumable row instead of listing the same attempt twice.
 	interrupted := make(map[string]*downloadRow)
+	interruptedByRef := make(map[string]*downloadRow)
 	for i := range partials {
+		if partials[i].Ref != "" {
+			interruptedByRef[partials[i].Ref] = &partials[i]
+		}
 		for _, pt := range partials[i].Partials {
 			if pt.JournalPath != "" {
 				interrupted[pt.JournalPath] = &partials[i]
@@ -303,14 +313,23 @@ func (m *Model) downloadsRows() []downloadRow {
 	// time) or was dismissed with 'd' is skipped.
 	var recentRows []downloadRow
 	for _, h := range m.downloads.recent {
+		if h.Err != "" {
+			if row := interruptedByRef[h.Ref]; row != nil {
+				if row.Err == "" {
+					row.Err = h.Err
+				}
+				continue
+			}
+		}
 		row := downloadRow{
 			Kind:     downloadKindRecent,
 			Ref:      h.Ref,
-			GGUFFile: h.GGUFFile,
-			MMProj:   h.MMProj,
-			Label:    h.Ref,
-			Err:      h.Err,
-			At:       h.At,
+			GGUFFile: h.GGUFFile, Companions: h.Companions,
+			CompanionsOnly: h.CompanionsOnly,
+			MMProj:         h.MMProj,
+			Label:          h.Ref,
+			Err:            h.Err,
+			At:             h.At,
 		}
 		if h.Err == "" {
 			row.Phase = "done: " + h.Display
@@ -339,15 +358,17 @@ func (m *Model) downloadsRows() []downloadRow {
 			label = rec.CanonicalRef
 		}
 		row := downloadRow{
-			Kind:         downloadKindRecent,
-			GGUFFile:     rec.GGUFFile,
-			MMProj:       journalProjector(rec, modelsDir),
-			Ref:          label,
-			Label:        label,
-			Err:          rec.Err,
-			At:           rec.UpdatedAt,
-			PID:          rec.PID,
-			ActivityPath: rec.Path,
+			Kind:           downloadKindRecent,
+			GGUFFile:       rec.GGUFFile,
+			Companions:     rec.Companions,
+			CompanionsOnly: rec.CompanionsOnly,
+			MMProj:         journalProjector(rec, modelsDir),
+			Ref:            label,
+			Label:          label,
+			Err:            rec.Err,
+			At:             rec.UpdatedAt,
+			PID:            rec.PID,
+			ActivityPath:   rec.Path,
 		}
 		if rec.Err == "" {
 			row.Phase = "done: " + rec.Display
@@ -399,7 +420,10 @@ func partialRows(modelsDir string, partials []PartialTransfer, activeDests, jobR
 			if aliases.IsCommitSHA(rev) {
 				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
 				if pt.JournalPath != "" || pt.Quant != "" {
-					key = ref + "\x00" + pt.GGUFFile
+					key = ref + "\x00" + pt.GGUFFile + "\x00" + pt.MMProj
+					if len(pt.Companions) > 0 {
+						key += "\x00" + pt.JournalPath
+					}
 				}
 				label = strings.TrimSuffix(strings.TrimPrefix(ref, store.RefPrefixHub), "@"+rev)
 			}
@@ -413,7 +437,9 @@ func partialRows(modelsDir string, partials []PartialTransfer, activeDests, jobR
 			groups[key] = i
 			rows = append(rows, downloadRow{
 				Kind: downloadKindPartial, Ref: ref, Label: label, Org: org, Repo: repo,
-				GGUFFile: pt.GGUFFile, MMProj: pt.MMProj, DestPath: pt.DestPath, Age: pt.Age, ExpectedSize: pt.ExpectedSize,
+				Companions:     pt.Companions,
+				CompanionsOnly: pt.CompanionsOnly,
+				GGUFFile:       pt.GGUFFile, MMProj: pt.MMProj, DestPath: pt.DestPath, Age: pt.Age, ExpectedSize: pt.ExpectedSize,
 			})
 		} else if rows[i].ExpectedSize > 0 && pt.ExpectedSize > 0 {
 			rows[i].ExpectedSize += pt.ExpectedSize
@@ -550,10 +576,13 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if row.Kind == downloadKindPartial && aliases.IsPLETable(row.DestPath) {
 			m.setStatus(aliases.PLETableWarning)
 		}
-		if len(row.Partials) > 0 && row.Partials[0].UpdateFrom != "" {
-			return m, m.resumeModelUpdate(row)
+		for _, pt := range row.Partials {
+			if pt.UpdateFrom != "" {
+				return m, m.resumeModelUpdate(row)
+			}
 		}
-		return m, m.pullForm(row.Ref, nil, row.MMProj, row.GGUFFile)
+		return m, m.companionPullForm(row.Ref, nil, row.MMProj, row.GGUFFile, nil, PullOpts{Companions: row.Companions,
+			CompanionsOnly: row.CompanionsOnly})
 	case "x": // stop the selected active download (cancel its job)
 		if row.Kind == downloadKindExternal {
 			m.setStatusErr("download started outside the TUI (pid %d) — stop it in its terminal; its progress keeps updating here", row.PID)

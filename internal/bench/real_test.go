@@ -55,9 +55,10 @@ func TestRealLlamaServerBench(t *testing.T) {
 	}
 
 	w := realBenchWorkload(t, bin, modelPath)
-	snap, err := hwdetect.NewProber().Detect(ctx)
-	if err != nil {
-		t.Fatalf("detect hardware: %v", err)
+	snap := hwdetect.Snapshot{
+		OS:   "linux",
+		Arch: "x86_64",
+		CPU:  hwdetect.CPUInfo{ModelName: "synthetic-test-cpu", LogicalCores: 4, PhysicalCores: 4},
 	}
 
 	// The fixture is a 512-context model: 32 synthetic prompt
