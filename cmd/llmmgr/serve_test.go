@@ -356,3 +356,22 @@ func TestServeSIGHUPBadReloadKeepsPreviousCatalog(t *testing.T) {
 		t.Fatalf("GET /healthz after failed reload = %d, want 200: %s", resp.StatusCode, respBody)
 	}
 }
+
+func TestServeClusterMembership(t *testing.T) {
+	t.Setenv("LLMMGR_CLUSTER_TOKEN", "cluster-credential")
+	master, worker := newTestApp(t), newTestApp(t)
+	url, _ := startServe(t, master, "--host", "127.0.0.1", "--port", "0", "--cluster-master")
+	startServe(t, worker, "--host", "127.0.0.1", "--port", "0", "--join", url)
+	until := time.Now().Add(4 * time.Second)
+	for time.Now().Before(until) {
+		output := worker.Stderr.(*safeBuffer).String()
+		if strings.Contains(output, "cluster-credential") {
+			t.Fatal("cluster token in logs")
+		}
+		if strings.Contains(output, "registered with cluster master") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("worker did not register: %s", worker.Stderr.(*safeBuffer).String())
+}

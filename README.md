@@ -104,6 +104,10 @@ See the [endpoint coverage table](docs/evidence/endpoint-coverage.md) for rerank
 
 For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the model's `endpoints` in `GET /v1/models`. Each route requires native support in the selected local engine. See [curl, Codex CLI, Claude Code and SDK examples](docs/native-apis.md) and the [engine compatibility matrix](docs/engine-native-matrix.md).
 
+### Serve across machines
+
+Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. Set a shared `LLMMGR_CLUSTER_TOKEN`, separate router API keys and reachable bind addresses first. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
+
 ## Terminal UI
 
 Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).

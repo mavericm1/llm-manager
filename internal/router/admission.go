@@ -52,16 +52,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 	}
 	g := s.groupByKey[key]
 	if g == nil {
-		g = &waitGroup{
-			key:                key,
-			workload:           entry.Workload,
-			estimate:           s.estimateFor(entry),
-			exclusiveGPU:       entry.ExclusiveGPU,
-			exclusiveAll:       entry.ExclusiveAll,
-			disableTensorSplit: entry.DisableTensorSplit,
-			allowedGPUs:        append([]int(nil), entry.AllowedGPUs...),
-			hostOverheadBytes:  entry.HostOverheadBytes,
-		}
+		g = s.newGroup(entry, key)
 		s.groupByKey[key] = g
 		s.groups = append(s.groups, g)
 	} else if g.orphanTimer != nil {
@@ -105,6 +96,19 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		default:
 		}
 		return nil, ErrLoadTimeout
+	}
+}
+
+func (s *scheduler) newGroup(entry CatalogEntry, key string) *waitGroup {
+	return &waitGroup{
+		key:                key,
+		workload:           entry.Workload,
+		estimate:           s.estimateFor(entry),
+		exclusiveGPU:       entry.ExclusiveGPU,
+		exclusiveAll:       entry.ExclusiveAll,
+		disableTensorSplit: entry.DisableTensorSplit,
+		allowedGPUs:        append([]int(nil), entry.AllowedGPUs...),
+		hostOverheadBytes:  entry.HostOverheadBytes,
 	}
 }
 

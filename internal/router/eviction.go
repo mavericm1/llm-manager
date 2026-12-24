@@ -158,6 +158,7 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 		// VRAM budget through shutdown.
 		s.releaseReservationLocked(slot)
 		delete(s.slots, slot.key)
+		s.notifyChange()
 		s.pumpLocked()
 	}
 	s.mu.Unlock()
@@ -170,6 +171,7 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 func (s *scheduler) detachSlotLocked(slot *residentSlot) {
 	if cur, ok := s.slots[slot.key]; ok && cur == slot {
 		delete(s.slots, slot.key)
+		s.notifyChange()
 	}
 	s.releaseReservationLocked(slot)
 	slot.closeExited()

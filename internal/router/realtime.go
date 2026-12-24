@@ -52,30 +52,38 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	}
 	rt.metrics.requestsTotal.Add(1)
 	w.admitted = true
-	entry, ok := rt.catalog.Get(id)
+	entry, remote, finish, ok := rt.resolve(route, w, r, id, "")
 	if !ok {
-		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
 	}
-	if !entry.Provisioned {
-		route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The selected model is unavailable.")
-		return
+	if finish != nil {
+		defer finish()
 	}
-	if !route.supported(entry) {
-		route.writeError(w, 400, errTypeInvalidRequest, "unsupported_endpoint", "model", "The selected model does not support Realtime.")
-		return
-	}
-	// The scheduler owns shutdown for queued waiters. A canceled client
-	// context would otherwise hide the router_closing response.
-	lease, err := rt.sched.Acquire(r.Context(), entry)
-	if err != nil {
-		route.writeAcquireError(w, entry, err)
-		return
-	}
-	defer lease.Release()
-	if lease.workload.PublicModelID != id {
-		route.writeError(w, 409, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
-		return
+	var target proxyTarget
+	if remote != nil {
+		target = remote.target(id)
+	} else {
+		if !entry.Provisioned {
+			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The selected model is unavailable.")
+			return
+		}
+		if !route.supported(entry) {
+			route.writeError(w, 400, errTypeInvalidRequest, "unsupported_endpoint", "model", "The selected model does not support Realtime.")
+			return
+		}
+		// The scheduler owns shutdown for queued waiters. A canceled client
+		// context would otherwise hide the router_closing response.
+		lease, err := rt.sched.Acquire(r.Context(), entry)
+		if err != nil {
+			route.writeAcquireError(w, entry, err)
+			return
+		}
+		defer lease.Release()
+		if lease.workload.PublicModelID != id {
+			route.writeError(w, 409, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
+			return
+		}
+		target.address = lease.Endpoint()
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -88,15 +96,19 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		}
 		route.writeError(w, 502, errTypeServer, "upstream_error", "", "Engine WebSocket upgrade failed.")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", lease.Endpoint()+route.path+"?"+url.Values{"model": {id}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", target.address+route.path+"?"+url.Values{"model": {id}}.Encode(), nil)
 	if err != nil {
 		failed()
 		return
 	}
 	key := r.Header.Get("Sec-WebSocket-Key")
 	req.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key}}
+	target.authorize(req.Header)
 	transport := rt.transport.Clone()
 	transport.ResponseHeaderTimeout = 10 * time.Second
+	if remote != nil {
+		transport.ResponseHeaderTimeout += rt.sched.cfg.LoadTimeout
+	}
 	transport.MaxResponseHeaderBytes = 32 << 10
 	defer transport.CloseIdleConnections()
 	resp, err := transport.RoundTrip(req)

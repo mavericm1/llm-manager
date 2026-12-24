@@ -222,10 +222,14 @@ options:
     bearer API key (else LLMMGR_API_KEY, else the configured key env)
   -channel string
     registry channel: stable (default) or experimental
+  -cluster-master
+    aggregate workers using LLMMGR_CLUSTER_TOKEN
   -host string
     bind host (default: config router.bind host)
   -idle-ttl duration
     unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)
+  -join string
+    register with a cluster master URL using LLMMGR_CLUSTER_TOKEN
   -load-timeout duration
     bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
   -max-body-mb int

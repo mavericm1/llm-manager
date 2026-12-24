@@ -40,6 +40,8 @@ func serveCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	host := fs.String("host", "", "bind host (default: config router.bind host)")
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
+	master := fs.Bool("cluster-master", false, "aggregate workers using LLMMGR_CLUSTER_TOKEN")
+	join := fs.String("join", "", "register with a cluster master URL using LLMMGR_CLUSTER_TOKEN")
 	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
 	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
@@ -194,6 +196,7 @@ func serveCommand(app *App, args []string) int {
 		idleTTL = *idleTTLFlag
 	}
 	routerCfg := router.Config{
+		Cluster:         router.ClusterConfig{Master: *master, Join: *join, Token: os.Getenv("LLMMGR_CLUSTER_TOKEN")},
 		MaxLoaded:       resolvedMaxLoaded,
 		MaxQueueDepth:   resolvedMaxQueue,
 		LoadTimeout:     resolvedLoadTimeout,
@@ -282,6 +285,22 @@ func serveCommand(app *App, args []string) int {
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
+
+	if *join != "" {
+		workerCtx, stopWorker := context.WithCancel(ctx)
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			rt.RunWorker(workerCtx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
+				if online {
+					_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
+				} else {
+					_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")
+				}
+			})
+		}()
+		defer func() { stopWorker(); <-workerDone }()
+	}
 
 	// Record standalone CLI `llmmgr serve` sessions in tui-sessions.json so
 	// `llmmgr tui` automatically reattaches to servers started outside the

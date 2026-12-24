@@ -55,6 +55,7 @@ var (
 // MaxLoaded >= 1 is supported (ARCHITECTURE.md §11 Phase 3: "mixed workloads
 // can coexist, drain and recover without double-booking reservations").
 type Config struct {
+	Cluster ClusterConfig
 	// MaxLoaded is the number of concurrently resident workloads. 0
 	// selects DefaultMaxLoaded (1); any value >= 1 is allowed; negative
 	// values are rejected.
@@ -320,6 +321,7 @@ func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
 // with minimal LRU eviction, slot reservation through shutdown, crash
 // monitoring and per-slot idle-TTL unloading.
 type scheduler struct {
+	changed chan<- struct{} // optional, coalesced worker updates
 	cfg     Config
 	loader  adapters.WorkloadLoader
 	ledger  *ResourceLedger // nil = pure slot-count scheduling

@@ -1,0 +1,224 @@
+package router
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	clusterPath       = "/internal/cluster/v1"
+	heartbeatInterval = 5 * time.Second
+	peerLifetime      = 3 * heartbeatInterval
+	digestHeader      = "X-Llmmgr-Model-Digest"
+)
+
+// ClusterConfig is opt-in. Workers connect directly to the master over a
+// trusted network. The master derives the callback IP from the TCP peer.
+type ClusterConfig struct {
+	Master bool
+	Join   string
+	Token  string
+}
+
+type cluster struct {
+	cfg     ClusterConfig
+	session string
+	changed chan struct{}
+	mu      sync.Mutex
+	peers   map[string]*peer
+	pending map[assignment]int
+}
+
+type peer struct {
+	address, session string
+	expires          time.Time
+	state            nodeState
+}
+
+type heartbeat struct {
+	Port    int    `json:"port"`
+	Session string `json:"session"`
+}
+
+func newCluster(cfg ClusterConfig, apiKey string) (*cluster, error) {
+	if !cfg.Master && cfg.Join == "" {
+		return nil, nil
+	}
+	if cfg.Master && cfg.Join != "" {
+		return nil, errors.New("choose either --cluster-master or --join")
+	}
+	if cfg.Token == "" || strings.ContainsAny(cfg.Token, " \t\r\n,") || cfg.Token == apiKey {
+		return nil, errors.New("set LLMMGR_CLUSTER_TOKEN to a separate non-empty cluster credential")
+	}
+	if cfg.Master {
+		return &cluster{cfg: cfg, peers: make(map[string]*peer), pending: make(map[assignment]int)}, nil
+	}
+	u, err := url.Parse(cfg.Join)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("--join requires an http(s) origin without credentials, path, query or fragment")
+	}
+	cfg.Join = u.Scheme + "://" + u.Host
+	return &cluster{cfg: cfg, session: rand.Text(), changed: make(chan struct{}, 1)}, nil
+}
+
+func clusterAuth(secret string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (rt *Router) registerCluster() {
+	c := rt.cluster
+	if c == nil {
+		return
+	}
+	if c.cfg.Master {
+		for _, method := range []string{"POST", "DELETE"} {
+			rt.mux.HandleFunc(method+" "+clusterPath+"/heartbeat", clusterAuth(c.cfg.Token, rt.acceptHeartbeat))
+		}
+		return
+	}
+	rt.mux.HandleFunc("GET "+clusterPath+"/state", clusterAuth(c.session, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rt.localState(rt.catalog.List()))
+	}))
+}
+
+// RunWorker renews membership until shutdown. Only the worker-generated
+// session credential is sent on callbacks, never the shared join token.
+// RoundTrip avoids following redirects with either credential.
+func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
+	c := rt.cluster
+	if c == nil || c.cfg.Master {
+		return
+	}
+	send := func(ctx context.Context, method string) bool {
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		data, _ := json.Marshal(heartbeat{Port: port, Session: c.session})
+		req, err := http.NewRequestWithContext(ctx, method, c.cfg.Join+clusterPath+"/heartbeat", bytes.NewReader(data))
+		if err != nil {
+			return false
+		}
+		req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := rt.transport.RoundTrip(req)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode == http.StatusNoContent
+	}
+	ticker := time.NewTicker(heartbeatInterval)
+	defer ticker.Stop()
+	var online, reported bool
+	for {
+		ok := send(ctx, http.MethodPost)
+		if ctx.Err() == nil && (!reported || ok != online) && report != nil {
+			report(ok)
+		}
+		online, reported = ok, true
+		select {
+		case <-ctx.Done():
+			leave, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			send(leave, http.MethodDelete)
+			return
+		case <-ticker.C:
+		case <-c.changed:
+			// Batch bursts of load/eviction notifications.
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+// Scheduler notifications are coalesced and never block admission.
+func (s *scheduler) notifyChange() {
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var h heartbeat
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	host, _, addrErr := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || addrErr != nil || net.ParseIP(host) == nil || json.Unmarshal(data, &h) != nil || h.Port < 1 || h.Port > 65535 || len(h.Session) < 26 || len(h.Session) > 128 || strings.ContainsAny(h.Session, " \r\n\t") {
+		http.Error(w, "invalid heartbeat", http.StatusBadRequest)
+		return
+	}
+	address := "http://" + net.JoinHostPort(host, strconv.Itoa(h.Port))
+	c := rt.cluster
+	if r.Method == http.MethodDelete {
+		c.mu.Lock()
+		if p := c.peers[address]; p != nil && p.session == h.Session {
+			delete(c.peers, address)
+		}
+		c.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// Verify the return path before advertising any models. Never accept
+	// arbitrary URLs, forwarded IP headers or a worker-supplied host name.
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", address+clusterPath+"/state", nil)
+	if err != nil {
+		http.Error(w, "invalid address", http.StatusBadRequest)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+h.Session)
+	resp, err := rt.transport.RoundTrip(req)
+	if err != nil {
+		http.Error(w, "worker unreachable", http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var state nodeState
+	const limit = 8 << 20
+	data, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if resp.StatusCode != 200 || err != nil || len(data) > limit || json.Unmarshal(data, &state) != nil || !state.valid() {
+		http.Error(w, "invalid worker state", http.StatusBadGateway)
+		return
+	}
+	c.mu.Lock()
+	c.expireLocked(time.Now())
+	c.peers[address] = &peer{address: address, session: h.Session, expires: time.Now().Add(peerLifetime), state: state}
+	c.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (c *cluster) expireLocked(now time.Time) {
+	for addr, p := range c.peers {
+		if !now.Before(p.expires) {
+			delete(c.peers, addr)
+		}
+	}
+}
+
+// A failed connection invalidates only the snapshot that was used. A
+// successful renewal while a request was in flight supersedes that snapshot.
+func (c *cluster) drop(p *peer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.peers[p.address] == p {
+		delete(c.peers, p.address)
+	}
+}

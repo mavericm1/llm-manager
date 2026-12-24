@@ -1,0 +1,364 @@
+package router
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+)
+
+const joinSecret = "test-group-key"
+
+func masterConfig() Config {
+	return Config{Cluster: ClusterConfig{Master: true, Token: joinSecret}}
+}
+
+func workerConfig(master *httptest.Server) Config {
+	return Config{APIKey: "private-worker-key", Cluster: ClusterConfig{Join: master.URL, Token: joinSecret}}
+}
+
+func joinWorker(t *testing.T, rt *Router, srv *httptest.Server) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	registered := make(chan bool, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rt.RunWorker(ctx, srv.Listener.Addr().(*net.TCPAddr).Port, func(ok bool) {
+			select {
+			case registered <- ok:
+			default:
+			}
+		})
+	}()
+	stop := sync.OnceFunc(func() { cancel(); <-done })
+	t.Cleanup(stop)
+	select {
+	case ok := <-registered:
+		if !ok {
+			t.Fatal("worker failed to register")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("registration timeout")
+	}
+	return stop
+}
+
+func clusterList(t *testing.T, srv *httptest.Server) []modelEntryJSON {
+	t.Helper()
+	resp, err := srv.Client().Get(srv.URL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || strings.Contains(string(data), "/models/") || strings.Contains(string(data), "digest") || strings.Contains(string(data), "session") {
+		t.Fatalf("unexpected public catalog %s (%v)", data, err)
+	}
+	var list modelsResponseJSON
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatal(err)
+	}
+	return list.Data
+}
+
+func clusterChat(t *testing.T, srv *httptest.Server, id string, status int) string {
+	t.Helper()
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody(id, false))
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != status {
+		t.Fatalf("%s: %v want %d, got %d: %s", id, err, status, resp.StatusCode, data)
+	}
+	return string(data)
+}
+
+func TestClusterWarmFirstAndIdleWorker(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "home"}})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "away"}})
+	a, b, c := nativeEntry(t, "a", 0), nativeEntry(t, "b", 0), nativeEntry(t, "org/c", 0)
+	missing := c
+	missing.Provisioned = false
+	master, front := testRouter(t, masterConfig(), local, a, b, missing)
+	clusterChat(t, front, "a", 200)
+	worker, back := testRouter(t, workerConfig(front), other, a, b, c)
+	leave := joinWorker(t, worker, back)
+	if got := clusterList(t, front); len(got) != 3 || got[0].Status != StatusReady || got[2].ID != "org/c" {
+		t.Fatal(got)
+	}
+	if reply := clusterChat(t, front, "b", 200); !strings.Contains(reply, "away") {
+		t.Fatal(reply)
+	}
+	if reply := clusterChat(t, front, "a", 200); !strings.Contains(reply, "home") {
+		t.Fatal(reply)
+	}
+	if local.startCount() != 1 || other.startCount() != 1 || master.sched.statusFor(a) != StatusReady {
+		t.Fatal("unnecessary swap")
+	}
+	resp, err := front.Client().Get(front.URL + "/v1/models/org/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.Status)
+	}
+	leave()
+	if got := clusterList(t, front); len(got) != 2 || got[1].Status != StatusUnloaded {
+		t.Fatal(got)
+	}
+	clusterChat(t, front, "org/c", 404)
+	joinWorker(t, worker, back)
+	if got := clusterList(t, front); len(got) != 3 || got[1].Status != StatusReady {
+		t.Fatal(got)
+	}
+	// A warm worker should continue to serve b.
+	if err := master.ReloadCatalog(b); err != nil {
+		t.Fatal(err)
+	}
+	if reply := clusterChat(t, front, "b", 200); !strings.Contains(reply, "away") {
+		t.Fatal(reply)
+	}
+}
+
+func TestClusterRemoteStreamAndExpiry(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "worker response"}})
+	model := nativeEntry(t, "remote", 0)
+	master, front := testRouter(t, masterConfig(), local)
+	worker, back := testRouter(t, workerConfig(front), other, model)
+	joinWorker(t, worker, back)
+	resp := postJSON(t, front, "/v1/chat/completions", chatBody("remote", true))
+	data, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil || !strings.Contains(string(data), "[DONE]") || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("stream: %v %s", err, data)
+	}
+	if local.startCount() != 0 || other.startCount() != 1 {
+		t.Fatal("wrong serving node")
+	}
+	if err := worker.ReloadCatalog(nativeEntry(t, "new", 0)); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(3 * time.Second)
+	for {
+		got := clusterList(t, front)
+		if len(got) == 1 && got[0].ID == "new" {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal(got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	master.cluster.mu.Lock()
+	master.cluster.expireLocked(time.Now().Add(2 * peerLifetime))
+	master.cluster.mu.Unlock()
+	if got := clusterList(t, front); len(got) != 0 {
+		t.Fatal(got)
+	}
+	clusterChat(t, front, "new", 404)
+}
+
+func TestClusterCredentialsAndStaleDigest(t *testing.T) {
+	for _, cfg := range []ClusterConfig{{Master: true}, {Master: true, Token: "api"}, {Join: "http://bad:secret@localhost", Token: joinSecret}, {Master: true, Join: "http://localhost", Token: joinSecret}} {
+		if _, err := newCluster(cfg, "api"); err == nil {
+			t.Fatal("accepted invalid configuration")
+		}
+	}
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, masterConfig(), loader)
+	worker, back := testRouter(t, workerConfig(front), loader, nativeEntry(t, "a", 0))
+	for _, tc := range []struct {
+		url, token string
+		want       int
+	}{
+		{front.URL + clusterPath + "/heartbeat", "private-worker-key", 401},
+		{back.URL + clusterPath + "/v1/chat/completions", "private-worker-key", 401},
+		{back.URL + clusterPath + "/v1/chat/completions", joinSecret, 401},
+		{back.URL + clusterPath + "/v1/chat/completions", worker.cluster.session, 409},
+	} {
+		req, _ := http.NewRequest("POST", tc.url, strings.NewReader(chatBody("a", false)))
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		req.Header.Set(digestHeader, strings.Repeat("0", 64))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s: %s", tc.url, resp.Status)
+		}
+	}
+	if loader.startCount() != 0 {
+		t.Fatal("unauthorized load")
+	}
+}
+
+func TestClusterConflictsAndEndpointSelection(t *testing.T) {
+	l, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	a := nativeEntry(t, "same", 0)
+	b := a
+	b.Workload = newTestWorkload(t, "different", "same")
+	b.NativeAPIs = Messages
+	master, front := testRouter(t, masterConfig(), l, a)
+	worker1, s1 := testRouter(t, workerConfig(front), l, a)
+	worker2, s2 := testRouter(t, workerConfig(front), l, b)
+	joinWorker(t, worker1, s1)
+	joinWorker(t, worker2, s2)
+	if got := clusterList(t, front); len(got) != 1 {
+		t.Fatal(got)
+	}
+	resp := postJSON(t, front, "/v1/messages", chatBody("same", false))
+	_ = resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Fatalf("incompatible worker used for Messages: %s", resp.Status)
+	}
+	if err := master.ReloadCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	if got := clusterList(t, front); len(got) != 0 {
+		t.Fatalf("ambiguous weights offered %v", got)
+	}
+	clusterChat(t, front, "same", 404)
+}
+
+func TestClusterDialFailureFallsBackToLocal(t *testing.T) {
+	model := nativeEntry(t, "same", 0)
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "local fallback"}})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "warm worker"}})
+	master, front := testRouter(t, masterConfig(), local, model)
+	worker, back := testRouter(t, workerConfig(front), other, model, nativeEntry(t, "worker-only", 0))
+	lease, err := worker.sched.Acquire(t.Context(), model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Release()
+	joinWorker(t, worker, back)
+	if reply := clusterChat(t, front, "same", 200); !strings.Contains(reply, "warm worker") || local.startCount() != 0 {
+		t.Fatal(reply)
+	}
+	back.Close()
+	// Force a fresh dial. Writing to a stale pooled connection instead
+	// would make delivery ambiguous and must never trigger a replay.
+	master.transport.CloseIdleConnections()
+	if reply := clusterChat(t, front, "same", 200); !strings.Contains(reply, "local fallback") {
+		t.Fatal(reply)
+	}
+	clusterChat(t, front, "worker-only", 404)
+	master.cluster.mu.Lock()
+	defer master.cluster.mu.Unlock()
+	if len(master.cluster.pending) != 0 || len(master.cluster.peers) != 0 {
+		t.Fatal("stale peer or request")
+	}
+}
+
+func TestClusterConcurrentColdRequests(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, masterConfig(), local)
+	model := nativeEntry(t, "cold", 0)
+	var loaders []*recordingLoader
+	for range 2 {
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		loaders = append(loaders, loader)
+		worker, back := testRouter(t, workerConfig(front), loader, model)
+		joinWorker(t, worker, back)
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			resp, err := front.Client().Post(front.URL+"/v1/chat/completions", "application/json", strings.NewReader(chatBody("cold", false)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 200 {
+				t.Error(resp.Status)
+			}
+		})
+	}
+	wg.Wait()
+	if loaders[0].startCount()+loaders[1].startCount() != 1 {
+		t.Fatal("cold requests split across workers")
+	}
+}
+
+func TestClusterRealtime(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get(digestHeader) != "" || r.URL.Path != "/v1/realtime" {
+			t.Error("internal metadata leaked")
+		}
+		c, b, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = b.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+		_ = b.Flush()
+		_, _ = io.CopyN(c, b, 2)
+	}))
+	defer up.Close()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	cfg := masterConfig()
+	cfg.APIKey = "test"
+	_, front := testRouter(t, cfg, loader)
+	worker, back := testRouter(t, workerConfig(front), nativeLoader{loader, up.URL}, nativeEntry(t, "org/voice", Realtime))
+	joinWorker(t, worker, back)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	resp, err := front.Client().Do(realtimeRequest(front.URL).WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	stream, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok || resp.StatusCode != 101 {
+		t.Fatal(resp.Status)
+	}
+	if _, err := stream.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	var reply [2]byte
+	if _, err := io.ReadFull(stream, reply[:]); err != nil || string(reply[:]) != "hi" {
+		t.Fatal(err, reply)
+	}
+}
+
+func TestClusterNoReplayAfterDelivery(t *testing.T) {
+	model := nativeEntry(t, "same", 0)
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, masterConfig(), local, model)
+	received := make(chan struct{}, 1)
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		received <- struct{}{}
+		panic(http.ErrAbortHandler)
+	}))
+	defer broken.Close()
+	state := master.localState([]CatalogEntry{model})
+	o := state.Models["same"]
+	o.Model.Status = StatusReady
+	state.Models["same"] = o
+	master.cluster.mu.Lock()
+	master.cluster.peers[broken.URL] = &peer{address: broken.URL, session: "test", state: state, expires: time.Now().Add(peerLifetime)}
+	master.cluster.mu.Unlock()
+	clusterChat(t, front, "same", 502)
+	if len(received) != 1 || local.startCount() != 0 {
+		t.Fatal("request replayed or misrouted")
+	}
+	clusterChat(t, front, "same", 200)
+	if local.startCount() != 1 {
+		t.Fatal("unreachable worker remained eligible")
+	}
+}
