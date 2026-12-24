@@ -378,7 +378,7 @@ func TestShortCommitSHA(t *testing.T) {
 
 func TestPromptCompanions(t *testing.T) {
 	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf", Size: 100}, {RelativePath: "mtp.gguf", Size: 200}}
-	for input, want := range map[string]string{"\n": "", "2,1 2\n": "mtp.gguf dflash/a.gguf", "0\n1\n": "dflash/a.gguf"} {
+	for input, want := range map[string]string{"all\n": "dflash/a.gguf mtp.gguf", "\n": "", "2,1 2\n": "mtp.gguf dflash/a.gguf", "0\n1\n": "dflash/a.gguf"} {
 		app := newTestApp(t)
 		app.Stdin = strings.NewReader(input)
 		got, err := promptCompanions(app, files)

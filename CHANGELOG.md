@@ -2,7 +2,7 @@
 
 ## v0.5.7
 
-- Interactive pulls now offer optional DFlash, MTP, LoRA and imatrix GGUF files with their sizes. Use `--companion` to select files, `--companions-only` for separate repositories or `--no-companions` to skip the prompt.
+- Interactive pulls now offer optional DFlash, MTP, LoRA and imatrix GGUF files with their sizes. Use **Select all** or `--companion all` for every companion, `--companion` to select files, `--companions-only` for separate repositories or `--no-companions` to skip the prompt.
 - Catalog and Run now list local draft files and support embedded MTP. Use Ctrl+L on `draft-model` to browse other repositories. The CLI accepts `--spec-type` and `--draft-model` for runs, catalog entries and profiles.
 - Resuming interrupted pulls restores companion selections. Downloaded companions can be shared across models without changing the model digest.
 

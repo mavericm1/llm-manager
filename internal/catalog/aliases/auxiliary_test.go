@@ -42,10 +42,10 @@ func TestClassifyAuxiliaryGGUF(t *testing.T) {
 		{"Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", ""},
 		{"mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", ""},
 		// Substring lookalikes are NOT auxiliary.
-		{"flora-8B-Q4_K_M.gguf", ""},       // "lora" without a boundary
-		{"mylora-free-model.gguf", ""},     // "lora" glued to a word
+		{"flora-8B-Q4_K_M.gguf", ""},         // "lora" without a boundary
+		{"mylora-free-model.gguf", ""},       // "lora" glued to a word
 		{"dflashy-not.gguf", auxKindDrafter}, // contains "dflash" (accepted)
-		{"model-mtpx.gguf", ""},            // "mtp" needs a [-_.] boundary
+		{"model-mtpx.gguf", ""},              // "mtp" needs a [-_.] boundary
 	}
 	for _, tc := range tests {
 		if got := classifyAuxiliaryGGUF(tc.path); got != tc.want {
@@ -218,6 +218,24 @@ func TestSummarizeRepoQuantsNewQuantLabels(t *testing.T) {
 	for i, name := range names {
 		if report.Quants[i].Quant != name {
 			t.Errorf("Quants[%d].Quant = %q, want %q", i, report.Quants[i].Quant, name)
+		}
+	}
+}
+
+func TestAllCompanionsKeepsWeightSelection(t *testing.T) {
+	entries := []TreeEntry{}
+	for _, name := range []string{"model-Q4_K_M.gguf", "model-Q8_0.gguf", "mmproj-F16.gguf", "dflash/a.gguf", "dflash/b.gguf", "mtp-head.gguf", "README.md"} {
+		entries = append(entries, ggufFile(name, 100, testLFSOID))
+	}
+	req := planReq("Q4_K_M")
+	req.Options.Companions = []string{"all"}
+	plan, err := BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 4 || plan.Members[0].RelativePath != "model-Q4_K_M.gguf" {
+		t.Fatalf("members %v, err %v", plan.Members, err)
+	}
+	for i, m := range plan.Members[1:] {
+		if m.Role != RoleCompanion || m.RelativePath != entries[i+3].Path {
+			t.Errorf("unexpected companion %v", m)
 		}
 	}
 }

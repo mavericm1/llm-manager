@@ -45,7 +45,7 @@ llmmgr run "$ref" --explain
 
 ### Optional GGUF files and speculative decoding
 
-Interactive pulls offer the optional GGUF files found in the repository before downloading. In the TUI, toggle files with Space and confirm with Ctrl+S. In a terminal, enter file numbers or press Enter to skip. Use `--no-companions` to skip the prompt. Noninteractive pulls keep their previous defaults.
+Interactive pulls offer the optional GGUF files found in the repository before downloading. In the TUI, use Space on individual files or **Select all**, then confirm with Ctrl+S. In a terminal, enter file numbers, type `all`, or press Enter to skip. For scripts, `--companion all` downloads every optional GGUF companion for the selected weights. Use `--no-companions` to skip the prompt. Noninteractive pulls keep their previous defaults.
 
 `llmmgr quants` lists companion paths and sizes. Use `--companion` once per file. A kind (`dflash`, `mtp`, `lora`, or `imatrix`) selects a single match. If several match, use the exact repository path. For example, with a compatible model and drafter you can run
 

@@ -408,7 +408,21 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 }
 
 func appendCompanions(plan MemberPlan, base string, entries []TreeEntry, selectors []string) (MemberPlan, error) {
+	if len(selectors) == 1 && selectors[0] == "all" {
+		for _, e := range entries {
+			if e.Type == TreeTypeFile && CompanionKind(e.Path) != "" {
+				plan.Members = append(plan.Members, plannedMemberFor(base, plan.Org, plan.Repo, plan.ResolvedCommit, RoleCompanion, e))
+			}
+		}
+		if len(plan.Members) == 0 {
+			return MemberPlan{}, errors.New("no optional GGUF files available")
+		}
+		return plan, nil
+	}
 	for _, selector := range selectors {
+		if selector == "all" {
+			return MemberPlan{}, errors.New("use --companion all by itself")
+		}
 		var matches []TreeEntry
 		for _, e := range entries {
 			if e.Type != TreeTypeFile {

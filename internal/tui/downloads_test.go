@@ -1225,8 +1225,8 @@ func TestHubCompanionOnlyPicker(t *testing.T) {
 	}
 	for _, want := range []string{"dflash/head.gguf", ""} {
 		fm.findField("companions").onPick(m, fm)
-		pm := m.modal.(*paletteModal)
-		pm.actions[0].Run(m)
+		m.Update(tea.KeyMsg{Type: tea.KeySpace})
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 		if got := fm.findField("companions").text(); got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
@@ -1259,15 +1259,43 @@ func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m.Update(cmd())
 	f, ok := m.modal.(*formModal)
-	if !ok || len(f.fields) != 2 || f.fields[0].value || f.fields[1].value {
+	if !ok || len(f.fields) != 3 || f.fields[0].value || f.fields[1].value || f.fields[2].value {
 		t.Fatalf("expected two optional downloads, got %T, %s", m.modal, m.statusMsg)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeySpace})
-	if !strings.Contains(f.note(f), "1 selected") {
+	if !strings.Contains(f.note(f), "2 selected") || !f.fields[1].value || !f.fields[2].value {
+		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if f.fields[0].value || !strings.Contains(f.note(f), "1 selected") {
 		t.Fatal(f.note(f))
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.modal != nil {
 		t.Fatal("cancel did not close offer")
+	}
+}
+
+func TestCompanionChecklistSubmit(t *testing.T) {
+	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf"}, {RelativePath: "dflash/b.gguf"}, {RelativePath: "mtp.gguf"}}
+	for _, tc := range []struct {
+		toggles []int
+		want    string
+	}{
+		{[]int{0}, "dflash/a.gguf dflash/b.gguf mtp.gguf"},
+		{[]int{0, 2}, "dflash/a.gguf mtp.gguf"},
+		{[]int{1, 3}, "dflash/a.gguf mtp.gguf"},
+		{[]int{0, 0}, ""},
+	} {
+		got := "not submitted"
+		f := companionChecklist("hf:org/model", files, nil, func(_ *Model, paths []string) tea.Cmd { got = strings.Join(paths, " "); return nil })
+		for _, idx := range tc.toggles {
+			f.toggleBool(idx)
+		}
+		f.submitForm(nil)
+		if got != tc.want {
+			t.Errorf("toggles %v: got %q want %q", tc.toggles, got, tc.want)
+		}
 	}
 }

@@ -203,6 +203,7 @@ type formModal struct {
 	// per-label inline validation errors.
 	validate func(values map[string]string) map[string]string
 
+	onCancel func(*Model) tea.Cmd
 	// onSubmit receives the form values when the user submits.
 	onSubmit func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd
 
@@ -349,6 +350,9 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	switch keyMsg.Type {
 	case tea.KeyEsc, tea.KeyCtrlC:
 		f.blurAll()
+		if f.onCancel != nil {
+			return f.onCancel(m), true
+		}
 		return nil, true
 	case tea.KeyTab, tea.KeyDown:
 		f.blurAll()
@@ -671,6 +675,9 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 		return f.submitForm(m)
 	case col >= 12 && col < 20:
 		f.blurAll()
+		if f.onCancel != nil {
+			return f.onCancel(m), true
+		}
 		return nil, true
 	}
 	return nil, false

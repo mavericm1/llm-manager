@@ -237,6 +237,12 @@ filterable picker modal on submit rather than requiring you to type a
 filename — including when pulling directly from search results or other
 tabs.
 
+The optional GGUF checklist shows DFlash, MTP, LoRA and imatrix files.
+Use Space on **Select all** or individual files, then press Ctrl+S to
+confirm. You can clear individual files after selecting all. The total
+updates as you choose. Other weight quantizations and vision projectors
+stay separate.
+
 #### Hub → Downloads sub-view (`D` from Hub, `Esc` back; or `--tab downloads`)
 
 One table with **four kinds of rows**: **active** in-TUI downloads (running

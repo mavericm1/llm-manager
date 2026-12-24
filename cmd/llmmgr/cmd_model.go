@@ -31,7 +31,7 @@ func pullCommand(app *App, args []string) int {
 	skip := fs.Bool("no-companions", false, "skip the interactive offer of optional GGUF files")
 	only := fs.Bool("companions-only", false, "download selected companions without weights or model registration")
 	var companions stringListFlag
-	fs.Var(&companions, "companion", "optional GGUF: dflash, mtp, lora, imatrix or exact repository path (repeatable)")
+	fs.Var(&companions, "companion", "optional GGUF: all, or repeat with dflash, mtp, lora, imatrix or an exact path")
 	includeVision := fs.Bool("include-vision", false, "include the vision projector (mmproj) member")
 	mmproj := fs.String("mmproj", "", "projector disambiguator when the repository has several")
 	refresh := fs.Bool("refresh", false, "force the full pipeline even when a pinned set is already on disk")
@@ -114,18 +114,27 @@ func pullCommand(app *App, args []string) int {
 }
 
 func promptCompanions(app *App, files []aliases.FileSummary) ([]string, error) {
+	var total int64
 	_, _ = fmt.Fprintln(app.Stderr, "Optional GGUF files:")
 	for i, file := range files {
+		total += file.Size
 		_, _ = fmt.Fprintf(app.Stderr, "  %d. %s  %s  (%s)\n", i+1, aliases.CompanionKind(file.RelativePath), file.RelativePath, humanBytes(file.Size))
 	}
 	input := bufio.NewScanner(app.Stdin)
 	for {
-		_, _ = fmt.Fprint(app.Stderr, "Download which files? Enter numbers separated by spaces, or press Enter to skip: ")
+		_, _ = fmt.Fprintf(app.Stderr, "Choose file numbers (e.g. 1 3), all (%s), or Enter to skip: ", humanBytes(total))
 		if !input.Scan() {
 			if err := input.Err(); err != nil {
 				return nil, err
 			}
 			return nil, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(input.Text()), "all") {
+			selected := make([]string, len(files))
+			for i, file := range files {
+				selected[i] = file.RelativePath
+			}
+			return selected, nil
 		}
 		seen := map[int]bool{}
 		var selected []string
@@ -144,7 +153,7 @@ func promptCompanions(app *App, files []aliases.FileSummary) ([]string, error) {
 		if valid {
 			return selected, nil
 		}
-		_, _ = fmt.Fprintln(app.Stderr, "Invalid selection. Choose numbers from the list.")
+		_, _ = fmt.Fprintln(app.Stderr, "Invalid selection. Choose file numbers or type all.")
 	}
 }
 

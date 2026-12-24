@@ -235,7 +235,7 @@ usage: llmmgr pull [options] <model-ref>
 
 options:
   -companion value
-    	optional GGUF: dflash, mtp, lora, imatrix or exact repository path (repeatable)
+    	optional GGUF: all, or repeat with dflash, mtp, lora, imatrix or an exact path
   -companions-only
     	download selected companions without weights or model registration
   -gguf-file string
