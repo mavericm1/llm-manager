@@ -25,7 +25,22 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
-var sharedCLIProber = &hwdetect.Prober{CacheTTL: time.Hour}
+var (
+	sharedCLIProbersMu sync.Mutex
+	sharedCLIProbers   = map[string]*hwdetect.Prober{}
+)
+
+func testCLIProber() *hwdetect.Prober {
+	path := os.Getenv("PATH")
+	sharedCLIProbersMu.Lock()
+	defer sharedCLIProbersMu.Unlock()
+	p, ok := sharedCLIProbers[path]
+	if !ok {
+		p = &hwdetect.Prober{CacheTTL: time.Hour}
+		sharedCLIProbers[path] = p
+	}
+	return p
+}
 
 // ---------------------------------------------------------------------------
 // Test App wiring.
@@ -66,7 +81,7 @@ func newTestApp(t *testing.T) *App {
 		Date:                  "test",
 		AllowInsecureLoopback: true,
 		DisableEmbeddedKeys:   true,
-		prober:                sharedCLIProber,
+		prober:                testCLIProber(),
 	}
 	if err := app.loadConfig(); err != nil {
 		t.Fatalf("load config: %v", err)

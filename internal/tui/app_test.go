@@ -2,7 +2,9 @@ package tui
 
 import (
 	"context"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +24,22 @@ import (
 // the viewer g/G navigation and the secret-redaction guarantee (no token
 // or API key value ever reaches a rendered frame).
 
-var sharedTUIProber = &hwdetect.Prober{CacheTTL: time.Hour}
+var (
+	sharedTUIProbersMu sync.Mutex
+	sharedTUIProbers   = map[string]*hwdetect.Prober{}
+)
+
+func testTUIProber() *hwdetect.Prober {
+	path := os.Getenv("PATH")
+	sharedTUIProbersMu.Lock()
+	defer sharedTUIProbersMu.Unlock()
+	p, ok := sharedTUIProbers[path]
+	if !ok {
+		p = &hwdetect.Prober{CacheTTL: time.Hour}
+		sharedTUIProbers[path] = p
+	}
+	return p
+}
 
 // newTestModel builds a Model over a temp-rooted service and sizes it.
 func newTestModel(t *testing.T, tab Tab) *Model {
@@ -36,7 +53,7 @@ func newTestModel(t *testing.T, tab Tab) *Model {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	svc.prober = sharedTUIProber
+	svc.prober = testTUIProber()
 	m := New(svc, NewRuntimeManager(svc), tab)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	model := updated.(*Model)

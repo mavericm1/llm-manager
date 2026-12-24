@@ -126,12 +126,11 @@ func TestStartServerAppliesConfigRouterOverrides(t *testing.T) {
 	}
 	defer func() { _ = rt.StopServer(ctx) }()
 
-	// A 2 MiB body exceeds the 1 MiB config.toml router.max_body_mb override
-	// (whereas the built-in default is 16 MiB) and must answer HTTP 413.
+	// A body just over 1 MiB exceeds the 1 MiB config.toml router.max_body_mb
+	// override (whereas the built-in default is 16 MiB) and must answer HTTP 413.
 	addr := rt.ServerStatus().Address
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	bigBody := strings.NewReader(`{"model":"x","messages":[{"role":"user","content":"` + strings.Repeat("a", 2<<20) + `"}]}`)
-	resp, err := client.Post("http://"+addr+"/v1/chat/completions", "application/json", bigBody)
+	bigBody := strings.NewReader(`{"model":"x","messages":[{"role":"user","content":"` + strings.Repeat("a", (1<<20)+4096) + `"}]}`)
+	resp, err := http.Post("http://"+addr+"/v1/chat/completions", "application/json", bigBody)
 	if err != nil {
 		t.Fatalf("POST /v1/chat/completions: %v", err)
 	}
