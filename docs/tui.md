@@ -237,18 +237,18 @@ filterable picker modal on submit rather than requiring you to type a
 filename — including when pulling directly from search results or other
 tabs.
 
-Press **p** on a search result to list optional files before downloading.
-The checklist below the model reference includes DFlash, MTP, LoRA and
-imatrix files plus optional GGUF repository support files such as
-`config.json`, `generation_config.json`, `params` and `template`. Support files
-are saved alongside the weights and do not change engine settings.
-The same checklist appears when pulling a specific quant. If you see a
+Press **p** on a search result or quant to open **Pull model**. Click
+**Companion files** or focus it and press Enter to open the checklist.
+Space toggles individual files or **Select all**. Ctrl+S applies the selection
+and returns to the pull form. Esc discards submenu edits. The form shows the
+selected count and total size. Press Ctrl+S on the pull form to start downloading.
+
+The checklist includes DFlash, MTP, LoRA and imatrix files plus optional
+support files such as `config.json`, `generation_config.json`, `params` and
+`template`. Support files do not change engine settings. Other weight
+quantizations and vision projectors stay separate. If you see a
 **companions** text field, click **[Pick]** or press Ctrl+L to check the
 current reference.
-Use Space on **Select all** or individual files, then press Ctrl+S to
-start the pull. Esc returns without downloading. You can clear individual files after selecting all. The total
-updates as you choose. Other weight quantizations and vision projectors
-stay separate.
 
 #### Hub → Downloads sub-view (`D` from Hub, `Esc` back; or `--tab downloads`)
 

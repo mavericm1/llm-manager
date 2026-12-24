@@ -602,7 +602,7 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 }
 
 func (m *Model) companionPullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string, available []aliases.FileSummary, saved PullOpts) tea.Cmd {
-	var selectedFiles func(map[string]bool) []string
+	selectedFiles := saved.Companions
 	var mmprojField formField
 	multiProjector := len(projectors) > 1
 	switch {
@@ -646,13 +646,9 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 				// the live member transfer of THIS pull by reference.
 				Label: ref,
 			}
-			if selectedFiles != nil {
-				opts.Companions = selectedFiles(checks)
+			if len(available) > 0 {
+				opts.Companions = selectedFiles
 				opts.offered = true
-				if opts.CompanionsOnly && len(opts.Companions) == 0 {
-					m.setStatus("No companions selected")
-					return nil
-				}
 			}
 			if opts.CompanionsOnly {
 				opts.GGUFFile = ""
@@ -677,9 +673,32 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 		},
 	}
 	if len(available) > 0 {
-		f.title = "Pull model · optional companions"
-		selectedFiles = addCompanionFields(f, 1, available, saved.Companions)
+		f.title = "Pull model"
+		summary := func() string {
+			var size int64
+			for _, file := range available {
+				if slices.Contains(selectedFiles, file.RelativePath) {
+					size += file.Size
+				}
+			}
+			return fmt.Sprintf("[ Choose · %d of %d selected · %s ]", len(selectedFiles), len(available), HumanBytes(size))
+		}
+		action := formField{Kind: fieldAction, Label: "Companion files", pickLabel: summary(), Hint: "Enter to select optional files", onPick: func(m *Model, parent *formModal) tea.Cmd {
+			picker := companionChecklist(prefillRef, available, selectedFiles, func(m *Model, paths []string) tea.Cmd {
+				selectedFiles = paths
+				field := parent.findField("Companion files")
+				field.pickLabel = summary()
+				field.Error = ""
+				return m.openModal(parent)
+			})
+			picker.onCancel = func(m *Model) tea.Cmd { return m.openModal(parent) }
+			return m.openModal(picker)
+		}}
+		f.fields = slices.Insert(f.fields, 1, action)
 		f.validate = func(values map[string]string) map[string]string {
+			if f.findField("companions-only").value && len(selectedFiles) == 0 {
+				return map[string]string{"Companion files": "Select at least one file for a companions-only pull."}
+			}
 			ref := strings.TrimSpace(values["model ref"])
 			if ref != prefillRef {
 				original, err := aliases.ParseRef(prefillRef)
@@ -803,15 +822,7 @@ func (m *Model) offerCompanions(ref string, opts PullOpts, files []aliases.FileS
 // The master checkbox mirrors the individual files. Submit exact paths so
 // resuming a transfer cannot silently expand the selection.
 func companionChecklist(ref string, files []aliases.FileSummary, selected []string, submit func(*Model, []string) tea.Cmd) *formModal {
-	f := &formModal{title: "Optional companion files · " + truncateLine(ref, 42)}
-	paths := addCompanionFields(f, 0, files, selected)
-	f.onSubmit = func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
-		return submit(m, paths(checks))
-	}
-	return f
-}
-
-func addCompanionFields(form *formModal, offset int, files []aliases.FileSummary, selected []string) func(map[string]bool) []string {
+	form := &formModal{title: "Companion files · " + truncateLine(ref, 42)}
 	counts := map[string]int{}
 	var totalBytes int64
 	for _, file := range files {
@@ -833,14 +844,10 @@ func addCompanionFields(form *formModal, offset int, files []aliases.FileSummary
 		fields = append(fields, field)
 		fields[0].value = fields[0].value && checked
 	}
-	form.fields = slices.Insert(form.fields, offset, fields...)
-	end := offset + len(fields)
+	form.fields = fields
 	form.onBoolToggle = func(f *formModal, idx int) {
-		if idx < offset || idx >= end {
-			return
-		}
-		group := f.fields[offset:end]
-		if idx == offset {
+		group := f.fields
+		if idx == 0 {
 			for i := 1; i < len(group); i++ {
 				group[i].value = group[0].value
 			}
@@ -851,7 +858,7 @@ func addCompanionFields(form *formModal, offset int, files []aliases.FileSummary
 	form.note = func(f *formModal) string {
 		var total int64
 		count := 0
-		for i, field := range f.fields[offset+1 : end] {
+		for i, field := range f.fields[1:] {
 			if field.value {
 				count++
 				total += files[i].Size
@@ -859,15 +866,16 @@ func addCompanionFields(form *formModal, offset int, files []aliases.FileSummary
 		}
 		return fmt.Sprintf("%d selected · %s extra · Space toggles · Ctrl+S confirms", count, HumanBytes(total))
 	}
-	return func(checks map[string]bool) []string {
+	form.onSubmit = func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
 		var paths []string
 		for i, field := range fields[1:] {
 			if checks[field.Label] {
 				paths = append(paths, files[i].RelativePath)
 			}
 		}
-		return paths
+		return submit(m, paths)
 	}
+	return form
 }
 
 // startPullJob executes a model pull in the background with live progress,

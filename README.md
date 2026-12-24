@@ -45,7 +45,7 @@ llmmgr run "$ref" --explain
 
 ### Optional GGUF files and speculative decoding
 
-Interactive GGUF pulls offer optional files before downloading, including draft models, adapters, and support files such as `config.json`, `generation_config.json`, `params` and `template`. In the TUI, use Space on individual files or **Select all**, then confirm with Ctrl+S. In a terminal, enter file numbers, type `all`, or press Enter to skip. For scripts, `--companion all` downloads every listed companion for the selected weights. Use `--no-companions` to skip the prompt. Noninteractive pulls keep their previous defaults.
+Interactive GGUF pulls offer optional files before downloading, including draft models, adapters, and support files such as `config.json`, `generation_config.json`, `params` and `template`. In Hub, open **Companion files** from the pull form. Use Space on individual files or **Select all**, then Ctrl+S to apply. Press Ctrl+S again in the pull form to download. In a terminal, enter file numbers, type `all`, or press Enter to skip. For scripts, `--companion all` downloads every listed companion for the selected weights. Use `--no-companions` to skip the prompt. Noninteractive pulls keep their previous defaults.
 
 `llmmgr quants` lists companion paths and sizes. Use `--companion` once per file. A kind (`dflash`, `mtp`, `lora`, or `imatrix`) selects a single match. If several match, use the exact repository path. For example, with a compatible model and drafter you can run
 

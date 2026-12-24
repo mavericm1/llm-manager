@@ -1223,12 +1223,19 @@ func TestHubCompanionOnlyPicker(t *testing.T) {
 	if !fm.findField("companions-only").value || fm.findField("model ref").text() != "hf:test/drafts@"+commit {
 		t.Fatal("expected pinned companion-only pull")
 	}
-	if fm.fields[2].Hint != "dflash/head.gguf" {
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != fm || fm.findField("Companion files").Error == "" {
+		t.Fatal("expected missing file error")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	picker := m.modal.(*formModal)
+	if picker.fields[1].Hint != "dflash/head.gguf" {
 		t.Fatal("missing companion")
 	}
-	fm.toggleBool(1)
-	if !fm.fields[2].value || !fm.findField("companions-only").value {
-		t.Fatal("select all should only affect companion files")
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != fm || !fm.findField("companions-only").value || !strings.Contains(fm.view(100, 24), "1 of 1 selected") {
+		t.Fatal("missing companion-only selection")
 	}
 }
 
@@ -1265,26 +1272,29 @@ func TestHubSearchPullCompanions(t *testing.T) {
 	if cmd != nil {
 		m.Update(cmd())
 	}
-	f, ok := m.modal.(*formModal)
-	if !ok || f.findField("Select all") == nil {
-		t.Fatalf("Search Pull did not show companions: %T %s", m.modal, m.statusMsg)
+	parent, ok := m.modal.(*formModal)
+	if !ok || parent.findField("Companion files") == nil || parent.findField("Select all") != nil || !strings.Contains(parent.view(100, 24), "0 of 2 selected") {
+		t.Fatalf("expected companion submenu: %T %s", m.modal, m.statusMsg)
 	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	f := m.modal.(*formModal)
 	view := f.view(100, 24)
 	for _, label := range []string{"Select all", "mtp-head.gguf", "dflash/head.gguf", "0 selected"} {
 		if !strings.Contains(view, label) {
 			t.Fatalf("missing %q in %s", label, view)
 		}
 	}
-	if f.findField("model ref").text() != "hf:testorg/demo@"+strings.Repeat("a", 40) {
+	if parent.findField("model ref").text() != "hf:testorg/demo@"+strings.Repeat("a", 40) {
 		t.Fatal("missing pinned revision")
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+
 	m.Update(tea.KeyMsg{Type: tea.KeySpace})
 	if !strings.Contains(f.note(f), "2 selected") {
 		t.Fatal(f.note(f))
 	}
 	for _, label := range []string{"include-vision", "refresh", "companions-only"} {
-		if f.findField(label).value {
+		if parent.findField(label).value {
 			t.Fatalf("Select all changed %s", label)
 		}
 	}
@@ -1292,6 +1302,19 @@ func TestHubSearchPullCompanions(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeySpace})
 	if f.findField("Select all").value || !strings.Contains(f.note(f), "1 selected") {
 		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != parent || !strings.Contains(parent.view(100, 24), "1 of 2 selected") {
+		t.Fatal("missing selection summary")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !m.modal.(*formModal).fields[2].value {
+		t.Fatal("missing saved selection")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != parent || !strings.Contains(parent.view(100, 24), "1 of 2 selected") {
+		t.Fatal("cancel changed selection")
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.modal != nil || m.hub.inQuants {

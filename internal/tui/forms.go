@@ -642,7 +642,7 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 			if r == 0 && field.onPick != nil {
 				lineW := lipglossWidth(f.fieldLine(i, i == f.cursor))
 				btnW := lipglossWidth(field.pickButton())
-				if col >= lineW-btnW && col < lineW {
+				if (field.Kind == fieldAction || col >= lineW-btnW) && col < lineW {
 					f.blurAll()
 					f.cursor = i
 					return field.onPick(m, f), false
