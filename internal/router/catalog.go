@@ -50,6 +50,10 @@ type CatalogEntry struct {
 	NativeAPIs NativeAPIs
 	// EmbeddingMode includes adapter-specific flags in existing profiles.
 	EmbeddingMode bool
+	// Ranking workloads cannot also serve ordinary generation.
+	RankingMode bool
+	// AudioOnlyProjector suppresses vision inference from mmproj presence.
+	AudioOnlyProjector bool
 	// Provisioned reports whether the model file set and engine are
 	// locally available. Unprovisioned entries return actionable 503s.
 	Provisioned bool

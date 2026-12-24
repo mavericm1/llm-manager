@@ -10,6 +10,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -54,14 +55,21 @@ func embeddingMode(w adapters.Workload) bool {
 	return false
 }
 
-// Resolve once alongside the adapter capabilities, before catalog publication.
-func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
-	e := w.Engine
+func reviewedAPIs(a adapters.Adapter, e adapters.EngineRef) router.NativeAPIs {
 	build, ok := reviewedBuilds[e.Name]
 	if !ok || e.Adapter != build.adapter || e.AdapterVersion != 1 || !slices.Contains(build.versions, e.Version) {
 		return 0
 	}
-	if a == nil || a.Name() != e.Adapter || a.Version() != e.AdapterVersion || e.Origin == adapters.OriginExternal || embeddingMode(w) {
+	if a == nil || a.Name() != e.Adapter || a.Version() != e.AdapterVersion || e.Origin == adapters.OriginExternal {
+		return 0
+	}
+	return build.apis
+}
+
+// Resolve once alongside the adapter capabilities, before catalog publication.
+func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
+	e := w.Engine
+	if embeddingMode(w) {
 		return 0
 	}
 	switch e.Adapter {
@@ -78,5 +86,68 @@ func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
 			}
 		}
 	}
-	return build.apis
+	return reviewedAPIs(a, e)
+}
+
+// resolveAdditionalAPIs runs once per catalog load. Do not trust tags,
+// filenames, or an mmproj member alone as evidence of a model capability.
+func resolveAdditionalAPIs(entry *router.CatalogEntry) {
+	w := entry.Workload
+	e := w.Engine
+	if e.Adapter != llama.AdapterName && e.Adapter != ikllama.AdapterName {
+		entry.NativeAPIs |= sdNativeAPIs(w)
+		return
+	}
+	entry.RankingMode = llama.RankingMode(w)
+	if entry.RankingMode {
+		entry.NativeAPIs = 0
+	}
+	if w.ModelSet.Format != "gguf" {
+		return
+	}
+	path, err := w.PrimaryWeightsPath()
+	if err != nil {
+		return
+	}
+	info, err := gguf.ParseFile(path)
+	if err != nil || info.Architecture == "" || info.Architecture != w.ModelSet.Metadata.Architecture {
+		return
+	}
+	if info.IsRanker || entry.RankingMode {
+		entry.RankingMode = true
+		entry.NativeAPIs = 0
+		if reviewedAPIs(entry.Adapter, e) != 0 && e.Adapter == llama.AdapterName && info.IsRanker && info.Architecture == "qwen3" && llama.SupportsRanking(w) {
+			entry.NativeAPIs = router.Rerank
+		}
+		return
+	}
+	var mm gguf.Info
+	if projector, ok := w.MMProjPath(); ok {
+		if meta, err := gguf.ParseFile(projector); err == nil && meta.Architecture == "clip" {
+			mm = meta
+			entry.AudioOnlyProjector = !mm.VisionInput && (mm.AudioInput || mm.AudioOutput)
+		}
+	}
+	if info.IsDecision || entry.NativeAPIs == 0 || len(w.Options.ExtraArgs) != 0 || w.PublicModelID == "unknown" {
+		return
+	}
+	entry.NativeAPIs |= router.LlamaCompletion
+	if e.Adapter == ikllama.AdapterName {
+		return
+	}
+	if info.HasFIM {
+		entry.NativeAPIs |= router.LlamaInfill
+	}
+	if e.Name != "llama.cpp" || info.Architecture != "lfm3" {
+		return
+	}
+	if mm.ProjectorType != "" {
+		return
+	}
+	if mm.AudioInput && mm.AudioType == "lfm3a" {
+		entry.NativeAPIs |= router.Transcription | router.Realtime
+	}
+	if mm.AudioOutput && mm.AudioGenType == "lfm3a_gen" {
+		entry.NativeAPIs |= router.Speech
+	}
 }

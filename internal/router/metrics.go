@@ -61,7 +61,7 @@ type routeMetrics struct {
 	active                                     atomic.Int64
 }
 
-// EndpointMetrics describes one registered POST route, including requests
+// EndpointMetrics describes one registered inference route, including requests
 // rejected before admission. DurationSeconds sums complete request lifetimes.
 type EndpointMetrics struct {
 	Path            string  `json:"path"`
@@ -316,7 +316,7 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 		{"requests_total", "counter", "Inference attempts.", func(m EndpointMetrics) any { return m.Requests }},
 		{"errors_total", "counter", "Failed or interrupted attempts.", func(m EndpointMetrics) any { return m.Errors }},
 		{"canceled_total", "counter", "Client cancellations.", func(m EndpointMetrics) any { return m.Canceled }},
-		{"streams_total", "counter", "SSE responses started.", func(m EndpointMetrics) any { return m.Streams }},
+		{"streams_total", "counter", "SSE responses and WebSocket sessions started.", func(m EndpointMetrics) any { return m.Streams }},
 		{"active", "gauge", "Active inference requests.", func(m EndpointMetrics) any { return m.Active }},
 		{"duration_seconds_total", "counter", "Cumulative request duration including streaming.", func(m EndpointMetrics) any { return m.DurationSeconds }},
 	} {
