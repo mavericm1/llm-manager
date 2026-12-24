@@ -465,6 +465,7 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 		return "", "", fmt.Errorf("installer: create staging dir: %w", err)
 	}
 	format := artifact.ArchiveFormat
+	extractRoot := staged
 	var lock []byte
 	if artifact.Linkage == store.LinkageManagedPython {
 		lock, err = verifiedVLLMLock(artifact, archivePath)
@@ -472,13 +473,20 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 			_ = os.RemoveAll(staged)
 			return "", "", err
 		}
+		uvDir, uerr := os.MkdirTemp(staged, ".uv-bootstrap-")
+		if uerr != nil {
+			_ = os.RemoveAll(staged)
+			return "", "", fmt.Errorf("installer: create uv staging dir: %w", uerr)
+		}
+		defer func() { _ = os.RemoveAll(uvDir) }()
+		extractRoot = uvDir
 		format, archivePath = artifact.Companions[0].ArchiveFormat, companionPaths[0]
 	}
-	if err := Extract(ctx, format, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
+	if err := Extract(ctx, format, archivePath, extractRoot, artifact.ExecutablePath, limits); err != nil {
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
-	execPath := filepath.Join(staged, filepath.FromSlash(artifact.ExecutablePath))
+	execPath := filepath.Join(extractRoot, filepath.FromSlash(artifact.ExecutablePath))
 	if err := os.Chmod(execPath, 0o755); err != nil {
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: chmod %s: %w", execPath, err)

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -76,9 +77,21 @@ import (
 // NixOS (beside the extracted archive contents).
 const NixOSCompatFileName = "nixos-compat.json"
 
-// nixOSLoaderPath is the x86_64 glibc loader path whose NixOS stub-ld
-// replacement triggers the compatibility patch.
-const nixOSLoaderPath = "/lib64/ld-linux-x86-64.so.2"
+// nixOSLoaderPath returns the standard glibc loader path for the current
+// Linux architecture whose NixOS stub-ld replacement triggers patching.
+func nixOSLoaderPath() string {
+	if runtime.GOARCH == "arm64" {
+		return "/lib/ld-linux-aarch64.so.1"
+	}
+	return "/lib64/ld-linux-x86-64.so.2"
+}
+
+func nixOSLoaderName() string {
+	if runtime.GOARCH == "arm64" {
+		return "ld-linux-aarch64.so.1"
+	}
+	return "ld-linux-x86-64.so.2"
+}
 
 // NixOSCompatRecord is the audit record of one applied NixOS
 // compatibility patch. It lives inside the immutable install directory
@@ -138,19 +151,20 @@ func writeNixOSCompatRecord(dir string, rec NixOSCompatRecord) error {
 // "stub-ld". Any other state (no file, a real ELF loader, a non-stub
 // symlink) is a plain "no".
 func isNixOSStubLD() (bool, error) {
-	fi, err := os.Lstat(nixOSLoaderPath)
+	loaderPath := nixOSLoaderPath()
+	fi, err := os.Lstat(loaderPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
-		return false, fmt.Errorf("installer: inspect %s: %w", nixOSLoaderPath, err)
+		return false, fmt.Errorf("installer: inspect %s: %w", loaderPath, err)
 	}
 	if fi.Mode()&os.ModeSymlink == 0 {
 		return false, nil
 	}
-	target, err := os.Readlink(nixOSLoaderPath)
+	target, err := os.Readlink(loaderPath)
 	if err != nil {
-		return false, fmt.Errorf("installer: readlink %s: %w", nixOSLoaderPath, err)
+		return false, fmt.Errorf("installer: readlink %s: %w", loaderPath, err)
 	}
 	return strings.Contains(target, "stub-ld"), nil
 }
@@ -159,8 +173,7 @@ func isNixOSStubLD() (bool, error) {
 // as the patched PT_INTERP:
 //
 //  1. $NIX_LD — the explicit loader path, when it names a regular file.
-//  2. $NIX_GLIBC_LIB — a glibc lib directory containing
-//     ld-linux-x86-64.so.2.
+//  2. $NIX_GLIBC_LIB — a glibc lib directory containing the arch loader.
 //  3. The PT_INTERP of a NixOS system binary (readelf -l), which is the
 //     nix store glibc loader the system itself uses.
 func discoverNixGLibcLinker(ctx context.Context) (string, error) {
@@ -170,7 +183,7 @@ func discoverNixGLibcLinker(ctx context.Context) (string, error) {
 		}
 	}
 	if v := strings.TrimSpace(os.Getenv("NIX_GLIBC_LIB")); v != "" {
-		cand := filepath.Join(v, "ld-linux-x86-64.so.2")
+		cand := filepath.Join(v, nixOSLoaderName())
 		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
 			return cand, nil
 		}

@@ -657,6 +657,16 @@ func TestVLLMExclusiveGPU(t *testing.T) {
 	if _, err := PlanPlacementForCapacity(l, req); err != nil {
 		t.Fatal(err)
 	}
+	// PolicyTensorSplit must still place an ExclusiveGPU workload on one free GPU.
+	l2 := mustNewLedger(t, testGPU(0, 24*testGib), testGPU(1, 24*testGib))
+	tsPlan := mustPlan(t, l2, PlacementRequest{Backend: "cuda", Policy: PolicyTensorSplit, Estimate: est(testGib), ExclusiveGPU: true})
+	if len(tsPlan.GPUs) != 1 || tsPlan.GPUs[0].VRAMBytes != 24*testGib {
+		t.Fatalf("tensor-split exclusive GPU plan = %+v", tsPlan)
+	}
+	// PolicyCPUOnly must reject ExclusiveGPU rather than booking host RAM while running on GPU 0.
+	if _, err := PlanPlacement(l2, PlacementRequest{Backend: "cuda", Policy: PolicyCPUOnly, Estimate: est(testGib), ExclusiveGPU: true}); !errors.Is(err, ErrPlacementImpossible) {
+		t.Fatalf("cpu-only exclusive GPU: got %v, want ErrPlacementImpossible", err)
+	}
 }
 
 func TestVLLMPlacementBackends(t *testing.T) {

@@ -1,19 +1,23 @@
 package installer
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -22,28 +26,105 @@ const vllmPython = "python/bin/python3.12"
 const vllmEntry = "python/lib/python3.12/site-packages/vllm/entrypoints/cli/main.py"
 const vllmMetalEntry = "python/lib/python3.12/site-packages/vllm_metal/__init__.py"
 
-//go:embed vllm-*-requirements.txt
-var vllmLocks embed.FS
+//go:embed vllm-locks.tar.zst
+var vllmLocksArchive []byte
 
-// Only byte-identical shipped recipes may bootstrap a direct installation.
-func vllmLock(variant, recipeSHA string) []byte {
-	if !strings.HasPrefix(variant, "prebuilt-") {
-		return nil
+var (
+	vllmLockDigestsOnce sync.Once
+	vllmLockDigests     map[string]string
+)
+
+func loadVLLMLockDigests() map[string]string {
+	vllmLockDigestsOnce.Do(func() {
+		vllmLockDigests = map[string]string{}
+		zr, err := zstd.NewReader(bytes.NewReader(vllmLocksArchive))
+		if err != nil {
+			return
+		}
+		defer zr.Close()
+		tr := tar.NewReader(zr)
+		h := sha256.New()
+		for {
+			hdr, err := tr.Next()
+			if err != nil {
+				break
+			}
+			if hdr.Typeflag != tar.TypeReg {
+				continue
+			}
+			h.Reset()
+			if _, err := io.Copy(h, tr); err != nil {
+				continue
+			}
+			vllmLockDigests[hdr.Name] = fmt.Sprintf("%x", h.Sum(nil))
+		}
+	})
+	return vllmLockDigests
+}
+
+func readVLLMLockFromArchive(name string) ([]byte, bool) {
+	zr, err := zstd.NewReader(bytes.NewReader(vllmLocksArchive))
+	if err != nil {
+		return nil, false
 	}
+	defer zr.Close()
+	tr := tar.NewReader(zr)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			return nil, false
+		}
+		if hdr.Typeflag == tar.TypeReg && hdr.Name == name {
+			data, err := io.ReadAll(tr)
+			return data, err == nil
+		}
+	}
+}
+
+func vllmRecipeFamily(variant string) string {
 	family := "recipes/vllm"
-	if i := strings.LastIndex(variant, "-v"); i >= 0 {
-		family += variant[i:]
+	for i := len(variant) - 2; i >= 0; i-- {
+		if variant[i] == '-' && variant[i+1] == 'v' && i+2 < len(variant) && variant[i+2] >= '0' && variant[i+2] <= '9' {
+			return family + variant[i:]
+		}
 	}
+	return family
+}
+
+func vllmLockDigest(variant, recipeSHA string) (name, digest string, ok bool) {
+	if !strings.HasPrefix(variant, "prebuilt-") {
+		return "", "", false
+	}
+	family := vllmRecipeFamily(variant)
 	src, err := llmmanager.EmbeddedRecipes.ReadFile(family + "/source.toml")
 	if err != nil {
-		return nil
+		return "", "", false
 	}
 	doc, err := llmmanager.EmbeddedRecipes.ReadFile(family + "/" + variant + ".toml")
 	if err != nil || PrebuiltRecipeSHA256(src, doc) != recipeSHA {
+		return "", "", false
+	}
+	name = "vllm-" + strings.TrimPrefix(variant, "prebuilt-") + "-requirements.txt"
+	digest, ok = loadVLLMLockDigests()[name]
+	if !ok || !bytes.Contains(doc, []byte(digest)) {
+		return "", "", false
+	}
+	return name, digest, true
+}
+
+func hasVLLMLock(variant, recipeSHA string) bool {
+	_, _, ok := vllmLockDigest(variant, recipeSHA)
+	return ok
+}
+
+// Only byte-identical shipped recipes may bootstrap a direct installation.
+func vllmLock(variant, recipeSHA string) []byte {
+	name, digest, ok := vllmLockDigest(variant, recipeSHA)
+	if !ok {
 		return nil
 	}
-	lock, err := vllmLocks.ReadFile("vllm-" + strings.TrimPrefix(variant, "prebuilt-") + "-requirements.txt")
-	if err != nil || !bytes.Contains(doc, []byte(fmt.Sprintf("%x", sha256.Sum256(lock)))) {
+	lock, ok := readVLLMLockFromArchive(name)
+	if !ok || fmt.Sprintf("%x", sha256.Sum256(lock)) != digest {
 		return nil
 	}
 	return lock
@@ -64,7 +145,7 @@ func vllmInterpreter(root, backend string) string { return vllmPath(root, vllmPy
 
 func checkVLLMRecipe(ctx context.Context, recipe *parsedPrebuiltRecipe, skipPatch bool) error {
 	a := recipe.artifact
-	if vllmLock(a.Variant, recipe.recipeSHA256) == nil || len(recipe.companions) != a.ManagedCompanionCount()-1 {
+	if !hasVLLMLock(a.Variant, recipe.recipeSHA256) || len(recipe.companions) != a.ManagedCompanionCount()-1 {
 		return errNoPythonAdapter
 	}
 	return checkVLLMHost(ctx, a, skipPatch)
@@ -183,7 +264,10 @@ func prepareVLLM(ctx context.Context, root, uv string, archives []string, backen
 		// They need the same host loader as the private interpreter.
 		for _, tool := range []string{"ptxas", "ptxas-blackwell", "cuobjdump", "nvdisasm"} {
 			binary := filepath.Join(prefix, "lib/python3.12/site-packages/triton/backends/nvidia/bin", tool)
-			if err := run("patchelf", "--set-interpreter", rec.Interpreter, "--set-rpath", rec.RunPath, binary); err != nil {
+			if _, err := os.Stat(binary); os.IsNotExist(err) {
+				continue
+			}
+			if err := run("patchelf", "--force-rpath", "--set-interpreter", rec.Interpreter, "--set-rpath", rec.RunPath, binary); err != nil {
 				return "", false, fmt.Errorf("vllm: patch %s: %w", tool, err)
 			}
 		}

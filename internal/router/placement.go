@@ -213,6 +213,9 @@ func planPlacement(ledger *ResourceLedger, req PlacementRequest, accountReservat
 
 	// CPU placement: backend "cpu" or an explicit cpu-only policy.
 	if req.Backend == "cpu" || policy == PolicyCPUOnly {
+		if req.ExclusiveGPU {
+			return PlacementPlan{}, fmt.Errorf("router: %s exclusive GPU workload cannot use cpu-only placement: %w", req.Backend, ErrPlacementImpossible)
+		}
 		return planCPUPlacement(devices, need, accountReservations)
 	}
 	// Apple Silicon Metal uses unified system memory (host-ram) when no
@@ -320,10 +323,10 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 		extraContext = vulkanExtraGPUContextBytes
 	}
 
-	// PolicySingleFirst: smallest sufficient capacity wins (packs small
-	// models onto one GPU, leaving larger GPUs free for bigger models);
-	// tie-break lower GPUIndex.
-	if policy == PolicySingleFirst {
+	// PolicySingleFirst (and exclusive single-GPU workloads under any GPU
+	// policy): smallest sufficient capacity wins (packs small models onto one
+	// GPU, leaving larger GPUs free for bigger models); tie-break lower GPUIndex.
+	if policy == PolicySingleFirst || req.ExclusiveGPU {
 		best := -1
 		for i := range candidates {
 			cap := deviceCapacityFor(candidates[i], accountReservations)

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 from urllib.parse import quote
@@ -13,6 +15,38 @@ from urllib.parse import quote
 import check_upstream as upstream
 import prebuilt_artifacts as artifacts
 import update_prebuilt as updater
+
+
+LOCKS_ARCHIVE = "vllm-locks.tar.zst"
+
+
+def pack_locks_archive(lock_dir: Path, dest: Path) -> bytes:
+    """Build a deterministic zstd-compressed tar of all vllm-*-requirements.txt files."""
+    files = sorted(lock_dir.glob("vllm-*-requirements.txt"), key=lambda p: p.name)
+    if not files:
+        raise ValueError(f"no vllm-*-requirements.txt files found in {lock_dir}")
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:") as tf:
+        for path in files:
+            data = path.read_bytes()
+            info = tarfile.TarInfo(name=path.name)
+            info.size = len(data)
+            info.mtime = 0
+            info.mode = 0o644
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            tf.addfile(info, io.BytesIO(data))
+    try:
+        from compression import zstd
+        compressed = zstd.compress(raw.getvalue(), level=19)
+    except ImportError:
+        res = subprocess.run(["zstd", "-q", "-19", "-"], input=raw.getvalue(),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        compressed = res.stdout
+    artifacts.atomic_write_bytes(dest, compressed)
+    return compressed
 
 
 # Keep the wheel ABI and glibc floors tied to the approved recipe platforms.
@@ -74,7 +108,8 @@ def matched_wheels(release, metal):
 def rocm_stack(version, commit, transport):
     base = f"{ROCM_INDEX}/{version}"
     indexes = transport.get_text(base + "/")
-    for stack in sorted(set(re.findall(r'href="(rocm\d+)/"', indexes)), reverse=True):
+    for stack in sorted(set(re.findall(r'href="(rocm\d+)/"', indexes)),
+                        key=lambda name: int(name[4:]), reverse=True):
         index = f"{base}/{stack}/"
         html = transport.get_text(index + "vllm/")
         for abi in ("314", "312"):
@@ -154,6 +189,19 @@ def compile_lock(target, compat, python, requirements, indexes, expected, overri
     return body
 
 
+def _rocm_python(abi, current, cpu_python, recipes_root=None):
+    if abi == "312":
+        return cpu_python
+    if re.search(rf"/cpython-3\.{re.escape(abi[1:])}\.\d+%2B", current["urls"][0]):
+        return current
+    root = recipes_root or artifacts.DEFAULT_RECIPES_DIR
+    for cand in sorted(root.glob("vllm*/prebuilt-rocm*.toml")):
+        comp = tomllib.loads(cand.read_text())["prebuilt"]["companions"][0]
+        if re.search(rf"/cpython-3\.{re.escape(abi[1:])}\.\d+%2B", comp["urls"][0]):
+            return comp
+    return current
+
+
 def resolve(target, recipe, text, tag, wheels, commit, transport, asset_transport, cpu_python):
     compat = recipe["compatibility"]
     python = recipe["prebuilt"]["companions"][0]
@@ -162,10 +210,11 @@ def resolve(target, recipe, text, tag, wheels, commit, transport, asset_transpor
     if target == "rocm":
         index, stack, abi, sdk = rocm_stack(tag[1:], commit, transport)
         indexes.append(index)
-        if abi == "312":
-            text = text.replace(python["urls"][0], cpu_python["urls"][0])
-            text = text.replace(python["sha256"], cpu_python["sha256"])
-            python = cpu_python
+        desired = _rocm_python(abi, python, cpu_python)
+        if desired["urls"][0] != python["urls"][0]:
+            text = text.replace(python["urls"][0], desired["urls"][0])
+            text = text.replace(python["sha256"], desired["sha256"])
+            python = desired
         old = recipe["prebuilt"]["companions"][1]
         url = f"{AMD}/rocm-{sdk}.tar.gz"
         if url != old["urls"][0]:

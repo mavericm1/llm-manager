@@ -11,7 +11,10 @@ import (
 // startChild spawns cmd in its own process group on Darwin and attaches a
 // pipe-monitored watchdog so abrupt manager death (including SIGKILL)
 // terminates the engine process group instead of orphaning it.
-func startChild(cmd *exec.Cmd, _ bool) *ownedChild {
+func startChild(cmd *exec.Cmd, watchWorkers bool) *ownedChild {
+	if watchWorkers {
+		cmd.WaitDelay = 2 * time.Second
+	}
 	c := &ownedChild{
 		cmd:     cmd,
 		started: make(chan error, 1),
@@ -44,11 +47,15 @@ func startChild(cmd *exec.Cmd, _ bool) *ownedChild {
 				outcome.signal = signalName(ws.Signal())
 			}
 		}
-		// Disarm watchdog cleanly now that the child is reaped, and reap the
-		// watchdog process in the background.
-		_, _ = wdPipe.Write([]byte{watchdogCleanMsg})
-		_ = wdPipe.Close()
-		go func() { _ = wdCmd.Wait() }()
+		// Disarm watchdog cleanly unless workers may have survived a crash.
+		if !watchWorkers || outcome.err == nil {
+			_, _ = wdPipe.Write([]byte{watchdogCleanMsg})
+			_ = wdPipe.Close()
+			go func() { _ = wdCmd.Wait() }()
+		} else {
+			_ = wdPipe.Close()
+			_ = wdCmd.Wait()
+		}
 
 		c.exited <- outcome
 		close(c.reaped)

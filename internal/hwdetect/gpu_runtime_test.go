@@ -40,6 +40,17 @@ func TestGPURuntimeRequirements(t *testing.T) {
 	if err := host.CheckGPURuntime("llama.cpp", "sycl", nil, &store.SYCLInfo{RuntimeVersion: "2026.2"}, nil); err == nil || !strings.Contains(err.Error(), "libsycl.so.9") {
 		t.Fatalf("wrong oneAPI runtime: %v", err)
 	}
+	// vLLM bundles its own pinned SYCL and ROCm runtime wheels inside site-packages.
+	host.GPULibraries = nil
+	if err := host.CheckGPURuntime("vllm", "sycl", nil, &store.SYCLInfo{RuntimeVersion: "2026.1.2"}, nil); err != nil {
+		t.Fatalf("vllm bundled SYCL rejected: %v", err)
+	}
+	if err := host.CheckGPURuntime("vllm", "rocm", nil, nil, &store.ROCmInfo{RuntimeVersion: "10.0.0", GFXTargets: []string{"gfx1100"}}); err != nil {
+		t.Fatalf("vllm bundled ROCm rejected: %v", err)
+	}
+	if err := host.CheckGPURuntime("vllm", "rocm", nil, nil, &store.ROCmInfo{RuntimeVersion: "10.0.0", GFXTargets: []string{"gfx942"}}); err == nil || !strings.Contains(err.Error(), "gfx942") {
+		t.Fatalf("vllm mismatched ROCm GFXTargets accepted: %v", err)
+	}
 }
 
 func TestProbeGPULibraries(t *testing.T) {

@@ -309,6 +309,9 @@ def main():
                         artifacts.atomic_write_bytes(dest, path.read_bytes())
                 for name in old_locks - {p.name for p in lock_dir.iterdir()}:
                     (artifacts.LOCK_DIR / name).unlink()
+                vllm_locks.pack_locks_archive(
+                    artifacts.LOCK_DIR, artifacts.LOCK_DIR / vllm_locks.LOCKS_ARCHIVE
+                )
             real = artifacts.DEFAULT_RECIPES_DIR
             for path in real.glob("*/*.toml"):
                 if not (root / path.relative_to(real)).exists():

@@ -11,6 +11,7 @@ coverage.out
 
 # Downloads and temporary files
 *.tar.zst
+!internal/engines/installer/vllm-locks.tar.zst
 *.partial
 *.tmp
 

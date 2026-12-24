@@ -191,8 +191,8 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	// here exactly as in the registry path), the pinned executable digest
 	// and every companion digest.
 	revokedDigests := []string{digest, artifact.SHA256}
-	if lock := vllmLock(artifact.Variant, recipe.recipeSHA256); lock != nil {
-		revokedDigests = append(revokedDigests, fmt.Sprintf("%x", sha256.Sum256(lock)))
+	if _, lockDigest, ok := vllmLockDigest(artifact.Variant, recipe.recipeSHA256); ok {
+		revokedDigests = append(revokedDigests, lockDigest)
 	}
 	if artifact.ExecutableSHA256 != "" {
 		revokedDigests = append(revokedDigests, artifact.ExecutableSHA256)
@@ -471,10 +471,19 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 		_ = os.RemoveAll(staged)
 		return "", "", false, err
 	}
-	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, staged, artifact.ExecutablePath, limits); err != nil {
+	extractRoot := staged
+	if artifact.Linkage == store.LinkageManagedPython {
+		uvDir, uerr := os.MkdirTemp(staged, ".uv-bootstrap-")
+		if uerr != nil {
+			return fail(fmt.Errorf("installer: create uv staging dir: %w", uerr))
+		}
+		defer func() { _ = os.RemoveAll(uvDir) }()
+		extractRoot = uvDir
+	}
+	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, extractRoot, artifact.ExecutablePath, limits); err != nil {
 		return fail(fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err))
 	}
-	execPath := filepath.Join(staged, filepath.FromSlash(artifact.ExecutablePath))
+	execPath := filepath.Join(extractRoot, filepath.FromSlash(artifact.ExecutablePath))
 	if err := os.Chmod(execPath, 0o755); err != nil {
 		return fail(fmt.Errorf("installer: chmod %s: %w", execPath, err))
 	}
@@ -623,8 +632,8 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 		for _, comp := range artifact.Companions {
 			record.PythonInputSHA256 = append(record.PythonInputSHA256, comp.SHA256)
 		}
-		lock := vllmLock(artifact.Variant, recipe.recipeSHA256)
-		record.PythonInputSHA256 = append(record.PythonInputSHA256, artifact.SHA256, fmt.Sprintf("%x", sha256.Sum256(lock)))
+		_, lockDigest, _ := vllmLockDigest(artifact.Variant, recipe.recipeSHA256)
+		record.PythonInputSHA256 = append(record.PythonInputSHA256, artifact.SHA256, lockDigest)
 	}
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 		if doc.Installs == nil {

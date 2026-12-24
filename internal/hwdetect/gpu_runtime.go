@@ -45,6 +45,9 @@ func (s Snapshot) CheckGPURuntime(name, backend string, cuda *store.CudaInfo, sy
 		if sycl == nil {
 			return fmt.Errorf("missing SYCL requirements")
 		}
+		if name == "vllm" {
+			return nil
+		}
 		switch sycl.RuntimeVersion {
 		case "2025.3.3":
 			required = slices.Concat(intelCommon, intel2025)
@@ -59,6 +62,9 @@ func (s Snapshot) CheckGPURuntime(name, backend string, cuda *store.CudaInfo, sy
 		}
 		if len(rocm.GFXTargets) > 0 && !slices.ContainsFunc(s.ROCM.GPUs, func(g ROCmGPU) bool { return slices.Contains(rocm.GFXTargets, g.Name) }) {
 			return fmt.Errorf("no AMD GPU matches the compiled ROCm targets %v", rocm.GFXTargets)
+		}
+		if name == "vllm" {
+			return nil
 		}
 		switch rocm.RuntimeVersion {
 		case "6.4.4":
