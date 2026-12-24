@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added generic external inference server support configured via `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` (`schema = 1`) and selected explicitly under the `external:<name>` namespace across `run`, `catalog`, `serve`, `bench`, `optimize`, and `llmmgr tui` (never auto-selected by `--engine auto`).
+- Supports GGUF and safetensors local foreground HTTP servers with single-pass non-recursive template expansion (14 placeholders, 12 `optional_args` `when` conditions), sanitized environment restrictions, loopback-only no-redirect HTTP health checks, operator-declared OpenAI/Anthropic API capabilities, `upstream_model_id` translation, conservative multi-GPU/exclusive resource scheduling, deterministic config+executable workload identity digests, process-group worker cleanup, `SIGHUP` hot reload with last-known-good preservation, `llmmgr engine external list|show|validate|explain`, and TUI Engines/Run/Catalog integration. See [docs/external-engines.md](docs/external-engines.md).
+
 ## v0.5.8
 
 - `llmmgr serve` forwards native OpenAI Responses, Anthropic Messages and Anthropic token counting to compatible local engines. Responses and Messages support SSE. Both Anthropic routes accept the router key via `x-api-key` or Bearer authentication.

@@ -53,6 +53,11 @@ type ServerConfig struct {
 	Loader adapters.WorkloadLoader
 	// Workload is the resolved, validated workload to benchmark.
 	Workload adapters.Workload
+	// ModelID overrides the "model" field sent in /v1/chat/completions
+	// benchmark requests (e.g. an external adapter's translated
+	// upstream_model_id). When empty, falls back to Workload.PublicModelID
+	// and then "llmmgr-bench".
+	ModelID string
 	// ProfileName is the named runtime profile label ("" = ad-hoc CLI
 	// options); recorded on the record for traceability.
 	ProfileName string
@@ -201,7 +206,10 @@ func RunServerBenchmark(ctx context.Context, cfg ServerConfig) (Record, error) {
 	defer func() { stopHandle() }()
 
 	endpoint := handle.Endpoint()
-	modelID := benchModelID(cfg.Workload)
+	modelID := cfg.ModelID
+	if modelID == "" {
+		modelID = benchModelID(cfg.Workload)
+	}
 	prompt := syntheticPrompt(promptTokens)
 	client := &http.Client{}
 
@@ -418,10 +426,12 @@ func syntheticPrompt(promptTokens int) string {
 	return strings.Repeat("benchmark token ", promptTokens)
 }
 
-// benchModelID is the model field of the benchmark completion request.
-// llama-server serves exactly one model per process and ignores the field;
-// any deterministic non-empty value satisfies the OpenAI contract.
+// benchModelID is the fallback model field of the benchmark completion
+// request when ServerConfig.ModelID is empty.
 func benchModelID(w adapters.Workload) string {
+	if w.PublicModelID != "" {
+		return w.PublicModelID
+	}
 	return "llmmgr-bench"
 }
 

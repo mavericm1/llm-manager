@@ -17,4 +17,12 @@
 | Router returns 429 or 504 | Check queue pressure and cold-load duration. Retry after current streams finish. Review [timeouts](configuration.md#configtoml) before increasing concurrency. |
 | Removal refused | Stop the active workload. Check `llmmgr ps` for remaining leases. |
 
+## External engines (`external:<name>`)
+
+- **Validation or placeholder errors:** Run `llmmgr engine external validate` and `llmmgr engine external explain <name> <model-ref>` to check `external-engines.toml` without launching the binary. Move optional runtime flags (`--ctx-size`, `--n-gpu-layers`, `--mmproj`, etc.) into `[[engines.<name>.optional_args]]` or set `[defaults]`.
+- **Missing executable or Python venv tools not found:** Ensure `executable` is a clean absolute path with execute permission. Because `llmmgr` runs external engines with a sanitized environment, explicitly set `VIRTUAL_ENV` and `PATH` under `[engines.<name>.environment]` for Python virtual environments.
+- **Health timeouts or `exclusive-all` evictions:** Confirm the server binds `${HOST}:${PORT}` on loopback and returns a `ready_status` (default `200`) at `health.path` without redirects; increase `health.startup_timeout` for slow cold loads. For multi-model CUDA serving, wire `${MAIN_GPU}` (or `resources.gpu_index`) and `resources.vram_mib`.
+
+See [External Inference Engines — Troubleshooting](external-engines.md#troubleshooting) for the full checklist.
+
 For a bug report include the version, platform, engine variant, selected quantization and relevant redacted log lines. Omit tokens, signed URLs and private prompts.

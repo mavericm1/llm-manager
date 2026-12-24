@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	llmmanager "github.com/mavericm1/llm-manager"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
@@ -116,6 +118,25 @@ func DefaultAdapterRegistry() *adapters.Registry {
 		if err := reg.Register(a); err != nil {
 			panic(fmt.Sprintf("llmmgr: register %s adapter: %v", a.Name(), err))
 		}
+	}
+	return reg
+}
+
+// AdapterRegistryWithExternal builds the compiled-in adapter registry and
+// registers an immutable *external.Adapter for every enabled, valid entry in
+// ext in deterministic sorted name order.
+func AdapterRegistryWithExternal(ext config.ExternalEnginesConfig) *adapters.Registry {
+	reg := DefaultAdapterRegistry()
+	for _, name := range ext.SortedNames() {
+		def := ext.Engines[name]
+		if !def.IsEnabled() {
+			continue
+		}
+		a, err := external.NewAdapter(name, def, nil)
+		if err != nil {
+			continue
+		}
+		_ = reg.Register(a)
 	}
 	return reg
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
@@ -44,10 +45,10 @@ func (r *RuntimeManager) lookupRunModel(ctx context.Context, opts RunModelOpts) 
 // resolveRun is the shared prefix of StartModelRun: model lookup (with the
 // optional pull fallback), profile merging and the deterministic workload
 // resolution (engine acquisition allowed — the CLI's run behaviour).
-func (r *RuntimeManager) resolveRun(ctx context.Context, opts RunModelOpts) (store.ModelSet, string, adapters.Workload, error) {
+func (r *RuntimeManager) resolveRun(ctx context.Context, opts RunModelOpts, extSnap config.ExternalEnginesConfig) (store.ModelSet, string, adapters.Workload, adapters.Adapter, error) {
 	set, err := r.lookupRunModel(ctx, opts)
 	if err != nil {
-		return store.ModelSet{}, "", adapters.Workload{}, err
+		return store.ModelSet{}, "", adapters.Workload{}, nil, err
 	}
 	ref := strings.TrimSpace(opts.Ref)
 
@@ -57,9 +58,9 @@ func (r *RuntimeManager) resolveRun(ctx context.Context, opts RunModelOpts) (sto
 	}
 	options, oerr := r.svc.ResolveProfileOptions(opts.ProfileName, opts.Options)
 	if oerr != nil {
-		return store.ModelSet{}, "", adapters.Workload{}, oerr
+		return store.ModelSet{}, "", adapters.Workload{}, nil, oerr
 	}
-	w, err := r.svc.ResolveWorkload(ctx, WorkloadRequest{
+	w, adapter, err := r.svc.resolveWorkloadWithAdapterAndExternal(ctx, WorkloadRequest{
 		Set:           set,
 		EngineBin:     opts.EngineBin,
 		EngineFamily:  opts.EngineFamily,
@@ -68,11 +69,11 @@ func (r *RuntimeManager) resolveRun(ctx context.Context, opts RunModelOpts) (sto
 		Options:       options,
 		AllowAcquire:  true,
 		PublicModelID: publicID,
-	})
+	}, extSnap)
 	if err != nil {
-		return store.ModelSet{}, "", adapters.Workload{}, err
+		return store.ModelSet{}, "", adapters.Workload{}, nil, err
 	}
-	return set, publicID, w, nil
+	return set, publicID, w, adapter, nil
 }
 
 // ExplainRun returns the deterministic engine-selection explain report for
@@ -80,6 +81,9 @@ func (r *RuntimeManager) resolveRun(ctx context.Context, opts RunModelOpts) (sto
 // looked up locally (pulled only when opts.AllowPull), and the workload is
 // explained through the read-only resolver path (AllowAcquire=false).
 func (r *RuntimeManager) ExplainRun(ctx context.Context, opts RunModelOpts) (string, error) {
+	if config.IsExternalEnginePolicy(opts.EngineFamily) && strings.TrimSpace(opts.EngineBin) != "" {
+		return "", errors.New("tui: --engine external:<name> cannot be combined with --engine-bin")
+	}
 	set, err := r.lookupRunModel(ctx, opts)
 	if err != nil {
 		return "", err
@@ -109,10 +113,14 @@ func (r *RuntimeManager) ExplainRun(ctx context.Context, opts RunModelOpts) (str
 // resolves the workload through the deterministic resolver and starts it
 // under the supervisor. A watcher goroutine records exit/crash events.
 func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (InstanceInfo, error) {
+	if config.IsExternalEnginePolicy(opts.EngineFamily) && strings.TrimSpace(opts.EngineBin) != "" {
+		return InstanceInfo{}, errors.New("tui: --engine external:<name> cannot be combined with --engine-bin")
+	}
 	if selfBin := strings.TrimSpace(r.svc.cfg.SelfBinary); selfBin != "" {
 		return r.startDetachedRun(ctx, selfBin, opts)
 	}
-	set, _, w, err := r.resolveRun(ctx, opts)
+	extSnap, _ := r.svc.ReloadExternalEnginesSnapshot()
+	set, _, w, adapter, err := r.resolveRun(ctx, opts, extSnap)
 	if err != nil {
 		return InstanceInfo{}, err
 	}
@@ -121,14 +129,27 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 		return InstanceInfo{}, err
 	}
 
+	extReg := r.svc.AdapterRegistryForExternal(extSnap)
 	var sup *supervisor.Supervisor
 	if opts.StartupTimeout > 0 {
-		sup, err = r.svc.NewSupervisorWithTimeout(opts.StartupTimeout, r.handleStateEvent)
+		sup, err = supervisor.NewSupervisor(supervisor.Config{
+			Paths:          r.svc.Paths(),
+			Store:          r.svc.Stores(),
+			Registry:       extReg,
+			StartupTimeout: opts.StartupTimeout,
+			OnStateChange:  r.handleStateEvent,
+		}, supervisor.WithExplicitStartupTimeout(opts.StartupTimeout))
 	} else {
 		sup, err = r.supervisor()
+		if err == nil {
+			sup.UpdateRegistry(extReg)
+		}
 	}
 	if err != nil {
 		return InstanceInfo{}, err
+	}
+	if adapter != nil && w.Engine.Origin == adapters.OriginExternal && w.Engine.Digest != "" {
+		sup.RegisterDigestAdapter(w.Engine.Digest, adapter)
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	handle, err := sup.Start(runCtx, w)

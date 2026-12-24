@@ -143,6 +143,11 @@ func (p Paths) ConfigFile() string { return filepath.Join(p.configHome, "config.
 // AliasesFile is <config>/aliases.toml.
 func (p Paths) AliasesFile() string { return filepath.Join(p.configHome, "aliases.toml") }
 
+// ExternalEnginesFile is <config>/external-engines.toml.
+func (p Paths) ExternalEnginesFile() string {
+	return filepath.Join(p.configHome, "external-engines.toml")
+}
+
 // ModelsDir is <data>/models, or the configured models_dir override when
 // set (an override is independent of data_dir and may live anywhere).
 func (p Paths) ModelsDir() string {

@@ -9,7 +9,10 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -67,11 +70,12 @@ func benchCommand(app *App, args []string) int {
 func benchRunCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	engine := fs.String("engine", "auto", "engine family: auto (default) or an explicit name (e.g. llama.cpp)")
+	engine := fs.String("engine", "auto", "engine family: auto (default), an explicit name (e.g. llama.cpp), or external:<name>")
 	variant := fs.String("variant", "", "explicit engine variant filter (e.g. cpu-avx2)")
 	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal")
 	engineBin := fs.String("engine-bin", "", "external engine binary (absolute path); bypasses registry selection")
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml (explicit flags override it)")
+	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default 5m)")
 	rt := registerRuntimeFlags(fs)
 	promptTokens := fs.Int("prompt-tokens", bench.DefaultPromptTokens, "synthetic prompt size in tokens")
 	genTokens := fs.Int("gen-tokens", bench.DefaultGenTokens, "generated tokens per completion")
@@ -88,7 +92,18 @@ func benchRunCommand(app *App, args []string) int {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
+	explicitStartup := flagExplicitlySet(fs, "startup-timeout") && *startupTimeout > 0
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+	if config.IsExternalEnginePolicy(*engine) {
+		if strings.TrimSpace(*engineBin) != "" {
+			_, _ = fmt.Fprintln(app.Stderr, "llmmgr bench: --engine external:<name> cannot be combined with --engine-bin")
+			return 2
+		}
+		if strings.TrimSpace(*llamaBench) != "" {
+			_, _ = fmt.Fprintln(app.Stderr, "llmmgr bench: --llama-bench cannot be used with --engine external:<name> (external engines only support server-API benchmarking)")
+			return 2
+		}
+	}
 	if *promptTokens < 1 || *genTokens < 1 || *runs < 1 || *warmup < 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr bench: --prompt-tokens, --gen-tokens and --runs must be >= 1 and --warmup >= 0")
 		return 2
@@ -122,17 +137,34 @@ func benchRunCommand(app *App, args []string) int {
 		return fail(app, oerr)
 	}
 
-	w, err := app.ResolveWorkload(ctx, workloadRequest{
-		Set:          set,
-		EngineBin:    *engineBin,
-		EngineFamily: *engine,
-		Variant:      *variant,
-		Backend:      *backend,
-		Options:      options,
-		AllowAcquire: true,
+	w, resolvedAdapter, err := app.ResolveWorkloadWithAdapter(ctx, workloadRequest{
+		Set:           set,
+		EngineBin:     *engineBin,
+		EngineFamily:  *engine,
+		Variant:       *variant,
+		Backend:       *backend,
+		Options:       options,
+		AllowAcquire:  true,
+		PublicModelID: defaultRunAlias(query, set),
 	})
 	if err != nil {
 		return fail(app, err)
+	}
+
+	var (
+		extAdapter *external.Adapter
+		benchModel string
+	)
+	if external.IsExternalAdapter(w.Engine.Adapter) {
+		ea, ok := resolvedAdapter.(*external.Adapter)
+		if !ok || ea == nil {
+			return fail(app, fmt.Errorf("external adapter %q could not be resolved", w.Engine.Adapter))
+		}
+		if !ea.ExternalConfig().Capabilities.ChatCompletions {
+			return fail(app, fmt.Errorf("external engine %q does not declare chat_completions capability (required for server-API benchmarking)", ea.EngineName()))
+		}
+		extAdapter = ea
+		benchModel = ea.TranslateModelID(w.PublicModelID, w)
 	}
 
 	snap, err := app.Prober().Detect(ctx)
@@ -164,22 +196,37 @@ func benchRunCommand(app *App, args []string) int {
 		if app.loaderOverride != nil {
 			loader = app.loaderOverride
 		} else {
-			sup, serr := app.Supervisor()
+			var supOpts []supervisor.Option
+			if explicitStartup {
+				supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(*startupTimeout))
+			}
+			sup, serr := app.SupervisorWithTimeout(*startupTimeout, supOpts...)
 			if serr != nil {
 				return fail(app, serr)
 			}
+			if extAdapter != nil {
+				sup.RegisterDigestAdapter(w.Engine.Digest, extAdapter)
+			}
 			loader = sup
 		}
+		var benchStartupTimeout time.Duration
+		if explicitStartup {
+			benchStartupTimeout = *startupTimeout
+		} else if extAdapter != nil {
+			benchStartupTimeout = extAdapter.StartupTimeout(w)
+		}
 		rec, err = bench.RunServerBenchmark(ctx, bench.ServerConfig{
-			Loader:        loader,
-			Workload:      w,
-			ProfileName:   strings.TrimSpace(*profileName),
-			Hardware:      snap,
-			DriverVersion: snap.CUDA.DriverVersion,
-			PromptTokens:  *promptTokens,
-			GenTokens:     *genTokens,
-			Runs:          *runs,
-			Warmup:        *warmup,
+			Loader:         loader,
+			Workload:       w,
+			ModelID:        benchModel,
+			ProfileName:    strings.TrimSpace(*profileName),
+			Hardware:       snap,
+			DriverVersion:  snap.CUDA.DriverVersion,
+			PromptTokens:   *promptTokens,
+			GenTokens:      *genTokens,
+			Runs:           *runs,
+			Warmup:         *warmup,
+			StartupTimeout: benchStartupTimeout,
 		})
 	}
 	if err != nil {

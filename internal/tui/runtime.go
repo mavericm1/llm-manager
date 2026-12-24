@@ -185,6 +185,9 @@ type RuntimeManager struct {
 	mu sync.Mutex
 	// sup is the shared supervisor (created lazily on first use).
 	sup *supervisor.Supervisor
+	// serverSup is the supervisor attached to the running router (may differ
+	// from sup when an explicit startup timeout was configured).
+	serverSup *supervisor.Supervisor
 	// rt is the running router (nil when stopped).
 	rt *router.Router
 	// srv is the running HTTP server (nil when stopped).

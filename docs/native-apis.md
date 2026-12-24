@@ -49,6 +49,8 @@ The TUI **Infer** model picker shows native paths for models discovered on the t
 
 The [version matrix](engine-native-matrix.md) distinguishes real inference from source evidence. Adding a capability tag to the catalog cannot enable a route. Unknown builds and embedding-only workloads should be treated as unavailable for these APIs.
 
+For user-managed [external engines](external-engines.md) (`external:<name>`), native routes (`responses`, `anthropic_messages`, and `anthropic_count_tokens`) are enabled solely by operator declarations under `[engines.<name>.capabilities]` in `external-engines.toml` (disabled for embeddings-only engines). `llmmgr` does not probe or verify external routes — declare only the endpoints your server actually implements. When `upstream_model_id` is configured, the router rewrites the top-level `"model"` field to that ID before forwarding.
+
 ## Try the endpoints
 
 Send uncompressed JSON. The router preserves unknown fields, structured inputs, tool definitions and results, reasoning and thinking blocks, and numeric values. Only the top-level `model` string may change if the engine requires a different identifier. The engine validates protocol fields and decides which options to honor. The router forwards `Accept` and `Content-Type`, along with `anthropic-version` and `anthropic-beta` on Anthropic requests. Credentials and cookies stay out of engine requests. Keep secrets out of URLs.

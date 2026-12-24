@@ -333,18 +333,19 @@ endpoint URL (with optional masked bearer key).
 | `j`/`k`, `g`/`G`, `PgUp`/`PgDn`, `Ctrl+U`/`Ctrl+D` | scroll transcript |
 | `r` | refresh discovered `/v1/models` |
 
-### 5. Engines — installed packages & recipes
+### 5. Engines — installed packages, recipes & external servers
 
 Registry downloads report combined progress for an engine and its companion
 archives. Recipe downloads report each file separately using the HTTP size
 when available. For unknown sizes the progress row shows transferred bytes.
 
-Both views use two rows of clickable commands. Shared controls stay in the
-same positions when you switch views. At 80 columns, shorter labels
-keep every command visible. Press `h` for full descriptions or to reach
-hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
-Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
-registry check. In either view, `S` writes local recipes to `knownRecipes.json`.
+The Engines tab switches between **Installed engines**, **Recipes**, and
+**External** views using `v` / `[` / `]`. Each view uses two rows of clickable
+commands. Shared controls stay in the same positions when you switch views. At
+80 columns, shorter labels keep every command visible. Press `h` for full
+descriptions or to reach hidden commands on smaller screens. Opening the tab or
+pressing `r` / `F5` reads local data. There is no periodic registry check. In
+managed views, `S` writes local recipes to `knownRecipes.json`.
 
 Press `/` or click **Filter**, type part of a name, variant, backend, version,
 adapter or linkage, then press Enter. Matching ignores case. The filter
@@ -409,6 +410,27 @@ under a different digest does not.
 
 The status column combines the live badges (`active`, `pinned`, last-known-
 good; revoked wins; staged fallback).
+
+**External engines:**
+
+The **External** view lists operator-defined local HTTP engines from
+`$XDG_CONFIG_HOME/llm-manager/external-engines.toml` with live status badges
+(`available`, `disabled`, `missing`, `invalid`), backend, supported formats,
+and operator-declared capabilities without executing any binary:
+
+| Key | Action |
+|---|---|
+| `n` | add an external engine (also in the command palette `:` / `Ctrl+P` as **Add external engine**, with `custom`, `llama.cpp`, `vllm`, `sglang`, and `mistral.rs` starter presets; saved atomically with `0600` permissions) |
+| `E` | edit the selected external engine (lossless `args` round-trip with no 512-char truncation, preserving advanced TOML sections such as `optional_args`, `defaults`, and `environment`) |
+| `t` | toggle `enabled` / `disabled` for the selected external engine |
+| `Enter` / `i` | inspect full static config, executable SHA-256, operator-declared capabilities & redacted env |
+| `e` | dry-run explain against a local model (command, health probe & scheduling policy) |
+| `r` | reload `external-engines.toml` |
+
+Configured `external:<name>` engines can be selected explicitly in the **Run**,
+**Catalog**, **Bench** (server API), and **Optimize** forms (never auto-selected
+under `auto`, and cannot be combined with `--engine-bin`). See
+[External Inference Engines](external-engines.md).
 
 ### 6. Catalog — the router-allowed model catalog
 
@@ -588,6 +610,7 @@ Every CLI subcommand is reachable from the TUI:
 | `llmmgr ps` | Dashboard | Instances (ps) table |
 | `llmmgr logs` / `logs rm` / `logs prune` | Logs | `Enter` (also Dashboard `l`), `d` delete, `P` prune |
 | `llmmgr engine list` | Engines | view |
+| `llmmgr engine external list` / `show` | Engines | `v` (external view), `Enter` |
 | `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
 | `llmmgr engine recipes` | Engines | `v` (recipes view) |
 | `llmmgr engine update` | Engines | `U` selected / `W` all |

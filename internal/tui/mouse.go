@@ -617,9 +617,10 @@ func (m *Model) tableGeometry() *tableGeom {
 			minX:      0, maxX: m.width,
 		}
 	case TabEngines:
+		banner := len(m.externalBannerLines())
 		return &tableGeom{
-			firstRowY: 6 + m.buttonBarHeight(),
-			maxRows:   m.tableRows(),
+			firstRowY: 6 + m.buttonBarHeight() + banner,
+			maxRows:   max(1, m.tableRows()-banner),
 			total:     m.tableRowCount(),
 			minX:      0, maxX: m.width,
 		}

@@ -74,6 +74,23 @@ type CatalogEntry struct {
 	// estimate is computed on the fly from the workload via
 	// hwdetect.EstimateWorkloadMemory.
 	MemoryEstimate *hwdetect.MemoryEstimate
+	// ExclusiveGPU requires an idle GPU and reserves its full usable VRAM
+	// (used for engines like vLLM and conservative external GPU servers).
+	ExclusiveGPU bool
+	// ExclusiveAll enforces conservative exclusive scheduling: the workload
+	// cannot coexist with any other resident, loading, or stopping slot.
+	// Used for external engines whose safe multi-model placement cannot be
+	// guaranteed, without disabling managed-engine ledger accounting globally.
+	ExclusiveAll bool
+	// DisableTensorSplit prevents the placement planner from splitting this
+	// workload across multiple GPUs when it does not fit on a single GPU.
+	DisableTensorSplit bool
+	// AllowedGPUs restricts GPU placement to the listed device indices (e.g.
+	// from external engine resources.gpu_index or device visibility env).
+	AllowedGPUs []int
+	// HostOverheadBytes overrides the default host RAM overhead booked
+	// alongside a GPU workload when > 0.
+	HostOverheadBytes uint64
 }
 
 // Catalog is the provisioned model catalog: exact PublicID lookup only

@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -23,7 +26,7 @@ func runCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	engineBin := fs.String("engine-bin", "", "external engine binary (absolute path); bypasses registry selection")
-	engine := fs.String("engine", "auto", "engine family: auto (default) or an explicit name (e.g. llama.cpp)")
+	engine := fs.String("engine", "auto", "engine family: auto (default), an explicit name (e.g. llama.cpp), or external:<name>")
 	variant := fs.String("variant", "", "explicit engine variant filter (e.g. cpu-avx2)")
 	backend := fs.String("backend", "", "explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal")
 	explain := fs.Bool("explain", false, "print the deterministic engine selection report")
@@ -40,7 +43,12 @@ func runCommand(app *App, args []string) int {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
+	explicitStartup := flagExplicitlySet(fs, "startup-timeout") && *startupTimeout > 0
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
+	if strings.TrimSpace(*engineBin) != "" && config.IsExternalEnginePolicy(*engine) {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr run: --engine external:<name> cannot be combined with --engine-bin")
+		return 2
+	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr run: exactly one model reference is required")
 		fs.Usage()
@@ -99,7 +107,7 @@ func runCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: profile %s (fingerprint %s)\n", name, profiles.Fingerprint(options))
 	}
 
-	w, err := app.ResolveWorkload(ctx, workloadRequest{
+	w, resolvedAdapter, err := app.ResolveWorkloadWithAdapter(ctx, workloadRequest{
 		Set:           set,
 		EngineBin:     *engineBin,
 		EngineFamily:  *engine,
@@ -114,9 +122,16 @@ func runCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
-	sup, err := app.SupervisorWithTimeout(*startupTimeout)
+	var supOpts []supervisor.Option
+	if explicitStartup {
+		supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(*startupTimeout))
+	}
+	sup, err := app.SupervisorWithTimeout(*startupTimeout, supOpts...)
 	if err != nil {
 		return fail(app, err)
+	}
+	if external.IsExternalAdapter(w.Engine.Adapter) && resolvedAdapter != nil {
+		sup.RegisterDigestAdapter(w.Engine.Digest, resolvedAdapter)
 	}
 	handle, err := sup.Start(ctx, w)
 	if err != nil {

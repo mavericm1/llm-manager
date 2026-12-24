@@ -18,33 +18,42 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // enginesState is the engines tab state.
 type enginesState struct {
-	// view is 0 = installed engines, 1 = recipes.
-	view           int
-	installed      []installer.InstalledView
-	registryStatus string
-	available      map[string]string
-	recipes        []RecipeView
-	cursor         int
-	filter         string
-	modeFilter     string // "" | prebuilt | build
-	compatOnly     bool
-	loaded         bool
-	recipesDir     string
+	// view is 0 = installed engines, 1 = recipes, 2 = external (user-managed).
+	view               int
+	installed          []installer.InstalledView
+	registryStatus     string
+	available          map[string]string
+	recipes            []RecipeView
+	external           []ExternalEngineRow
+	externalErr        string
+	externalConfigPath string
+	cursor             int
+	filter             string
+	modeFilter         string // "" | prebuilt | build
+	compatOnly         bool
+	loaded             bool
+	recipesDir         string
 }
 
 // refreshEngines reloads the active view.
 func (m *Model) refreshEngines() tea.Cmd {
-	if m.engines.view == 1 {
+	switch m.engines.view {
+	case 1:
 		return m.refreshRecipes()
+	case 2:
+		return m.refreshExternalEngines()
+	default:
+		return m.loadInstalledEngines(false)
 	}
-	return m.loadInstalledEngines(false)
 }
 
 func (m *Model) loadInstalledEngines(refresh bool) tea.Cmd {
@@ -133,6 +142,47 @@ func (m *Model) refreshRecipes() tea.Cmd {
 	})
 }
 
+// refreshExternalEngines reloads external-engines.toml and inspects every
+// configured external inference engine without ever executing external binaries.
+func (m *Model) refreshExternalEngines() tea.Cmd {
+	svc := m.svc
+	type result struct {
+		rows       []ExternalEngineRow
+		cfgErr     error
+		configPath string
+	}
+	return m.startJob("external engines", func(ctx context.Context, _ jobEmitter) (any, error) {
+		rows, cfgErr := svc.ListExternalEngines(ctx)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return result{
+			rows:       rows,
+			cfgErr:     cfgErr,
+			configPath: svc.BasePaths().ExternalEnginesFile(),
+		}, nil
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("external engines: %v", err)
+			return nil
+		}
+		r := value.(result)
+		m.engines.external = r.rows
+		m.engines.externalConfigPath = r.configPath
+		if r.cfgErr != nil {
+			m.engines.externalErr = r.cfgErr.Error()
+			m.setStatusErr("external-engines.toml: %v", r.cfgErr)
+		} else {
+			m.engines.externalErr = ""
+		}
+		if m.engines.view == 2 {
+			m.engines.loaded = true
+			m.moveEngineCursor(0)
+		}
+		return nil
+	})
+}
+
 // Filter the displayed lists without changing the inventory used by other tabs.
 func (s *enginesState) filteredInstalled() []installer.InstalledView {
 	if s.filter == "" {
@@ -143,7 +193,7 @@ func (s *enginesState) filteredInstalled() []installer.InstalledView {
 	for _, v := range s.installed {
 		in := v.Install
 		key := in.Name + "/" + in.Variant
-		fields := []string{key, in.Version, s.available[key], in.Backend, in.Adapter, in.Linkage, in.Digest}
+		fields := []string{key, in.Version, s.available[key], in.Backend, in.Adapter, in.Linkage, in.Digest, in.Origin}
 		if strings.Contains(strings.ToLower(strings.Join(fields, " ")), query) {
 			out = append(out, v)
 		}
@@ -167,11 +217,35 @@ func (s *enginesState) filteredRecipes() []RecipeView {
 	return out
 }
 
-func (s *enginesState) rowCount() int {
-	if s.view == 1 {
-		return len(s.filteredRecipes())
+func (s *enginesState) filteredExternal() []ExternalEngineRow {
+	if s.filter == "" {
+		return s.external
 	}
-	return len(s.filteredInstalled())
+	query := strings.ToLower(s.filter)
+	var out []ExternalEngineRow
+	for _, r := range s.external {
+		fields := []string{
+			r.Name, r.Policy, r.Backend, r.Status, r.Executable,
+			strings.Join(r.Formats, " "),
+			strings.Join(r.DeclaredCaps, " "),
+			r.Description, r.Notes,
+		}
+		if strings.Contains(strings.ToLower(strings.Join(fields, " ")), query) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (s *enginesState) rowCount() int {
+	switch s.view {
+	case 1:
+		return len(s.filteredRecipes())
+	case 2:
+		return len(s.filteredExternal())
+	default:
+		return len(s.filteredInstalled())
+	}
 }
 
 // selectedEngine returns the cursor-selected installed engine view.
@@ -192,6 +266,15 @@ func (m *Model) selectedRecipe() (RecipeView, bool) {
 	return rows[m.engines.cursor], true
 }
 
+// selectedExternalEngine returns the cursor-selected external engine row.
+func (m *Model) selectedExternalEngine() (ExternalEngineRow, bool) {
+	rows := m.engines.filteredExternal()
+	if m.engines.cursor >= len(rows) {
+		return ExternalEngineRow{}, false
+	}
+	return rows[m.engines.cursor], true
+}
+
 type engineAction struct {
 	key, label, short, hint string
 }
@@ -199,9 +282,35 @@ type engineAction struct {
 // The first row has one extra action in Installed and two in Recipes.
 func engineButtonSplit(count int) int { return (count + 2) / 2 }
 
-// Choose compact labels once for both views. Each row has its own
-// columns because the two views have different numbers of actions.
+// Choose compact labels once for Installed and Recipes so shared columns stay
+// anchored across view switches, and lay out the user-managed External view
+// cleanly on the same two-row bar.
 func (m *Model) engineButtons() []uiButton {
+	if m.engines.view == 2 {
+		ext := engineActionsForView(2)
+		split := engineButtonSplit(len(ext))
+		rowWidth := func(actions []engineAction) int {
+			width := 0
+			for _, action := range actions {
+				width += lipglossWidth(action.label) + 5
+			}
+			return width - 1
+		}
+		compact := max(rowWidth(ext[:split]), rowWidth(ext[split:])) > m.width
+		out := make([]uiButton, len(ext))
+		for i, a := range ext {
+			label := "[" + a.key + " " + a.label + "]"
+			if compact {
+				title := a.label
+				if a.short != "" {
+					title = a.short
+				}
+				label = buttonStyle.Bold(true).Reverse(true).Render(a.key) + " " + buttonStyle.Render(title)
+			}
+			out[i] = uiButton{Label: label, Key: a.key}
+		}
+		return out
+	}
 	installed, recipes := engineActionsForView(0), engineActionsForView(1)
 	first, second := engineButtonSplit(len(installed)), engineButtonSplit(len(recipes))
 	rowWidth := func(local, catalog []engineAction) int {
@@ -240,9 +349,23 @@ func (m *Model) engineActions() []engineAction {
 }
 
 func engineActionsForView(view int) []engineAction {
-	if view == 1 {
+	if view == 2 {
 		return []engineAction{
 			{"v", "Installed", "View", "Manage local engines"},
+			{"h", "Actions", "Menu", ""},
+			{"/", "Filter", "", "Search external engines"},
+			{"r", "Reload", "Load", "Reload external-engines.toml"},
+			{"n", "Add", "", "Add an external engine to external-engines.toml"},
+
+			{"i", "Inspect", "", "Inspect selected external engine"},
+			{"e", "Explain", "", "Dry-run command and scheduling preview"},
+			{"E", "Edit", "", "Edit selected external engine"},
+			{"t", "Toggle", "", "Enable or disable selected external engine"},
+		}
+	}
+	if view == 1 {
+		return []engineAction{
+			{"v", "External", "View", "Browse external user-managed engines"},
 			{"h", "Actions", "Menu", ""},
 			{"/", "Filter", "", "Search engines and recipes"},
 			{"B", "Build", "", "Build the selected recipe"},
@@ -319,14 +442,26 @@ func (m *Model) updateEngines(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "G":
 		m.engines.cursor = max(0, m.engines.rowCount()-1)
 		return m, nil
-	case "v", "[", "]": // switch installed <-> recipes
-		m.engines.view = 1 - m.engines.view
+	case "v", "]": // cycle installed -> recipes -> external -> installed
+		m.engines.view = (m.engines.view + 1) % 3
 		m.engines.cursor = 0
 		m.engines.loaded = false
 		return m, m.refreshEngines()
-	case "P": // prune
+	case "[": // reverse cycle installed <- recipes <- external
+		m.engines.view = (m.engines.view + 2) % 3
+		m.engines.cursor = 0
+		m.engines.loaded = false
+		return m, m.refreshEngines()
+	case "r": // refresh
+		return m, m.refreshTab()
+	}
+	if m.engines.view == 2 {
+		return m.updateEnginesExternal(key)
+	}
+	switch key.String() {
+	case "P": // prune (managed engines only)
 		return m, m.openPruneConfirm()
-	case "S": // sync knownRecipes.json
+	case "S": // sync knownRecipes.json (managed recipes only)
 		svc := m.svc
 		dir := m.engines.recipesDir
 		return m, m.startJob("sync recipes", func(ctx context.Context, _ jobEmitter) (any, error) {
@@ -340,13 +475,134 @@ func (m *Model) updateEngines(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("knownRecipes.json synced")
 			return nil
 		})
-	case "r": // refresh
-		return m, m.refreshTab()
 	}
 	if m.engines.view == 0 {
 		return m.updateEnginesInstalled(key)
 	}
 	return m.updateEnginesRecipes(key)
+}
+
+// updateEnginesExternal routes keys for the External (user-managed) sub-view.
+// Managed-only lifecycle actions are explicitly disabled with clear operator
+// feedback pointing to external-engines.toml.
+func (m *Model) updateEnginesExternal(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch key.String() {
+	case "enter", "i":
+		row, ok := m.selectedExternalEngine()
+		if !ok {
+			m.setStatusErr("no external engine selected")
+			return m, nil
+		}
+		return m, m.openModal(newViewerModal("External Engine — "+row.Policy, formatExternalEngineDetails(row), m.width, m.height))
+	case "e":
+		return m, m.explainSelectedExternalEngine()
+	case "n":
+		return m, m.openExternalEngineForm("")
+	case "E":
+		row, ok := m.selectedExternalEngine()
+		if !ok {
+			m.setStatusErr("no external engine selected")
+			return m, nil
+		}
+		return m, m.openExternalEngineForm(row.Name)
+	case "t":
+		return m, m.toggleSelectedExternalEngine()
+	case "I":
+		return m, m.externalLifecycleDisabled("install")
+	case "R":
+		return m, m.externalLifecycleDisabled("registry check")
+	case "U", "W":
+		return m, m.externalLifecycleDisabled("update")
+	case "b":
+		return m, m.externalLifecycleDisabled("rollback")
+	case "p":
+		return m, m.externalLifecycleDisabled("pin")
+	case "u":
+		return m, m.externalLifecycleDisabled("unpin")
+	case "P":
+		return m, m.externalLifecycleDisabled("prune")
+	case "d", "delete", "backspace":
+		return m, m.externalLifecycleDisabled("remove")
+	case "A":
+		return m, m.externalLifecycleDisabled("activate")
+	case "D":
+		return m, m.externalLifecycleDisabled("deactivate")
+	case "a":
+		return m, m.externalLifecycleDisabled("install/activate")
+	case "B":
+		return m, m.externalLifecycleDisabled("build")
+	case "x", "m":
+		return m, m.externalLifecycleDisabled("bundle export/import")
+	case "S":
+		return m, m.externalLifecycleDisabled("recipe sync")
+	}
+	return m, nil
+}
+
+func (m *Model) externalLifecycleDisabled(action string) tea.Cmd {
+	cfgPath := m.engines.externalConfigPath
+	if cfgPath == "" && m.svc != nil {
+		cfgPath = m.svc.BasePaths().ExternalEnginesFile()
+	}
+	m.setStatusErr("External engines are user-managed in %s — %s is disabled for external engines", cfgPath, action)
+	return nil
+}
+
+func (m *Model) explainSelectedExternalEngine() tea.Cmd {
+	row, ok := m.selectedExternalEngine()
+	if !ok {
+		m.setStatusErr("no external engine selected")
+		return nil
+	}
+	var sets []store.ModelSet
+	if m.svc != nil {
+		if list, err := m.svc.ListModels(context.Background()); err == nil {
+			sets = list
+		}
+	}
+	if len(sets) == 0 {
+		sets = m.models.sets
+	}
+	if len(sets) == 0 {
+		m.setStatusErr("No local models installed to explain %s against — pull or import a model first", row.Policy)
+		return nil
+	}
+	if len(sets) == 1 {
+		return m.runExplainExternalEngine(row, sets[0])
+	}
+	actions := make([]paletteAction, 0, len(sets))
+	for _, set := range sets {
+		s := set
+		hint := orDash(s.Format) + " · " + ShortDigest(s.SetDigest)
+		actions = append(actions, paletteAction{
+			Title: ModelDisplayID(s),
+			Hint:  hint,
+			Run: func(m *Model) tea.Cmd {
+				return m.runExplainExternalEngine(row, s)
+			},
+		})
+	}
+	return m.openModal(newPickerModal("Explain "+row.Policy+" — Select Local Model", actions))
+}
+
+func (m *Model) runExplainExternalEngine(row ExternalEngineRow, set store.ModelSet) tea.Cmd {
+	svc := m.svc
+	modelRef := selectedSetRef(set)
+	modelLabel := ModelDisplayID(set)
+	return m.startJob("explain "+row.Policy, func(ctx context.Context, _ jobEmitter) (any, error) {
+		return svc.ExplainExternalEngine(ctx, row.Name, modelRef, adapters.RuntimeOptions{})
+	}, func(value any, err error) tea.Cmd {
+		expl, _ := value.(internalapp.ExternalExplanation)
+		if err != nil {
+			m.setStatusErr("explain %s: %v", row.Policy, err)
+			if expl.EngineName != "" {
+				return m.openModal(newViewerModal("Explain — "+row.Policy+" ("+modelLabel+")", expl.FormatText(), m.width, m.height))
+			}
+			return nil
+		}
+		m.setStatus("dry-run explain for %s (%s) — binary not executed", row.Policy, modelLabel)
+		return m.openModal(newViewerModal("Explain — "+row.Policy+" ("+modelLabel+")", expl.FormatText(), m.width, m.height))
+	})
 }
 
 // moveEngineCursor moves the selection within the active view.
@@ -883,6 +1139,186 @@ func (m *Model) engineHeader(summary string, count int) string {
 	return mutedStyle.Render(truncateLine(summary, m.paneTableWidth())) + "\n"
 }
 
+// formatEngineOrigin renders the human-readable provenance/trust label of an
+// engine origin.
+func formatEngineOrigin(origin string) string {
+	switch strings.TrimSpace(origin) {
+	case store.OriginRegistry:
+		return "verified registry"
+	case store.OriginLocalBuild:
+		return "local build"
+	case store.OriginPrebuiltUpstream:
+		return "pinned prebuilt"
+	case adapters.OriginExternal:
+		return "external (user-managed)"
+	default:
+		return orDash(origin)
+	}
+}
+
+func formatIntList(vals []int) string {
+	if len(vals) == 0 {
+		return "—"
+	}
+	parts := make([]string, 0, len(vals))
+	for _, v := range vals {
+		parts = append(parts, fmt.Sprintf("%d", v))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// formatExternalEngineDetails renders the full static configuration, trust
+// posture, operator-declared capabilities, health checks, scheduling policy,
+// args, and redacted environment of one external engine.
+func formatExternalEngineDetails(row ExternalEngineRow) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "name:              %s\n", row.Name)
+	fmt.Fprintf(&b, "policy:            %s\n", row.Policy)
+	fmt.Fprintf(&b, "origin / trust:    external (user-managed) — NOT signed or verified by llmmgr registry\n")
+	fmt.Fprintf(&b, "status:            %s (enabled: %v, available: %v)\n", row.Status, row.Enabled, row.Available)
+	if row.Notes != "" {
+		fmt.Fprintf(&b, "issue:             %s\n", row.Notes)
+	}
+	if row.Description != "" {
+		fmt.Fprintf(&b, "description:       %s\n", row.Description)
+	}
+	fmt.Fprintf(&b, "config file:       %s\n", orDash(row.ConfigPath))
+	fmt.Fprintf(&b, "backend:           %s\n", orDash(row.Backend))
+	fmt.Fprintf(&b, "formats:           %s\n", orDash(strings.Join(row.Formats, ", ")))
+	fmt.Fprintf(&b, "executable:        %s\n", orDash(row.Executable))
+	if row.ResolvedExecutable != "" {
+		fmt.Fprintf(&b, "resolved path:     %s\n", row.ResolvedExecutable)
+	}
+	fmt.Fprintf(&b, "executable sha256: %s\n", orDash(row.ExecutableSHA256))
+	fmt.Fprintf(&b, "config digest:     %s\n", orDash(row.ConfigDigest))
+	fmt.Fprintf(&b, "identity digest:   %s\n", orDash(row.IdentityDigest))
+	if row.WorkingDirectory != "" {
+		fmt.Fprintf(&b, "working directory: %s\n", row.WorkingDirectory)
+	}
+	if row.UpstreamModelID != "" {
+		fmt.Fprintf(&b, "upstream model id: %s\n", row.UpstreamModelID)
+	}
+
+	b.WriteString("\nCapabilities (operator-declared — NOT verified by llmmgr)\n")
+	if len(row.DeclaredCaps) == 0 {
+		b.WriteString("  (none declared)\n")
+	} else {
+		fmt.Fprintf(&b, "  %s\n", strings.Join(row.DeclaredCaps, ", "))
+	}
+
+	b.WriteString("\nHealth Check\n")
+	fmt.Fprintf(&b, "  path:            %s\n", orDash(row.HealthPath))
+	fmt.Fprintf(&b, "  ready statuses:  %s\n", formatIntList(row.HealthReadyStatus))
+	fmt.Fprintf(&b, "  loading statuses:%s\n", " "+formatIntList(row.HealthLoading))
+	fmt.Fprintf(&b, "  startup timeout: %s\n", orDash(row.HealthTimeout))
+
+	b.WriteString("\nResources & Scheduling\n")
+	if row.SchedulingSummary != "" {
+		fmt.Fprintf(&b, "  policy:          %s\n", row.SchedulingSummary)
+	}
+	if row.Resources.RAMMiB > 0 {
+		fmt.Fprintf(&b, "  ram_mib:         %d\n", row.Resources.RAMMiB)
+	}
+	if row.Resources.VRAMMiB > 0 {
+		fmt.Fprintf(&b, "  vram_mib:        %d\n", row.Resources.VRAMMiB)
+	}
+	if row.Resources.GPUIndex != nil {
+		fmt.Fprintf(&b, "  gpu_index:       %d\n", *row.Resources.GPUIndex)
+	}
+	if row.Resources.Exclusive != nil {
+		fmt.Fprintf(&b, "  exclusive:       %v\n", *row.Resources.Exclusive)
+	}
+	if row.Resources.RAMMiB == 0 && row.Resources.VRAMMiB == 0 && row.Resources.GPUIndex == nil && row.Resources.Exclusive == nil {
+		b.WriteString("  explicit limits: none (defaults to conservative scheduling)\n")
+	}
+
+	b.WriteString("\nDefaults\n")
+	hasDefaults := false
+	if row.Defaults.ContextSize > 0 {
+		fmt.Fprintf(&b, "  context_size:    %d\n", row.Defaults.ContextSize)
+		hasDefaults = true
+	}
+	if row.Defaults.GPULayers != nil {
+		fmt.Fprintf(&b, "  gpu_layers:      %d\n", *row.Defaults.GPULayers)
+		hasDefaults = true
+	}
+	if row.Defaults.Threads > 0 {
+		fmt.Fprintf(&b, "  threads:         %d\n", row.Defaults.Threads)
+		hasDefaults = true
+	}
+	if row.Defaults.BatchSize > 0 {
+		fmt.Fprintf(&b, "  batch_size:      %d\n", row.Defaults.BatchSize)
+		hasDefaults = true
+	}
+	if row.Defaults.ParallelSlots > 0 {
+		fmt.Fprintf(&b, "  parallel_slots:  %d\n", row.Defaults.ParallelSlots)
+		hasDefaults = true
+	}
+	if !hasDefaults {
+		b.WriteString("  (none)\n")
+	}
+
+	b.WriteString("\nArgs Template\n")
+	if len(row.Args) == 0 {
+		b.WriteString("  (none)\n")
+	} else {
+		fmt.Fprintf(&b, "  %s\n", strings.Join(row.Args, " "))
+	}
+	if len(row.OptionalArgs) > 0 {
+		b.WriteString("\nOptional Arg Groups\n")
+		for _, g := range row.OptionalArgs {
+			fmt.Fprintf(&b, "  when %-14s -> %s\n", g.When, strings.Join(g.Args, " "))
+		}
+	}
+
+	b.WriteString("\nEnvironment (sensitive values redacted)\n")
+	if len(row.Environment) == 0 {
+		b.WriteString("  (none)\n")
+	} else {
+		for _, kv := range row.Environment {
+			fmt.Fprintf(&b, "  %s\n", kv)
+		}
+	}
+
+	b.WriteString("\nLifecycle\n")
+	b.WriteString("  Managed actions (install/update/rollback/pin/prune/remove/activate/build/bundle)\n")
+	b.WriteString("  are disabled. Edit external-engines.toml and press r to reload.\n")
+	return b.String()
+}
+
+// externalBannerLines returns the rendered validation warning banner lines
+// shown above the External Engines table when external-engines.toml currently
+// fails parsing or validation. Shared by viewEngines and mouse.go tableGeometry
+// so mouse row hit-testing never drifts.
+func (m *Model) externalBannerLines() []string {
+	if m.engines.view != 2 || strings.TrimSpace(m.engines.externalErr) == "" {
+		return nil
+	}
+	w := m.paneTableWidth()
+	cfgPath := m.engines.externalConfigPath
+	if cfgPath == "" && m.svc != nil {
+		cfgPath = m.svc.BasePaths().ExternalEnginesFile()
+	}
+	head := errStyle.Render(truncateLine(fmt.Sprintf("✗ external-engines.toml validation failed (%s) — fix file & press r to reload", cfgPath), w))
+	detail := warnStyle.Render(truncateLine("  "+strings.ReplaceAll(strings.TrimSpace(m.engines.externalErr), "\n", " · "), w))
+	return []string{head, detail}
+}
+
+func externalStatusBadge(status string) string {
+	switch status {
+	case "available":
+		return badge("ok", "available")
+	case "disabled":
+		return badge("muted", "disabled")
+	case "missing":
+		return badge("warn", "missing")
+	case "invalid":
+		return badge("err", "invalid")
+	default:
+		return badge("muted", orDash(status))
+	}
+}
+
 // viewEngines renders the active engines view.
 func (m *Model) viewEngines() string {
 	if m.engines.view == 0 {
@@ -914,7 +1350,7 @@ func (m *Model) viewEngines() string {
 			update := orDash(m.engines.available[in.Name+"/"+in.Variant])
 			row := []string{in.Name, in.Variant, in.Version, update, state}
 			if m.width >= 100 {
-				row = append(row, ShortDigest(in.Digest), in.Backend)
+				row = append(row, formatEngineOrigin(in.Origin), ShortDigest(in.Digest), in.Backend)
 			}
 			if m.width >= 130 {
 				row = append(row, in.Adapter, in.Linkage, in.InstalledAt)
@@ -923,14 +1359,64 @@ func (m *Model) viewEngines() string {
 		}
 		columns := []string{"name", "variant", "installed", "update", "status"}
 		if m.width >= 100 {
-			columns = append(columns, "digest", "backend")
+			columns = append(columns, "origin", "digest", "backend")
 		}
 		if m.width >= 130 {
 			columns = append(columns, "adapter", "linkage", "installed at")
 		}
 		header := m.engineHeader(m.engines.registryStatus+" · R check registry only · r reload local", len(rows))
-		return pane("Installed Engines (engine list)", true, header+renderTable(
+		return pane("Installed Engines · [Installed] · Recipes · External", true, header+renderTable(
 			columns, rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
+	}
+	if m.engines.view == 2 {
+		extRows := m.engines.filteredExternal()
+		rows := make([][]string, 0, len(extRows))
+		for _, r := range extRows {
+			caps := "none"
+			if len(r.DeclaredCaps) > 0 {
+				caps = strings.Join(r.DeclaredCaps, ",")
+			}
+			execCell := r.Executable
+			if r.Notes != "" && !r.Available && r.Enabled {
+				execCell = r.Executable + " (" + r.Notes + ")"
+			}
+			row := []string{
+				r.Name,
+				externalStatusBadge(r.Status),
+				orDash(r.Backend),
+				orDash(strings.Join(r.Formats, ",")),
+				orDash(execCell),
+				caps,
+			}
+			if m.width >= 110 {
+				row = append(row, orDash(r.HealthPath), r.Policy)
+			}
+			rows = append(rows, row)
+		}
+		columns := []string{"name", "status", "backend", "formats", "executable", "declared caps (operator)"}
+		if m.width >= 110 {
+			columns = append(columns, "health", "policy")
+		}
+		cfgPath := m.engines.externalConfigPath
+		if cfgPath == "" && m.svc != nil {
+			cfgPath = m.svc.BasePaths().ExternalEnginesFile()
+		}
+		headerSummary := fmt.Sprintf("external (user-managed) · capabilities are operator-declared · config: %s", orDash(cfgPath))
+		header := m.engineHeader(headerSummary, len(rows))
+		banner := m.externalBannerLines()
+		bannerBlock := ""
+		if len(banner) > 0 {
+			bannerBlock = strings.Join(banner, "\n") + "\n"
+		}
+		body := header + bannerBlock
+		if len(rows) == 0 && m.engines.filter == "" {
+			body += mutedStyle.Render(truncateLine(
+				fmt.Sprintf("  (no external engines configured — add [engines.<name>] blocks to %s and press r)", orDash(cfgPath)),
+				m.paneTableWidth()))
+		} else {
+			body += renderTable(columns, rows, m.engines.cursor, max(1, m.tableRows()-len(banner)), m.paneTableWidth())
+		}
+		return pane("External Engines (user-managed) · Installed · Recipes · [External]", true, body, m.width, m.bodyBudget())
 	}
 	recipes := m.engines.filteredRecipes()
 	rows := make([][]string, 0, len(recipes))
@@ -948,7 +1434,7 @@ func (m *Model) viewEngines() string {
 	headerText := fmt.Sprintf("mode: %s · compatible only: %v · r reload local · S sync local recipes · h actions",
 		orDash(m.engines.modeFilter), yesNo(m.engines.compatOnly))
 	header := m.engineHeader(headerText, len(rows))
-	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
+	return pane("Recipe Catalog · Installed · [Recipes] · External", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
 		rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }

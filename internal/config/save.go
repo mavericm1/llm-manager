@@ -63,21 +63,36 @@ func SaveAliases(path string, al *Aliases) error {
 	return writeTOMLAtomic("config", path, data)
 }
 
-// WriteFileAtomic writes data to path atomically: sibling temp file in the
-// same directory, fsync the temp file, rename over the target, fsync the
-// parent directory. The temp file is removed on any error.
+// WriteFileAtomic writes data to path atomically with default 0644 permissions
+// (narrowed by any more restrictive existing mode on path).
 func WriteFileAtomic(label, path string, data []byte) error {
+	return WriteFileAtomicMode(label, path, data, 0o644)
+}
+
+// WriteFileAtomicMode writes data to path atomically: sibling temp file in the
+// same directory, explicit chmod to mode (or existing & mode when path already
+// exists with a more restrictive permission mode), fsync the temp file, rename
+// over the target, fsync the parent directory. The temp file is removed on any
+// error.
+func WriteFileAtomicMode(label, path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("%s: create dir %s: %w", label, dir, err)
 	}
+	perm := mode.Perm()
+	if info, err := os.Stat(path); err == nil {
+		perm &= info.Mode().Perm()
+	}
 	tmp := fmt.Sprintf("%s.tmp.%d.%s", filepath.Base(path), os.Getpid(), randToken())
 	tmpPath := filepath.Join(dir, tmp)
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return fmt.Errorf("%s: create temp file: %w", label, err)
 	}
 	err = func() error {
+		if err := f.Chmod(perm); err != nil {
+			return fmt.Errorf("%s: chmod temp file: %w", label, err)
+		}
 		if _, err := f.Write(data); err != nil {
 			return fmt.Errorf("%s: write temp file: %w", label, err)
 		}

@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -47,6 +49,15 @@ type App struct {
 	Config *config.Config
 	// Aliases is the loaded aliases.toml (empty document when absent).
 	Aliases *config.Aliases
+	// ExternalEngines is the last successfully loaded external-engines.toml
+	// document (empty schema-1 config when absent). Guarded by extMu for
+	// concurrent SIGHUP reloads during `llmmgr serve`.
+	ExternalEngines *config.ExternalEnginesConfig
+	// ExternalEnginesErr records a parse/validation error from loading
+	// external-engines.toml so unrelated managed commands keep functioning
+	// while external engine commands surface the error cleanly.
+	ExternalEnginesErr error
+	extMu              sync.RWMutex
 
 	// Stdout, Stderr and Stdin are the process streams; tests redirect
 	// them. Never print secrets (API keys, tokens) to any of them.
@@ -139,12 +150,14 @@ func newApp() (*App, error) {
 	return a, nil
 }
 
-// loadConfig (re)loads config.toml and aliases.toml from the current
-// paths. A missing file yields the documented defaults; invalid files are
-// rejected loudly. The config.toml [paths] storage overrides are applied
-// on top of the XDG base layout (Paths becomes the effective layout);
-// reloading never loses the XDG defaults because the base is kept
-// separately.
+// loadConfig (re)loads config.toml, aliases.toml, and external-engines.toml
+// from the current paths. A missing file yields the documented defaults;
+// invalid config.toml or aliases.toml files are rejected loudly. An invalid
+// external-engines.toml is recorded in ExternalEnginesErr without failing
+// initialization so unrelated managed commands continue working. The
+// config.toml [paths] storage overrides are applied on top of the XDG base
+// layout (Paths becomes the effective layout); reloading never loses the XDG
+// defaults because the base is kept separately.
 func (a *App) loadConfig() error {
 	if a.basePaths.ConfigHome() == "" {
 		// Manually constructed App (tests): Paths IS the base layout.
@@ -161,7 +174,110 @@ func (a *App) loadConfig() error {
 	}
 	a.Aliases = al
 	a.Paths = a.basePaths.ApplyOverrides(cfg.Paths)
+
+	extCfg, extErr := config.LoadExternalEngines(a.BasePaths().ExternalEnginesFile())
+	if extErr != nil {
+		a.extMu.Lock()
+		if a.ExternalEngines == nil {
+			empty := config.DefaultExternalEnginesConfig()
+			a.ExternalEngines = &empty
+		}
+		a.ExternalEnginesErr = extErr
+		a.extMu.Unlock()
+	} else {
+		a.setExternalEnginesSnapshot(extCfg)
+	}
 	return nil
+}
+
+// ReloadExternalEngines re-reads and validates external-engines.toml from disk.
+// On validation or parse failure, the previously loaded valid ExternalEngines
+// configuration is preserved untouched and the error is returned.
+func (a *App) ReloadExternalEngines() error {
+	cfg, err := config.LoadExternalEngines(a.BasePaths().ExternalEnginesFile())
+	if err != nil {
+		a.recordExternalEnginesError(err)
+		return err
+	}
+	a.setExternalEnginesSnapshot(cfg)
+	return nil
+}
+
+func (a *App) setExternalEnginesSnapshot(cfg config.ExternalEnginesConfig) {
+	cloned := cloneExternalEnginesConfig(cfg)
+	a.extMu.Lock()
+	a.ExternalEngines = &cloned
+	a.ExternalEnginesErr = nil
+	a.extMu.Unlock()
+}
+
+func (a *App) recordExternalEnginesError(err error) {
+	a.extMu.Lock()
+	a.ExternalEnginesErr = err
+	a.extMu.Unlock()
+}
+
+// ExternalEnginesSnapshot returns a deep-cloned copy of the currently active
+// validated external engine configuration (or an empty default when none is loaded).
+func (a *App) ExternalEnginesSnapshot() config.ExternalEnginesConfig {
+	a.extMu.RLock()
+	ext := a.ExternalEngines
+	a.extMu.RUnlock()
+	if ext == nil {
+		return config.DefaultExternalEnginesConfig()
+	}
+	return cloneExternalEnginesConfig(*ext)
+}
+
+func cloneExternalEnginesConfig(cfg config.ExternalEnginesConfig) config.ExternalEnginesConfig {
+	out := config.ExternalEnginesConfig{
+		Schema:  cfg.Schema,
+		Engines: make(map[string]config.ExternalEngineConfig, len(cfg.Engines)),
+	}
+	for name, def := range cfg.Engines {
+		out.Engines[name] = cloneExternalEngineConfig(def)
+	}
+	return out
+}
+
+func cloneExternalEngineConfig(def config.ExternalEngineConfig) config.ExternalEngineConfig {
+	out := def
+	if def.Enabled != nil {
+		v := *def.Enabled
+		out.Enabled = &v
+	}
+	out.Formats = slices.Clone(def.Formats)
+	out.Args = slices.Clone(def.Args)
+	if len(def.OptionalArgs) > 0 {
+		out.OptionalArgs = make([]config.ExternalOptionalArgGroup, len(def.OptionalArgs))
+		for i, grp := range def.OptionalArgs {
+			out.OptionalArgs[i] = config.ExternalOptionalArgGroup{
+				When: grp.When,
+				Args: slices.Clone(grp.Args),
+			}
+		}
+	}
+	if def.Defaults.GPULayers != nil {
+		v := *def.Defaults.GPULayers
+		out.Defaults.GPULayers = &v
+	}
+	out.Health.ReadyStatus = slices.Clone(def.Health.ReadyStatus)
+	out.Health.LoadingStatus = slices.Clone(def.Health.LoadingStatus)
+	if len(def.Environment) > 0 {
+		out.Environment = make(map[string]string, len(def.Environment))
+		for k, v := range def.Environment {
+			out.Environment[k] = v
+		}
+	}
+	if def.Resources.GPUIndex != nil {
+		v := *def.Resources.GPUIndex
+		out.Resources.GPUIndex = &v
+	}
+	if def.Resources.Exclusive != nil {
+		v := *def.Resources.Exclusive
+		out.Resources.Exclusive = &v
+	}
+	return out
 }
 
 // BasePaths returns the resolved XDG layout WITHOUT the config.toml
@@ -282,26 +398,38 @@ func (a *App) Installer() (*installer.Installer, error) {
 	}, nil
 }
 
-// AdapterRegistry builds the compiled-in adapter registry.
+// AdapterRegistry builds the compiled-in adapter registry augmented with
+// immutable external engine adapters from the active external-engines.toml.
 func (a *App) AdapterRegistry() *adapters.Registry {
-	return internalapp.DefaultAdapterRegistry()
+	return internalapp.AdapterRegistryWithExternal(a.ExternalEnginesSnapshot())
 }
 
 // Supervisor builds the engine process supervisor with default timeouts
 // (ARCHITECTURE.md §7).
 func (a *App) Supervisor() (*supervisor.Supervisor, error) {
-	return a.SupervisorWithTimeout(0)
+	return a.SupervisorWithOptions(0, nil)
 }
 
-// SupervisorWithTimeout builds the engine process supervisor with an
-// explicit startup readiness timeout (0 selects supervisor.DefaultStartupTimeout).
-func (a *App) SupervisorWithTimeout(startupTimeout time.Duration) (*supervisor.Supervisor, error) {
+// SupervisorWithTimeout builds the engine process supervisor with a startup
+// readiness timeout (0 selects supervisor.DefaultStartupTimeout) and optional
+// supervisor options (such as supervisor.WithExplicitStartupTimeout).
+func (a *App) SupervisorWithTimeout(startupTimeout time.Duration, opts ...supervisor.Option) (*supervisor.Supervisor, error) {
+	return a.SupervisorWithOptions(startupTimeout, nil, opts...)
+}
+
+// SupervisorWithOptions builds the engine process supervisor with optional
+// startup timeout, explicit adapter registry (defaulting to a.AdapterRegistry()
+// when nil), and functional supervisor options.
+func (a *App) SupervisorWithOptions(startupTimeout time.Duration, reg *adapters.Registry, opts ...supervisor.Option) (*supervisor.Supervisor, error) {
+	if reg == nil {
+		reg = a.AdapterRegistry()
+	}
 	return supervisor.NewSupervisor(supervisor.Config{
 		Paths:          a.Paths,
 		Store:          a.Stores(),
-		Registry:       a.AdapterRegistry(),
+		Registry:       reg,
 		StartupTimeout: startupTimeout,
-	})
+	}, opts...)
 }
 
 // SignalContext returns a context canceled on SIGINT or SIGTERM plus its

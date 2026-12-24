@@ -11,9 +11,13 @@ import (
 
 	workloads "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // optimizeCommand implements `llmmgr optimize <model-query>` (workstream
@@ -31,8 +35,9 @@ func optimizeCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	goalFlag := fs.String("goal", string(bench.GoalBalanced), "optimization goal: balanced (default), throughput, latency or memory")
 	profilesFlag := fs.String("profiles", "", "comma-separated named profiles from profiles.toml to evaluate (default: conservative built-in candidates)")
-	engine := fs.String("engine", "auto", "engine family: auto (all installed engines) or an explicit name (e.g. llama.cpp)")
+	engine := fs.String("engine", "auto", "engine family: auto (all installed managed engines), an explicit name (e.g. llama.cpp), or external:<name>")
 	engineBin := fs.String("engine-bin", "", "external engine binary (absolute path); bypasses registry selection")
+	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default 5m)")
 	promptTokens := fs.Int("prompt-tokens", 32, "synthetic prompt size in tokens")
 	genTokens := fs.Int("gen-tokens", 32, "generated tokens per completion")
 	runs := fs.Int("runs", 2, "measured iterations (median aggregation)")
@@ -45,6 +50,11 @@ func optimizeCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
+		return 2
+	}
+	explicitStartup := flagExplicitlySet(fs, "startup-timeout") && *startupTimeout > 0
+	if strings.TrimSpace(*engineBin) != "" && config.IsExternalEnginePolicy(*engine) {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr optimize: --engine external:<name> cannot be combined with --engine-bin")
 		return 2
 	}
 	goal, gerr := bench.ParseGoal(*goalFlag)
@@ -84,13 +94,29 @@ func optimizeCommand(app *App, args []string) int {
 	}
 
 	// Candidate matrix: engines × runtime profiles.
-	engines, eerr := optimizeEngines(ctx, app, *engine, *engineBin)
+	engines, extAdapter, eerr := optimizeEngines(ctx, app, *engine, *engineBin, set)
 	if eerr != nil {
 		return fail(app, eerr)
 	}
+	base := adapters.Workload{
+		ID:       workloads.WorkloadID(set, engines[0]),
+		ModelSet: set,
+		Members:  members,
+		Engine:   engines[0],
+	}
+	if extAdapter != nil {
+		base.PublicModelID = extAdapter.TranslateModelID(defaultRunAlias(query, set), base)
+	}
+
 	profileSets, perr := optimizeProfiles(app, *profilesFlag)
 	if perr != nil {
 		return fail(app, perr)
+	}
+	if extAdapter != nil {
+		profileSets, perr = filterExternalOptimizeProfiles(app, extAdapter, base, profileSets)
+		if perr != nil {
+			return fail(app, perr)
+		}
 	}
 	candidates := make([]bench.OptimizeCandidate, 0, len(engines)*len(profileSets))
 	for _, eng := range engines {
@@ -116,18 +142,27 @@ func optimizeCommand(app *App, args []string) int {
 	if app.loaderOverride != nil {
 		loader = app.loaderOverride
 	} else {
-		sup, serr := app.Supervisor()
+		var supOpts []supervisor.Option
+		if explicitStartup {
+			supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(*startupTimeout))
+		}
+		sup, serr := app.SupervisorWithTimeout(*startupTimeout, supOpts...)
 		if serr != nil {
 			return fail(app, serr)
+		}
+		if extAdapter != nil {
+			sup.RegisterDigestAdapter(engines[0].Digest, extAdapter)
 		}
 		loader = sup
 	}
 
-	base := adapters.Workload{
-		ID:       workloads.WorkloadID(set, engines[0]),
-		ModelSet: set,
-		Members:  members,
-		Engine:   engines[0],
+	optStartupTimeout := bench.DefaultStartupTimeout
+	if explicitStartup {
+		optStartupTimeout = *startupTimeout
+	} else if extAdapter != nil {
+		if d := extAdapter.StartupTimeout(base); d > 0 {
+			optStartupTimeout = d
+		}
 	}
 	report, err := bench.RunOptimize(ctx, bench.OptimizeConfig{
 		Loader:         loader,
@@ -142,7 +177,7 @@ func optimizeCommand(app *App, args []string) int {
 		Runs:           *runs,
 		Warmup:         *warmup,
 		Force:          *force,
-		StartupTimeout: bench.DefaultStartupTimeout,
+		StartupTimeout: optStartupTimeout,
 	})
 	if err != nil {
 		return fail(app, err)
@@ -179,19 +214,34 @@ type optimizeProfileSet struct {
 }
 
 // optimizeEngines builds the engine side of the candidate matrix: the
-// single --engine-bin external engine, or every installed verified engine
-// package (optionally restricted to one engine family).
-func optimizeEngines(ctx context.Context, app *App, family, engineBin string) ([]adapters.EngineRef, error) {
+// single --engine-bin external binary, an explicitly selected
+// external:<name> server, or every installed verified managed engine package
+// (optionally restricted to one engine family). External engines are NEVER
+// included under --engine auto.
+func optimizeEngines(ctx context.Context, app *App, family, engineBin string, set store.ModelSet) ([]adapters.EngineRef, *external.Adapter, error) {
 	if bin := strings.TrimSpace(engineBin); bin != "" {
 		ref, err := workloads.ExternalEngineRef(bin)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return []adapters.EngineRef{ref}, nil
+		return []adapters.EngineRef{ref}, nil, nil
+	}
+	if extName, isExt := config.ParseExternalEnginePolicy(family); isExt {
+		ref, extAdapter, err := app.workloads().ResolveExternalEngine(ctx, extName)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !extAdapter.ExternalConfig().Capabilities.ChatCompletions {
+			return nil, nil, fmt.Errorf("external engine %q does not declare chat_completions capability (required for optimize benchmarking)", extAdapter.EngineName())
+		}
+		if err := extAdapter.Capabilities(ref).CheckModel(ref.Name, set.Format, set.Metadata.Architecture); err != nil {
+			return nil, nil, err
+		}
+		return []adapters.EngineRef{ref}, extAdapter, nil
 	}
 	inventory, err := app.Stores().EngineInventory().Read(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read engine inventory: %w", err)
+		return nil, nil, fmt.Errorf("read engine inventory: %w", err)
 	}
 	digests := make([]string, 0, len(inventory.Installs))
 	for d := range inventory.Installs {
@@ -220,11 +270,40 @@ func optimizeEngines(ctx context.Context, app *App, family, engineBin string) ([
 	}
 	if len(out) == 0 {
 		if f := strings.TrimSpace(family); f != "" && f != "auto" {
-			return nil, fmt.Errorf("no installed engine matches family %q; install one with 'llmmgr engine install' or pass --engine-bin", f)
+			return nil, nil, fmt.Errorf("no installed engine matches family %q; install one with 'llmmgr engine install' or pass --engine-bin", f)
 		}
-		return nil, errors.New("no engines are installed; install one with 'llmmgr engine install' or pass --engine-bin")
+		return nil, nil, errors.New("no engines are installed; install one with 'llmmgr engine install' or pass --engine-bin")
 	}
-	return out, nil
+	return out, nil, nil
+}
+
+// filterExternalOptimizeProfiles drops candidate profiles that fail the
+// external adapter's authoritative static workload validation (which checks
+// scoped option representability via SupportsOption, capabilities, extra_args,
+// and template expansion), preventing unsupported profiles from sweeping into
+// guaranteed failures.
+func filterExternalOptimizeProfiles(app *App, ext *external.Adapter, base adapters.Workload, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
+	kept := make([]optimizeProfileSet, 0, len(sets))
+	var skippedReasons []string
+	for _, ps := range sets {
+		cand := base
+		cand.Options = ps.opts
+		if err := ext.ValidateWorkloadStatic(cand); err == nil {
+			kept = append(kept, ps)
+		} else {
+			reason := err.Error()
+			skippedReasons = append(skippedReasons, fmt.Sprintf("%s (%s)", ps.label, reason))
+			if ps.name != "" && app != nil && app.Stderr != nil {
+				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: skipping profile %q for external engine %q: %s\n",
+					ps.name, ext.EngineName(), reason)
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil, fmt.Errorf("external engine %q supports none of the candidate profiles (%s)",
+			ext.EngineName(), strings.Join(skippedReasons, "; "))
+	}
+	return kept, nil
 }
 
 // optimizeProfiles builds the runtime-profile side of the candidate

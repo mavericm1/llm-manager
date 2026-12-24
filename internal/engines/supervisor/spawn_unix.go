@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"errors"
 	"os/exec"
 	"syscall"
 	"time"
@@ -17,6 +18,62 @@ func waitExitOutcome(cmd *exec.Cmd) exitOutcome {
 		}
 	}
 	return outcome
+}
+
+// processGroupAlive reports whether any process still belongs to process group
+// pgid. Only ESRCH proves the group is completely gone.
+func processGroupAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	err := syscall.Kill(-pgid, 0)
+	return !errors.Is(err, syscall.ESRCH)
+}
+
+// terminateProcessGroupUntilGone sends SIGTERM to -pgid, polls
+// processGroupAlive up to grace, and if any member survives escalates to
+// SIGKILL on -pgid and polls briefly (up to 2s) until ESRCH.
+func terminateProcessGroupUntilGone(pgid int, grace time.Duration) {
+	if pgid <= 0 || !processGroupAlive(pgid) {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	const pollInterval = 20 * time.Millisecond
+	if grace > 0 {
+		deadline := time.Now().Add(grace)
+		for time.Now().Before(deadline) {
+			if !processGroupAlive(pgid) {
+				return
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				break
+			}
+			if remaining > pollInterval {
+				remaining = pollInterval
+			}
+			time.Sleep(remaining)
+		}
+	}
+	if !processGroupAlive(pgid) {
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	const killWait = 2 * time.Second
+	killDeadline := time.Now().Add(killWait)
+	for time.Now().Before(killDeadline) {
+		if !processGroupAlive(pgid) {
+			return
+		}
+		remaining := time.Until(killDeadline)
+		if remaining <= 0 {
+			break
+		}
+		if remaining > pollInterval {
+			remaining = pollInterval
+		}
+		time.Sleep(remaining)
+	}
 }
 
 // terminateProcessGroup gracefully terminates the process group led by pid

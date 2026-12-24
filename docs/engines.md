@@ -213,3 +213,28 @@ The selection is strictly gated and never overrides your trust decisions:
 `--explain` prints the full cold-start report: the hardware evidence the
 decision was made from, every rejected recipe with its concrete reason, and
 the selected `<name>/<variant> <version>`.
+
+## External engines (user-managed)
+
+When you want to run a local HTTP inference server that is not shipped in the
+managed registry or embedded recipe catalog — such as a locally compiled
+`llama.cpp` or `ik_llama.cpp` fork, a self-managed `vLLM` or `SGLang` Python
+virtual environment, or a custom `mistral.rs` build — define it in
+`$XDG_CONFIG_HOME/llm-manager/external-engines.toml` and select it explicitly
+with `external:<name>` (for example `--engine external:my-llama` or
+`--engine-policy external:my-llama`).
+
+- **Distinct from managed engines:** External definitions use `origin = "external"`
+  and `linkage = "external"`. They are never signed, checksum-pinned against the
+  registry, or checked by `verify-elf`, and they are **never auto-selected**
+  under `--engine auto`.
+- **Distinct from `--engine-bin`:** `--engine-bin <path>` is an ad-hoc single-run
+  CLI override that assumes `llama-server`-compatible flags and cannot be
+  persisted as a reusable catalog policy. `external-engines.toml` provides
+  declarative `args`, `optional_args`, sanitized `environment`, `health` checks,
+  operator-declared `capabilities`, and `resources` across `run`, `catalog`,
+  `serve`, `bench`, `optimize`, and the TUI.
+
+See the [External Inference Engines guide](external-engines.md) for the full
+schema v1 reference, placeholders, security boundaries, and example
+configurations.

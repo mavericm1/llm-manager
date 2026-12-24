@@ -15,6 +15,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -366,11 +367,12 @@ func (m *Model) uniqueCloneID(sourceID string) string {
 }
 
 // catalogEnginePolicyOptions returns the selectable engine-policy choices for
-// the catalog form ("auto" followed by every active, non-revoked installed
-// engine "<name>/<variant>") and the index matching current. When editing an
-// existing entry whose engine_policy is not currently active (or uses a
-// legacy family-only name), that policy is appended and pre-selected so
-// saving never silently overwrites it.
+// the catalog form ("auto", followed by every active, non-revoked installed
+// engine "<name>/<variant>", followed by enabled configured external engines
+// "external:<name>") and the index matching current. When editing an existing
+// entry whose engine_policy is not currently active/enabled (or uses a legacy
+// family-only name), that policy is appended and pre-selected so saving never
+// silently overwrites it.
 func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
 	opts := []string{"auto"}
 	seen := map[string]bool{"auto": true}
@@ -401,6 +403,35 @@ func (m *Model) catalogEnginePolicyOptions(current string) ([]string, int) {
 	if len(opts) > 2 {
 		sort.Strings(opts[1:])
 	}
+
+	var extPolicies []string
+	if m.svc != nil {
+		_ = m.svc.ReloadExternalEngines()
+		extCfg := m.svc.ExternalEngines()
+		for _, name := range extCfg.SortedNames() {
+			def := extCfg.Engines[name]
+			if !def.IsEnabled() {
+				continue
+			}
+			pol := config.FormatExternalEnginePolicy(name)
+			if !seen[pol] {
+				seen[pol] = true
+				extPolicies = append(extPolicies, pol)
+			}
+		}
+	}
+	for _, row := range m.engines.external {
+		if !row.Enabled || row.Policy == "" {
+			continue
+		}
+		if !seen[row.Policy] {
+			seen[row.Policy] = true
+			extPolicies = append(extPolicies, row.Policy)
+		}
+	}
+	sort.Strings(extPolicies)
+	opts = append(opts, extPolicies...)
+
 	cur := strings.TrimSpace(current)
 	if cur == "" || cur == "—" || cur == "auto" {
 		return opts, 0

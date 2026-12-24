@@ -18,6 +18,8 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -66,7 +68,8 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 	for i, id := range ids {
 		items[i] = doc.Models[id]
 	}
-	entries := s.workloads().ResolveCatalogBatch(ctx, models, items)
+	extSnap, _ := s.ReloadExternalEnginesSnapshot()
+	entries := s.workloadsWithExternal(&extSnap).ResolveCatalogBatch(ctx, models, items)
 	var installed map[string]bool
 	var active map[string]string
 	rows := make([]CatalogRow, 0, len(ids))
@@ -105,6 +108,8 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 			if entry.ModelMismatch {
 				row.ModelMismatch = true
 				row.Status = "Model mismatch · " + strings.TrimPrefix(reason, "compatibility · ")
+			} else if config.IsExternalEnginePolicy(policy) {
+				row.Status = "External engine · " + reason
 			} else if policy != "" && policy != "auto" && !installed[policy] {
 				row.Status = "Choose engine · " + policy + " is not installed. Edit this model (e) or reinstall the engine."
 			} else {
@@ -396,6 +401,9 @@ type BenchRunOpts struct {
 	GenTokens    int
 	Runs         int
 	Warmup       int
+	// StartupTimeout optionally overrides engine startup readiness timeout
+	// (0 uses the external adapter's health.startup_timeout or the default).
+	StartupTimeout time.Duration
 	// LlamaBench, when non-empty, measures kernel throughput with this
 	// llama-bench binary instead of the server API.
 	LlamaBench string
@@ -406,6 +414,14 @@ type BenchRunOpts struct {
 // RunBenchmark measures one locally available model (the CLI's bench):
 // server-API or llama-bench, persisted to the benchmark cache.
 func (s *Service) RunBenchmark(ctx context.Context, opts BenchRunOpts) (bench.Record, error) {
+	if config.IsExternalEnginePolicy(opts.EngineFamily) {
+		if strings.TrimSpace(opts.EngineBin) != "" {
+			return bench.Record{}, errors.New("tui: --engine external:<name> cannot be combined with --engine-bin")
+		}
+		if strings.TrimSpace(opts.LlamaBench) != "" {
+			return bench.Record{}, errors.New("tui: --llama-bench cannot be used with --engine external:<name> (external engines only support server-API benchmarking)")
+		}
+	}
 	models, err := s.ModelManager()
 	if err != nil {
 		return bench.Record{}, err
@@ -421,26 +437,43 @@ func (s *Service) RunBenchmark(ctx context.Context, opts BenchRunOpts) (bench.Re
 	if oerr != nil {
 		return bench.Record{}, oerr
 	}
-	w, err := s.ResolveWorkload(ctx, WorkloadRequest{
-		Set:          set,
-		EngineBin:    opts.EngineBin,
-		EngineFamily: opts.EngineFamily,
-		Variant:      opts.Variant,
-		Backend:      opts.Backend,
-		Options:      options,
-		AllowAcquire: true,
-	})
+	extSnap, _ := s.ReloadExternalEnginesSnapshot()
+	w, resolvedAdapter, err := s.resolveWorkloadWithAdapterAndExternal(ctx, WorkloadRequest{
+		Set:           set,
+		EngineBin:     opts.EngineBin,
+		EngineFamily:  opts.EngineFamily,
+		Variant:       opts.Variant,
+		Backend:       opts.Backend,
+		Options:       options,
+		AllowAcquire:  true,
+		PublicModelID: DefaultRunAlias(opts.Query, set),
+	}, extSnap)
 	if err != nil {
 		return bench.Record{}, err
 	}
+
+	var (
+		extAdapter *external.Adapter
+		benchModel string
+	)
+	if external.IsExternalAdapter(w.Engine.Adapter) {
+		if strings.TrimSpace(opts.LlamaBench) != "" {
+			return bench.Record{}, errors.New("tui: --llama-bench cannot be used with external engines (external engines only support server-API benchmarking)")
+		}
+		ea, ok := resolvedAdapter.(*external.Adapter)
+		if !ok || ea == nil {
+			return bench.Record{}, fmt.Errorf("tui: external adapter %q could not be resolved", w.Engine.Adapter)
+		}
+		if !ea.ExternalConfig().Capabilities.ChatCompletions {
+			return bench.Record{}, fmt.Errorf("tui: external engine %q does not declare chat_completions capability (required for server-API benchmarking)", ea.EngineName())
+		}
+		extAdapter = ea
+		benchModel = ea.TranslateModelID(w.PublicModelID, w)
+	}
+
 	snap, err := s.DetectHardware(ctx)
 	if err != nil {
 		return bench.Record{}, fmt.Errorf("tui: detect hardware: %w", err)
-	}
-
-	loader, err := s.benchLoader()
-	if err != nil {
-		return bench.Record{}, err
 	}
 
 	var rec bench.Record
@@ -461,16 +494,26 @@ func (s *Service) RunBenchmark(ctx context.Context, opts BenchRunOpts) (bench.Re
 			Runs:          opts.Runs,
 		})
 	} else {
+		loader, lerr := s.benchLoaderForExternal(opts.StartupTimeout, extSnap, w.Engine.Digest, extAdapter)
+		if lerr != nil {
+			return bench.Record{}, lerr
+		}
+		benchStartupTimeout := opts.StartupTimeout
+		if benchStartupTimeout <= 0 && extAdapter != nil {
+			benchStartupTimeout = extAdapter.StartupTimeout(w)
+		}
 		rec, err = bench.RunServerBenchmark(ctx, bench.ServerConfig{
-			Loader:        loader,
-			Workload:      w,
-			ProfileName:   strings.TrimSpace(opts.ProfileName),
-			Hardware:      snap,
-			DriverVersion: snap.CUDA.DriverVersion,
-			PromptTokens:  opts.PromptTokens,
-			GenTokens:     opts.GenTokens,
-			Runs:          opts.Runs,
-			Warmup:        opts.Warmup,
+			Loader:         loader,
+			Workload:       w,
+			ModelID:        benchModel,
+			ProfileName:    strings.TrimSpace(opts.ProfileName),
+			Hardware:       snap,
+			DriverVersion:  snap.CUDA.DriverVersion,
+			PromptTokens:   opts.PromptTokens,
+			GenTokens:      opts.GenTokens,
+			Runs:           opts.Runs,
+			Warmup:         opts.Warmup,
+			StartupTimeout: benchStartupTimeout,
 		})
 	}
 	if err != nil {
@@ -485,21 +528,44 @@ func (s *Service) RunBenchmark(ctx context.Context, opts BenchRunOpts) (bench.Re
 	return rec, nil
 }
 
-// benchLoader resolves the workload loader for bench/optimize: the test
-// override, else a fresh supervisor.
-func (s *Service) benchLoader() (adapters.WorkloadLoader, error) {
+// benchLoaderForExternal resolves the workload loader for bench/optimize: the
+// test override when set, else a fresh supervisor pinned to extSnap and (when
+// extAdapter is non-nil) its digest-pinned immutable external adapter.
+func (s *Service) benchLoaderForExternal(
+	startupTimeout time.Duration,
+	extSnap config.ExternalEnginesConfig,
+	digest string,
+	extAdapter *external.Adapter,
+) (adapters.WorkloadLoader, error) {
 	if s.cfg.LoaderOverride != nil {
 		return s.cfg.LoaderOverride, nil
 	}
-	return s.NewSupervisor(nil)
+	var supOpts []supervisor.Option
+	if startupTimeout > 0 {
+		supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(startupTimeout))
+	}
+	sup, err := supervisor.NewSupervisor(supervisor.Config{
+		Paths:          s.effPaths(),
+		Store:          s.Stores(),
+		Registry:       s.AdapterRegistryForExternal(extSnap),
+		StartupTimeout: startupTimeout,
+		OnStateChange:  nil,
+	}, supOpts...)
+	if err != nil {
+		return nil, err
+	}
+	if extAdapter != nil && digest != "" {
+		sup.RegisterDigestAdapter(digest, extAdapter)
+	}
+	return sup, nil
 }
 
 // OptimizeOpts controls one RunOptimize call.
 type OptimizeOpts struct {
 	// Query is the model reference (locally available only).
 	Query string
-	// Engine restricts the candidate engines: "" = all installed, or an
-	// explicit family name.
+	// Engine restricts the candidate engines: "" / "auto" = all installed
+	// managed engines, an explicit family name, or "external:<name>".
 	Engine string
 	// EngineBin is an external engine binary bypass.
 	EngineBin string
@@ -523,6 +589,9 @@ type OptimizeOpts struct {
 // the deterministic ranked report (the CLI's optimize), optionally saving
 // the winning profile.
 func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.OptimizeReport, error) {
+	if strings.TrimSpace(opts.EngineBin) != "" && config.IsExternalEnginePolicy(opts.Engine) {
+		return bench.OptimizeReport{}, errors.New("tui: --engine external:<name> cannot be combined with --engine-bin")
+	}
 	models, err := s.ModelManager()
 	if err != nil {
 		return bench.OptimizeReport{}, err
@@ -536,13 +605,20 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 		return bench.OptimizeReport{}, fmt.Errorf("tui: resolve model members: %w", err)
 	}
 
-	engines, err := s.optimizeEngines(ctx, opts.Engine, opts.EngineBin)
+	extSnap, _ := s.ReloadExternalEnginesSnapshot()
+	engines, extAdapter, err := s.optimizeEngines(ctx, opts.Engine, opts.EngineBin, set, extSnap)
 	if err != nil {
 		return bench.OptimizeReport{}, err
 	}
 	profileSets, err := s.optimizeProfiles(opts.ProfileNames)
 	if err != nil {
 		return bench.OptimizeReport{}, err
+	}
+	if extAdapter != nil {
+		profileSets, err = s.filterExternalOptimizeProfiles(extAdapter, profileSets)
+		if err != nil {
+			return bench.OptimizeReport{}, err
+		}
 	}
 	candidates := make([]bench.OptimizeCandidate, 0, len(engines)*len(profileSets))
 	for _, eng := range engines {
@@ -561,7 +637,7 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 	if err != nil {
 		return bench.OptimizeReport{}, fmt.Errorf("tui: detect hardware: %w", err)
 	}
-	loader, err := s.benchLoader()
+	loader, err := s.benchLoaderForExternal(0, extSnap, engines[0].Digest, extAdapter)
 	if err != nil {
 		return bench.OptimizeReport{}, err
 	}
@@ -571,6 +647,13 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 		ModelSet: set,
 		Members:  members,
 		Engine:   engines[0],
+	}
+	optStartupTimeout := bench.DefaultStartupTimeout
+	if extAdapter != nil {
+		template.PublicModelID = extAdapter.TranslateModelID(DefaultRunAlias(opts.Query, set), template)
+		if d := extAdapter.StartupTimeout(template); d > 0 {
+			optStartupTimeout = d
+		}
 	}
 	report, err := bench.RunOptimize(ctx, bench.OptimizeConfig{
 		Loader:         loader,
@@ -585,7 +668,7 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 		Runs:           opts.Runs,
 		Warmup:         opts.Warmup,
 		Force:          opts.Force,
-		StartupTimeout: bench.DefaultStartupTimeout,
+		StartupTimeout: optStartupTimeout,
 	})
 	if err != nil {
 		return report, err
@@ -607,21 +690,44 @@ type optimizeProfileSet struct {
 	opts  adapters.RuntimeOptions
 }
 
-// optimizeEngines builds the engine side of the candidate matrix: every
-// installed engine (filtered by family) or one external binary.
-func (s *Service) optimizeEngines(ctx context.Context, engine, engineBin string) ([]adapters.EngineRef, error) {
+// optimizeEngines builds the engine side of the candidate matrix: one
+// --engine-bin binary, one explicitly selected external:<name> server, or
+// every installed managed engine (filtered by family). External engines are
+// NEVER included under "" / "auto".
+func (s *Service) optimizeEngines(
+	ctx context.Context,
+	engine, engineBin string,
+	set store.ModelSet,
+	extSnap config.ExternalEnginesConfig,
+) ([]adapters.EngineRef, *external.Adapter, error) {
 	if strings.TrimSpace(engineBin) != "" {
 		ref, err := workloads.ExternalEngineRef(strings.TrimSpace(engineBin))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return []adapters.EngineRef{ref}, nil
+		return []adapters.EngineRef{ref}, nil, nil
+	}
+	if extName, isExt := config.ParseExternalEnginePolicy(engine); isExt {
+		ref, extAdapter, err := s.workloadsWithExternal(&extSnap).ResolveExternalEngine(ctx, extName)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !extAdapter.ExternalConfig().Capabilities.ChatCompletions {
+			return nil, nil, fmt.Errorf("tui: external engine %q does not declare chat_completions capability (required for optimize benchmarking)", extAdapter.EngineName())
+		}
+		if err := extAdapter.Capabilities(ref).CheckModel(ref.Name, set.Format, set.Metadata.Architecture); err != nil {
+			return nil, nil, err
+		}
+		return []adapters.EngineRef{ref}, extAdapter, nil
 	}
 	installed, err := s.ListInstalledEngines(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	family := strings.TrimSpace(engine)
+	if family == "auto" {
+		family = ""
+	}
 	var out []adapters.EngineRef
 	seen := map[string]bool{}
 	for _, v := range installed {
@@ -641,9 +747,84 @@ func (s *Service) optimizeEngines(ctx context.Context, engine, engineBin string)
 		out = append(out, ref)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("tui: optimize found no eligible installed engine")
+		return nil, nil, errors.New("tui: optimize found no eligible installed engine")
 	}
-	return out, nil
+	return out, nil, nil
+}
+
+// filterExternalOptimizeProfiles drops candidate profiles that request runtime
+// options the external engine's configured templates/optional_args cannot
+// represent, preventing unsupported flags from sweeping into guaranteed failures.
+func (s *Service) filterExternalOptimizeProfiles(ext *external.Adapter, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
+	kept := make([]optimizeProfileSet, 0, len(sets))
+	var skippedReasons []string
+	for _, ps := range sets {
+		if ok, reason := externalAdapterSupportsOptions(ext, ps.opts); ok {
+			kept = append(kept, ps)
+		} else {
+			skippedReasons = append(skippedReasons, fmt.Sprintf("%s (%s)", ps.label, reason))
+			if ps.name != "" {
+				s.warn("warning: skipping profile %q for external engine %q: %s", ps.name, ext.EngineName(), reason)
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil, fmt.Errorf("tui: external engine %q supports none of the candidate profiles (%s)",
+			ext.EngineName(), strings.Join(skippedReasons, "; "))
+	}
+	return kept, nil
+}
+
+func externalAdapterSupportsOptions(ext *external.Adapter, opts adapters.RuntimeOptions) (bool, string) {
+	if opts.ContextSize > 0 && !ext.SupportsOption("context_size") {
+		return false, "unsupported option context_size"
+	}
+	if opts.Threads > 0 && !ext.SupportsOption("threads") {
+		return false, "unsupported option threads"
+	}
+	if opts.BatchSize > 0 && !ext.SupportsOption("batch_size") {
+		return false, "unsupported option batch_size"
+	}
+	if opts.ParallelSlots > 0 && !ext.SupportsOption("parallel_slots") {
+		return false, "unsupported option parallel_slots"
+	}
+	if opts.GPULayers != nil {
+		if ext.ExternalConfig().Backend == "cpu" {
+			if *opts.GPULayers != 0 {
+				return false, fmt.Sprintf("gpu_layers=%d conflicts with cpu backend", *opts.GPULayers)
+			}
+		} else if !ext.SupportsOption("gpu_layers") {
+			return false, "unsupported option gpu_layers"
+		}
+	}
+	if opts.FlashAttention != nil {
+		if !*opts.FlashAttention {
+			return false, "explicit flash_attention=false is not representable"
+		}
+		if !ext.SupportsOption("flash_attention") {
+			return false, "unsupported option flash_attention"
+		}
+	}
+	if opts.KVCacheTypeK != "" || opts.KVCacheTypeV != "" {
+		return false, "unsupported option kv_cache_type"
+	}
+	if opts.Embeddings && !ext.SupportsOption("embeddings") {
+		return false, "unsupported option embeddings"
+	}
+	if opts.Vision && !ext.SupportsOption("vision") {
+		return false, "unsupported option vision"
+	}
+	if len(opts.ExtraArgs) > 0 {
+		mode, file, leftover := profiles.SplitSpecArgs(opts.ExtraArgs)
+		if mode != "" && file != "" && len(leftover) == 0 {
+			if !ext.SupportsOption("draft_model_path") {
+				return false, "unsupported option draft_model_path"
+			}
+		} else {
+			return false, "unsupported extra_args"
+		}
+	}
+	return true, ""
 }
 
 func (s *Service) resolveInstalledExecutable(ctx context.Context, digest string) (adapters.EngineRef, error) {

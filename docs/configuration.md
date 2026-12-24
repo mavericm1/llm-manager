@@ -9,7 +9,7 @@
 | `~/.local/state/llm-manager/modelInventory.json` | local model file sets, hashes, GGUF metadata |
 | `~/.local/state/llm-manager/engineList.json` | verified engines from signed registry snapshots |
 | `~/.local/state/llm-manager/engineInventory.json` | installed/built engines, active & last-known-good pointers, leases |
-| `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml` |
+| `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` |
 | `~/.local/share/llm-manager/` | `models/`, `engines/` |
 | `~/.cache/llm-manager/` | `downloads/`, `indexes/` |
 
@@ -101,6 +101,12 @@ batch_size = 512
 # vision = false
 # extra_args = []
 ```
+
+## external-engines.toml
+
+Create `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` (normally `~/.config/llm-manager/external-engines.toml`) to register user-managed local HTTP inference servers (custom `llama.cpp` forks, `vLLM`/`SGLang` virtual environments, local `mistral.rs` builds, etc.) under the explicit `external:<name>` namespace. The file requires `schema = 1`, rejects unknown keys and duplicate engine tables, forbids secret/loader/proxy overrides in `[environment]`, and is never auto-selected under `--engine auto`.
+
+Validate changes with `llmmgr engine external validate` and inspect dry-run command expansion with `llmmgr engine external explain <name> <model-ref>`. See the [External Inference Engines guide](external-engines.md) for the complete schema v1 reference, placeholders, scheduling rules, and examples.
 
 ## Environment variables
 

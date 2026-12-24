@@ -686,6 +686,7 @@ func (m *Model) paletteActions() []paletteAction {
 		paletteAction{Title: "Check model updates", Hint: "downloads", Run: func(m *Model) tea.Cmd { return m.checkModelUpdatesJob("", "") }},
 		paletteAction{Title: "Import a local model", Hint: "import", Run: func(m *Model) tea.Cmd { return m.openImportForm("") }},
 		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
+		paletteAction{Title: "Add external engine", Hint: "external-engines.toml", Run: func(m *Model) tea.Cmd { return m.openExternalEngineForm("") }},
 		paletteAction{Title: "Edit storage paths (config.toml overrides)", Hint: "config", Run: func(m *Model) tea.Cmd { return m.openPathsForm() }},
 		paletteAction{Title: "Search Hugging Face", Hint: "search", Run: func(m *Model) tea.Cmd { return m.openSearchForm() }},
 		paletteAction{Title: "Quant browser", Hint: "quants", Run: func(m *Model) tea.Cmd { return m.openQuantsForm("") }},
@@ -947,9 +948,12 @@ func (m *Model) tabHint() string {
 		return "m model · u unselect · i prompt · t target · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
-			return "v installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
+			return "v external · [ installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
 		}
-		return "v recipes · / filter · h actions · I registry · R check · U update selected · W update all · r reload local"
+		if m.engines.view == 2 {
+			return "v installed · [ recipes · n add · E edit · t toggle · Enter/i inspect · e explain · r reload · / filter · h actions"
+		}
+		return "v recipes · [ external · / filter · h actions · I registry · R check · U update selected · W update all · r reload local"
 	case TabCatalog:
 		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:

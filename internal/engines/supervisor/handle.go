@@ -14,17 +14,18 @@ import (
 // proxy, residency, eviction): the workload, residency key and endpoint are
 // fixed at spawn and never re-resolved.
 type Handle struct {
-	sup        *Supervisor
-	instanceID string
-	workload   adapters.Workload
-	key        string
-	endpoint   string
-	pid        int
-	child      *ownedChild
-	adapter    adapters.Adapter
-	log        *LogWriter
-	logPath    string
-	grace      time.Duration
+	sup          *Supervisor
+	instanceID   string
+	workload     adapters.Workload
+	key          string
+	endpoint     string
+	pid          int
+	child        *ownedChild
+	adapter      adapters.Adapter
+	log          *LogWriter
+	logPath      string
+	grace        time.Duration
+	watchWorkers bool
 
 	// leaseID is the engineInventory lease this instance holds; empty
 	// means no lease was recorded (nil store, or a child that exited
@@ -97,6 +98,9 @@ func (h *Handle) Stop(ctx context.Context) error {
 		// A shutdown is already in progress: wait for its completion.
 		select {
 		case <-h.reapDone:
+			if h.watchWorkers && processGroupAlive(h.pid) {
+				terminateProcessGroupUntilGone(h.pid, h.grace)
+			}
 			return nil
 		case <-ctx.Done():
 			return fmt.Errorf("supervisor: stop instance %q: shutdown in progress: %w", h.instanceID, ctx.Err())
@@ -123,6 +127,9 @@ func (h *Handle) Stop(ctx context.Context) error {
 	}()
 	select {
 	case <-h.reapDone:
+		if h.watchWorkers && processGroupAlive(h.pid) {
+			terminateProcessGroupUntilGone(h.pid, h.grace)
+		}
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("supervisor: stop instance %q: shutdown in progress: %w", h.instanceID, ctx.Err())
@@ -137,6 +144,9 @@ func (h *Handle) Stop(ctx context.Context) error {
 // release).
 func (h *Handle) finalize() {
 	outcome := <-h.child.exited
+	if h.watchWorkers && processGroupAlive(h.pid) {
+		terminateProcessGroupUntilGone(h.pid, h.grace)
+	}
 
 	h.mu.Lock()
 	intentional := h.stopRequested

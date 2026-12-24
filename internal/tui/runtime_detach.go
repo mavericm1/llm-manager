@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -558,7 +560,8 @@ func (r *RuntimeManager) startDetachedRun(ctx context.Context, selfBin string, o
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 
-	parsed, readyErr := waitDetachedRunReady(ctx, logPath, opts.StartupTimeout, waitCh)
+	waitTimeout := r.detachedRunStartupTimeout(opts)
+	parsed, readyErr := waitDetachedRunReady(ctx, logPath, waitTimeout, waitCh)
 	if readyErr != nil {
 		if stErr == nil {
 			abortCtx, abortCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -717,12 +720,41 @@ func parseRunReadyLog(logText string) (parsedRunReady, bool) {
 	return out, out.endpoint != ""
 }
 
-func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout time.Duration, waitCh <-chan error) (parsedRunReady, error) {
+// detachedRunStartupTimeout resolves the readiness wait budget for a detached
+// `llmmgr run` subprocess. An explicit opts.StartupTimeout takes precedence;
+// otherwise, when opts.EngineFamily selects an external:<name> engine, the
+// external adapter's configured health.startup_timeout is used so long
+// external cold starts (e.g. 10m) are not killed prematurely.
+func (r *RuntimeManager) detachedRunStartupTimeout(opts RunModelOpts) time.Duration {
+	if opts.StartupTimeout > 0 {
+		return opts.StartupTimeout
+	}
+	extName, isExt := config.ParseExternalEnginePolicy(opts.EngineFamily)
+	if !isExt || r.svc == nil {
+		return 0
+	}
+	extSnap, _ := r.svc.ReloadExternalEnginesSnapshot()
+	def, ok := extSnap.Engines[extName]
+	if !ok {
+		return 0
+	}
+	extAdapter, err := external.NewAdapter(extName, def, nil)
+	if err != nil {
+		return 0
+	}
+	return extAdapter.StartupTimeout(adapters.Workload{})
+}
+
+func detachedRunReadinessDeadline(startupTimeout time.Duration) time.Duration {
 	wait := supervisor.DefaultStartupTimeout
 	if startupTimeout > wait {
 		wait = startupTimeout
 	}
-	deadline := time.NewTimer(wait + 30*time.Second)
+	return wait + 30*time.Second
+}
+
+func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout time.Duration, waitCh <-chan error) (parsedRunReady, error) {
+	deadline := time.NewTimer(detachedRunReadinessDeadline(startupTimeout))
 	defer deadline.Stop()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()

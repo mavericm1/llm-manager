@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
@@ -110,8 +112,17 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return r.startDetachedServer(ctx, selfBin, bindHost, bindPort, key, maxLoaded, policy, idleTTL, resolvedOpts)
 	}
 
-	// Catalog: strict, no-download resolution of every configured entry.
-	entries, err := r.buildServeEntries(ctx)
+	// Refresh external-engines.toml once into a single immutable snapshot so
+	// catalog construction and the supervisor adapter registry never diverge
+	// (invalid configs warn non-fatally and keep the last valid snapshot).
+	extSnap, extErr := r.svc.ReloadExternalEnginesSnapshot()
+	if extErr != nil {
+		r.svc.warn("warning: external-engines.toml: %v", extErr)
+	}
+
+	// Catalog: strict, no-download resolution of every configured entry against
+	// the single validated external-engines snapshot.
+	entries, err := r.buildServeEntriesWithExternal(ctx, extSnap)
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
@@ -123,21 +134,38 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	}
 
 	effectiveStartupTimeout := resolvedOpts.StartupTimeout
+	explicitStartupTimeout := resolvedOpts.StartupTimeout > 0
 	if resolvedOpts.LoadTimeout > 0 && (effectiveStartupTimeout == 0 || resolvedOpts.LoadTimeout > effectiveStartupTimeout) {
 		if resolvedOpts.LoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
 			effectiveStartupTimeout = resolvedOpts.LoadTimeout
 		}
 	}
+	extReg := r.svc.AdapterRegistryForExternal(extSnap)
 	var sup *supervisor.Supervisor
 	if effectiveStartupTimeout > 0 {
-		sup, err = r.svc.NewSupervisorWithTimeout(effectiveStartupTimeout, r.handleStateEvent)
+		var supOpts []supervisor.Option
+		if explicitStartupTimeout {
+			supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(effectiveStartupTimeout))
+		}
+		sup, err = supervisor.NewSupervisor(supervisor.Config{
+			Paths:          r.svc.Paths(),
+			Store:          r.svc.Stores(),
+			Registry:       extReg,
+			StartupTimeout: effectiveStartupTimeout,
+			OnStateChange:  r.handleStateEvent,
+		}, supOpts...)
 	} else {
 		sup, err = r.supervisor()
+		if err == nil {
+			sup.UpdateRegistry(extReg)
+		}
 	}
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
 	}
+	keepDigests := registerExternalCatalogAdapters(sup, entries)
+	sup.PruneDigestAdapters(keepDigests)
 
 	routerCfg := router.Config{
 		MaxLoaded:       maxLoaded,
@@ -165,7 +193,12 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 			r.setLastError(derr.Error())
 			return fmt.Errorf("tui: hardware probe for multi-model residency: %w", derr)
 		}
-		routerCfg.Ledger = router.LedgerFromSnapshot(snap, router.DefaultHeadroomPercent)
+		ledger := router.LedgerFromSnapshot(snap, router.DefaultHeadroomPercent)
+		if untracked := untrackedLedgerBackend(entries, ledger); untracked != "" {
+			r.svc.warn("warning: backend %q reports no per-device VRAM capacity; running max-loaded %d with slot-count scheduling", untracked, maxLoaded)
+		} else {
+			routerCfg.Ledger = ledger
+		}
 	}
 	rt, err := router.NewRouter(routerCfg, catalog, sup)
 	if err != nil {
@@ -183,6 +216,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	r.mu.Lock()
 	r.rt = rt
+	r.serverSup = sup
 	r.srv = srv
 	r.ln = ln
 	r.serverRunning = true
@@ -208,7 +242,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		deadRT := r.rt
 		cleared := false
 		if r.srv == srv {
-			r.rt, r.srv, r.ln = nil, nil, nil
+			r.rt, r.serverSup, r.srv, r.ln = nil, nil, nil, nil
 			r.serverRunning = false
 			r.serverAuthEnabled = false
 			r.serverAPIKey = ""
@@ -229,10 +263,64 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	return nil
 }
 
+// registerExternalCatalogAdapters pins each provisioned external catalog
+// entry's immutable adapter to its exact engine identity digest on sup so
+// concurrent reloads never cross-wire old and new external engine configs.
+// It returns the set of active external identity digests for pruning stale
+// digest adapters via sup.PruneDigestAdapters.
+func registerExternalCatalogAdapters(sup *supervisor.Supervisor, entries []router.CatalogEntry) map[string]struct{} {
+	keep := make(map[string]struct{})
+	for _, entry := range entries {
+		if !entry.Provisioned || entry.Adapter == nil || entry.Workload.Engine.Digest == "" {
+			continue
+		}
+		if entry.Workload.Engine.Origin == adapters.OriginExternal {
+			keep[entry.Workload.Engine.Digest] = struct{}{}
+			if sup != nil {
+				sup.RegisterDigestAdapter(entry.Workload.Engine.Digest, entry.Adapter)
+			}
+		}
+	}
+	return keep
+}
+
+// untrackedLedgerBackend returns the first provisioned catalog backend that
+// needs GPU VRAM reservations but has no device entries in ledger. Entries
+// with ExclusiveAll (such as external engines on untracked backends) are
+// skipped so global managed-engine ledger accounting remains active.
+func untrackedLedgerBackend(entries []router.CatalogEntry, ledger *router.ResourceLedger) string {
+	if ledger == nil {
+		return ""
+	}
+	kinds := map[router.DeviceKind]bool{}
+	for _, d := range ledger.Snapshot() {
+		kinds[d.Kind] = true
+	}
+	for _, e := range entries {
+		if !e.Provisioned || e.ExclusiveAll {
+			continue
+		}
+		b := strings.TrimSpace(e.Workload.Engine.Backend)
+		if b == "" || b == "cpu" || b == "metal" {
+			continue
+		}
+		if !kinds[router.DeviceKind(b)] {
+			return b
+		}
+	}
+	return ""
+}
+
 // buildServeEntries resolves the strict no-download serve catalog and
 // returns the router entries.
 func (r *RuntimeManager) buildServeEntries(ctx context.Context) ([]router.CatalogEntry, error) {
-	rows, _, err := r.svc.BuildServeCatalog(ctx)
+	return r.buildServeEntriesWithExternal(ctx, r.svc.ExternalEngines())
+}
+
+// buildServeEntriesWithExternal resolves the strict no-download serve catalog
+// against a single pre-validated ExternalEnginesConfig snapshot.
+func (r *RuntimeManager) buildServeEntriesWithExternal(ctx context.Context, extCfg config.ExternalEnginesConfig) ([]router.CatalogEntry, error) {
+	rows, _, err := r.svc.BuildServeCatalogWithExternal(ctx, extCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +360,7 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 	}
 	srv, rt := r.srv, r.rt
 	detached := r.detachedServer
-	r.srv, r.rt, r.ln = nil, nil, nil
+	r.srv, r.rt, r.serverSup, r.ln = nil, nil, nil, nil
 	r.detachedServer = nil
 	r.detachedMetrics = router.MetricsSnapshot{}
 	r.lastLoadFailures = 0
@@ -303,11 +391,15 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 	return nil
 }
 
-// ReloadServerCatalog rebuilds the serve catalog (strict no-download) and
-// hot-swaps it into the running router without dropping active streams.
+// ReloadServerCatalog reloads external-engines.toml safely (preserving the
+// last valid external configuration on validation failure), rebuilds the serve
+// catalog (strict no-download), updates the supervisor's adapter registry and
+// digest-pinned external adapters, and hot-swaps the catalog into the running
+// router without dropping active streams.
 func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, error) {
 	r.mu.Lock()
 	rt := r.rt
+	sup := r.serverSup
 	var detached *DetachedSession
 	if r.detachedServer != nil {
 		cp := *r.detachedServer
@@ -321,12 +413,27 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	if rt == nil {
 		return 0, 0, errors.New("tui: the router server is not running")
 	}
-	entries, err := r.buildServeEntries(ctx)
+	extSnap, err := r.svc.ReloadExternalEnginesSnapshot()
+	if err != nil {
+		msg := fmt.Sprintf("external-engines.toml reload failed (keeping previous valid config): %v", err)
+		r.svc.warn("warning: %s", msg)
+		r.emitErr(EventServer, msg, "")
+		return 0, 0, fmt.Errorf("tui: %s", msg)
+	}
+	entries, err := r.buildServeEntriesWithExternal(ctx, extSnap)
 	if err != nil {
 		return 0, 0, err
 	}
+	var keepDigests map[string]struct{}
+	if sup != nil {
+		keepDigests = registerExternalCatalogAdapters(sup, entries)
+		sup.UpdateRegistry(r.svc.AdapterRegistryForExternal(extSnap))
+	}
 	if err := rt.ReloadCatalog(entries...); err != nil {
 		return 0, 0, fmt.Errorf("tui: catalog reload rejected: %w", err)
+	}
+	if sup != nil {
+		sup.PruneDigestAdapters(keepDigests)
 	}
 	prov := countProvisioned(entries)
 	r.mu.Lock()

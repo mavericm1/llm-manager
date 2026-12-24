@@ -3,7 +3,17 @@
 1. Install a compatible engine and import a model with `--catalog`, or use `llmmgr catalog add <id> <ref>` for a provisioned set. Check `llmmgr engine list` and `llmmgr catalog list`.
 2. Start `llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1`. Keep the process supervised for persistent operation. Standalone CLI `llmmgr serve` sessions are automatically recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to them automatically. The [production Compose example](docker.md) provides a restart policy and persistent volume.
 3. Check `curl -fsS http://127.0.0.1:8080/healthz` for router health and `curl -fsS http://127.0.0.1:8080/v1/models` for model availability. A healthy router may have no provisioned models.
-4. After editing the catalog, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Existing streams can finish. Restart to apply changes to bind addresses and server limits.
+4. After editing the catalog or `external-engines.toml`, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Validation runs before the atomic swap, so an invalid reload logs a warning and keeps the last-known-good catalog active. Existing streams can finish. Restart to apply changes to bind addresses and server limits.
+
+## External engines
+
+Catalog entries can target user-managed local HTTP servers declared in `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` via `--engine-policy external:<name>`. `llmmgr serve`, `llmmgr bench` (server-API mode), and `llmmgr optimize` all support explicit `external:<name>` selection.
+
+- **SIGHUP reload:** Reloading re-reads and validates both `downloadableModels.json` and `external-engines.toml`. Running slots keep their digest-pinned immutable adapter while active requests complete; updated external definitions produce a new identity digest and start fresh instances on subsequent requests.
+- **Resource scheduling (`--max-loaded > 1`):** External engines use conservative admission to keep managed-engine VRAM ledger accounting sound. Backends whose VRAM is untracked (`vulkan`, `rocm`, `sycl`) and `cuda` external engines without `${MAIN_GPU}`/`resources.gpu_index` or a memory budget run as `exclusive-all` (draining other resident slots before loading). Inspect derived scheduling with `llmmgr engine external explain <name> <model-ref>`.
+- **Capabilities:** Routes advertised on `GET /v1/models` and enforced before residency come strictly from the operator's `[engines.<name>.capabilities]` declarations.
+
+See [External Inference Engines](external-engines.md) for schema details, reload semantics, and scheduling rules.
 
 ## HTTP API surface
 

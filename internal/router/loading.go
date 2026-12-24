@@ -14,14 +14,15 @@ func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Res
 	g.loadCtx, g.cancel = context.WithCancel(context.Background())
 	s.metrics.coldLoads.Add(1)
 	slot := &residentSlot{
-		key:         g.key,
-		state:       slotLoading,
-		workload:    wl,
-		reservation: res,
-		group:       g,
-		readyAt:     time.Now(),
-		lastUsedAt:  time.Now(),
-		exited:      make(chan struct{}),
+		key:          g.key,
+		state:        slotLoading,
+		workload:     wl,
+		reservation:  res,
+		group:        g,
+		exclusiveAll: s.effectiveExclusiveAll(g),
+		readyAt:      time.Now(),
+		lastUsedAt:   time.Now(),
+		exited:       make(chan struct{}),
 	}
 	s.slots[g.key] = slot
 	go s.runLoad(slot, g)

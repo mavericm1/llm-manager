@@ -7,7 +7,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -202,7 +204,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	// or mistralrs — ARCHITECTURE.md §7: adapters resolve by
 	// (name, version)), never a hardcoded one, so every engine family in
 	// the catalog gets its real adapter and Capabilities(engine).
-	adapter, aerr := a.adapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	adapter, aerr := a.LookupAdapter(w)
 	if aerr != nil {
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
 	}
@@ -215,6 +217,16 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 		Provisioned:   true,
 		Adapter:       adapter,
 	}
+	if extAdapter, ok := adapter.(*external.Adapter); ok {
+		sched := ExternalSchedulingPolicy(extAdapter, w)
+		entry.MemoryEstimate = sched.MemoryEstimate
+		entry.ExclusiveGPU = sched.ExclusiveGPU
+		entry.ExclusiveAll = sched.ExclusiveAll
+		entry.DisableTensorSplit = sched.DisableTensorSplit
+		entry.AllowedGPUs = sched.AllowedGPUs
+		entry.HostOverheadBytes = sched.HostOverheadBytes
+		entry.EmbeddingMode = embeddingMode(w) || extAdapter.EmbeddingsOnly()
+	}
 	resolveAdditionalAPIs(&entry)
 	return entry
 }
@@ -222,12 +234,16 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 // ParseEnginePolicy maps a catalog engine_policy onto the resolver's
 // (EngineFamily, Variant) filter:
 //   - "" or "auto" -> ("auto", "")
+//   - "external:<name>" -> ("external:<name>", "")
 //   - "<family>/<variant>" (e.g. "llama.cpp/prebuilt-cuda12") -> ("<family>", "<variant>")
 //   - "<family>" (legacy family-only policy) -> ("<family>", "")
 func ParseEnginePolicy(policy string) (string, string) {
 	p := strings.TrimSpace(policy)
 	if p == "" || p == "auto" {
 		return "auto", ""
+	}
+	if config.IsExternalEnginePolicy(p) {
+		return p, ""
 	}
 	if family, variant, ok := strings.Cut(p, "/"); ok {
 		family = strings.TrimSpace(family)
