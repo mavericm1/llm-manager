@@ -1,6 +1,10 @@
-# Local Responses and Messages APIs
+# Local inference APIs
 
 `llmmgr serve` forwards each POST to the **same path** on the local engine selected for the exact public catalog ID. The engine must implement that protocol. The router never converts requests to Chat Completions, chooses a replacement model or contacts a hosted inference service. Compatibility gives no access to proprietary models.
+
+Jump to [reranking](#rerank-text), [audio and Realtime](#audio-and-realtime),
+[raw completion and infill](#raw-completion-and-infill) or [WebUI images](#webui-client-examples).
+The [coverage table](evidence/endpoint-coverage.md) lists all supported and deferred routes.
 
 ## Discover the model's routes
 
@@ -190,11 +194,11 @@ print(client.messages.create(model="mymodel", messages=messages, max_tokens=64).
 
 - **State.** The router passes through `store` and `previous_response_id` without maintaining conversations. An engine can reject or ignore them. State may disappear on unload, restart, replacement or eviction. Keep history in the client, including any required tool calls and results.
 - **Tools and reasoning.** The model, template, engine flags and server version determine tool selection, output format, reasoning, vision and context limits. A client must handle and authorize any local tool execution. The router supplies no hosted tools, web search, synthetic reasoning, fabricated usage or tool results.
-- **Client features.** Only the listed POST routes are added. Responses retrieval, deletion, cancellation by ID, background polling, compaction, file uploads, WebSockets and conversation resources are unavailable. Some clients require additional fields, beta features or specific event sequences. Reproduce failures with the minimal requests above, then add features one at a time.
+- **Client features.** For Responses and Messages, only the listed POST routes are available. Responses retrieval, deletion, cancellation by ID, background polling, compaction, file uploads, WebSockets and conversation resources are unavailable. Some clients require additional fields, beta features or specific event sequences. Reproduce failures with the minimal requests above, then add features one at a time.
 
 ## Rerank text
 
-Configure a dedicated, locally provisioned Qwen3 ranker using a [reviewed build and GGUF](evidence/ranking-engines.md). For example, with the local import alias `my-ranker` already present, add the public ID and reload the server catalog.
+Configure a dedicated, locally provisioned Qwen3 ranker using a [reviewed build and GGUF](evidence/endpoint-verification.md#reranking). For example, with the local import alias `my-ranker` already present, add the public ID and reload the server catalog.
 
 ```bash
 llmmgr catalog add --engine-policy llama.cpp --extra-arg=--reranking rank my-ranker
@@ -210,6 +214,94 @@ Omit Authorization when running without a key. Supply 1–1,000 nonempty strings
 
 Use `llmmgr catalog list --operations --json` for non-POST operations. Discovery lists those separately in `operations`, for example `["GET /v1/realtime"]`. Use `GET /models` as a list alias. All inference calls require an explicit public ID. The [coverage table](evidence/endpoint-coverage.md) lists deferred operations.
 
-- [Transcription, speech and WebSocket examples](evidence/llama-audio.md) cover multipart uploads, streamed audio and the conversation handshake. Use a server-side client and a supported local voice.
-- [llama.cpp examples](evidence/llama-native.md) cover `/completion`, `/infill` and the `autoload=false` option.
-- [SD.cpp examples](evidence/media-endpoints.md#webui-client-examples) require a WebUI client that can set the extra `model` field.
+### Audio and Realtime
+
+Check the [model and projector requirements](evidence/endpoint-verification.md#audio-and-realtime) before starting a session.
+
+Use the public ID `audio` below or substitute your exposed ID. Omit the Authorization header on a keyless loopback router.
+
+```bash
+base=http://127.0.0.1:8080
+curl -fsS "$base/v1/audio/transcriptions" -H "Authorization: Bearer $LLMMGR_API_KEY" \
+  -F model=audio -F file=@sample.wav -F response_format=json
+curl -fsS "$base/v1/audio/speech" -H "Authorization: Bearer $LLMMGR_API_KEY" \
+  -H 'Content-Type: application/json' --output speech.wav \
+  -d '{"model":"audio","voice":"female","input":"Hello.","response_format":"wav","stream_format":"audio"}'
+```
+
+Upload one nonempty file with a plain filename up to 255 bytes. Do not send filenames containing path separators or directory references. Optional text fields are `prompt`, `language`, `response_format=json` and `stream=true|false`. The engine decodes the file. The router checks the entire form, rejects duplicate fields and preserves the original boundary and payload under its normal body limits. Speech requires a model-provided voice name and input text. The default is WAV. Explicit `pcm` uses the model's sample rate, which can differ from 24 kHz. Only `stream_format=audio` is accepted. Voice enrollment, speaker files, URL inputs, MP3 output and SSE speech are unavailable.
+
+For a server-side Python client with `websockets` installed, use the following handshake. No browser Origin, subprotocol or first-event model selection is accepted. Authentication and the exact ID must be available before admission. The engine initiates the session, so deferring model selection until a client event would invert that order.
+
+```python
+import json, os
+from urllib.parse import urlencode
+from websockets.sync.client import connect
+
+url = "ws://127.0.0.1:8080/v1/realtime?" + urlencode({"model": "audio"})
+key = os.getenv("LLMMGR_API_KEY")
+headers = {"Authorization": f"Bearer {key}"} if key else {}
+with connect(url, additional_headers=headers, compression=None, open_timeout=180) as ws:
+    print(json.loads(ws.recv())["type"])
+    ws.send(json.dumps({"type": "session.update", "session": {"type": "realtime",
+                         "output_modalities": ["text"]}}))
+    print(json.loads(ws.recv())["type"])
+```
+
+Send base64 mono PCM16 using `input_audio_buffer.append` at the negotiated rate. The engine owns event validation. The router checks the upstream handshake, forwards frames unchanged with bounded copy buffers and holds the resident until disconnect. A resident started under another alias returns HTTP 409. Close clients when finished. A live connection prevents idle eviction.
+
+### Raw completion and infill
+
+These are engine extensions. Use a provisioned public ID from
+`llmmgr catalog list --endpoints`. A cold POST may load its model. Add
+`?autoload=false` or `?autoload=0` to require an immediately available
+resident. A cold or draining workload then returns 503. A resident with
+another public alias for the same workload returns 409 because the server
+reports the alias chosen at startup. Omit the query or use `true` or `1`
+to allow loading. No other query parameters are accepted on these POSTs.
+
+See the [generation and infill requirements](evidence/endpoint-verification.md#raw-completion-and-infill) for compatible builds and vocabulary checks.
+
+Use `Content-Type: application/json` and a single string `prompt` for
+[raw completion](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/README.md#L547-L573).
+For [infill](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/README.md#L964-L982)
+supply string `input_prefix` and `input_suffix`. An optional `prompt` follows
+the middle marker. Optional `input_extra` chunks contain `text` and optionally
+`filename`, both strings. The engine [tokenizes these strings](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/server-common.cpp)
+without opening any file. Both routes allow `stream`, `cache_prompt`,
+`ignore_eos`, `n_predict`, `seed`, `top_k`, `temperature`, `top_p`, `min_p`,
+`repeat_penalty` and an array of `stop` strings. Unreviewed fields, media
+objects, slot controls and multiple generations are rejected before admission.
+
+With a catalog ID `coder` and the server's key in `LLMMGR_API_KEY`, run
+
+```sh
+base=http://127.0.0.1:8080
+curl -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/models"
+curl -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/completion" \
+  --json '{"model":"coder","prompt":"def double(x):","n_predict":16}'
+curl -N -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/infill?autoload=false" \
+  --json '{"model":"coder","input_prefix":"def double(x):\n    return","input_suffix":"\n","n_predict":8,"stream":true}'
+```
+
+### WebUI client examples
+
+Choose a [supported SD.cpp build and checkpoint](evidence/endpoint-verification.md#sdcpp-webui).
+
+Use a client that can supply the router's additional top-level `model` selector. Set `MODEL` to an ID listing these paths under `GET /v1/models`. Supply the configured bearer key as `LLMMGR_API_KEY`, or omit the Authorization header on an unauthenticated loopback instance. The examples use jq and a local input PNG.
+
+```bash
+BASE=http://127.0.0.1:8080
+jq -n --arg model "$MODEL" '{model:$model,prompt:"snow in pine trees",steps:20}' |
+  curl -fsS "$BASE/sdapi/v1/txt2img" -H "Authorization: Bearer $LLMMGR_API_KEY" \
+    -H 'Content-Type: application/json' --data-binary @- > generated.json
+
+base64 < input.png | tr -d '\r\n' |
+  jq -Rs --arg model "$MODEL" '{model:$model,prompt:"summer",init_images:[.],denoising_strength:0.5}' |
+  curl -fsS "$BASE/sdapi/v1/img2img" -H "Authorization: Bearer $LLMMGR_API_KEY" \
+    -H 'Content-Type: application/json' --data-binary @- > edited.json
+```
+
+Requests require JSON with `model` and `prompt`. Optional controls are `negative_prompt`, `sampler_name`, `scheduler`, `seed` (−1 or nonnegative), `width` and `height` (1–4096), `steps` and `clip_skip` (1–200), `batch_size` (1–4), and `cfg_scale` (0–100). Use engine-supported sampler and scheduler names. Each string field is bounded at 64 KiB encoded. Image-to-image also requires one literal base64 PNG or JPEG, with optional matching data URL prefix, up to 4096 pixels per side, and accepts `denoising_strength` (0–1). The router checks base64, header and dimensions. The engine decodes pixels. Query parameters, overrides, scripts, LoRA paths, embedded `sd_cpp_extra_args` and unrecognized fields are rejected before admission.
+
+Responses retain `images`, `parameters` and the JSON string `info`. The engine's [generation metadata](https://github.com/leejet/stable-diffusion.cpp/blob/43c763e8e1ea88b6fa50a0fa32d420c58ae027ff/docs/guides/generation_metadata.md) can contain absolute component paths. The router bounds the synchronous upstream JSON at 64 MiB (including up to 2 MiB of decoded `info`), strips PNG metadata and removes `generation_info` and `infotexts` from `info`. Backend errors preserve the HTTP status and use a generic JSON error.

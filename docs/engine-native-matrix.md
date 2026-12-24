@@ -93,10 +93,10 @@ A missing build number in the table, such as llama.cpp b13674, is intentional.
 
 | Protocol | Managed builds | Model gate and verification |
 | --- | --- | --- |
-| Rerank and three aliases | All 27 llama-server adapter pins above | [Qwen3 with explicit rank pooling and ranking profile](evidence/ranking-engines.md). Real on b13449 CPU AVX2. |
-| Transcription, speech, Realtime | All 13 llama.cpp pins above | [LFM3 projector checks](evidence/llama-audio.md). Real on b13449 CPU AVX2 through a WebSocket session update. |
-| Raw completion | All 27 llama-server pins and ik_llama.cpp | [Generation workload](evidence/llama-native.md). Real on b13449 and main-d3d432da CPU AVX2. |
-| Infill | All 27 llama-server pins | [FIM vocabulary](evidence/llama-native.md). Real on b13449 CPU AVX2. |
-| SD WebUI txt2img and img2img | [Eleven SD.cpp builds with variant allowlist](evidence/media-endpoints.md#sdcpp-requirements-and-verification) | Original full checkpoint header. Source and simulated success, binary registration probe only. |
+| Rerank and three aliases | All 27 llama-server adapter pins above | [Qwen3 with explicit rank pooling and ranking profile](evidence/endpoint-verification.md#reranking). Real on b13449 CPU AVX2. |
+| Transcription, speech, Realtime | All 13 llama.cpp pins above | [LFM3 projector checks](evidence/endpoint-verification.md#audio-and-realtime). Real on b13449 CPU AVX2 through a WebSocket session update. |
+| Raw completion | All 27 llama-server pins and ik_llama.cpp | [Generation workload](evidence/endpoint-verification.md#raw-completion-and-infill). Real on b13449 and main-d3d432da CPU AVX2. |
+| Infill | All 27 llama-server pins | [FIM vocabulary](evidence/endpoint-verification.md#raw-completion-and-infill). Real on b13449 CPU AVX2. |
+| SD WebUI txt2img and img2img | [Eleven SD.cpp builds with variant allowlist](evidence/endpoint-verification.md#sdcpp-webui) | Original full checkpoint header. Source and simulated success, binary registration probe only. |
 
 The remaining builds have no declarations for these additions. The [method table](evidence/endpoint-coverage.md) includes the discovery alias and reasons for deferring incompatible operations.

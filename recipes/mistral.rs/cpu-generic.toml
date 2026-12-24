@@ -1,23 +1,10 @@
 # recipes/mistral.rs/cpu-generic.toml — static musl CPU build of
 # mistral.rs (workstream 3B).
 #
-# Prebuilt-first policy audit (ARCHITECTURE.md §1/§4, evidence in
-# docs/evidence/3B-mistralrs-audit-report.md): upstream v0.9.5 publishes
-# `mistralrs-cpu-x86_64-unknown-linux-gnu.tar.gz`, but that binary is a
-# dynamically linked glibc PIE: `verify-elf --class fully-static` FAILS
-# with 4 DT_NEEDED entries (libgcc_s.so.1, libm.so.6, libc.so.6,
-# ld-linux-x86-64.so.2) and PT_INTERP /lib64/ld-linux-x86-64.so.2. It is
-# also a CPU-only build with no compliance path under our linkage classes
-# (a driver-dependent relabel is impossible: backend is cpu). Therefore
-# the prebuilt-first policy resolves to mode = "build" for this engine:
-# we compile the pinned tree hermetically with the Rust musl target and
-# RUSTFLAGS="-C target-feature=+crt-static" via the shared cargo driver,
-# producing a fully-static ELF (zero DT_NEEDED, no PT_INTERP).
-#
-# No cuda12 variant is shipped yet: the upstream CUDA prebuilds were not
-# audited against the driver-dependent gate (see the evidence report),
-# and a from-source CUDA build requires the 0E old-glibc container
-# qualification before publication.
+# The upstream v0.9.5 CPU executable dynamically links glibc and passes
+# the prebuilt-upstream checks. This separate fully-static variant uses
+# the Rust musl target with crt-static to avoid runtime dependencies.
+# See docs/evidence/engine-qualification.md#prebuilt-packages.
 
 revision = 1
 variant = "cpu-generic"
@@ -53,8 +40,7 @@ cpu_features = []
 linkage = "fully-static"
 # mistral.rs serve loads BOTH safetensors snapshot sets (plain format,
 # -m <dir>) and GGUF quantized models (-f <file.gguf>) — verified against
-# the live v0.9.5 `mistralrs serve --help` (docs/evidence/
-# 3B-mistralrs-audit-report.md).
+# `mistralrs serve --help` (docs/evidence/engine-qualification.md#mistralrs).
 formats = ["safetensors", "gguf"]
 
 [package]

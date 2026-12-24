@@ -4,7 +4,7 @@
 # task 0E). Proven against upstream b13449
 # (0e66caddc718cfabf35b7c04c4097a8cfa26eb4e) inside the pinned old-glibc
 # CUDA 12 builder container (see build/toolchains/cuda12-ubuntu2204.Dockerfile
-# and docs/evidence/0E-cuda12-spike-report.md).
+# and docs/evidence/build-verification.md#cuda-12).
 #
 # Linkage policy (ARCHITECTURE.md §5):
 #   - linkage = "driver-dependent": host glibc (>= 2.35, Ubuntu 22.04

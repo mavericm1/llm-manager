@@ -75,7 +75,7 @@ On a fresh host, `run` can download a compatible verified engine. It prints the 
 
 ### Model compatibility
 
-Choose engines that load your GGUF files or Hugging Face safetensors snapshots directly. Check `llmmgr engine recipes` for available builds and the [backend audit](docs/evidence/engine-backend-audit.md) for other upstream options. Engine-specific model packs are outside llmmgr's scope. The [model format research](docs/evidence/pack-models.md) explains why.
+Choose engines that load your GGUF files or Hugging Face safetensors snapshots directly. Check `llmmgr engine recipes` for available builds and the [backend checks](docs/evidence/engine-qualification.md#backend-checks) for other upstream options. Engine-specific model packs are outside llmmgr's scope. See [model portability](docs/evidence/engine-qualification.md#model-portability) for details.
 
 **Copying a catalog entry** keeps the same model files and runtime settings. Select an engine that supports the model's format and architecture. A mismatch warning leaves the entry saved for editing.
 

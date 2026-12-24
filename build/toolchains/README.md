@@ -108,10 +108,8 @@ Pinned toolkit identity: **CUDA 12.8.1** (nvcc `V12.8.93`) on **Ubuntu
    project registry; the digest is the immutable identity recorded in recipes
    (`image = "<registry>/<repo>@sha256:<digest>"`, frozen schema v1) and in
    signed registry snapshots. Re-resolving a tag later must never change the
-   build. For the 0E spike the locally built image is pinned by its own
-   digest in `recipes/llama.cpp/cuda12.toml` (see
-   `docs/evidence/0E-cuda12-spike-report.md`); publishing that image to a
-   registry is a release-task follow-up.
+   build. The [CUDA 12 verification run](../../docs/evidence/build-verification.md#cuda-12)
+   used the locally built image pinned in `recipes/llama.cpp/cuda12.toml`.
 
 4. **Compile network-free**: after inputs (pinned source, submodules,
    dependencies) are staged into the container, run compilation with
@@ -161,7 +159,7 @@ input trees (both fail the image build on any SHA-256 mismatch):
 
 Vulkan-specific rules encoded in the image and recipe
 (`recipes/llama.cpp/vulkan.toml`, evidence in
-`docs/evidence/2I-vulkan-qualification-report.md`):
+[Vulkan verification](../../docs/evidence/build-verification.md#vulkan)):
 
 - **No `glslc`**: at current commits llama.cpp embeds GLSL as strings and
   compiles GLSL→SPIR-V **at runtime** with statically linked Shaderc
@@ -170,7 +168,7 @@ Vulkan-specific rules encoded in the image and recipe
 - The only driver-interface `DT_NEEDED` is `libvulkan.so.1` (ggml-vulkan
   links `Vulkan::Vulkan` directly — no volk/dlopen; the recipe records
   `loader_discovery = "linked"` and a loader-less host fails with a hard
-  dynamic-linker error, proven in the 2I report).
+  dynamic-linker error).
 - Gate: `verify-elf --class driver-dependent --backend vulkan
   --glibc-max 2.35` (min Vulkan API 1.2 at runtime).
 - NixOS hosts additionally need `scripts/stage-nixos-vulkan-local.sh`

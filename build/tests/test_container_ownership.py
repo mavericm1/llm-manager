@@ -4,7 +4,7 @@
 Runnable via:
     nix develop --command python3 -m unittest discover -s build/tests -v
 
-F1 (docs/evidence/0E-cuda12-spike-report.md §6): container builds ran as
+F1 (docs/evidence/build-verification.md#portable-gpu-builds): container builds ran as
 root, so files written into host-mounted bind directories (/build,
 /cargo-home) were root-owned. The host user could not remove them and the
 scripts/build-engine.sh cleanup trap exited non-zero AFTER a successful,

@@ -84,13 +84,9 @@ The adapter serves offline on loopback. CUDA, ROCm and Intel XPU use one GPU, de
 
 The project policy is **prebuilt-first**: when upstream ships release binaries
 that pass our exact linkage/runtime gates, we verify and use them directly
-(`mode = "prebuilt"`) instead of recompiling. The original empirical audit
-([`docs/evidence/upstream-prebuilt-audit.md`](evidence/upstream-prebuilt-audit.md))
-found that **zero** upstream binaries passed the then-frozen `fully-static` /
-`driver-dependent` gates, so it authored nothing. The Option-1 amendment added
-the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
-the embedded catalog now ships upstream recipes that need no
-compilation:
+(`mode = "prebuilt"`) instead of recompiling. The `prebuilt-upstream` linkage class accepts
+reviewed bundles of shared libraries. The embedded catalog includes these
+prebuilt recipes.
 
 - `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12`,
   `prebuilt-metal`, `prebuilt-sycl-fp16`, `prebuilt-sycl-fp32`, plus the
@@ -115,11 +111,8 @@ archive, its local name, active status and pin stay with the original
 install. You can select the same archive by either name while it remains
 in the registry. Both names respect the pin.
 
-The original releases were tested end-to-end (build-stage pipeline, live install + inference on
-NixOS, clean Ubuntu 22.04 runtime, NixOS RPATH hardening) in
-[`docs/evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md);
-llamAmpere additionally carries its own audit & proof
-([`docs/evidence/llamampere-prebuilt-proof.md`](evidence/llamampere-prebuilt-proof.md)).
+See [prebuilt package checks](evidence/engine-qualification.md#prebuilt-packages)
+for tested versions, NixOS library resolution and runtime limits.
 The from-source recipes remain the fallback and stay pinned (llama.cpp
 `b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
 `llama.cpp/cuda12` **from-source** publication remains **HOLD** pending NVIDIA

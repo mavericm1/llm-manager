@@ -14,7 +14,7 @@ import (
 )
 
 // The reviewed releases have identical routes_sdapi.cpp. See
-// docs/evidence/media-endpoints.md. The same engine can also run video
+// docs/evidence/endpoint-verification.md#sdcpp-webui. The same engine can also run video
 // workloads, so require positive evidence from the resolved model too.
 func sdNativeAPIs(w adapters.Workload) router.NativeAPIs {
 	e := w.Engine

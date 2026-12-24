@@ -677,7 +677,7 @@ func applyLlamaPlacement(out adapters.RuntimeOptions, plan PlacementPlan) (adapt
 
 // applyMistralrsPlacement translates a plan into mistral.rs serve options
 // (flag spellings verified against the pinned v0.9.5 build; see
-// docs/evidence/3B-mistralrs-audit-report.md §5: "-n, --device-layers"
+// docs/evidence/engine-qualification.md#mistralrs: "-n, --device-layers"
 // takes an "ORD:NUM;..." device layer map).
 func applyMistralrsPlacement(out, base adapters.RuntimeOptions, plan PlacementPlan) (adapters.RuntimeOptions, error) {
 	if len(plan.GPUs) == 0 {
