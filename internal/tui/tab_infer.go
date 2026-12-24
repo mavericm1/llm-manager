@@ -40,6 +40,7 @@ type inferModelInfo struct {
 	ID           string
 	Status       string // e.g. "ready", "unloaded", "loading", "missing" (empty for raw engines)
 	Endpoints    []string
+	Operations   []string
 	Capabilities []string // e.g. ["completion"], ["image_generation"]
 }
 
@@ -304,6 +305,7 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 			ID           string   `json:"id"`
 			Status       string   `json:"status"`
 			Endpoints    []string `json:"endpoints"`
+			Operations   []string `json:"operations"`
 			Capabilities []string `json:"capabilities"`
 		} `json:"data"`
 	}
@@ -317,7 +319,7 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 				ID:           id,
 				Status:       strings.TrimSpace(item.Status),
 				Capabilities: item.Capabilities,
-				Endpoints:    item.Endpoints,
+				Endpoints:    item.Endpoints, Operations: item.Operations,
 			})
 		}
 	}
@@ -581,9 +583,12 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 		}
 		for _, path := range info.Endpoints {
 			switch path {
-			case "/v1/responses", "/v1/messages", "/v1/messages/count_tokens":
-				hint += " · " + strings.TrimPrefix(path, "/v1/")
+			case "/completion", "/infill", "/v1/audio/transcriptions", "/v1/audio/speech", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens":
+				hint += " · " + strings.TrimPrefix(strings.TrimPrefix(path, "/v1/"), "/")
 			}
+		}
+		if slices.Contains(info.Operations, "GET /v1/realtime") {
+			hint += " · realtime"
 		}
 		actions = append(actions, paletteAction{
 			Title: info.ID,

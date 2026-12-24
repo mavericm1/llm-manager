@@ -100,6 +100,8 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 
 These commands assume loopback defaults with no configured API key. The router only serves exposed catalog entries. Provision models and engines before serving. See [operations](docs/operations.md) for authentication, reloads and monitoring.
 
+See the [endpoint coverage table](docs/evidence/endpoint-coverage.md) for reranking, transcription, speech, Realtime, raw completion, infill and SD.cpp WebUI support.
+
 For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the model's `endpoints` in `GET /v1/models`. Each route requires native support in the selected local engine. See [curl, Codex CLI, Claude Code and SDK examples](docs/native-apis.md) and the [engine compatibility matrix](docs/engine-native-matrix.md).
 
 ## Terminal UI

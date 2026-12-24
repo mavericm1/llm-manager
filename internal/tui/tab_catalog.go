@@ -221,6 +221,12 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		detail := formatCatalogEntryDetail(row.Model, strings.Join(wrapModalLines(row.Status, m.width-24), "\n                "))
+		if len(row.Endpoints) > 0 {
+			detail += "\nPOST routes\n  " + strings.Join(row.Endpoints, "\n  ") + "\n"
+		}
+		if len(row.Operations) > 0 {
+			detail += "\nOther operations\n  " + strings.Join(row.Operations, "\n  ") + "\n"
+		}
 		if row.Engine != "" {
 			detail = fmt.Sprintf("resolved engine: %s %s\n", row.Engine, row.Version) + detail
 		}

@@ -191,3 +191,25 @@ print(client.messages.create(model="mymodel", messages=messages, max_tokens=64).
 - **State.** The router passes through `store` and `previous_response_id` without maintaining conversations. An engine can reject or ignore them. State may disappear on unload, restart, replacement or eviction. Keep history in the client, including any required tool calls and results.
 - **Tools and reasoning.** The model, template, engine flags and server version determine tool selection, output format, reasoning, vision and context limits. A client must handle and authorize any local tool execution. The router supplies no hosted tools, web search, synthetic reasoning, fabricated usage or tool results.
 - **Client features.** Only the listed POST routes are added. Responses retrieval, deletion, cancellation by ID, background polling, compaction, file uploads, WebSockets and conversation resources are unavailable. Some clients require additional fields, beta features or specific event sequences. Reproduce failures with the minimal requests above, then add features one at a time.
+
+## Rerank text
+
+Configure a dedicated, locally provisioned Qwen3 ranker using a [reviewed build and GGUF](evidence/ranking-engines.md). For example, with the local import alias `my-ranker` already present, add the public ID and reload the server catalog.
+
+```bash
+llmmgr catalog add --engine-policy llama.cpp --extra-arg=--reranking rank my-ranker
+llmmgr catalog list --endpoints
+curl -fsS http://127.0.0.1:8080/v1/rerank \
+  -H "Authorization: Bearer $LLMMGR_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"rank","query":"capital of France","documents":["Berlin","Paris"],"top_n":1,"return_documents":true}'
+```
+
+Omit Authorization when running without a key. Supply 1–1,000 nonempty strings and a nonempty query. Results carry original zero-based indices and model-specific relevance scores in descending order. A positive integer `top_n` limits results. When `return_documents` is true the router attaches `document.text` from the original array and validates indices against a bounded 1 MiB upstream JSON response. Otherwise it streams the engine response unchanged. The same text subset works at `/rerank`, `/reranking` and `/v1/reranking`. Object documents, URL media, TEI `texts`, hosted metadata and provider-specific truncation controls are outside this subset.
+
+## Audio, Realtime and native clients
+
+Use `llmmgr catalog list --operations --json` for non-POST operations. Discovery lists those separately in `operations`, for example `["GET /v1/realtime"]`. Use `GET /models` as a list alias. All inference calls require an explicit public ID. The [coverage table](evidence/endpoint-coverage.md) lists deferred operations.
+
+- [Transcription, speech and WebSocket examples](evidence/llama-audio.md) cover multipart uploads, streamed audio and the conversation handshake. Use a server-side client and a supported local voice.
+- [llama.cpp examples](evidence/llama-native.md) cover `/completion`, `/infill` and the `autoload=false` option.
+- [SD.cpp examples](evidence/media-endpoints.md#webui-client-examples) require a WebUI client that can set the extra `model` field.

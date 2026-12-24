@@ -35,7 +35,8 @@ type CatalogRow struct {
 	// Model is the frozen catalog record.
 	Model store.DownloadableModel
 	// Engine and Version are resolved locally, never written into the policy.
-	Engine, Version string
+	Engine, Version       string
+	Endpoints, Operations []string
 	// Provisioned reports whether the model set and engine are locally
 	// available.
 	Provisioned bool
@@ -77,6 +78,10 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 			engine := entry.Workload.Engine
 			row.Engine = engine.Name + "/" + engine.Variant
 			row.Version = engine.Version
+			if m.RouterExposed {
+				row.Endpoints = entry.InferenceEndpoints()
+				row.Operations = entry.Operations()
+			}
 		} else if reason, ok := strings.CutPrefix(entry.ProvisionError, "engine for "+m.ID+": "); ok {
 			if installed == nil {
 				inv, err := s.Stores().EngineInventory().Read(ctx)

@@ -269,8 +269,21 @@ func TestCatalogEndpointsUseResolvedBuild(t *testing.T) {
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &paths); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens"}
+	want := []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens", "/completion"}
 	if len(paths) != 2 || !slices.Equal(paths["vector"], []string{"/v1/embeddings"}) || !slices.Equal(paths["stories"], want) {
 		t.Fatalf("resolved routes %v, want vector for embeddings and stories with %v", paths, want)
 	}
+	app.Stdout = &safeBuffer{}
+	if code := dispatchCLI(app, "catalog", "list", "--operations", "--json"); code != 0 {
+		t.Fatal(code)
+	}
+	var ops map[string][]string
+	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &ops); err != nil || len(ops) != 2 || ops["stories"] == nil || len(ops["stories"]) != 0 {
+		t.Fatalf("non-POST operations %v, %v", ops, err)
+	}
+
+	if code := dispatchCLI(app, "catalog", "list", "--operations", "--endpoints"); code != 2 {
+		t.Fatalf("combined flags exit %d", code)
+	}
+
 }

@@ -311,6 +311,8 @@ projector path follows the model if it pointed to the old set's projector.
 Digest pins, other branches, local imports and unrelated quants stay put.
 Resuming an interrupted update shows the catalog confirmation again.
 
+In Catalog, press Enter on an exposed model to inspect resolved POST paths and other operations. The Infer picker highlights extra routes on chat models. Ranking and image-only IDs remain available in Catalog.
+
 ### 4. Infer — interactive chat & streaming inference
 
 Tab 4 (`Infer`, compact label `AI`, `--tab infer|inference|chat`) provides a
