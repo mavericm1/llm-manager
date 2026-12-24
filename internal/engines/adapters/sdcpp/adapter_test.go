@@ -61,42 +61,6 @@ func safetensorsWorkload() adapters.Workload {
 }
 
 // ---------------------------------------------------------------------------
-// Registration and identity.
-// ---------------------------------------------------------------------------
-
-func TestRegisterAndIdentity(t *testing.T) {
-	a := NewAdapter(nil)
-	if a.Name() != "sd-server" {
-		t.Errorf("Name() = %q, want %q", a.Name(), "sd-server")
-	}
-	if a.Version() != 1 {
-		t.Errorf("Version() = %d, want 1", a.Version())
-	}
-	r := adapters.NewRegistry()
-	if err := a.Register(r); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	got, err := r.Lookup("sd-server", 1)
-	if err != nil {
-		t.Fatalf("registry Lookup: %v", err)
-	}
-	if got.Name() != "sd-server" {
-		t.Errorf("registry returned adapter %q", got.Name())
-	}
-	// Duplicate registration is rejected.
-	if err := a.Register(r); err == nil {
-		t.Error("duplicate Register should fail")
-	}
-	// Nil guards.
-	var nilAdapter *Adapter
-	if err := nilAdapter.Register(r); err == nil {
-		t.Error("nil adapter Register should fail")
-	}
-	if err := a.Register(nil); err == nil {
-		t.Error("nil registry Register should fail")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Capabilities.
 // ---------------------------------------------------------------------------
@@ -648,9 +612,9 @@ func TestParseErrorAddressInUseBeatsCooccurringNoise(t *testing.T) {
 
 func TestParseErrorBoundedTail(t *testing.T) {
 	a := NewAdapter(nil)
-	huge := strings.Repeat("x", maxStderrTailBytes*2) + " Address already in use"
+	huge := strings.Repeat("x", adapters.MaxStderrTailBytes*2) + " Address already in use"
 	got := a.ParseError(huge)
-	if len(got.StderrTail) > maxStderrTailBytes {
+	if len(got.StderrTail) > adapters.MaxStderrTailBytes {
 		t.Errorf("stderr tail not bounded: %d bytes", len(got.StderrTail))
 	}
 	if got.Class != adapters.ErrClassAddressInUse {

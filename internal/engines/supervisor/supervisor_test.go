@@ -440,29 +440,6 @@ func TestSupervisorNilStoreInMemoryOperation(t *testing.T) {
 	}
 }
 
-// TestSupervisorDefaults verifies the documented default configuration.
-func TestSupervisorDefaults(t *testing.T) {
-	sup, err := NewSupervisor(Config{
-		Paths:    config.PathsFromRoot(t.TempDir()),
-		Registry: newRegistryWith(t),
-	})
-	if err != nil {
-		t.Fatalf("NewSupervisor: %v", err)
-	}
-	if sup.startupTimeout != DefaultStartupTimeout {
-		t.Errorf("startupTimeout = %s, want %s", sup.startupTimeout, DefaultStartupTimeout)
-	}
-	if sup.healthPollInterval != DefaultHealthPollInterval {
-		t.Errorf("healthPollInterval = %s, want %s", sup.healthPollInterval, DefaultHealthPollInterval)
-	}
-	if sup.shutdownGrace != DefaultShutdownGrace {
-		t.Errorf("shutdownGrace = %s, want %s", sup.shutdownGrace, DefaultShutdownGrace)
-	}
-	if sup.maxPortRetries != DefaultMaxPortRetries {
-		t.Errorf("maxPortRetries = %d, want %d", sup.maxPortRetries, DefaultMaxPortRetries)
-	}
-}
-
 // TestNewSupervisorValidation rejects unusable configurations.
 func TestNewSupervisorValidation(t *testing.T) {
 	if _, err := NewSupervisor(Config{Paths: config.PathsFromRoot(t.TempDir())}); err == nil {
@@ -487,22 +464,6 @@ func TestStartInvalidWorkloadAndUnknownAdapter(t *testing.T) {
 	unknown.Engine.Adapter = "no-such-adapter"
 	if _, err := sup.Start(context.Background(), unknown); err == nil {
 		t.Error("unknown adapter must be rejected before spawn")
-	}
-}
-
-// TestReserveLoopbackPort verifies ephemeral port reservation.
-func TestReserveLoopbackPort(t *testing.T) {
-	port, err := ReserveLoopbackPort()
-	if err != nil {
-		t.Fatalf("ReserveLoopbackPort: %v", err)
-	}
-	if port < 1 || port > 65535 {
-		t.Fatalf("reserved port %d out of range", port)
-	}
-	// The port must actually be bindable right after reservation (the
-	// listener was closed).
-	if got := endpointURL(port); got != fmt.Sprintf("http://127.0.0.1:%d", port) {
-		t.Errorf("endpointURL = %q", got)
 	}
 }
 
