@@ -189,6 +189,12 @@ func quantsCommand(app *App, args []string) int {
 		}
 		_, _ = fmt.Fprintln(app.Stdout)
 	}
+	if len(report.Companions) > 0 {
+		_, _ = fmt.Fprintln(app.Stdout, "OPTIONAL COMPANIONS (--companion KIND or exact path)")
+		for _, c := range report.Companions {
+			_, _ = fmt.Fprintf(app.Stdout, "  %-10s %-48s %s\n", aliases.CompanionKind(c.RelativePath), c.RelativePath, humanBytes(c.Size))
+		}
+	}
 	if len(report.Quants) == 0 {
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr quants: no quant sets found")
 		return 0

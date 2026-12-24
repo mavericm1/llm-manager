@@ -19,6 +19,8 @@ import (
 // role "tokenizer" for tokenizer files — the roles reserved by the frozen
 // 1B runtime adapter contract, docs/contracts/runtime-adapter.md §2.3).
 const (
+	// RoleCompanion is transfer-only. It never enters the runtime weight set.
+	RoleCompanion = "companion"
 	RoleModel     = "model"
 	RoleMMProj    = "mmproj"
 	RoleConfig    = "config"
@@ -65,8 +67,11 @@ var (
 	ErrIncompleteSnapshot = errors.New("aliases: incomplete safetensors snapshot")
 )
 
-// PlanOptions controls format selection and vision projector selection.
+// PlanOptions controls format, weight, projector and optional file selection.
 type PlanOptions struct {
+	Preview        *PullPreview
+	Companions     []string
+	CompanionsOnly bool
 	// GGUFFile is an exact repository path to one weight file or shard.
 	GGUFFile string
 	// Format selects the planned model format: "" (auto — GGUF whenever
@@ -95,14 +100,13 @@ type PlanRequest struct {
 	ResolvedCommit string
 	// BaseURL is the Hub origin used to build pinned /resolve/ URLs.
 	BaseURL string
-	// Options controls mmproj selection.
+	// Options controls the selection of files from the pinned tree.
 	Options PlanOptions
 }
 
 // PlannedMember is one member of a planned model file set.
 type PlannedMember struct {
-	// Role is "model" (single GGUF or split shards) or "mmproj" (vision
-	// projector), matching store-layout.md §3.3.
+	// Role identifies a store member or a transfer-only companion.
 	Role string
 	// RelativePath is the member path relative to the repository root,
 	// preserved exactly as the Hub reports it (directory names included so
@@ -232,7 +236,7 @@ var (
 //     token.
 func classifyAuxiliaryGGUF(relPath string) string {
 	b := path.Base(relPath)
-	if auxMtpPattern.MatchString(b) {
+	if auxMtpPattern.MatchString(b) || strings.Contains("/"+strings.ToLower(relPath), "/mtp/") {
 		return auxKindDrafter
 	}
 	// The basename is the last segment: one loop covers every segment and
@@ -325,7 +329,7 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 	if ferr != nil {
 		return MemberPlan{}, ferr
 	}
-	if format == FormatSafetensors && req.Options.GGUFFile != "" {
+	if format == FormatSafetensors && (req.Options.GGUFFile != "" || len(req.Options.Companions) > 0 || req.Options.CompanionsOnly) {
 		return MemberPlan{}, fmt.Errorf("%w: GGUF file requested for a safetensors snapshot", ErrNoMatchingQuant)
 	}
 	if format == FormatSafetensors {
@@ -340,6 +344,22 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 	sets, projectors, err := ggufSets(entries)
 	if err != nil {
 		return MemberPlan{}, err
+	}
+	plan := MemberPlan{
+		InputSpelling:  req.InputSpelling,
+		CanonicalRef:   ref.String(),
+		Org:            ref.Org,
+		Repo:           ref.Repo,
+		RequestedRev:   ref.Rev,
+		ResolvedCommit: req.ResolvedCommit,
+		Quant:          ref.Quant,
+		Format:         FormatGGUF,
+	}
+	if req.Options.CompanionsOnly {
+		if len(req.Options.Companions) == 0 || req.Options.GGUFFile != "" || req.Options.IncludeVision || req.Options.MMProjSelector != "" || ref.Quant != "" {
+			return MemberPlan{}, errors.New("companions-only requires a companion and a repository without weight, quant or vision selections")
+		}
+		return appendCompanions(plan, base, entries, req.Options.Companions)
 	}
 	if file := req.Options.GGUFFile; file != "" {
 		var selected []weightSet
@@ -377,25 +397,83 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 	}
 
 	// Emit the plan.
-	quant := ref.Quant
-	if quant == "" {
-		quant = detectSetQuantLabel(selected)
-	}
-	plan := MemberPlan{
-		InputSpelling:  req.InputSpelling,
-		CanonicalRef:   ref.String(),
-		Org:            ref.Org,
-		Repo:           ref.Repo,
-		RequestedRev:   ref.Rev,
-		ResolvedCommit: req.ResolvedCommit,
-		Quant:          quant,
-		Format:         FormatGGUF,
+	if plan.Quant == "" {
+		plan.Quant = detectSetQuantLabel(selected)
 	}
 	plan.Members = append(plan.Members, plannedMembersForSet(base, ref.Org, ref.Repo, req.ResolvedCommit, RoleModel, selected)...)
 	if mmproj != nil {
 		plan.Members = append(plan.Members, plannedMemberFor(base, ref.Org, ref.Repo, req.ResolvedCommit, RoleMMProj, *mmproj))
 	}
+	return appendCompanions(plan, base, entries, req.Options.Companions)
+}
+
+func appendCompanions(plan MemberPlan, base string, entries []TreeEntry, selectors []string) (MemberPlan, error) {
+	if len(selectors) == 1 && selectors[0] == "all" {
+		for _, e := range entries {
+			if e.Type == TreeTypeFile && CompanionKind(e.Path) != "" {
+				plan.Members = append(plan.Members, plannedMemberFor(base, plan.Org, plan.Repo, plan.ResolvedCommit, RoleCompanion, e))
+			}
+		}
+		if len(plan.Members) == 0 {
+			return MemberPlan{}, errors.New("no optional companion files available")
+		}
+		return plan, nil
+	}
+	for _, selector := range selectors {
+		if selector == "all" {
+			return MemberPlan{}, errors.New("use --companion all by itself")
+		}
+		var matches []TreeEntry
+		for _, e := range entries {
+			if e.Type != TreeTypeFile {
+				continue
+			}
+			kind := CompanionKind(e.Path)
+			if kind != "" && (selector == kind || selector == e.Path) {
+				matches = append(matches, e)
+			}
+		}
+		if len(matches) != 1 {
+			var names []string
+			for _, e := range matches {
+				names = append(names, e.Path)
+			}
+			return MemberPlan{}, fmt.Errorf("companion %q matched %d files %v; choose an exact path from llmmgr quants", selector, len(matches), names)
+		}
+		plan.Members = append(plan.Members, plannedMemberFor(base, plan.Org, plan.Repo, plan.ResolvedCommit, RoleCompanion, matches[0]))
+	}
 	return plan, nil
+}
+
+// SupportFileKind identifies the small, non-weight files offered with GGUF models.
+func SupportFileKind(name string) string {
+	switch name {
+	case "config.json", "generation_config.json":
+		return "config"
+	case "template":
+		return "template"
+	case "params":
+		return "params"
+	}
+	return ""
+}
+
+// CompanionKind identifies optional downloads without treating them as weights.
+func CompanionKind(name string) string {
+	if kind := SupportFileKind(name); kind != "" {
+		return kind
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".gguf") || isMMProjBasename(path.Base(name)) {
+		return ""
+	}
+	kind := classifyAuxiliaryGGUF(name)
+	if kind == auxKindDrafter {
+		if strings.Contains(strings.ToLower(name), "dflash") {
+			return "dflash"
+		}
+		return "mtp"
+	}
+	return kind
 }
 
 // GGUFChoices returns complete weight sets using the same path, shard and

@@ -126,6 +126,9 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 
 // PullOptions controls one pull.
 type PullOptions struct {
+	Preview        *aliases.PullPreview
+	Companions     []string
+	CompanionsOnly bool
 	// GGUFFile selects a specific weight set when a quant is shared.
 	GGUFFile string
 	// UpdateFrom is the original set digest for the activity journal only.
@@ -149,6 +152,20 @@ type PullOptions struct {
 	Label string
 	// OnProgress, when non-nil, receives aggregate and per-file progress.
 	OnProgress func(PullProgress)
+}
+
+// PreviewPull discovers optional downloads before a user-initiated pull.
+// Keep offline reuse available when the pinned set is already installed.
+func (m *Manager) PreviewPull(ctx context.Context, input string, opts PullOptions) (*aliases.PullPreview, error) {
+	if m.resolver == nil {
+		return nil, nil
+	}
+	if !opts.Refresh && !opts.CompanionsOnly {
+		if _, ok, err := m.findPinnedSet(ctx, input, opts); err != nil || ok {
+			return nil, err
+		}
+	}
+	return m.resolver.PreviewPull(ctx, input, opts.Quant)
 }
 
 // Pull performs the full 6-step pull transaction (ARCHITECTURE.md §3) for a
@@ -182,6 +199,9 @@ type PullOptions struct {
 // every exit path; the modelInventory store lock is only held for the short
 // read/commit transactions — never across Hub queries, downloads or hashing.
 //
+// With CompanionsOnly, Pull returns the source and pinned revision only.
+// No model digest is created and the inventory is unchanged.
+//
 // Pull is the journaling wrapper around pullInternal: it records one
 // cross-process activity-journal entry (internal/download) for the whole
 // invocation — updated from every progress event, finalized with the
@@ -205,19 +225,21 @@ func (m *Manager) Pull(ctx context.Context, input string, opts PullOptions) (sto
 		orig := opts.OnProgress
 		opts.OnProgress = func(p PullProgress) {
 			rec.Update(download.ActivityUpdate{
-				CanonicalRef: p.CanonicalRef,
-				Downloaded:   p.Phase == PullPhaseComplete && p.RelativePath != "",
-				UpdateFrom:   opts.UpdateFrom,
-				GGUFFile:     opts.GGUFFile,
-				MMProj:       p.MMProj,
-				Phase:        string(p.OverallPhase()),
-				Detail:       p.RelativePath,
-				DestPath:     p.DestPath,
-				BytesDone:    p.SetBytesTransferred,
-				TotalBytes:   p.SetTotalBytes,
-				ResumedFrom:  p.ResumedFrom,
-				MembersDone:  p.MembersDone,
-				MembersTotal: p.MembersTotal,
+				CanonicalRef:   p.CanonicalRef,
+				Downloaded:     p.Phase == PullPhaseComplete && p.RelativePath != "",
+				UpdateFrom:     opts.UpdateFrom,
+				GGUFFile:       opts.GGUFFile,
+				Companions:     opts.Companions,
+				CompanionsOnly: opts.CompanionsOnly,
+				MMProj:         p.MMProj,
+				Phase:          string(p.OverallPhase()),
+				Detail:         p.RelativePath,
+				DestPath:       p.DestPath,
+				BytesDone:      p.SetBytesTransferred,
+				TotalBytes:     p.SetTotalBytes,
+				ResumedFrom:    p.ResumedFrom,
+				MembersDone:    p.MembersDone,
+				MembersTotal:   p.MembersTotal,
 			})
 			if orig != nil {
 				orig(p)
@@ -277,7 +299,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Offline fast path: a pinned 40-hex commit reference whose set is
 	// already published and fully verified on disk is reused without any
 	// Hub access (ARCHITECTURE.md §2). Refresh forces the full pipeline.
-	if !opts.Refresh {
+	if !opts.Refresh && len(opts.Companions) == 0 && !opts.CompanionsOnly {
 		set, ok, err := m.reusePinnedSet(ctx, input, opts)
 		if err != nil {
 			return store.ModelSet{}, err
@@ -297,6 +319,9 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Step 1: resolve the reference (Hub queries; no locks held).
 	emit(PullProgress{Phase: PullPhaseResolving})
 	plan, err := m.resolver.Resolve(ctx, input, opts.Quant, aliases.PlanOptions{
+		Preview:        opts.Preview,
+		Companions:     opts.Companions,
+		CompanionsOnly: opts.CompanionsOnly,
 		GGUFFile:       opts.GGUFFile,
 		IncludeVision:  opts.IncludeVision,
 		MMProjSelector: opts.MMProjSelector,
@@ -316,8 +341,8 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	seenDest := make(map[string]bool, len(plan.Members))
 	for i, mem := range plan.Members {
 		if mem.Role != aliases.RoleModel && mem.Role != aliases.RoleMMProj &&
-			mem.Role != aliases.RoleConfig && mem.Role != aliases.RoleTokenizer {
-			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: member %q has role %q, want model|mmproj|config|tokenizer",
+			mem.Role != aliases.RoleCompanion && mem.Role != aliases.RoleConfig && mem.Role != aliases.RoleTokenizer {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: member %q has role %q, want model|mmproj|companion|config|tokenizer",
 				input, mem.RelativePath, mem.Role)
 		}
 		dest, derr := config.SafeJoin(modelDir, strings.Split(mem.RelativePath, "/")...)
@@ -638,17 +663,25 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 				modelPaths = append(modelPaths, dests[i])
 			}
 		}
-		shardInfo, gerr := gguf.VerifyShardFiles(modelPaths)
-		if gerr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: GGUF verification failed: %w", input, gerr)
-		}
 		for i, mem := range plan.Members {
-			if mem.Role != aliases.RoleMMProj {
+			if mem.Role != aliases.RoleMMProj && mem.Role != aliases.RoleCompanion {
+				continue
+			}
+			if mem.Role == aliases.RoleCompanion && aliases.SupportFileKind(mem.RelativePath) != "" {
 				continue
 			}
 			if _, perr := gguf.ParseFile(dests[i]); perr != nil {
-				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: mmproj %q: %w", input, mem.RelativePath, perr)
+				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: %s %q: %w", input, mem.Role, mem.RelativePath, perr)
 			}
+		}
+		if len(modelPaths) == 0 {
+			// Standalone companion repositories have no runnable set to publish.
+			emit(PullProgress{Phase: PullPhaseComplete, MembersDone: done, MembersTotal: total})
+			return store.ModelSet{Source: plan.CanonicalRef, Org: plan.Org, Repo: plan.Repo, Revision: plan.ResolvedCommit}, nil
+		}
+		shardInfo, gerr := gguf.VerifyShardFiles(modelPaths)
+		if gerr != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: GGUF verification failed: %w", input, gerr)
 		}
 		metadata = shardInfo.Primary.ToStoreMetadata()
 	}
@@ -657,6 +690,11 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 	// with 1A ComputeSetDigest (never re-derived) and commit atomically.
 	members := make([]store.FileMember, 0, total)
 	for i, mem := range plan.Members {
+		// Optional downloads can be shared by many quants. Adding one must
+		// not change the catalog identity or pass it to an engine as weights.
+		if mem.Role == aliases.RoleCompanion {
+			continue
+		}
 		members = append(members, store.FileMember{
 			Role:         mem.Role,
 			RelativePath: mem.RelativePath,
@@ -712,6 +750,26 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 // set matches that identity with every member file verified on disk, the
 // set is reused without any Hub access.
 func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOptions) (store.ModelSet, bool, error) {
+	match, ok, err := m.findPinnedSet(ctx, input, opts)
+	if !ok || err != nil {
+		return store.ModelSet{}, false, err
+	}
+	absBase, berr := m.baseDirFor(match)
+	if berr != nil {
+		return store.ModelSet{}, false, nil
+	}
+	for _, mem := range match.Members {
+		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
+		if herr != nil || sha != mem.SHA256 || size != mem.Size {
+			return store.ModelSet{}, false, nil
+		}
+	}
+	return match, true, nil
+}
+
+// findPinnedSet checks inventory identity only. The pull itself hashes
+// the files once, after the interactive preview.
+func (m *Manager) findPinnedSet(ctx context.Context, input string, opts PullOptions) (store.ModelSet, bool, error) {
 	expanded, err := aliases.Expand(input, nil, opts.Quant)
 	ref := expanded.Ref
 	if err != nil || !aliases.IsCommitSHA(ref.Rev) {
@@ -757,16 +815,6 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 	}
 	if !found {
 		return store.ModelSet{}, false, nil
-	}
-	absBase, berr := m.baseDirFor(match)
-	if berr != nil {
-		return store.ModelSet{}, false, nil
-	}
-	for _, mem := range match.Members {
-		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
-		if herr != nil || sha != mem.SHA256 || size != mem.Size {
-			return store.ModelSet{}, false, nil
-		}
 	}
 	return match, true, nil
 }

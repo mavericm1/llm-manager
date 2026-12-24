@@ -42,10 +42,10 @@ func TestClassifyAuxiliaryGGUF(t *testing.T) {
 		{"Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", ""},
 		{"mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", ""},
 		// Substring lookalikes are NOT auxiliary.
-		{"flora-8B-Q4_K_M.gguf", ""},       // "lora" without a boundary
-		{"mylora-free-model.gguf", ""},     // "lora" glued to a word
+		{"flora-8B-Q4_K_M.gguf", ""},         // "lora" without a boundary
+		{"mylora-free-model.gguf", ""},       // "lora" glued to a word
 		{"dflashy-not.gguf", auxKindDrafter}, // contains "dflash" (accepted)
-		{"model-mtpx.gguf", ""},            // "mtp" needs a [-_.] boundary
+		{"model-mtpx.gguf", ""},              // "mtp" needs a [-_.] boundary
 	}
 	for _, tc := range tests {
 		if got := classifyAuxiliaryGGUF(tc.path); got != tc.want {
@@ -219,5 +219,55 @@ func TestSummarizeRepoQuantsNewQuantLabels(t *testing.T) {
 		if report.Quants[i].Quant != name {
 			t.Errorf("Quants[%d].Quant = %q, want %q", i, report.Quants[i].Quant, name)
 		}
+	}
+}
+
+func TestAllCompanionsKeepsWeightSelection(t *testing.T) {
+	entries := []TreeEntry{}
+	for _, name := range []string{"model-Q4_K_M.gguf", "model-Q8_0.gguf", "mmproj-F16.gguf", "dflash/a.gguf", "dflash/b.gguf", "mtp-head.gguf", "config.json", "params", "template", "README.md", "notebook.ipynb"} {
+		entries = append(entries, ggufFile(name, 100, testLFSOID))
+	}
+	req := planReq("Q4_K_M")
+	req.Options.Companions = []string{"all"}
+	plan, err := BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 7 || plan.Members[0].RelativePath != "model-Q4_K_M.gguf" {
+		t.Fatalf("members %v, err %v", plan.Members, err)
+	}
+	for i, m := range plan.Members[1:] {
+		if m.Role != RoleCompanion || m.RelativePath != entries[i+3].Path {
+			t.Errorf("unexpected companion %v", m)
+		}
+	}
+}
+
+func TestGGUFSupportFiles(t *testing.T) {
+	var entries []TreeEntry
+	for _, name := range []string{"config.json", "params", "template", "README.md", "notebook.ipynb", "gpt-oss-20b-Q4_K_M.gguf"} {
+		entries = append(entries, ggufFile(name, 100, testLFSOID))
+	}
+	report, err := SummarizeRepoQuants(testRef(), testCommit, entries)
+	if err != nil || len(report.Companions) != 3 || len(report.Quants) != 1 {
+		t.Fatalf("unexpected listing %+v: %v", report, err)
+	}
+	req := planReq("Q4_K_M")
+	req.Options.Companions = []string{"template", "config.json"}
+	plan, err := BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 3 || plan.Members[1].RelativePath != "template" || plan.Members[2].RelativePath != "config.json" {
+		t.Fatalf("selected files %+v: %v", plan, err)
+	}
+	entries[len(entries)-1].Path = "model.safetensors"
+	report, err = SummarizeRepoQuants(testRef(), testCommit, entries)
+	if err != nil || len(report.Companions) != 0 {
+		t.Fatalf("snapshot listing %+v: %v", report, err)
+	}
+}
+
+func TestSupportFileDigest(t *testing.T) {
+	entry := TreeEntry{Path: "template", Size: 6, GitOID: "ce013625030ba8dba906f756967f9e9ca394464a"}
+	if digest, err := verifiedSupportDigest(entry, []byte("hello\n")); err != nil || digest != "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" {
+		t.Fatalf("%s: %v", digest, err)
+	}
+	if _, err := verifiedSupportDigest(entry, []byte("other\n")); err == nil {
+		t.Fatal("accepted different content of the same size")
 	}
 }

@@ -20,7 +20,7 @@ Run in an empty directory. Set `VERSION` to the desired release tag.
 
 ```sh
 set -eu
-VERSION=${VERSION:-v0.5.6}
+VERSION=${VERSION:-v0.5.7}
 asset="llmmgr-$VERSION-linux-x86_64.tar.gz"
 base="https://github.com/mavericm1/llm-manager/releases/download/$VERSION"
 curl -fsSLO "$base/$asset"
@@ -42,6 +42,26 @@ ref=hf:Qwen/Qwen3-8B-GGUF:Q4_K_M
 llmmgr pull "$ref"
 llmmgr run "$ref" --explain
 ```
+
+### Optional GGUF files and speculative decoding
+
+Interactive GGUF pulls offer optional files before downloading, including draft models, adapters, and support files such as `config.json`, `generation_config.json`, `params` and `template`. In Hub, open **Companion files** from the pull form. Use Space on individual files or **Select all**, then Ctrl+S to apply. Press Ctrl+S again in the pull form to download. In a terminal, enter file numbers, type `all`, or press Enter to skip. For scripts, `--companion all` downloads every listed companion for the selected weights. Use `--no-companions` to skip the prompt. Noninteractive pulls keep their previous defaults.
+
+`llmmgr quants` lists companion paths and sizes. Use `--companion` once per file. A kind (`dflash`, `mtp`, `lora`, or `imatrix`) selects a single match. If several match, use the exact repository path. For example, with a compatible model and drafter you can run
+
+```sh
+llmmgr pull hf:org/model:Q4_K_M --companion dflash
+llmmgr pull hf:org/drafters --companions-only --companion dflash/head.gguf
+llmmgr run hf:org/model:Q4_K_M --spec-type draft-dflash2 --draft-model /absolute/path/to/head.gguf
+```
+
+The pull prints verified paths. Companions stay in the pinned repository directory and can be shared across models. They do not change a model's digest or get removed with its weights. Pulling a file leaves runtime settings unchanged.
+
+In the Hub quant browser, open Pull and press Ctrl+L on **companions** to toggle files. In **Catalog** or **Run**, use the arrows on **spec-type** to select a DFlash or MTP file in the model directory. For files in other repositories, press Ctrl+L on **draft-model** or enter an absolute path. Check **spec-type** against the target model and engine build. The picker infers the mode from the filename and directory. For embedded MTP, select `draft-mtp` and leave the path empty. Use `none` to disable speculation. Changes take effect on the next launch.
+
+The same `--spec-type` and `--draft-model` options work with `catalog add` and `profile set`. These options use llama.cpp arguments and require a compatible engine. LoRA adapters need their own engine arguments. Imatrix files are calibration data.
+
+### Import a local file
 
 For a local file, replace `./model.gguf` with its path. This example makes an independent copy and registers the public ID `mymodel` for the router.
 

@@ -25,6 +25,7 @@ const (
 	fieldText fieldKind = iota
 	fieldBool
 	fieldChoice
+	fieldAction
 )
 
 // formField is one form field.
@@ -38,11 +39,15 @@ type formField struct {
 
 	// Text state.
 	input textinput.Model
-	// Bool state.
-	value bool
+	// Bool state. Optional caption keeps a file name visible next to the checkbox.
+	caption string
+	value   bool
 	// Choice state.
-	options []string
-	idx     int
+	options      []string
+	optionLabels []string
+	onCycle      func(int)
+	onFocus      func()
+	idx          int
 	// Error is the inline validation error.
 	Error string
 	// Required marks a field that must not be empty (submitForm blocks
@@ -124,6 +129,8 @@ func (f *formField) pickButton() string {
 // textView renders the field's current value for display.
 func (f *formField) textView(focused bool) string {
 	switch f.Kind {
+	case fieldAction:
+		return f.pickButton()
 	case fieldText:
 		v := f.input.View()
 		if focused {
@@ -138,12 +145,19 @@ func (f *formField) textView(focused bool) string {
 		if f.value {
 			box = "[x]"
 		}
+		if f.caption != "" {
+			box += " " + f.caption
+		}
 		if focused {
 			return lipgloss.NewStyle().Foreground(colorCyan).Render(box)
 		}
 		return box
 	case fieldChoice:
-		v := fmt.Sprintf("‹ %s ›", f.options[f.idx])
+		label := f.options[f.idx]
+		if len(f.optionLabels) == len(f.options) {
+			label = f.optionLabels[f.idx]
+		}
+		v := fmt.Sprintf("‹ %s ›", label)
 		if focused {
 			v = lipgloss.NewStyle().Foreground(colorCyan).Render(v)
 		}
@@ -156,12 +170,18 @@ func (f *formField) textView(focused bool) string {
 func (f *formField) cycleLeft() {
 	if f.Kind == fieldChoice && len(f.options) > 0 {
 		f.idx = (f.idx - 1 + len(f.options)) % len(f.options)
+		if f.onCycle != nil {
+			f.onCycle(f.idx)
+		}
 	}
 }
 
 func (f *formField) cycleRight() {
 	if f.Kind == fieldChoice && len(f.options) > 0 {
 		f.idx = (f.idx + 1) % len(f.options)
+		if f.onCycle != nil {
+			f.onCycle(f.idx)
+		}
 	}
 }
 
@@ -186,6 +206,7 @@ type formModal struct {
 	// per-label inline validation errors.
 	validate func(values map[string]string) map[string]string
 
+	onCancel func(*Model) tea.Cmd
 	// onSubmit receives the form values when the user submits.
 	onSubmit func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd
 
@@ -230,8 +251,7 @@ func (f *formModal) hasPicker() bool {
 }
 
 // pickerFieldIndex returns the focused field's index when it has an onPick
-// callback, or the unique picker-enabled field index across the form (-1 if
-// none or ambiguous).
+// callback. Otherwise prefer the model reference over the draft picker.
 func (f *formModal) pickerFieldIndex() int {
 	if f.cursor >= 0 && f.cursor < len(f.fields) && f.fields[f.cursor].onPick != nil {
 		return f.cursor
@@ -239,6 +259,9 @@ func (f *formModal) pickerFieldIndex() int {
 	found := -1
 	for i := range f.fields {
 		if f.fields[i].onPick != nil {
+			if f.fields[i].Label == "ref" || f.fields[i].Label == "model ref" {
+				return i
+			}
 			if found >= 0 {
 				return -1
 			}
@@ -264,6 +287,9 @@ func (f *formModal) fieldLine(i int, focused bool) string {
 
 // focusInput focuses the active text field.
 func (f *formModal) focusInput() tea.Cmd {
+	if f.cursor < len(f.fields) && f.fields[f.cursor].onFocus != nil {
+		f.fields[f.cursor].onFocus()
+	}
 	if f.cursor < len(f.fields) && f.fields[f.cursor].Kind == fieldText {
 		return f.fields[f.cursor].input.Focus()
 	}
@@ -300,6 +326,9 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 		}
 		return nil, false
 	}
+	if f.cursor < len(f.fields) && f.fields[f.cursor].Kind == fieldAction && (keyMsg.Type == tea.KeyEnter || keyMsg.Type == tea.KeySpace) {
+		return f.fields[f.cursor].onPick(m, f), false
+	}
 	// Left/Right cycle choice fields; on text fields they move the text
 	// cursor (the input router below handles them).
 	if (keyMsg.Type == tea.KeyLeft || keyMsg.Type == tea.KeyRight) &&
@@ -327,6 +356,9 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	switch keyMsg.Type {
 	case tea.KeyEsc, tea.KeyCtrlC:
 		f.blurAll()
+		if f.onCancel != nil {
+			return f.onCancel(m), true
+		}
 		return nil, true
 	case tea.KeyTab, tea.KeyDown:
 		f.blurAll()
@@ -610,7 +642,7 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 			if r == 0 && field.onPick != nil {
 				lineW := lipglossWidth(f.fieldLine(i, i == f.cursor))
 				btnW := lipglossWidth(field.pickButton())
-				if col >= lineW-btnW && col < lineW {
+				if (field.Kind == fieldAction || col >= lineW-btnW) && col < lineW {
 					f.blurAll()
 					f.cursor = i
 					return field.onPick(m, f), false
@@ -649,6 +681,9 @@ func (f *formModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 		return f.submitForm(m)
 	case col >= 12 && col < 20:
 		f.blurAll()
+		if f.onCancel != nil {
+			return f.onCancel(m), true
+		}
 		return nil, true
 	}
 	return nil, false

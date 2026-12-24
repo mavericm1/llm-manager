@@ -66,8 +66,10 @@ type ActivityRecord struct {
 	// MMProj is the resolved projector path, relative to the pinned model root.
 	MMProj string `json:"mmproj,omitempty"`
 	// UpdateFrom identifies the previous local set for a resumable update.
-	UpdateFrom string `json:"update_from,omitempty"`
-	GGUFFile   string `json:"gguf_file,omitempty"`
+	UpdateFrom     string   `json:"update_from,omitempty"`
+	Companions     []string `json:"companions,omitempty"`
+	CompanionsOnly bool     `json:"companions_only,omitempty"`
+	GGUFFile       string   `json:"gguf_file,omitempty"`
 	// Phase / Detail / DestPath describe the latest progress event.
 	Phase    string `json:"phase,omitempty"`
 	Detail   string `json:"detail,omitempty"`
@@ -108,19 +110,21 @@ func ActivityDir(cacheHome string) string {
 
 // ActivityUpdate is one progress snapshot handed to ActivityWriter.Update.
 type ActivityUpdate struct {
-	Downloaded   bool
-	GGUFFile     string
-	UpdateFrom   string
-	MMProj       string
-	CanonicalRef string
-	Phase        string
-	Detail       string
-	DestPath     string
-	BytesDone    int64
-	TotalBytes   int64
-	ResumedFrom  int64
-	MembersDone  int
-	MembersTotal int
+	Downloaded     bool
+	Companions     []string
+	CompanionsOnly bool
+	GGUFFile       string
+	UpdateFrom     string
+	MMProj         string
+	CanonicalRef   string
+	Phase          string
+	Detail         string
+	DestPath       string
+	BytesDone      int64
+	TotalBytes     int64
+	ResumedFrom    int64
+	MembersDone    int
+	MembersTotal   int
 }
 
 // activityWriteInterval throttles progress writes (phase changes and the
@@ -187,6 +191,10 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	}
 	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
 		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
+	if len(u.Companions) > 0 && len(w.rec.Companions) == 0 {
+		w.rec.Companions = append([]string(nil), u.Companions...)
+		w.rec.CompanionsOnly = u.CompanionsOnly
+	}
 	if u.GGUFFile != "" {
 		w.rec.GGUFFile = u.GGUFFile
 	}

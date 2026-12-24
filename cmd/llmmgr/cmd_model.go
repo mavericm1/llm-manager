@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,10 @@ func pullCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	quant := fs.String("quant", "", "quantization override (merged with the reference quant)")
 	ggufFile := fs.String("gguf-file", "", "exact repository path to a GGUF weight or shard when several sets share a quant")
+	skip := fs.Bool("no-companions", false, "skip the interactive offer of optional companion files")
+	only := fs.Bool("companions-only", false, "download selected companions without weights or model registration")
+	var companions stringListFlag
+	fs.Var(&companions, "companion", "optional companion: all, or repeat with dflash, mtp, lora, imatrix, config, params, template or an exact path")
 	includeVision := fs.Bool("include-vision", false, "include the vision projector (mmproj) member")
 	mmproj := fs.String("mmproj", "", "projector disambiguator when the repository has several")
 	refresh := fs.Bool("refresh", false, "force the full pipeline even when a pinned set is already on disk")
@@ -49,27 +55,106 @@ func pullCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
+	var files []string
 	warnedPLE := false
-	set, err := models.Pull(ctx, fs.Arg(0), modelstore.PullOptions{
+	opts := modelstore.PullOptions{
+		Companions:     companions,
+		CompanionsOnly: *only,
 		GGUFFile:       *ggufFile,
 		Quant:          *quant,
 		IncludeVision:  *includeVision,
 		MMProjSelector: *mmproj,
 		Refresh:        *refresh,
 		OnProgress: func(progress modelstore.PullProgress) {
+			if len(companions) > 0 && progress.Phase == modelstore.PullPhaseChecking && aliases.CompanionKind(progress.RelativePath) != "" {
+				files = append(files, progress.DestPath)
+			}
 			if !warnedPLE && aliases.IsPLETable(progress.RelativePath) {
 				_, _ = fmt.Fprintln(app.Stderr, "llmmgr:", aliases.PLETableWarning)
 				warnedPLE = true
 			}
 			app.pullProgress(progress)
 		},
-	})
+	}
+	if *skip && (len(companions) > 0 || *only) {
+		return fail(app, fmt.Errorf("--no-companions conflicts with companion selection"))
+	}
+	if stdin, ok := app.Stdin.(*os.File); ok && !*skip && len(companions) == 0 && isTerminal(stdin) && isTerminal(app.Stderr) {
+		opts.Preview, err = models.PreviewPull(ctx, fs.Arg(0), opts)
+		if err != nil {
+			return fail(app, err)
+		}
+		if opts.Preview != nil && len(opts.Preview.Companions) > 0 {
+			if opts.Preview.CompanionsOnly {
+				opts.CompanionsOnly = true
+			}
+			companions, err = promptCompanions(app, opts.Preview.Companions)
+			if err != nil {
+				return fail(app, err)
+			}
+			if opts.CompanionsOnly && len(companions) == 0 {
+				return 0
+			}
+			opts.Companions = companions
+		}
+	}
+	set, err := models.Pull(ctx, fs.Arg(0), opts)
 	if err != nil {
 		return fail(app, fmt.Errorf("pull %s: %w", fs.Arg(0), err))
+	}
+	for _, file := range files {
+		_, _ = fmt.Fprintln(app.Stdout, "companion:", file)
+	}
+	if opts.CompanionsOnly {
+		return 0
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: pulled %s (%d member(s), digest %s)\n",
 		modelDisplayID(set), len(set.Members), shortDigest(set.SetDigest))
 	return 0
+}
+
+func promptCompanions(app *App, files []aliases.FileSummary) ([]string, error) {
+	var total int64
+	_, _ = fmt.Fprintln(app.Stderr, "Optional companion files:")
+	for i, file := range files {
+		total += file.Size
+		_, _ = fmt.Fprintf(app.Stderr, "  %d. %s  %s  (%s)\n", i+1, aliases.CompanionKind(file.RelativePath), file.RelativePath, humanBytes(file.Size))
+	}
+	input := bufio.NewScanner(app.Stdin)
+	for {
+		_, _ = fmt.Fprintf(app.Stderr, "Choose file numbers (e.g. 1 3), all (%s), or Enter to skip: ", humanBytes(total))
+		if !input.Scan() {
+			if err := input.Err(); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
+		if strings.EqualFold(strings.TrimSpace(input.Text()), "all") {
+			selected := make([]string, len(files))
+			for i, file := range files {
+				selected[i] = file.RelativePath
+			}
+			return selected, nil
+		}
+		seen := map[int]bool{}
+		var selected []string
+		valid := true
+		for _, token := range strings.Fields(strings.ReplaceAll(input.Text(), ",", " ")) {
+			n, err := strconv.Atoi(token)
+			if err != nil || n < 1 || n > len(files) {
+				valid = false
+				break
+			}
+			if !seen[n] {
+				selected = append(selected, files[n-1].RelativePath)
+				seen[n] = true
+			}
+		}
+		if valid {
+			return selected, nil
+		}
+		_, _ = fmt.Fprintln(app.Stderr, "Invalid selection. Choose file numbers or type all.")
+	}
 }
 
 // importCommand implements `llmmgr import <file.gguf|dir>` (ARCHITECTURE.md

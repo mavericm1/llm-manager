@@ -598,10 +598,10 @@ func (m *Model) tableGeometry() *tableGeom {
 			if m.hub.quants == nil {
 				return nil
 			}
+			r := m.hub.quants.Report
 			return &tableGeom{
-				// 6 fixed header rows + optional notes + blank line +
-				// the table header row.
-				firstRowY: 13 + boolInt(len(m.hub.quants.Report.Notes) > 0),
+				// Account for all optional lines above the quant table.
+				firstRowY: 13 + boolInt(len(r.Notes) > 0) + boolInt(len(r.Companions) > 0) + boolInt(m.hubQuantFile() != ""),
 				maxRows:   max(1, m.tableRows()-4),
 				total:     len(m.hub.quants.Report.Quants),
 				minX:      0, maxX: m.width,

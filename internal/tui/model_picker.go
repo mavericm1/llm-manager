@@ -2,11 +2,16 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -286,4 +291,152 @@ func (m *Model) openRefModelPicker(fm *formModal, title, fieldLabel string) tea.
 			m.setStatus("selected model %s", ref)
 		},
 	})
+}
+
+type localDraft struct {
+	path, rel, mode string
+}
+
+// Walk only the selected revision for inline choices. The explicit picker
+// also includes shared drafters downloaded from a different repository.
+func localDrafts(root string) []localDraft {
+	drafts, _ := localCompanions(root)
+	return drafts
+}
+
+func localCompanions(root string) ([]localDraft, []string) {
+	if root == "" {
+		return nil, nil
+	}
+	var loras []string
+	var files []localDraft
+	_ = filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if name == root {
+				return err
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		kind := aliases.CompanionKind(filepath.ToSlash(rel))
+		if kind == "lora" {
+			loras = append(loras, name)
+			return nil
+		}
+		if kind != "dflash" && kind != "mtp" {
+			return nil
+		}
+		mode := "draft-" + kind
+		if lower := strings.ToLower(rel); kind == "dflash" && (strings.Contains(lower, "dflash2") || strings.Contains(lower, "dflash-2")) {
+			mode = "draft-dflash2"
+		}
+		files = append(files, localDraft{name, rel, mode})
+		return nil
+	})
+	return files, loras
+}
+
+// configureDraftChoices adds one choice per local drafter alongside the
+// engine modes. Keep the manual path editable for cross-repository pairings.
+func (m *Model) configureDraftChoices(fm *formModal) {
+	field := fm.findField("spec-type")
+	if field == nil || m.svc == nil {
+		return
+	}
+	var lastQuery string
+	var files []localDraft
+	refresh := func() {
+		field := fm.findField("spec-type")
+		path := fm.findField("draft-model")
+		query := func(label string) string {
+			if f := fm.findField(label); f != nil {
+				return f.text()
+			}
+			return ""
+		}
+		ref := query("ref")
+		if ref == "" {
+			ref = query("model ref")
+		}
+		key := CatalogModelRef(store.DownloadableModel{HFRef: ref, Quant: query("quant"), Revision: query("revision")})
+		if key != lastQuery {
+			lastQuery = key
+			files = nil
+			if report, err := m.svc.InspectModel(context.Background(), key); err == nil {
+				files = localDrafts(report.BaseDir)
+			}
+		}
+		current := field.options[field.idx]
+		field.options = append([]string(nil), profiles.SpecTypes...)
+		field.idx = formatIndex(field.options, current)
+		field.optionLabels = append([]string(nil), field.options...)
+		for i, mode := range field.options {
+			switch mode {
+			case "draft-mtp":
+				field.optionLabels[i] = "MTP (embedded or custom file)"
+			case "draft-dflash":
+				field.optionLabels[i] = "DFlash (custom file)"
+			case "draft-dflash2":
+				field.optionLabels[i] = "DFlash 2 (custom file)"
+			}
+		}
+		for _, file := range files {
+			if file.path == path.text() && file.mode == current {
+				field.idx = len(field.options)
+			}
+			field.options = append(field.options, file.mode)
+			field.optionLabels = append(field.optionLabels, file.mode+" · "+companionLabel(file.rel, 40))
+		}
+		field.Hint = "Ctrl+L on draft-model browses other repositories"
+		if len(files) > 0 {
+			field.optionLabels[0] = fmt.Sprintf("default · %d local draft file(s)", len(files))
+			field.Hint = "← from default selects a local draft · Ctrl+L on draft-model browses all"
+		}
+		field.onCycle = func(idx int) {
+			draft := fm.findField("draft-model")
+			if idx >= len(profiles.SpecTypes) {
+				draft.input.SetValue(files[idx-len(profiles.SpecTypes)].path)
+				return
+			}
+			mode := profiles.SpecTypes[idx]
+			if mode == "none" || mode == "default" || mode == "draft-mtp" {
+				draft.input.SetValue("")
+			}
+		}
+	}
+	field.onFocus = refresh
+	refresh()
+}
+
+func pickDraftModel(m *Model, fm *formModal) tea.Cmd {
+	if m.svc == nil {
+		return nil
+	}
+	root := m.svc.Paths().ModelsDir()
+	var actions []paletteAction
+	for _, file := range localDrafts(root) {
+		name, rel, mode := file.path, file.rel, file.mode
+		actions = append(actions, paletteAction{Title: filepath.Base(name), Hint: rel, Run: func(m *Model) tea.Cmd {
+			fm.findField("draft-model").input.SetValue(name)
+			field := fm.findField("spec-type")
+			field.idx = formatIndex(field.options, mode)
+			if field.onFocus != nil {
+				field.onFocus()
+			}
+			return m.openModal(fm)
+		}})
+	}
+	if len(actions) == 0 {
+		m.setStatusErr("No local DFlash or MTP files found under %s. Enter an absolute path.", root)
+		return fm.focusInput()
+	}
+	pm := newPickerModal("Select draft model · verify compatibility with target", actions)
+	pm.onCancel = func(m *Model) tea.Cmd { return m.openModal(fm) }
+	return m.openModal(pm)
 }

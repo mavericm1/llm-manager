@@ -24,12 +24,16 @@ func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // PullOpts controls one PullModel call.
 type PullOpts struct {
-	GGUFFile      string
-	update        *ModelUpdateReport
-	Quant         string
-	IncludeVision bool
-	MMProj        string
-	Refresh       bool
+	preview        *aliases.PullPreview
+	offered        bool
+	Companions     []string
+	CompanionsOnly bool
+	GGUFFile       string
+	update         *ModelUpdateReport
+	Quant          string
+	IncludeVision  bool
+	MMProj         string
+	Refresh        bool
 	// Label is the human-readable transfer label recorded in the shared
 	// download tracker (the Downloads tab matches pull jobs on it).
 	Label      string
@@ -65,8 +69,15 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 	if opts.update != nil {
 		updateFrom = opts.update.LocalSet.SetDigest
 	}
-	return models.Pull(ctx, ref, modelstore.PullOptions{
+	return models.Pull(ctx, ref, opts.storeOptions(updateFrom))
+}
+
+func (opts PullOpts) storeOptions(updateFrom string) modelstore.PullOptions {
+	return modelstore.PullOptions{
+		Preview:        opts.preview,
 		UpdateFrom:     updateFrom,
+		Companions:     opts.Companions,
+		CompanionsOnly: opts.CompanionsOnly,
 		GGUFFile:       opts.GGUFFile,
 		Quant:          opts.Quant,
 		IncludeVision:  opts.IncludeVision,
@@ -74,7 +85,7 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 		Refresh:        opts.Refresh,
 		Label:          opts.Label,
 		OnProgress:     opts.OnProgress,
-	})
+	}
 }
 
 // ImportOpts controls one ImportModel call.
@@ -331,19 +342,28 @@ type QuantListing struct {
 	HostRAMBytes uint64
 }
 
-// ListRepoQuants inventories one repository's quants and vision
-// projectors with advisory HOST FIT tags derived from the probed hardware
-// (the exact cmd_hf.go hostFitTag thresholds).
-func (s *Service) ListRepoQuants(ctx context.Context, input string) (QuantListing, error) {
+func (s *Service) repoFiles(ctx context.Context, input string) (aliases.RepoQuantsReport, error) {
 	hub, err := s.HubClient()
 	if err != nil {
-		return QuantListing{}, err
+		return aliases.RepoQuantsReport{}, err
 	}
 	s.mu.RLock()
 	al := s.cfg.Aliases
 	s.mu.RUnlock()
 	resolver := aliases.NewResolver(al, hub)
 	report, err := resolver.ListRepoQuants(ctx, input)
+	// An empty listing is distinct from a manual pull with no lookup yet.
+	if err == nil && report.Companions == nil {
+		report.Companions = []aliases.FileSummary{}
+	}
+	return report, err
+}
+
+// ListRepoQuants inventories one repository's quants and vision
+// projectors with advisory HOST FIT tags derived from the probed hardware
+// (the exact cmd_hf.go hostFitTag thresholds).
+func (s *Service) ListRepoQuants(ctx context.Context, input string) (QuantListing, error) {
+	report, err := s.repoFiles(ctx, input)
 	if err != nil {
 		return QuantListing{}, err
 	}

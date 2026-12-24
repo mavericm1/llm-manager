@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 )
 
@@ -189,7 +190,8 @@ func TestQuantsTableAndJSON(t *testing.T) {
 	treeJSON := `[
 	  {"type":"file","oid":"` + hfTestGitOID + `","size":300,"path":"test-Q4_K_M.gguf"},
 	  {"type":"file","oid":"` + hfTestGitOID + `","size":100,"path":"test-Q2_K.gguf"},
-	  {"type":"file","oid":"` + hfTestGitOID + `","size":50,"path":"mmproj-F16.gguf","lfs":{"oid":"` + hfTestLFSOID + `","size":50}}
+	  {"type":"file","oid":"` + hfTestGitOID + `","size":10,"path":"dflash/head.gguf"},
+   {"type":"file","oid":"` + hfTestGitOID + `","size":50,"path":"mmproj-F16.gguf","lfs":{"oid":"` + hfTestLFSOID + `","size":50}}
 	]`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -230,6 +232,7 @@ func TestQuantsTableAndJSON(t *testing.T) {
 		"Q2_K", "Q4_K_M",
 		"hf:TestOrg/TestRepo:Q2_K", "hf:TestOrg/TestRepo:Q4_K_M",
 		"VISION PROJECTORS (mmproj)", "mmproj-F16.gguf",
+		"OPTIONAL COMPANIONS", "dflash/head.gguf",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("quants table missing %q:\n%s", want, out)
@@ -275,6 +278,9 @@ func TestQuantsTableAndJSON(t *testing.T) {
 	}
 	if _, ok := doc["host"].(map[string]any); !ok {
 		t.Errorf("quants JSON missing the host evidence: %+v", doc)
+	}
+	if c, _ := doc["companions"].([]any); len(c) != 1 {
+		t.Errorf("companions = %v", c)
 	}
 	projectors, _ := doc["projectors"].([]any)
 	if len(projectors) != 1 {
@@ -367,5 +373,20 @@ func TestShortCommitSHA(t *testing.T) {
 	}
 	if got := shortCommitSHA("abc"); got != "abc" {
 		t.Errorf("shortCommitSHA(short) = %q, want the input verbatim", got)
+	}
+}
+
+func TestPromptCompanions(t *testing.T) {
+	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf", Size: 100}, {RelativePath: "mtp.gguf", Size: 200}}
+	for input, want := range map[string]string{"all\n": "dflash/a.gguf mtp.gguf", "\n": "", "2,1 2\n": "mtp.gguf dflash/a.gguf", "0\n1\n": "dflash/a.gguf"} {
+		app := newTestApp(t)
+		app.Stdin = strings.NewReader(input)
+		got, err := promptCompanions(app, files)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("choice %q: %v %v", input, got, err)
+		}
+		if out := app.Stderr.(*safeBuffer).String(); !strings.Contains(out, "dflash/a.gguf") || !strings.Contains(out, "mtp.gguf") {
+			t.Fatalf("missing offer: %s", out)
+		}
 	}
 }

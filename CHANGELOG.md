@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.7
+
+- Hub pulls now offer a **Companion files** submenu with individual selection, **Select all** and a size summary. GPT-OSS configuration, params and template files are available there.
+- Interactive pulls now offer optional DFlash, MTP, LoRA and imatrix GGUF files with their sizes. Use **Select all** or `--companion all` for every companion, `--companion` to select files, `--companions-only` for separate repositories or `--no-companions` to skip the prompt.
+- The Catalog companion guide previews engine arguments for drafting, vision and LoRA before saving.
+- Catalog and Run now list local draft files and support embedded MTP. Use Ctrl+L on `draft-model` to browse other repositories. The CLI accepts `--spec-type` and `--draft-model` for runs, catalog entries and profiles.
+- Resuming interrupted pulls restores companion selections. Downloaded companions can be shared across models without changing the model digest.
+
 ## v0.5.6
 
 - Moved active jobs to a dedicated row above the TUI footer. Concurrent jobs rotate through the row every three seconds.
