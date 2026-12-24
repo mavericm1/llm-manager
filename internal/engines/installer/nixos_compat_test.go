@@ -124,7 +124,7 @@ func TestDiscoverNixGLibcLinkerFromEnv(t *testing.T) {
 
 	// NIX_LD wins over NIX_GLIBC_LIB.
 	libDir := t.TempDir()
-	libPath := filepath.Join(libDir, "ld-linux-x86-64.so.2")
+	libPath := filepath.Join(libDir, nixOSLoaderName())
 	if err := os.WriteFile(libPath, []byte("fake loader"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestDiscoverNixGLibcLinkerFromEnv(t *testing.T) {
 		t.Errorf("NIX_LD precedence = %q, %v", got, err)
 	}
 
-	// Without NIX_LD, NIX_GLIBC_LIB provides <dir>/ld-linux-x86-64.so.2.
+	// Without NIX_LD, NIX_GLIBC_LIB provides <dir>/<arch-loader>.
 	t.Setenv("NIX_LD", "")
 	got, err = discoverNixGLibcLinker(ctx)
 	if err != nil || got != libPath {
