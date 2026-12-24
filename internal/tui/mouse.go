@@ -235,9 +235,21 @@ func (m *Model) clickButtonBar(x, row int) (tea.Cmd, bool) {
 func tabButtons(m *Model) []uiButton {
 	switch m.tab {
 	case TabDashboard:
+		if m.dash.cluster {
+			view := "[v Models]"
+			if m.dash.models {
+				view = "[v Nodes]"
+			}
+			buttons := []uiButton{{Label: "[c Back]", Key: "c"}, {Label: view, Key: "v"}, {Label: "[C Configure]", Key: "C"}}
+			if m.server.Running {
+				return append(buttons, uiButton{Label: "[x Stop]", Key: "x"}, uiButton{Label: "[r Refresh]", Key: "r"}, uiButton{Label: "[Enter Detail]", Key: "enter"})
+			}
+			return append(buttons, uiButton{Label: "[s Start]", Key: "s"}, uiButton{Label: "[S Options]", Key: "S"})
+		}
 		buttons := []uiButton{
 			{Label: "[s Start]", Key: "s", slot: 9},
 			{Label: "[S Configure]", Key: "S"},
+			{Label: "[c Cluster]", Key: "c"},
 			{Label: "[n Run]", Key: "n"},
 			{Label: "[X Stop Inst]", Key: "X"},
 			{Label: "[l Logs]", Key: "l"},
@@ -388,6 +400,7 @@ func tabButtons(m *Model) []uiButton {
 	case TabConfig:
 		return []uiButton{
 			{Label: "[e Edit Config]", Key: "e"},
+			{Label: "[C Router & Cluster]", Key: "C"}, {Label: "[c Monitor]", Key: "c"},
 			{Label: "[p Edit Paths]", Key: "p"},
 			{Label: "[R Registry]", Key: "R"},
 			{Label: "[r Refresh]", Key: "r"},
@@ -574,6 +587,9 @@ type tableGeom struct {
 func (m *Model) tableGeometry() *tableGeom {
 	switch m.tab {
 	case TabDashboard:
+		if m.dash.cluster {
+			return &tableGeom{firstRowY: 6, maxRows: m.clusterRows(), total: m.clusterRowCount(), maxX: m.width}
+		}
 		return m.dashboardTableGeom()
 	case TabModels:
 		return &tableGeom{
@@ -707,6 +723,9 @@ func boolInt(b bool) int {
 func (m *Model) activeCursorPtr() *int {
 	switch m.tab {
 	case TabDashboard:
+		if m.dash.cluster {
+			return &m.dash.clusterCursor
+		}
 		return &m.dash.cursor
 	case TabModels:
 		return &m.models.cursor
@@ -752,6 +771,9 @@ func (m *Model) setTableCursor(row int) {
 func (m *Model) tableRowCount() int {
 	switch m.tab {
 	case TabDashboard:
+		if m.dash.cluster {
+			return m.clusterRowCount()
+		}
 		return len(m.instances)
 	case TabModels:
 		return len(m.models.sets)

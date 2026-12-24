@@ -11,9 +11,11 @@ import (
 // Only public discovery metadata, identity and scheduling hints cross
 // the wire. CatalogEntry itself contains sensitive local paths and options.
 type nodeState struct {
-	Models   map[string]offer `json:"models"`
-	Occupied int              `json:"occupied"`
-	Busy     int              `json:"busy"`
+	MaxLoaded int              `json:"max_loaded"`
+	Queued    int              `json:"queued"`
+	Models    map[string]offer `json:"models"`
+	Occupied  int              `json:"occupied"`
+	Busy      int              `json:"busy"`
 }
 
 type offer struct {
@@ -24,7 +26,7 @@ type offer struct {
 }
 
 func (n nodeState) valid() bool {
-	if n.Models == nil || n.Occupied < 0 || n.Busy < 0 {
+	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.MaxLoaded < 0 {
 		return false
 	}
 	for id, o := range n.Models {
@@ -62,7 +64,9 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	}
 	s.mu.Lock()
 	state.Occupied = len(s.slots)
-	state.Busy = s.queuedCountLocked()
+	state.MaxLoaded = s.cfg.MaxLoaded
+	state.Queued = s.queuedCountLocked()
+	state.Busy = state.Queued
 	for _, slot := range s.slots {
 		state.Busy += slot.inFlight
 	}

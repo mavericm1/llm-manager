@@ -7,6 +7,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,6 +28,10 @@ func (m *Model) refreshConfig() tea.Cmd {
 // updateConfig routes the config tab keys.
 func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
+	case "C":
+		return m, m.routerConfigForm(true)
+	case "c":
+		return m, m.openClusterMonitor()
 	case "e": // edit config.toml
 		return m, m.openConfigForm()
 	case "p": // edit storage paths (config.toml [paths] overrides)
@@ -39,7 +45,36 @@ func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // openConfigForm edits every config.toml field (validated + atomic save).
-func (m *Model) openConfigForm() tea.Cmd {
+func (m *Model) openConfigForm() tea.Cmd { return m.routerConfigForm(false) }
+
+func clusterRoleField(c config.ClusterConfig) formField {
+	roles := []string{"standalone", "master", "worker"}
+	return newChoiceField("cluster.role", roles, slices.Index(roles, c.Role))
+}
+
+func clusterFromForm(values map[string]string) config.ClusterConfig {
+	c := config.ClusterConfig{Role: values["cluster.role"]}
+	if c.Role == "worker" {
+		c.Join = strings.TrimSpace(values["cluster.join"])
+	}
+	return c
+}
+
+func validateClusterForm(values map[string]string) map[string]string {
+	if err := clusterFromForm(values).Validate(); err != nil {
+		return map[string]string{"cluster.join": err.Error()}
+	}
+	return nil
+}
+
+func clusterNote(_ *formModal) string {
+	if os.Getenv("LLMMGR_CLUSTER_TOKEN") == "" {
+		return "LLMMGR_CLUSTER_TOKEN unset · required to start a master or worker"
+	}
+	return "LLMMGR_CLUSTER_TOKEN set · use a private encrypted network"
+}
+
+func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 	cfg := m.svc.GetConfig()
 	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}
 	policyIdx := 0
@@ -50,8 +85,12 @@ func (m *Model) openConfigForm() tea.Cmd {
 		}
 	}
 	f := &formModal{
-		title: "Edit config.toml (validated, atomic)",
+		title:    "Edit config.toml (validated, atomic)",
+		validate: validateClusterForm,
+		note:     clusterNote,
 		fields: []formField{
+			clusterRoleField(cfg.Cluster),
+			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL, e.g. http://10.0.0.10:8080"),
 			newTextField("router.bind", cfg.Router.Bind, "serve bind address, e.g. 127.0.0.1:8080"),
 			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
 			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
@@ -63,11 +102,6 @@ func (m *Model) openConfigForm() tea.Cmd {
 			newTextField("router.max_queue", fmt.Sprintf("%d", cfg.Router.MaxQueue), "maximum queued waiters (0 = default 32)"),
 			newTextField("router.max_body_mb", fmt.Sprintf("%d", cfg.Router.MaxBodyMB), "per-request body limit in MiB (0 = default 16)"),
 			newChoiceField("router.placement_policy", policyOpts, policyIdx),
-			newTextField("engine.channel", cfg.Engine.Channel, "registry channel: stable or experimental"),
-			newTextField("engine.registry_url", cfg.Engine.RegistryURL, "registry base URL"),
-			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "Hugging Face endpoint"),
-			newTextField("download.token_env", cfg.Download.TokenEnv, "environment variable holding the HF token"),
-			newTextField("download.concurrent", fmt.Sprintf("%d", cfg.Download.Concurrent), "concurrent file transfers"),
 		},
 		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
 			next := cfg
@@ -91,7 +125,10 @@ func (m *Model) openConfigForm() tea.Cmd {
 			setInt("router.min_residency_seconds", &next.Router.MinResidencySeconds)
 			setInt("router.max_queue", &next.Router.MaxQueue)
 			setInt("router.max_body_mb", &next.Router.MaxBodyMB)
-			setInt("download.concurrent", &next.Download.Concurrent)
+			if !routerOnly {
+				setInt("download.concurrent", &next.Download.Concurrent)
+			}
+			next.Cluster = clusterFromForm(values)
 			if perr != nil {
 				m.setStatusErr("%v", perr)
 				return nil
@@ -99,18 +136,35 @@ func (m *Model) openConfigForm() tea.Cmd {
 			next.Router.Bind = strings.TrimSpace(values["router.bind"])
 			next.Router.APIKeyEnv = strings.TrimSpace(values["router.api_key_env"])
 			next.Router.PlacementPolicy = placementPolicyFromForm(values["router.placement_policy"])
-			next.Engine.Channel = strings.TrimSpace(values["engine.channel"])
-			next.Engine.RegistryURL = strings.TrimSpace(values["engine.registry_url"])
-			next.Download.HFEndpoint = strings.TrimSpace(values["download.hf_endpoint"])
-			next.Download.TokenEnv = strings.TrimSpace(values["download.token_env"])
+			if !routerOnly {
+				next.Engine.Channel = strings.TrimSpace(values["engine.channel"])
+				next.Engine.RegistryURL = strings.TrimSpace(values["engine.registry_url"])
+				next.Download.HFEndpoint = strings.TrimSpace(values["download.hf_endpoint"])
+				next.Download.TokenEnv = strings.TrimSpace(values["download.token_env"])
+			}
 			svc := m.svc
 			if err := svc.SaveConfig(&next); err != nil {
 				m.setStatusErr("config: %v", err)
 				return nil
 			}
-			m.setStatus("config.toml saved")
+			if m.server.Running {
+				m.setStatus("Saved · restart the router to apply router and cluster changes")
+			} else {
+				m.setStatus("config.toml saved")
+			}
 			return nil
 		},
+	}
+	if routerOnly {
+		f.title = "Router & cluster · defaults for the next start"
+	} else {
+		f.fields = append(f.fields,
+			newTextField("engine.channel", cfg.Engine.Channel, "registry channel: stable or experimental"),
+			newTextField("engine.registry_url", cfg.Engine.RegistryURL, "registry base URL"),
+			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "Hugging Face endpoint"),
+			newTextField("download.token_env", cfg.Download.TokenEnv, "environment variable holding the HF token"),
+			newTextField("download.concurrent", fmt.Sprintf("%d", cfg.Download.Concurrent), "concurrent file transfers"),
+		)
 	}
 	return m.openModal(f)
 }
@@ -195,6 +249,11 @@ func (m *Model) viewConfig() string {
 
 	p := m.svc.Paths()
 	cfg := m.svc.GetConfig()
+	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role, cfg.Router.Bind, cfg.Router.MaxLoaded)
+	if cfg.Cluster.Role == "worker" {
+		fmt.Fprintf(&b, "  cluster.join: %s\n", cfg.Cluster.Join)
+	}
+	fmt.Fprintf(&b, "  %s\n\n", clusterNote(nil))
 	// pathMarker flags whether a directory is overridden by config.toml
 	// or still follows the XDG default.
 	pathMarker := func(override string) string {

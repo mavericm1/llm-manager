@@ -362,3 +362,59 @@ func TestClusterNoReplayAfterDelivery(t *testing.T) {
 		t.Fatal("unreachable worker remained eligible")
 	}
 }
+
+func TestClusterOperatorStatus(t *testing.T) {
+	a := nativeEntry(t, "demo", 0)
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, masterConfig(), local, a)
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	worker, back := testRouter(t, workerConfig(front), other, a)
+	lease, err := worker.sched.Acquire(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	leave := joinWorker(t, worker, back)
+	get := func(path string) MetricsSnapshot {
+		t.Helper()
+		resp, err := front.Client().Get(front.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{worker.cluster.session, joinSecret, a.Workload.ModelSet.SetDigest, "/models/"} {
+			if strings.Contains(string(data), s) {
+				t.Fatal("private worker metadata in metrics")
+			}
+		}
+		var metrics MetricsSnapshot
+		if err := json.Unmarshal(data, &metrics); err != nil {
+			t.Fatal(err)
+		}
+		return metrics
+	}
+	if get("/metrics?format=json").Cluster != nil {
+		t.Fatal("topology exposed by default")
+	}
+	c := get("/metrics?format=json&cluster=1").Cluster
+	address := strings.TrimPrefix(back.URL, "http://")
+	if c == nil || len(c.Nodes) != 2 || c.Nodes[1].Active != 1 || c.Nodes[1].Occupied != 1 || len(c.Models) != 1 || len(c.Models[0].Providers) != 2 || len(c.Models[0].Ready) != 1 || c.Models[0].Ready[0] != address {
+		t.Fatal(c)
+	}
+	req := httptest.NewRequest("GET", "http://localhost/metrics?format=json&cluster=1", nil)
+	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1")}))
+	req.RemoteAddr = "192.0.2.5:1234"
+	rec := httptest.NewRecorder()
+	master.Handler().ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), address) {
+		t.Fatal("remote client received worker topology")
+	}
+	leave()
+	if got := master.ClusterStatus(); len(got.Nodes) != 1 || got.Models[0].Status != StatusUnloaded {
+		t.Fatal(got)
+	}
+}

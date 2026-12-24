@@ -375,3 +375,26 @@ func TestServeClusterMembership(t *testing.T) {
 	}
 	t.Fatalf("worker did not register: %s", worker.Stderr.(*safeBuffer).String())
 }
+
+func TestClusterStatusSavedRoleAndOverride(t *testing.T) {
+	t.Setenv("LLMMGR_CLUSTER_TOKEN", "operator-cluster-secret")
+	t.Setenv("LLMMGR_API_KEY", "operator-client-secret")
+	app := newTestApp(t)
+	app.Config.Cluster.Role = "master"
+	url, _ := startServe(t, app, "--port", "0")
+	client := newTestApp(t)
+	addr := strings.TrimPrefix(url, "http://")
+	if code := dispatchCLI(client, "cluster", "status", "--address", addr, "--json"); code != 0 {
+		t.Fatal(client.Stderr)
+	}
+	data := client.Stdout.(*safeBuffer).String()
+	if !strings.Contains(data, `"role":"master"`) || !strings.Contains(data, `"address":"local"`) || strings.Contains(data, "secret") {
+		t.Fatal(data)
+	}
+	other := newTestApp(t)
+	other.Config.Cluster.Role = "master"
+	standalone, _ := startServe(t, other, "--port", "0", "--standalone")
+	if code := dispatchCLI(client, "cluster", "status", "--address", strings.TrimPrefix(standalone, "http://")); code == 0 {
+		t.Fatal("saved master role overrode standalone")
+	}
+}

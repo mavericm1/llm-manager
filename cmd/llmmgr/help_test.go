@@ -150,6 +150,7 @@ func TestCLIReference(t *testing.T) {
 	leafCmds := [][]string{
 		{"run"},
 		{"serve"},
+		{"cluster", "status"},
 		{"pull"},
 		{"import"},
 		{"search"},

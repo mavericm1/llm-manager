@@ -40,6 +40,7 @@ func serveCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	host := fs.String("host", "", "bind host (default: config router.bind host)")
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
+	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
 	master := fs.Bool("cluster-master", false, "aggregate workers using LLMMGR_CLUSTER_TOKEN")
 	join := fs.String("join", "", "register with a cluster master URL using LLMMGR_CLUSTER_TOKEN")
 	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
@@ -100,15 +101,22 @@ func serveCommand(app *App, args []string) int {
 	// API key: flag → LLMMGR_API_KEY → the configured key env var →
 	// LLMMGR_ROUTER_API_KEY (double-M alias for the historical default
 	// LLMGR_ROUTER_API_KEY spelling).
-	key := *apiKey
-	if strings.TrimSpace(key) == "" {
-		key = strings.TrimSpace(os.Getenv("LLMMGR_API_KEY"))
+	key := app.Config.Router.APIKey(*apiKey)
+	var override *config.ClusterConfig
+	if *standalone && (*master || *join != "") || *master && *join != "" {
+		return fail(app, errors.New("choose only one of --standalone, --cluster-master or --join"))
 	}
-	if strings.TrimSpace(key) == "" {
-		key = app.Secrets().RouterAPIKey
+	switch {
+	case *standalone:
+		override = &config.ClusterConfig{Role: "standalone"}
+	case *master:
+		override = &config.ClusterConfig{Role: "master"}
+	case *join != "":
+		override = &config.ClusterConfig{Role: "worker", Join: *join}
 	}
-	if strings.TrimSpace(key) == "" && app.Config.Router.APIKeyEnv == "LLMGR_ROUTER_API_KEY" {
-		key = strings.TrimSpace(os.Getenv("LLMMGR_ROUTER_API_KEY"))
+	cluster, err := internalapp.ResolveCluster(app.Config.Cluster, override, key)
+	if err != nil {
+		return fail(app, err)
 	}
 
 	// Bind policy BEFORE binding (ARCHITECTURE.md §9: non-loopback binds
@@ -196,7 +204,7 @@ func serveCommand(app *App, args []string) int {
 		idleTTL = *idleTTLFlag
 	}
 	routerCfg := router.Config{
-		Cluster:         router.ClusterConfig{Master: *master, Join: *join, Token: os.Getenv("LLMMGR_CLUSTER_TOKEN")},
+		Cluster:         cluster,
 		MaxLoaded:       resolvedMaxLoaded,
 		MaxQueueDepth:   resolvedMaxQueue,
 		LoadTimeout:     resolvedLoadTimeout,
@@ -286,20 +294,15 @@ func serveCommand(app *App, args []string) int {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	if *join != "" {
-		workerCtx, stopWorker := context.WithCancel(ctx)
-		workerDone := make(chan struct{})
-		go func() {
-			defer close(workerDone)
-			rt.RunWorker(workerCtx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
-				if online {
-					_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
-				} else {
-					_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")
-				}
-			})
-		}()
-		defer func() { stopWorker(); <-workerDone }()
+	if cluster.Join != "" {
+		stopWorker := rt.StartWorker(ctx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
+			if online {
+				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
+			} else {
+				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")
+			}
+		})
+		defer stopWorker()
 	}
 
 	// Record standalone CLI `llmmgr serve` sessions in tui-sessions.json so

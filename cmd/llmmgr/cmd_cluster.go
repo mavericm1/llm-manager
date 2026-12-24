@@ -1,0 +1,68 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"strings"
+	"text/tabwriter"
+
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
+)
+
+func clusterCommand(app *App, args []string) int {
+	if len(args) == 0 || args[0] != "status" {
+		_, _ = fmt.Fprintln(app.Stdout, "usage: llmmgr cluster status [--address host:port] [--json]")
+		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+			return 0
+		}
+		return 2
+	}
+	fs := flag.NewFlagSet("cluster status", flag.ContinueOnError)
+	fs.SetOutput(app.Stderr)
+	addr := fs.String("address", app.Config.Router.Bind, "local router IP:port (default router.bind)")
+	asJSON := fs.Bool("json", false, "print the cluster snapshot as JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fs.Usage()
+		return 2
+	}
+	ctx, cancel := app.commandContext()
+	defer cancel()
+	snap, err := internalapp.RouterMetrics(ctx, *addr, app.Config.Router.APIKey(""))
+	if err != nil {
+		return fail(app, err)
+	}
+	c := snap.Cluster
+	if c == nil {
+		return fail(app, fmt.Errorf("no cluster status available from this router (check the running role and version)"))
+	}
+	if *asJSON {
+		if err := json.NewEncoder(app.Stdout).Encode(c); err != nil {
+			return fail(app, err)
+		}
+		return 0
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "%s  nodes %d  models %d\n", c.Role, len(c.Nodes), len(c.Models))
+	if c.Role == "worker" {
+		_, _ = fmt.Fprintf(app.Stdout, "master %s  registered %t\n", c.Master, c.Registered)
+	}
+	out := tabwriter.NewWriter(app.Stdout, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(out, "NODE\tSLOTS\tACTIVE\tQUEUED\tLAST SEEN")
+	for _, n := range c.Nodes {
+		_, _ = fmt.Fprintf(out, "%s\t%d/%d\t%d\t%d\t%ds\n", n.Address, n.Occupied, n.MaxLoaded, n.Active, n.Queued, n.AgeSeconds)
+	}
+	_, _ = fmt.Fprintln(out, "\nMODEL\tSTATUS\tPROVIDERS\tREADY ON")
+	for _, m := range c.Models {
+		_, _ = fmt.Fprintf(out, "%q\t%s\t%s\t%s\n", m.ID, m.Status, strings.Join(m.Providers, ", "), strings.Join(m.Ready, ", "))
+	}
+	if err := out.Flush(); err != nil {
+		return fail(app, err)
+	}
+	return 0
+}

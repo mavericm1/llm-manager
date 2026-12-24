@@ -8,11 +8,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
@@ -47,12 +47,13 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	}
 	addr := net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 
-	key := strings.TrimSpace(opts.APIKey)
-	if key == "" {
-		key = strings.TrimSpace(os.Getenv("LLMMGR_API_KEY"))
+	key := cfg.Router.APIKey(strings.TrimSpace(opts.APIKey))
+	cluster, err := internalapp.ResolveCluster(cfg.Cluster, opts.Cluster, key)
+	if err != nil {
+		return err
 	}
-	if key == "" {
-		key = r.svc.Secrets().RouterAPIKey
+	if opts.Cluster == nil {
+		opts.Cluster = &cfg.Cluster
 	}
 
 	// Bind policy BEFORE binding (non-loopback binds require auth).
@@ -168,6 +169,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	sup.PruneDigestAdapters(keepDigests)
 
 	routerCfg := router.Config{
+		Cluster:         cluster,
 		MaxLoaded:       maxLoaded,
 		IdleTTL:         idleTTL,
 		OrphanLoadGrace: resolvedOpts.OrphanLoadGrace,
@@ -226,6 +228,15 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	r.lastError = ""
 	r.provisionedCount = prov
 	r.catalogCount = len(entries)
+	if cluster.Join != "" {
+		r.stopWorker = rt.StartWorker(context.Background(), ln.Addr().(*net.TCPAddr).Port, func(ok bool) {
+			if ok {
+				r.emit(EventServer, "registered with cluster master", "")
+			} else {
+				r.emit(EventServer, "cluster registration failed, retrying", "")
+			}
+		})
+	}
 	r.mu.Unlock()
 
 	serveErr := make(chan error, 1)
@@ -240,16 +251,21 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		// never clobbered) — the UI must not show a phantom server.
 		r.mu.Lock()
 		deadRT := r.rt
+		var stopWorker func()
 		cleared := false
 		if r.srv == srv {
 			r.rt, r.serverSup, r.srv, r.ln = nil, nil, nil, nil
 			r.serverRunning = false
 			r.serverAuthEnabled = false
 			r.serverAPIKey = ""
+			stopWorker, r.stopWorker = r.stopWorker, nil
 			cleared = true
 		}
 		r.lastError = fmt.Sprintf("serve: %v", err)
 		r.mu.Unlock()
+		if stopWorker != nil {
+			stopWorker()
+		}
 		if cleared && deadRT != nil {
 			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = deadRT.Close(closeCtx)
@@ -359,6 +375,8 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 		return errors.New("tui: the router server is not running")
 	}
 	srv, rt := r.srv, r.rt
+	stopWorker := r.stopWorker
+	r.stopWorker = nil
 	detached := r.detachedServer
 	r.srv, r.rt, r.serverSup, r.ln = nil, nil, nil, nil
 	r.detachedServer = nil
@@ -369,6 +387,9 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 	r.serverAPIKey = ""
 	r.mu.Unlock()
 
+	if stopWorker != nil {
+		stopWorker()
+	}
 	if detached != nil {
 		return r.stopDetachedServer(ctx, *detached)
 	}
@@ -460,11 +481,13 @@ func (r *RuntimeManager) ServerStatus() ServerStatus {
 	case r.detachedServer != nil:
 		st.Address = r.detachedServer.Address
 		st.Metrics = r.detachedMetrics
+		st.MetricsUnavailable = r.metricsUnavailable
 	case r.ln != nil:
 		st.Address = r.ln.Addr().String()
 	}
 	if r.rt != nil {
 		st.Metrics = r.rt.MetricsSnapshot()
+		st.Metrics.Cluster = r.rt.ClusterStatus()
 	}
 	return st
 }

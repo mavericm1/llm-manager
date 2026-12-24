@@ -33,12 +33,13 @@ type ClusterConfig struct {
 }
 
 type cluster struct {
-	cfg     ClusterConfig
-	session string
-	changed chan struct{}
-	mu      sync.Mutex
-	peers   map[string]*peer
-	pending map[assignment]int
+	registered bool
+	cfg        ClusterConfig
+	session    string
+	changed    chan struct{}
+	mu         sync.Mutex
+	peers      map[string]*peer
+	pending    map[assignment]int
 }
 
 type peer struct {
@@ -130,6 +131,9 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 	var online, reported bool
 	for {
 		ok := send(ctx, http.MethodPost)
+		c.mu.Lock()
+		c.registered = ok
+		c.mu.Unlock()
 		if ctx.Err() == nil && (!reported || ok != online) && report != nil {
 			report(ok)
 		}
@@ -221,4 +225,13 @@ func (c *cluster) drop(p *peer) {
 	if c.peers[p.address] == p {
 		delete(c.peers, p.address)
 	}
+}
+
+// StartWorker runs renewals outside the serving loop. Stop waits for the
+// bounded leave request so a clean shutdown promptly updates the master.
+func (rt *Router) StartWorker(ctx context.Context, port int, report func(bool)) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); rt.RunWorker(ctx, port, report) }()
+	return func() { cancel(); <-done }
 }

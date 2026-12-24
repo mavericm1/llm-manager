@@ -18,42 +18,65 @@ import (
 
 // dashboardState is the dashboard tab state.
 type dashboardState struct {
-	cursor int
-	probe  string
+	cluster, models bool
+	clusterCursor   int
+	cursor          int
+	probe           string
 }
 
-// refreshDashboard reloads nothing async: the instance table and server
-// status are refreshed globally by the tick.
-func (m *Model) refreshDashboard() tea.Cmd { return nil }
+// The monitor also supports an immediate refresh between ticks.
+func (m *Model) refreshDashboard() tea.Cmd {
+	if m.dash.cluster {
+		return m.refreshDetachedCmd()
+	}
+	return nil
+}
 
 // updateDashboard routes the dashboard keys.
 func (m *Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
-	case "j":
-		if m.dash.cursor < len(m.instances)-1 {
-			m.dash.cursor++
+	case "c":
+		if m.dash.cluster {
+			m.dash.cluster = false
+			return m, nil
 		}
+		return m, m.openClusterMonitor()
+	case "C":
+		return m, m.routerConfigForm(true)
+	}
+	switch key.String() {
+	case "down", "j":
+		cursor := m.activeCursorPtr()
+		*cursor = min(*cursor+1, max(0, m.tableRowCount()-1))
 		return m, nil
-	case "k":
-		if m.dash.cursor > 0 {
-			m.dash.cursor--
+	case "up", "k":
+		cursor := m.activeCursorPtr()
+		*cursor = max(*cursor-1, 0)
+		return m, nil
+	}
+	if m.dash.cluster {
+		switch key.String() {
+		case "esc":
+			m.dash.cluster = false
+			return m, nil
+		case "v", "left", "right":
+			m.dash.models = !m.dash.models
+			m.dash.clusterCursor = 0
+			return m, nil
+		case "enter":
+			return m, m.clusterDetail()
+		case "s", "S", "x", "R", "r", "m":
+		default:
+			return m, nil
 		}
-		return m, nil
-	case "down":
-		if m.dash.cursor < len(m.instances)-1 {
-			m.dash.cursor++
-		}
-		return m, nil
-	case "up":
-		if m.dash.cursor > 0 {
-			m.dash.cursor--
-		}
-		return m, nil
 	}
 	switch key.String() {
 	case "s": // quick start with configured defaults
 		return m, m.startServer(ServerStartOpts{})
 	case "S": // configure & start
+		if m.server.Running {
+			return m, m.routerConfigForm(true)
+		}
 		return m, m.openServeForm()
 	case "x": // stop server
 		return m, m.stopServer()
@@ -156,11 +179,15 @@ func (m *Model) openServeForm() tea.Cmd {
 		}
 	}
 	f := &formModal{
-		title: "Start router server — every llmmgr serve flag",
+		title:    "Start router server · this launch only",
+		validate: validateClusterForm,
+		note:     clusterNote,
 		fields: []formField{
 			newTextField("host", host, "bind host (config router.bind)"),
 			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
 			newPasswordField("api-key", "", "bearer API key — masked, NEVER logged or rendered (empty = LLMMGR_API_KEY / configured env)"),
+			clusterRoleField(cfg.Cluster),
+			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL"),
 			newTextField("idle-ttl", "", fmt.Sprintf("unload idle engines after, e.g. 30s, 5m (empty = config %ds)", cfg.Router.IdleTTLSeconds)),
 			newTextField("load-timeout", "", fmt.Sprintf("cold-load wait bound per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
 			newTextField("startup-timeout", "", fmt.Sprintf("engine startup readiness bound, e.g. 5m (%s)", cfgHintDur(cfg.Router.StartupTimeoutSeconds, "max(5m, load-timeout)"))),
@@ -172,7 +199,9 @@ func (m *Model) openServeForm() tea.Cmd {
 			newChoiceField("placement-policy", policyOpts, policyIdx),
 		},
 		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+			cluster := clusterFromForm(values)
 			opts := ServerStartOpts{
+				Cluster:         &cluster,
 				Host:            strings.TrimSpace(values["host"]),
 				APIKey:          strings.TrimSpace(values["api-key"]),
 				PlacementPolicy: placementPolicyFromForm(values["placement-policy"]),
@@ -424,7 +453,11 @@ func yesNo(b bool) string {
 // instance table side by side at full height on wide terminals (≥ 96
 // columns, stacked on narrow ones), the activity feed below.
 func (m *Model) viewDashboard() string {
+	if m.dash.cluster {
+		return m.viewCluster()
+	}
 	// Server panel.
+	serverTitle := "Router Server"
 	var serverLines []string
 	if m.server.Running {
 		serverLines = append(serverLines,
@@ -432,6 +465,9 @@ func (m *Model) viewDashboard() string {
 			"auth:    "+yesNo(m.server.AuthEnabled)+"  (key never displayed)",
 			"catalog: "+fmt.Sprintf("%d entries, %d provisioned", m.server.TotalCatalogCount, m.server.ProvisionedCount),
 		)
+		if c := m.server.Metrics.Cluster; c != nil {
+			serverTitle += " · " + clusterSummary(c)
+		}
 		mt := m.server.Metrics
 		serverLines = append(serverLines, fmt.Sprintf("metrics: %d/%d resident · %d in-flight · %d queued · %d requests",
 			mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests, mt.QueuedWaiters, mt.RequestsTotal))
@@ -508,7 +544,7 @@ func (m *Model) viewDashboard() string {
 		}
 		leftInnerW := max(leftWidth-4, 10)
 		detailMaxLines := max(detailHeight-3, 1)
-		serverPane := pane("Router Server", true,
+		serverPane := pane(clipCellANSI(serverTitle, leftInnerW-2), true,
 			clipPaneLines(serverLines, leftInnerW, max(serverHeight-3, 1)), leftWidth, serverHeight)
 		detailPane := pane("Instance Details", false,
 			clipPaneLines(compactDetailLines(detailLines, detailMaxLines), leftInnerW, detailMaxLines), leftWidth, detailHeight)
@@ -522,7 +558,7 @@ func (m *Model) viewDashboard() string {
 		serverHeight, instHeight, detailHeight := dashboardNarrowHeights(topHeight)
 		innerW := max(m.width-4, 10)
 		detailMaxLines := max(detailHeight-3, 1)
-		serverPane := pane("Router Server", true,
+		serverPane := pane(clipCellANSI(serverTitle, innerW-2), true,
 			clipPaneLines(serverLines, innerW, max(serverHeight-3, 1)), m.width, serverHeight)
 		instancePane := pane("Instances (ps)", false,
 			renderTable(instanceHeaders, rows, m.dash.cursor, instHeight-4, m.width-4), m.width, instHeight)

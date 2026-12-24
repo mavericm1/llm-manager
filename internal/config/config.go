@@ -37,11 +37,12 @@ const DefaultRegistryURL = "https://mavericm1.github.io/llm-manager/registry/v1"
 // separately from environment or explicit secret options; omit them from
 // logs and metadata").
 type Config struct {
-	Schema   int              `toml:"schema"`
-	Router   RouterConfig     `toml:"router"`
-	Engine   EngineConfig     `toml:"engine"`
-	Download DownloadConfig   `toml:"download"`
-	Paths    PathsConfig      `toml:"paths,omitempty"`
+	Schema   int            `toml:"schema"`
+	Cluster  ClusterConfig  `toml:"cluster"`
+	Router   RouterConfig   `toml:"router"`
+	Engine   EngineConfig   `toml:"engine"`
+	Download DownloadConfig `toml:"download"`
+	Paths    PathsConfig    `toml:"paths,omitempty"`
 }
 
 // PathsConfig carries the OPTIONAL config.toml [paths] storage-path
@@ -96,7 +97,8 @@ type DownloadConfig struct {
 // DefaultConfig returns the conservative default configuration.
 func DefaultConfig() *Config {
 	return &Config{
-		Schema: SchemaVersion,
+		Schema:  SchemaVersion,
+		Cluster: ClusterConfig{Role: "standalone"},
 		Router: RouterConfig{
 			Bind:           "127.0.0.1:8080",
 			MaxLoaded:      1,
@@ -133,6 +135,9 @@ func LoadConfig(path string) (*Config, error) {
 func (c *Config) Validate() error {
 	if c.Schema != SchemaVersion {
 		return fmt.Errorf("unsupported config schema %d (expected %d)", c.Schema, SchemaVersion)
+	}
+	if err := c.Cluster.Validate(); err != nil {
+		return err
 	}
 	if c.Router.Bind == "" {
 		return errors.New("router.bind must not be empty")
@@ -251,8 +256,8 @@ type AliasEntry struct {
 // authoritative for user-defined names; modelInventory.json stores resolved
 // alias mappings as a convenience.
 type Aliases struct {
-	Schema  int                    `toml:"schema"`
-	Entries map[string]AliasEntry  `toml:"alias"`
+	Schema  int                   `toml:"schema"`
+	Entries map[string]AliasEntry `toml:"alias"`
 }
 
 // DefaultAliases returns an empty alias document.

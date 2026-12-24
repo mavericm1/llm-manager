@@ -32,6 +32,47 @@ curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" http://10.0.0.10:8080/v1/mo
 
 Send requests to the same base URL using an exact ID from the list. Client credentials stay at the master. The master uses a per-process worker credential for internal requests. Workers validate the expected model digest before local admission. Engine processes remain on loopback.
 
+## Configure and monitor
+
+In `llmmgr tui`, open **Config** with `0` and press `C` for **Router & Cluster**.
+Choose `standalone`, `master` or `worker`. For a worker, enter the master's
+URL in `cluster.join`. Set `router.bind` to the reachable private address.
+Press Ctrl+S to save. Start the TUI with the environment variables set.
+The editor shows whether the cluster token is present and never saves its value.
+
+The same defaults apply to `llmmgr serve`. For example, a worker can use
+this section in its existing `config.toml`.
+
+```toml
+[cluster]
+role = "worker"
+join = "http://10.0.0.10:8080"
+```
+
+Use `role = "master"` or `role = "standalone"` without `join` for other roles.
+For one launch, override the saved role with `--standalone`, `--cluster-master`
+or `--join URL`. A running router keeps its current settings until restart.
+Catalog reload only refreshes the model catalog.
+
+On **Dashboard** (`1`), press `s` to start with defaults or `S` to configure one
+launch. Press `c` from Dashboard or Config to open the live monitor. Use `v`
+to switch between nodes and models, Enter for details, and Esc to return.
+The monitor follows the local router, including a reattached CLI process.
+On the master it shows every live worker and the providers and ready copies
+of each model. On a worker it shows registration and local models.
+
+For the same snapshot in a terminal, use the local router's API key in the
+environment. Supply its actual address if it differs from `router.bind`.
+
+```sh
+llmmgr cluster status
+llmmgr cluster status --address 10.0.0.10:8080 --json
+```
+
+The monitor requests `GET /metrics?format=json&cluster=1` on the same host.
+Remote metrics requests and ordinary API discovery omit node addresses.
+Updates reflect the most recent worker report.
+
 ## What to expect
 
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.

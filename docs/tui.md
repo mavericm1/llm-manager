@@ -40,7 +40,7 @@ changed mid-session (Config tab, `R`).
 ```text
 llmmgr 0.5.8  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
-[s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
+[s Start] [S Configure] [c Cluster] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
 ██████░░░░░░░░░░ 42% pull org/model [download] 18s · 420 MiB/1 GiB
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
@@ -158,7 +158,9 @@ stderr (the alternate screen owns it).
 | Key | Action |
 | --- | --- |
 | `s` | start the router server with the configured bind |
-| `S` | configure & start (every `llmmgr serve` flag) |
+| `S` | configure one launch when stopped, or edit saved defaults while running |
+| `C` | edit saved router and cluster defaults |
+| `c` | open the live cluster monitor |
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
@@ -168,7 +170,13 @@ stderr (the alternate screen owns it).
 | `l` | open the logs tab for the selected instance |
 | `j`/`k` | move the instance selection |
 
-The serve form covers every `serve` flag: host, **tri-state port**
+In the cluster monitor, press `v` to switch between nodes and models. Select
+a row with the mouse or `j` and `k`. Press Enter for details and Esc to go back.
+The master shows heartbeat age, occupied slots, requests, queues and model
+placement. A worker shows its own state and whether registration succeeded.
+See [cluster setup](cluster.md) for network and credential requirements.
+
+The serve form includes cluster role, join URL, host, **tri-state port**
 (`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key,
 idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
 max queue, max body MB (the global concurrent body budget follows the
@@ -580,6 +588,8 @@ them automatically on launch.
 
 | Key | Action |
 | --- | --- |
+| `C` | save router and cluster defaults for the next start |
+| `c` | open the Dashboard cluster monitor |
 | `e` | edit `config.toml` (every field, validated, atomic save) |
 | `p` | edit storage path overrides (`config.toml [paths]`) |
 | `R` | session registry overrides (`--registry-url` / `--channel` / `--pubkey` equivalents) |
@@ -597,7 +607,8 @@ Every CLI subcommand is reachable from the TUI:
 | --- | --- | --- |
 | `llmmgr version` | Config | view |
 | `llmmgr run <ref>` | Models / Dashboard / Catalog / Aliases | `r` / `n` / `r` (full run form) / `r` |
-| `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
+| `llmmgr serve` | Dashboard / Config | `s` start, `S` launch options, `C` saved defaults |
+| `llmmgr cluster status` | Dashboard / Config | `c` monitor, `v` nodes or models |
 | interactive chat (`/v1/chat/completions`) | Infer | `i`/`Enter` prompt, `t` target, `m` model, `p` params, `x` abort |
 | `llmmgr search <query>` | Hub | `s` / `/` |
 | `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
