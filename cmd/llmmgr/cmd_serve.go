@@ -30,7 +30,7 @@ import (
 // answer inference with an actionable 503 — the router never downloads.
 //
 // The API key is resolved from --api-key, then LLMMGR_API_KEY, then the
-// configured router API-key environment variable; the bind policy is
+// configured router API-key environment variable, then credentials.toml. The bind policy is
 // validated BEFORE binding and the key is never printed. SIGHUP hot-reloads
 // the catalog from downloadableModels.json (atomic, no-download, never
 // interrupting active streams). SIGINT/SIGTERM shut the HTTP server, the
@@ -41,9 +41,9 @@ func serveCommand(app *App, args []string) int {
 	host := fs.String("host", "", "bind host (default: config router.bind host)")
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
-	master := fs.Bool("cluster-master", false, "aggregate workers using LLMMGR_CLUSTER_TOKEN")
-	join := fs.String("join", "", "register with a cluster master URL using LLMMGR_CLUSTER_TOKEN")
-	apiKey := fs.String("api-key", "", "bearer API key (else LLMMGR_API_KEY, else the configured key env)")
+	master := fs.Bool("cluster-master", false, "aggregate workers (cluster token from environment or credentials.toml)")
+	join := fs.String("join", "", "register with a cluster master URL")
+	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
 	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
 	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))")
@@ -98,10 +98,12 @@ func serveCommand(app *App, args []string) int {
 	}
 	addr := net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 
-	// API key: flag → LLMMGR_API_KEY → the configured key env var →
-	// LLMMGR_ROUTER_API_KEY (double-M alias for the historical default
-	// LLMGR_ROUTER_API_KEY spelling).
-	key := app.Config.Router.APIKey(*apiKey)
+	saved, err := app.BasePaths().LoadCredentials()
+	if err != nil {
+		return fail(app, err)
+	}
+	credentials := saved.Resolve(app.Config.Router, *apiKey, "")
+	key := credentials.APIKey
 	var override *config.ClusterConfig
 	if *standalone && (*master || *join != "") || *master && *join != "" {
 		return fail(app, errors.New("choose only one of --standalone, --cluster-master or --join"))
@@ -114,14 +116,8 @@ func serveCommand(app *App, args []string) int {
 	case *join != "":
 		override = &config.ClusterConfig{Role: "worker", Join: *join}
 	}
-	cluster, err := internalapp.ResolveCluster(app.Config.Cluster, override, key)
+	cluster, err := internalapp.ResolveCluster(app.Config.Cluster, override, bindHost, credentials)
 	if err != nil {
-		return fail(app, err)
-	}
-
-	// Bind policy BEFORE binding (ARCHITECTURE.md §9: non-loopback binds
-	// require authentication). router.NewRouter enforces it again.
-	if err := router.ValidateBindPolicy(bindHost, key); err != nil {
 		return fail(app, err)
 	}
 

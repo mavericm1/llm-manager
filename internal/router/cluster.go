@@ -53,30 +53,62 @@ type heartbeat struct {
 	Session string `json:"session"`
 }
 
-func newCluster(cfg ClusterConfig, apiKey string) (*cluster, error) {
+// NeedsToken reports whether registration or the listener crosses loopback.
+func (cfg ClusterConfig) NeedsToken(host string) bool {
+	if cfg.Join != "" {
+		u, err := url.Parse(cfg.Join)
+		if err != nil || !IsLoopbackHost(u.Hostname()) {
+			return true
+		}
+	}
+	return (cfg.Master || cfg.Join != "") && !IsLoopbackHost(host)
+}
+
+func (cfg ClusterConfig) Validate(host, apiKey string) error {
+	if cfg.Master && cfg.Join != "" {
+		return errors.New("choose either --cluster-master or --join")
+	}
+	if cfg.Join != "" {
+		u, err := url.Parse(cfg.Join)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(cfg.Join, "#") || strings.HasSuffix(u.Host, ":") {
+			return errors.New("--join requires an http(s) origin without credentials, path, query or fragment")
+		}
+		if u.Port() != "" {
+			if n, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || n == 0 {
+				return errors.New("--join requires a port between 1 and 65535")
+			}
+		}
+	}
+	if cfg.Token == "" && cfg.NeedsToken(host) {
+		return errors.New("warning: non-loopback clustering requires a cluster token (LLMMGR_CLUSTER_TOKEN or credentials.toml)")
+	}
+	if cfg.Token != "" && (strings.ContainsAny(cfg.Token, " \t\r\n,") || cfg.Token == apiKey) {
+		return errors.New("use a cluster token distinct from the API key, without whitespace or commas")
+	}
+	return nil
+}
+
+func newCluster(cfg ClusterConfig, host, apiKey string) (*cluster, error) {
 	if !cfg.Master && cfg.Join == "" {
 		return nil, nil
 	}
-	if cfg.Master && cfg.Join != "" {
-		return nil, errors.New("choose either --cluster-master or --join")
-	}
-	if cfg.Token == "" || strings.ContainsAny(cfg.Token, " \t\r\n,") || cfg.Token == apiKey {
-		return nil, errors.New("set LLMMGR_CLUSTER_TOKEN to a separate non-empty cluster credential")
+	if err := cfg.Validate(host, apiKey); err != nil {
+		return nil, err
 	}
 	if cfg.Master {
 		return &cluster{cfg: cfg, peers: make(map[string]*peer), pending: make(map[assignment]int)}, nil
 	}
-	u, err := url.Parse(cfg.Join)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, errors.New("--join requires an http(s) origin without credentials, path, query or fragment")
-	}
-	cfg.Join = u.Scheme + "://" + u.Host
+	cfg.Join = strings.TrimSuffix(cfg.Join, "/")
 	return &cluster{cfg: cfg, session: rand.Text(), changed: make(chan struct{}, 1)}, nil
 }
 
 func clusterAuth(secret string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret)) != 1 {
+		authorized := len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret)) == 1
+		if secret == "" {
+			authorized = IsLoopbackHost(r.RemoteAddr) && len(r.Header.Values("Authorization")) == 0
+		}
+		if !authorized {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -117,7 +149,9 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 		if err != nil {
 			return false
 		}
-		req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+		if c.cfg.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := rt.transport.RoundTrip(req)
 		if err != nil {

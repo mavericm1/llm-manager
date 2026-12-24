@@ -105,13 +105,12 @@ installed packages, models or trust history (ARCHITECTURE.md §3).
   `hf_ref` (+ optional lowercase `quant`). Authoritative for user-defined
   names; `modelInventory.json` stores resolved alias mappings as a
   convenience (ARCHITECTURE.md §3).
-- **Secrets are never configuration.** `HF_TOKEN` and the router bearer
-  API key are referenced by *environment variable name* only
-  (`download.token_env`, `router.api_key_env`) and resolved at runtime via
-  `config.ResolveSecrets`. `config.Secrets` is never serialized into JSON
-  state, config documents or logs; `Secrets.String()`/`Redacted()` expose
-  presence only. Signed URLs and credentials are redacted from logs
-  (ARCHITECTURE.md §3, §6).
+- `config.toml` references credentials by environment variable name only.
+  The optional private [credentials.toml](../configuration.md#credentialstoml)
+  supplies router and cluster defaults when launch options and environment
+  variables are empty. Hugging Face tokens remain environment-only.
+  JSON state and logs omit credentials. `Secrets.String()` and `Redacted()`
+  expose presence only (ARCHITECTURE.md §3, §6).
 
 ## 3. Document schemas (v1)
 

@@ -30,7 +30,8 @@ Environment variables consumed by `llmmgr`:
 | --- | --- |
 | `HF_TOKEN` | Hugging Face token for gated repos (name configurable via `download.token_env`) |
 | `HF_ENDPOINT` | Fallback Hugging Face Hub base URL override |
-| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`, fallback `LLMMGR_ROUTER_API_KEY`) |
+| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`, fallback `LLMMGR_ROUTER_API_KEY` → private `credentials.toml`) |
+| `LLMMGR_CLUSTER_TOKEN` | Shared cluster token, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key file or inline key (same as `--pubkey`) |
 | `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME` | XDG base overrides (all honored) |
 | `LLMMGR_REPO_ROOT` | Default repo root for `engine build` (`scripts/build-engine.sh` lookup) |
@@ -38,7 +39,7 @@ Environment variables consumed by `llmmgr`:
 
 ## Top-level commands
 
-`version` · `run` · `serve` · `search` · `quants` · `pull` · `import` ·
+`version` · `run` · `serve` · `cluster status` · `search` · `quants` · `pull` · `import` ·
 `list` · `inspect` · `rm` · `ps` · `logs` · `bench` · `optimize` · `engine` ·
 `catalog` · `profile` · `tui` · `help`
 
@@ -225,7 +226,8 @@ See `references/router-api.md` for the full HTTP surface. Flags:
 | --- | --- |
 | `--host` | Bind host (config `router.bind` host, else `127.0.0.1`) |
 | `--port` | Bind port; `0` = ephemeral (config `router.bind` port, else `8080`) |
-| `--api-key` | Bearer key (else `LLMMGR_API_KEY`, else env named by `router.api_key_env`) |
+| `--api-key` | Bearer key (else `LLMMGR_API_KEY`, else configured env or `credentials.toml`) |
+| `--cluster-master`, `--join URL`, `--standalone` | Override the saved cluster role for this launch |
 | `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
 | `--load-timeout` | Cold-load wait per request, 504 on expiry (default `3m`) |
 | `--startup-timeout` | Engine startup readiness bound (default `max(5m, --load-timeout)`) |

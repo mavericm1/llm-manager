@@ -177,7 +177,7 @@ placement. A worker shows its own state and whether registration succeeded.
 See [cluster setup](cluster.md) for network and credential requirements.
 
 The serve form includes cluster role, join URL, host, **tri-state port**
-(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key,
+(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key and cluster token,
 idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
 max queue, max body MB (the global concurrent body budget follows the
 CLI's 4× rule), max loaded and placement policy. The run form covers every
@@ -595,6 +595,13 @@ them automatically on launch.
 | `R` | session registry overrides (`--registry-url` / `--channel` / `--pubkey` equivalents) |
 | `r` | refresh |
 
+Use `C` on Config or Dashboard to edit the masked router API key and cluster
+token. Ctrl+S writes them to [credentials.toml](configuration.md#credentialstoml)
+with owner-only permissions. Clear a field to remove that saved value.
+Environment variables take priority. Dashboard `S` overrides apply to one
+launch and leave the file unchanged. The editor warns when credentials
+are missing for a non-loopback listener or remote master.
+
 The tab shows version/commit/build date, the XDG path layout and the
 **redacted** secrets status (`<set>`/`<unset>` — values are never displayed,
 logged or rendered anywhere).
@@ -654,11 +661,10 @@ Every CLI subcommand is reachable from the TUI:
   CLI are fully interchangeable on the same state home.
 - **Strict no-download router**: the TUI's serve catalog resolves with
   `AllowAcquire=false` — exactly like `llmmgr serve`, it never downloads.
-- **Bind policy & auth**: non-loopback binds require a bearer API key; the
-  key is carried in memory and request headers only.
-- **Secret hygiene**: API-key fields are masked (`•`); secrets resolve from
-  the configured env vars but are only ever displayed as `<set>`/`<unset>`
-  — never logged, rendered or persisted.
+- Non-loopback binds require a bearer API key. Network clusters require
+  a separate shared token.
+- Credential fields are masked (`•`). The TUI keeps credentials out of logs,
+  command arguments, session metadata and `config.toml`.
 - **Lease safety**: external processes are only signalled after PID **and**
   process-start-time verification (recycled PIDs are refused).
 - **Static binary**: `CGO_ENABLED=0`, fully static ELF (zero `DT_NEEDED`),

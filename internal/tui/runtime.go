@@ -73,7 +73,8 @@ type ServerStartOpts struct {
 	Port *int
 	// APIKey overrides the resolved key (flag → LLMMGR_API_KEY → the
 	// configured key env). Empty keeps the resolved key.
-	APIKey string
+	APIKey       string
+	ClusterToken string
 	// MaxLoaded overrides the configured router.max_loaded (0 keeps it).
 	MaxLoaded int
 	// IdleTTL overrides the configured idle TTL (0 keeps it).

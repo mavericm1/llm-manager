@@ -106,7 +106,7 @@ For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the 
 
 ### Serve across machines
 
-Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. Set a shared `LLMMGR_CLUSTER_TOKEN`, separate router API keys and reachable bind addresses first. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
+Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. For LAN use, configure a shared cluster token, separate router API keys and reachable bind addresses in **Config → C**. You can also use [credentials.toml](docs/configuration.md#credentialstoml) or environment variables. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
 
 ## Terminal UI
 

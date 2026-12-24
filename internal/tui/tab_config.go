@@ -7,13 +7,13 @@ package tui
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/router"
 )
 
 // refreshConfig reloads config.toml from disk so external CLI edits appear
@@ -67,15 +67,66 @@ func validateClusterForm(values map[string]string) map[string]string {
 	return nil
 }
 
-func clusterNote(_ *formModal) string {
-	if os.Getenv("LLMMGR_CLUSTER_TOKEN") == "" {
-		return "LLMMGR_CLUSTER_TOKEN unset · required to start a master or worker"
+func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formModal) string {
+	host := cfg.Router.Bind
+	var apiKey, token string
+	if f != nil {
+		role := f.findField("cluster.role")
+		cfg.Cluster = config.ClusterConfig{Role: role.options[role.idx]}
+		if cfg.Cluster.Role == "worker" {
+			cfg.Cluster.Join = f.findField("cluster.join").text()
+		}
+		if bind := f.findField("router.bind"); bind != nil {
+			host = bind.text()
+			cfg.Router.APIKeyEnv = f.findField("router.api_key_env").text()
+			saved = formCredentials(f)
+		} else {
+			if h := f.findField("host").text(); h != "" {
+				host = h
+			}
+			apiKey, token = f.findField("api-key").text(), f.findField("cluster-token").text()
+		}
 	}
-	return "LLMMGR_CLUSTER_TOKEN set · use a private encrypted network"
+	c := saved.Resolve(cfg.Router, apiKey, token)
+	cluster := router.ClusterConfig{Master: cfg.Cluster.Role == "master", Join: cfg.Cluster.Join}
+	var missing []string
+	if !router.IsLoopbackHost(host) && c.APIKey == "" {
+		missing = append(missing, "router API key")
+	}
+	if cluster.NeedsToken(host) && c.ClusterToken == "" {
+		missing = append(missing, "cluster token")
+	}
+	if len(missing) > 0 {
+		return "Warning: non-loopback requires " + strings.Join(missing, " and ")
+	}
+	if cfg.Cluster.Role != "standalone" && strings.ContainsAny(c.ClusterToken, " \t\n\r,") {
+		return "Warning: cluster tokens cannot contain whitespace or commas"
+	}
+	if c.APIKey != "" && c.APIKey == c.ClusterToken && cfg.Cluster.Role != "standalone" {
+		return "Warning: use a separate cluster token and router API key"
+	}
+	return fmt.Sprintf("Router API key set: %s · Cluster token set: %s", yesNo(c.APIKey != ""), yesNo(c.ClusterToken != ""))
+}
+
+func formCredentials(f *formModal) config.RouterCredentials {
+	return config.RouterCredentials{APIKey: f.findField("router_api_key").text(), ClusterToken: f.findField("cluster_token").text()}
+}
+
+func (m *Model) savedCredentialNote(cfg config.Config) string {
+	saved, err := m.svc.savedCredentials()
+	if err != nil {
+		return "Warning: check credentials.toml"
+	}
+	return credentialNote(cfg, saved, nil)
 }
 
 func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 	cfg := m.svc.GetConfig()
+	saved, err := m.svc.Paths().LoadCredentials()
+	if err != nil {
+		m.setStatusErr("%v", err)
+		return nil
+	}
 	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}
 	policyIdx := 0
 	for i, opt := range policyOpts {
@@ -87,11 +138,13 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 	f := &formModal{
 		title:    "Edit config.toml (validated, atomic)",
 		validate: validateClusterForm,
-		note:     clusterNote,
+		note:     func(f *formModal) string { return credentialNote(cfg, saved, f) },
 		fields: []formField{
 			clusterRoleField(cfg.Cluster),
 			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL, e.g. http://10.0.0.10:8080"),
 			newTextField("router.bind", cfg.Router.Bind, "serve bind address, e.g. 127.0.0.1:8080"),
+			newPasswordField("router_api_key", saved.APIKey, "credentials.toml · clear to remove · environment takes priority"),
+			newPasswordField("cluster_token", saved.ClusterToken, "credentials.toml · shared by nodes · clear to remove"),
 			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
 			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
 			newTextField("router.api_key_env", cfg.Router.APIKeyEnv, "environment variable holding the router API key"),
@@ -143,11 +196,31 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 				next.Download.TokenEnv = strings.TrimSpace(values["download.token_env"])
 			}
 			svc := m.svc
+			edited := config.RouterCredentials{APIKey: values["router_api_key"], ClusterToken: values["cluster_token"]}
+			if err := svc.saveRouterSettings(&next, saved, edited); err != nil {
+				m.setStatusErr("config: %v", err)
+				return nil
+			}
+			if edited != saved {
+				if current, err := svc.Paths().LoadCredentials(); err != nil || current != saved {
+					m.setStatusErr("credentials.toml changed or unreadable · reopen the editor")
+					return nil
+				}
+				if err := svc.Paths().SaveCredentials(edited); err != nil {
+					m.setStatusErr("credentials: %v", err)
+					return nil
+				}
+				svc.mu.Lock()
+				svc.credentials, svc.credentialsErr = edited, nil
+				svc.mu.Unlock()
+			}
 			if err := svc.SaveConfig(&next); err != nil {
 				m.setStatusErr("config: %v", err)
 				return nil
 			}
-			if m.server.Running {
+			if note := m.savedCredentialNote(next); strings.HasPrefix(note, "Warning") {
+				m.setStatus("Saved · %s", note)
+			} else if m.server.Running {
 				m.setStatus("Saved · restart the router to apply router and cluster changes")
 			} else {
 				m.setStatus("config.toml saved")
@@ -253,7 +326,7 @@ func (m *Model) viewConfig() string {
 	if cfg.Cluster.Role == "worker" {
 		fmt.Fprintf(&b, "  cluster.join: %s\n", cfg.Cluster.Join)
 	}
-	fmt.Fprintf(&b, "  %s\n\n", clusterNote(nil))
+	fmt.Fprintf(&b, "  %s\n\n", m.savedCredentialNote(cfg))
 	// pathMarker flags whether a directory is overridden by config.toml
 	// or still follows the XDG default.
 	pathMarker := func(override string) string {

@@ -160,3 +160,59 @@ func TestClusterDashboardNavigation(t *testing.T) {
 		t.Fatal("Esc did not leave monitor")
 	}
 }
+
+func TestClusterCredentialEditorAndWarnings(t *testing.T) {
+	for _, env := range []string{"LLMMGR_API_KEY", config.DefaultRouterAPIKeyEnv, "LLMMGR_ROUTER_API_KEY", "LLMMGR_CLUSTER_TOKEN"} {
+		t.Setenv(env, "")
+	}
+	m := newTestModel(t, TabConfig)
+	m.Update(key('C'))
+	f := m.modal.(*formModal)
+	f.findField("cluster.role").idx = 1
+	if strings.Contains(f.note(f), "Warning") {
+		t.Fatal("local warning")
+	}
+	f.findField("router.bind").input.SetValue("0.0.0.0:8080")
+	if note := f.note(f); !strings.Contains(note, "Warning") || !strings.Contains(note, "API key and cluster token") {
+		t.Fatal(note)
+	}
+	f.findField("router_api_key").input.SetValue("private-key")
+	f.findField("cluster_token").input.SetValue("private-token")
+	if strings.Contains(f.note(f), "Warning") || strings.Contains(f.view(120, 40), "private-") {
+		t.Fatal("unexpected warning or disclosed key")
+	}
+	if _, ok := f.submitForm(m); !ok {
+		t.Fatal("save failed")
+	}
+	p := m.svc.Paths()
+	saved, err := p.LoadCredentials()
+	if err != nil || saved.APIKey != "private-key" || saved.ClusterToken != "private-token" {
+		t.Fatal("credentials not saved")
+	}
+	data, err := os.ReadFile(p.ConfigFile())
+	if err != nil || strings.Contains(string(data)+m.viewConfig(), "private-") {
+		t.Fatal("credentials in config or view")
+	}
+	m.modal = nil
+	m.openServeForm()
+	f = m.modal.(*formModal)
+	if f.findField("cluster-token").text() != "" || strings.Contains(f.note(f), "Warning") {
+		t.Fatal("launch should use saved defaults")
+	}
+	f.findField("cluster-token").input.SetValue("private-override")
+	if strings.Contains(f.view(120, 40), "private-") {
+		t.Fatal("override visible")
+	}
+	m.modal = nil
+	m.routerConfigForm(true)
+	f = m.modal.(*formModal)
+	if strings.Contains(f.view(120, 40), "private-") {
+		t.Fatal("saved values visible")
+	}
+	f.findField("router_api_key").input.SetValue("")
+	f.findField("cluster_token").input.SetValue("")
+	f.submitForm(m)
+	if saved, err = p.LoadCredentials(); err != nil || saved != (config.RouterCredentials{}) || !strings.Contains(m.viewConfig(), "Warning") {
+		t.Fatal("clear failed")
+	}
+}

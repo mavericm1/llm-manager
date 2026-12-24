@@ -125,6 +125,8 @@ type Service struct {
 	// file on disk is invalid without blocking TUI startup. Guarded by mu.
 	externalEngines    config.ExternalEnginesConfig
 	externalEnginesErr error
+	credentials        config.RouterCredentials
+	credentialsErr     error
 
 	// mu guards the mutable in-memory Config, Aliases, externalEngines,
 	// path layouts and the store manager (SetAlias / SaveConfig /
@@ -164,6 +166,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		externalEngines:    extCfg,
 		externalEnginesErr: extErr,
 	}
+	svc.credentials, svc.credentialsErr = cfg.Paths.LoadCredentials()
 	if extErr != nil {
 		svc.warn("warning: external-engines.toml: %v", extErr)
 	}
@@ -253,9 +256,46 @@ func (s *Service) ReloadConfig() error {
 	if err != nil {
 		return err
 	}
+	saved, err := s.cfg.Paths.LoadCredentials()
 	s.mu.Lock()
 	s.applyConfigPaths(cfg)
+	s.credentials, s.credentialsErr = saved, err
 	s.mu.Unlock()
+	return err
+}
+
+func (s *Service) savedCredentials() (config.RouterCredentials, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.credentials, s.credentialsErr
+}
+
+// saveRouterSettings writes the two documents separately. Check for stale
+// edits before replacing credentials and report partial saves explicitly.
+func (s *Service) saveRouterSettings(cfg *config.Config, saved, edited config.RouterCredentials) error {
+	if saved == edited {
+		return s.SaveConfig(cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	paths := s.Paths()
+	current, err := paths.LoadCredentials()
+	if err != nil {
+		return err
+	}
+	if current != saved {
+		return fmt.Errorf("credentials.toml changed · reopen the editor")
+	}
+	if err := paths.SaveCredentials(edited); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.credentials, s.credentialsErr = edited, nil
+	s.mu.Unlock()
+	if err := s.SaveConfig(cfg); err != nil {
+		return fmt.Errorf("credentials saved but config.toml write failed: %w", err)
+	}
 	return nil
 }
 
@@ -375,15 +415,13 @@ func (s *Service) pubkeysSnapshot() []string {
 	return append([]string(nil), s.cfg.Pubkeys...)
 }
 
-// Secrets resolves the HF token and router API key from the configured
-// environment variables. Secrets are NEVER printed or logged; use
-// RedactedSecrets for display.
+// Secrets resolves runtime credentials. Only display RedactedSecrets.
 func (s *Service) Secrets() config.Secrets {
-	s.mu.RLock()
-	tokenEnv := s.cfg.Config.Download.TokenEnv
-	keyEnv := s.cfg.Config.Router.APIKeyEnv
-	s.mu.RUnlock()
-	return config.ResolveSecrets(tokenEnv, keyEnv)
+	cfg := s.GetConfig()
+	saved, _ := s.savedCredentials()
+	secrets := config.ResolveSecrets(cfg.Download.TokenEnv, cfg.Router.APIKeyEnv)
+	secrets.RouterAPIKey = saved.Resolve(cfg.Router, "", "").APIKey
+	return secrets
 }
 
 // RedactedSecrets describes secret presence without revealing values

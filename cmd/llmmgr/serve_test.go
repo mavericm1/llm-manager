@@ -68,6 +68,7 @@ func TestServeRejectsNonLoopbackWithoutKey(t *testing.T) {
 	// Ensure no API key is resolvable from the environment.
 	t.Setenv("LLMMGR_API_KEY", "")
 	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+	t.Setenv("LLMMGR_ROUTER_API_KEY", "")
 
 	code := dispatchCLI(app, "serve", "--host", "0.0.0.0", "--port", "0")
 	if code == 0 {
@@ -396,5 +397,21 @@ func TestClusterStatusSavedRoleAndOverride(t *testing.T) {
 	standalone, _ := startServe(t, other, "--port", "0", "--standalone")
 	if code := dispatchCLI(client, "cluster", "status", "--address", strings.TrimPrefix(standalone, "http://")); code == 0 {
 		t.Fatal("saved master role overrode standalone")
+	}
+}
+
+func TestClusterMissingCredentialWarnings(t *testing.T) {
+	for _, env := range []string{"LLMMGR_API_KEY", "LLMGR_ROUTER_API_KEY", "LLMMGR_ROUTER_API_KEY", "LLMMGR_CLUSTER_TOKEN"} {
+		t.Setenv(env, "")
+	}
+	app := newTestApp(t)
+	if code := dispatchCLI(app, "serve", "--host", "0.0.0.0", "--port", "0", "--cluster-master"); code == 0 {
+		t.Fatal("missing LAN credentials accepted")
+	}
+	out := app.Stderr.(*safeBuffer).String()
+	for _, want := range []string{"warning", "API key", "cluster token"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s: %s", want, out)
+		}
 	}
 }

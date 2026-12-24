@@ -40,7 +40,7 @@ Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSO
 
 ## Authentication
 
-Loopback is the default. A non-loopback bind requires a bearer key. The CLI checks `--api-key`, then `LLMMGR_API_KEY`, then the variable named by `router.api_key_env` (default `LLMGR_ROUTER_API_KEY` — note the single `M`; `LLMMGR_ROUTER_API_KEY` is also accepted as a fallback alias when using the default). For example, with `LLMMGR_API_KEY` already set in the environment, use:
+Loopback is the default. A non-loopback bind requires a bearer key. The CLI checks `--api-key`, then `LLMMGR_API_KEY`, then the variable named by `router.api_key_env` (default `LLMGR_ROUTER_API_KEY` — note the single `M`; `LLMMGR_ROUTER_API_KEY` is also accepted as a fallback alias when using the default). The final fallback is `router_api_key` in [credentials.toml](configuration.md#credentialstoml). For example, with `LLMMGR_API_KEY` already set in the environment, use:
 
 ```sh
 curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" http://127.0.0.1:8080/v1/models

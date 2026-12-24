@@ -221,10 +221,9 @@ Full endpoint/auth/error/troubleshooting detail: `references/router-api.md`.
    guarded by `nix flake check` and a pre-commit hook.
 3. **`git add` new files BEFORE any Nix command** (`nix build`,
    `nix flake check`, `nix develop`) — flakes only see tracked files.
-4. **Secrets:** `HF_TOKEN` and the router API key live only in the
-   environment (`--api-key` / `LLMMGR_API_KEY` / `LLMGR_ROUTER_API_KEY`);
-   never write them into config, state, logs or commit them. `config.toml`
-   carries env var *names* only (`download.token_env`, `router.api_key_env`).
+4. Keep `HF_TOKEN` in the environment. Router keys and cluster tokens may
+   also come from private `credentials.toml` (mode `0600`). Keep secrets
+   out of `config.toml`, state, logs and commits.
 5. **`config.toml` rejects unknown keys loudly** — verify key names against
    `references/config-and-state.md` before editing.
 6. **The router never downloads.** Provision models (`pull`/`import`) and

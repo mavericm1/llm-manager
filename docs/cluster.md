@@ -7,7 +7,7 @@ One master accepts client requests and also runs local models. Workers run the s
 Use a trusted, encrypted private network with direct connectivity in both directions. The worker connects to the master, and the master connects back to the worker's source IP and listening port. **Callbacks and forwarded inference use plain HTTP.** Restrict access to the router ports. Avoid public networks, NAT, port remapping and HTTP proxies between nodes. Only join machines trusted with prompts and model responses.
 
 1. Install a compatible version of llmmgr on each machine. Provision each machine's local models and engines as usual. The master can have an empty local catalog.
-2. Set the same secret in `LLMMGR_CLUSTER_TOKEN` on each machine. Set a separate `LLMMGR_API_KEY` for each router's public API. All workers with the cluster secret can advertise models and receive matching requests. Keep it separate from client credentials.
+2. Use the same cluster token on every machine and a separate API key per router. Set them in [credentials.toml](configuration.md#credentialstoml), in the TUI, or with `LLMMGR_CLUSTER_TOKEN` and `LLMMGR_API_KEY`. Environment values take priority. All workers with the cluster secret can advertise models and receive matching requests. Use a distinct token without spaces, tabs, newlines or commas.
 3. Bind to the private interface on each machine. In this example the master is `10.0.0.10` and the worker is `10.0.0.11`.
 
 On the master run
@@ -37,8 +37,8 @@ Send requests to the same base URL using an exact ID from the list. Client crede
 In `llmmgr tui`, open **Config** with `0` and press `C` for **Router & Cluster**.
 Choose `standalone`, `master` or `worker`. For a worker, enter the master's
 URL in `cluster.join`. Set `router.bind` to the reachable private address.
-Press Ctrl+S to save. Start the TUI with the environment variables set.
-The editor shows whether the cluster token is present and never saves its value.
+Enter the masked `router_api_key` and `cluster_token` fields and press Ctrl+S.
+The TUI saves them in a separate private `credentials.toml`. Clear a field to remove its saved value. Leave both empty for local testing on loopback with no environment overrides. For example, start `llmmgr serve --cluster-master --port 8080` and `llmmgr serve --join http://127.0.0.1:8080 --port 8081` on one machine with the default bind host. The TUI warns when a non-loopback address needs credentials. Startup fails until you supply them.
 
 The same defaults apply to `llmmgr serve`. For example, a worker can use
 this section in its existing `config.toml`.
@@ -55,14 +55,14 @@ or `--join URL`. A running router keeps its current settings until restart.
 Catalog reload only refreshes the model catalog.
 
 On **Dashboard** (`1`), press `s` to start with defaults or `S` to configure one
-launch. Press `c` from Dashboard or Config to open the live monitor. Use `v`
+launch. While running, `S` edits defaults for the next start. Press `c` from Dashboard or Config to open the live monitor. Use `v`
 to switch between nodes and models, Enter for details, and Esc to return.
 The monitor follows the local router, including a reattached CLI process.
 On the master it shows every live worker and the providers and ready copies
 of each model. On a worker it shows registration and local models.
 
 For the same snapshot in a terminal, use the local router's API key in the
-environment. Supply its actual address if it differs from `router.bind`.
+environment or `credentials.toml`. Use `--address` with a local interface IP or `localhost` and a nonzero port if `router.bind` uses a hostname or an ephemeral port.
 
 ```sh
 llmmgr cluster status
@@ -78,6 +78,7 @@ Updates reflect the most recent worker report.
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.
 - Replicas share an exact public ID and model-set digest. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID until the conflict is resolved.
 - The master filters by endpoint, favors ready replicas, then pending loads, then empty nodes, then nodes with spare capacity. It uses reported load and outstanding requests to break ties. Each node retains its own queue, memory limits, idle timeout and eviction policy. Reports are snapshots, so a node may still queue or reject a request. Keep context sizes and input capabilities consistent for replicas serving the same endpoint.
+- Both the master and worker enforce their own body limits and concurrent body budgets. For Realtime, the master waits up to its load timeout plus 10 seconds for the worker's upgrade response. Allow enough time on the master for worker cold starts.
 - Workers renew every five seconds and signal catalog and residency changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
 - A failed TCP dial for an inference POST removes the stale worker and permits one more attempt with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
 - The master is a single point of access. If it goes down, direct worker APIs remain available. Start the master again at the same address to restore the combined endpoint.

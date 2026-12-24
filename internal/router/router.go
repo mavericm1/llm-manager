@@ -64,7 +64,7 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	if err != nil {
 		return nil, err
 	}
-	c, err := newCluster(cfg.Cluster, cfg.APIKey)
+	c, err := newCluster(cfg.Cluster, cfg.Host, cfg.APIKey)
 	if err != nil {
 		return nil, err
 	}

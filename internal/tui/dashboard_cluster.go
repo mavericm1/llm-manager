@@ -94,7 +94,7 @@ func (m *Model) viewCluster() string {
 		if m.server.MetricsUnavailable {
 			msg = "Metrics unavailable. Check the local router and its API key."
 		}
-		return pane("Cluster", true, fmt.Sprintf("%s\n\nSaved defaults   %s · %s\n%s\n\n[C] Edit router & cluster defaults    [c] Back", msg, cfg.Cluster.Role, cfg.Router.Bind, clusterNote(nil)), m.width, m.bodyBudget())
+		return pane("Cluster", true, fmt.Sprintf("%s\n\nSaved defaults   %s · %s\n%s\n\n[C] Edit router & cluster defaults    [c] Back", msg, cfg.Cluster.Role, cfg.Router.Bind, m.savedCredentialNote(cfg)), m.width, m.bodyBudget())
 	}
 	title := "Nodes"
 	headers := []string{"node", "seen", "slots", "active", "queued", "ready models"}

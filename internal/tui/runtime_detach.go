@@ -78,7 +78,7 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 			}
 			// Ambient key (memory-only) enables authenticated /metrics and
 			// /v1/models probes; never logged or persisted.
-			key := r.svc.GetConfig().Router.APIKey("")
+			key := r.svc.Secrets().RouterAPIKey
 			var metrics router.MetricsSnapshot
 			prov, total := 0, 0
 			if snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key); ok {
@@ -314,6 +314,9 @@ func (r *RuntimeManager) startDetachedServer(
 	// API key is carried ONLY in the child's environment — NEVER in argv
 	// (visible in ps aux) and NEVER persisted to tui-sessions.json.
 	cmd.Env = detachedChildEnv(r.svc.Paths(), key, true)
+	if opts.ClusterToken != "" {
+		cmd.Env = setOrReplaceEnv(cmd.Env, "LLMMGR_CLUSTER_TOKEN", opts.ClusterToken)
+	}
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

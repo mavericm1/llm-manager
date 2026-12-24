@@ -47,19 +47,19 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	}
 	addr := net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 
-	key := cfg.Router.APIKey(strings.TrimSpace(opts.APIKey))
-	cluster, err := internalapp.ResolveCluster(cfg.Cluster, opts.Cluster, key)
+	saved, err := r.svc.Paths().LoadCredentials()
 	if err != nil {
+		return err
+	}
+	credentials := saved.Resolve(cfg.Router, opts.APIKey, opts.ClusterToken)
+	key := credentials.APIKey
+	cluster, err := internalapp.ResolveCluster(cfg.Cluster, opts.Cluster, bindHost, credentials)
+	if err != nil {
+		r.setLastError(err.Error())
 		return err
 	}
 	if opts.Cluster == nil {
 		opts.Cluster = &cfg.Cluster
-	}
-
-	// Bind policy BEFORE binding (non-loopback binds require auth).
-	if err := router.ValidateBindPolicy(bindHost, key); err != nil {
-		r.setLastError(err.Error())
-		return err
 	}
 
 	maxLoaded := cfg.Router.MaxLoaded

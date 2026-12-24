@@ -34,7 +34,11 @@ func clusterCommand(app *App, args []string) int {
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
-	snap, err := internalapp.RouterMetrics(ctx, *addr, app.Config.Router.APIKey(""))
+	saved, err := app.BasePaths().LoadCredentials()
+	if err != nil {
+		return fail(app, err)
+	}
+	snap, err := internalapp.RouterMetrics(ctx, *addr, saved.Resolve(app.Config.Router, "", "").APIKey)
 	if err != nil {
 		return fail(app, err)
 	}

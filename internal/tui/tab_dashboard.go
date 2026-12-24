@@ -74,9 +74,6 @@ func (m *Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "s": // quick start with configured defaults
 		return m, m.startServer(ServerStartOpts{})
 	case "S": // configure & start
-		if m.server.Running {
-			return m, m.routerConfigForm(true)
-		}
 		return m, m.openServeForm()
 	case "x": // stop server
 		return m, m.stopServer()
@@ -147,7 +144,15 @@ func (m *Model) startServer(opts ServerStartOpts) tea.Cmd {
 // serve` flag). The API key field is NEVER echoed: its value is used for
 // the request auth only and only its presence is displayed afterwards.
 func (m *Model) openServeForm() tea.Cmd {
+	if m.server.Running {
+		return m.routerConfigForm(true)
+	}
 	cfg := m.svc.GetConfig()
+	saved, err := m.svc.Paths().LoadCredentials()
+	if err != nil {
+		m.setStatusErr("%v", err)
+		return nil
+	}
 	host, _ := splitBind(cfg.Router.Bind)
 	cfgHintDur := func(secs int, fallback string) string {
 		if secs > 0 {
@@ -181,13 +186,14 @@ func (m *Model) openServeForm() tea.Cmd {
 	f := &formModal{
 		title:    "Start router server · this launch only",
 		validate: validateClusterForm,
-		note:     clusterNote,
+		note:     func(f *formModal) string { return credentialNote(cfg, saved, f) },
 		fields: []formField{
 			newTextField("host", host, "bind host (config router.bind)"),
 			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
-			newPasswordField("api-key", "", "bearer API key — masked, NEVER logged or rendered (empty = LLMMGR_API_KEY / configured env)"),
+			newPasswordField("api-key", "", "bearer API key · empty uses environment or credentials.toml"),
 			clusterRoleField(cfg.Cluster),
 			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL"),
+			newPasswordField("cluster-token", "", "shared token · empty uses environment or credentials.toml"),
 			newTextField("idle-ttl", "", fmt.Sprintf("unload idle engines after, e.g. 30s, 5m (empty = config %ds)", cfg.Router.IdleTTLSeconds)),
 			newTextField("load-timeout", "", fmt.Sprintf("cold-load wait bound per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
 			newTextField("startup-timeout", "", fmt.Sprintf("engine startup readiness bound, e.g. 5m (%s)", cfgHintDur(cfg.Router.StartupTimeoutSeconds, "max(5m, load-timeout)"))),
@@ -204,6 +210,7 @@ func (m *Model) openServeForm() tea.Cmd {
 				Cluster:         &cluster,
 				Host:            strings.TrimSpace(values["host"]),
 				APIKey:          strings.TrimSpace(values["api-key"]),
+				ClusterToken:    strings.TrimSpace(values["cluster-token"]),
 				PlacementPolicy: placementPolicyFromForm(values["placement-policy"]),
 			}
 			// Tri-state port: "" / "-1" = the configured port (nil),

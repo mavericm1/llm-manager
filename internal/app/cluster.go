@@ -8,32 +8,28 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
 
-// ResolveCluster applies one complete role override, so a saved worker URL
-// can never cause a master or standalone launch to join a cluster.
-func ResolveCluster(saved config.ClusterConfig, override *config.ClusterConfig, apiKey string) (router.ClusterConfig, error) {
+// ResolveCluster applies one complete role override and checks both credentials
+// before binding or starting a detached process.
+func ResolveCluster(saved config.ClusterConfig, override *config.ClusterConfig, host string, credentials config.RouterCredentials) (router.ClusterConfig, error) {
 	if override != nil {
 		saved = *override
 	}
 	if err := saved.Validate(); err != nil {
 		return router.ClusterConfig{}, err
 	}
+	bindErr := router.ValidateBindPolicy(host, credentials.APIKey)
 	if saved.Role == "" || saved.Role == "standalone" {
-		return router.ClusterConfig{}, nil
+		return router.ClusterConfig{}, bindErr
 	}
-	c := router.ClusterConfig{Master: saved.Role == "master", Join: saved.Join, Token: os.Getenv("LLMMGR_CLUSTER_TOKEN")}
-	if c.Token == "" || strings.ContainsAny(c.Token, " \t\r\n,") || c.Token == apiKey {
-		return router.ClusterConfig{}, errors.New("set LLMMGR_CLUSTER_TOKEN to a separate non-empty cluster credential")
-	}
-	return c, nil
+	c := router.ClusterConfig{Master: saved.Role == "master", Join: saved.Join, Token: credentials.ClusterToken}
+	return c, errors.Join(bindErr, c.Validate(host, credentials.APIKey))
 }
 
 // RouterMetrics fetches the local operator view. Never proxy or redirect a

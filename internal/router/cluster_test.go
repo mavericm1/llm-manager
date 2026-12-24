@@ -170,7 +170,7 @@ func TestClusterRemoteStreamAndExpiry(t *testing.T) {
 
 func TestClusterCredentialsAndStaleDigest(t *testing.T) {
 	for _, cfg := range []ClusterConfig{{Master: true}, {Master: true, Token: "api"}, {Join: "http://bad:secret@localhost", Token: joinSecret}, {Master: true, Join: "http://localhost", Token: joinSecret}} {
-		if _, err := newCluster(cfg, "api"); err == nil {
+		if _, err := newCluster(cfg, "0.0.0.0", "api"); err == nil {
 			t.Fatal("accepted invalid configuration")
 		}
 	}
@@ -416,5 +416,35 @@ func TestClusterOperatorStatus(t *testing.T) {
 	leave()
 	if got := master.ClusterStatus(); len(got.Nodes) != 1 || got.Models[0].Status != StatusUnloaded {
 		t.Fatal(got)
+	}
+}
+
+func TestClusterWithoutCredentialsIsLoopbackOnly(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, Config{Cluster: ClusterConfig{Master: true}}, loader)
+	worker, back := testRouter(t, Config{Cluster: ClusterConfig{Join: front.URL}}, loader, nativeEntry(t, "local", 0))
+	joinWorker(t, worker, back)
+	if len(clusterList(t, front)) != 1 {
+		t.Fatal("loopback worker unavailable")
+	}
+	for _, remote := range []string{"192.0.2.1:8111", "[2001:db8::1]:8000"} {
+		req := httptest.NewRequest("POST", "/", nil)
+		req.RemoteAddr = remote
+		w := httptest.NewRecorder()
+		clusterAuth("", func(http.ResponseWriter, *http.Request) { t.Fatal("remote heartbeat accepted") })(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatal(w.Code)
+		}
+	}
+	for _, cfg := range []ClusterConfig{{Master: true}, {Join: "http://127.0.0.1:8080"}} {
+		if cfg.Validate("::", "api") == nil {
+			t.Fatal("wildcard requires token")
+		}
+		if err := cfg.Validate("::1", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (ClusterConfig{Join: "http://192.0.2.1:8080"}).Validate("localhost", ""); err == nil {
+		t.Fatal("remote master requires token")
 	}
 }

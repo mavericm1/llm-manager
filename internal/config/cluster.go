@@ -23,7 +23,7 @@ func (c ClusterConfig) Validate() error {
 		}
 	case "worker":
 		u, err := url.Parse(c.Join)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(c.Join, "#") {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(c.Join, "#") || strings.HasSuffix(u.Host, ":") {
 			return errors.New("cluster.join requires the master's http(s) URL without credentials, path, query or fragment")
 		}
 		if u.Port() != "" {
@@ -41,12 +41,12 @@ func (c ClusterConfig) Validate() error {
 // monitoring and reattaching. Never display or save the returned value.
 func (c RouterConfig) APIKey(override string) string {
 	if strings.TrimSpace(override) != "" {
-		return override
+		return strings.TrimSpace(override)
 	}
 	if v := strings.TrimSpace(os.Getenv("LLMMGR_API_KEY")); v != "" {
 		return v
 	}
-	if v := os.Getenv(c.APIKeyEnv); strings.TrimSpace(v) != "" {
+	if v := strings.TrimSpace(os.Getenv(c.APIKeyEnv)); v != "" {
 		return v
 	}
 	if c.APIKeyEnv == DefaultRouterAPIKeyEnv {
