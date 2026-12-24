@@ -88,10 +88,10 @@ MIT-licensed karpathy inputs via the converter.
 
 ## Behavioral verification
 
-`llama-server` (llama.cpp b13449, both 0D staged variants `cpu-generic` and
+`llama-server` (llama.cpp b13449, both staged variants `cpu-generic` and
 `cpu-avx2`) loads this fixture and serves non-streaming and streaming
 `/v1/chat/completions` with non-empty content — see
-`docs/evidence/0G-cpu-gates-report.md` for the exact proofs.
+[CPU verification results](../../docs/evidence/build-verification.md#static-cpu-builds).
 
 ## Why not a downloaded GGUF directly?
 

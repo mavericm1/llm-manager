@@ -109,9 +109,8 @@ Useful flags: `--activate` (promote to the family's active pointer), `--force`
 (offline local files), `--no-nixos-patch` (skip the compatibility patch),
 `--json`. Provenance (recipe SHA-256, upstream pins, companion digests, the
 NixOS patch record) lands in `prebuilt-recipe.json` / `nixos-compat.json`
-inside the immutable install. Evidence:
-[`evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md),
-[`evidence/llamampere-prebuilt-proof.md`](evidence/llamampere-prebuilt-proof.md).
+inside the immutable install. See the [prebuilt package checks](evidence/engine-qualification.md#prebuilt-packages)
+for results on NixOS and Ubuntu.
 
 ### CPU engines (fully static, hermetic musl builds)
 

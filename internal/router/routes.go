@@ -9,12 +9,21 @@ import (
 
 // NativeAPIs is the set of additional protocols verified for a build.
 // Each bit is independent, including token counting.
-type NativeAPIs uint8
+type NativeAPIs uint16
 
 const (
 	Responses NativeAPIs = 1 << iota
 	Messages
 	CountTokens
+	Rerank
+	Transcription
+	Speech
+	Realtime
+	LlamaCompletion
+	LlamaInfill
+	Txt2Img
+	Img2Img
+	// Generation APIs shared by all the original reviewed builds.
 	AllNativeAPIs = Responses | Messages | CountTokens
 )
 
@@ -22,6 +31,7 @@ const (
 // labels. Exactly one of endpoint (v1 contract) and api is set.
 type inferenceRoute struct {
 	path     string
+	get      bool
 	endpoint adapters.Endpoint
 	api      NativeAPIs
 	slug     string
@@ -36,6 +46,24 @@ var inferenceRoutes = [...]inferenceRoute{
 	{path: "/v1/responses", api: Responses, slug: "responses"},
 	{path: "/v1/messages", api: Messages, slug: "anthropic_messages"},
 	{path: "/v1/messages/count_tokens", api: CountTokens, slug: "anthropic_count_tokens"},
+	{path: "/v1/rerank", api: Rerank, slug: "rerank"},
+	{path: "/rerank", api: Rerank},
+	{path: "/reranking", api: Rerank},
+	{path: "/v1/reranking", api: Rerank},
+	{path: "/v1/audio/transcriptions", api: Transcription, slug: "transcription"},
+	{path: "/v1/audio/speech", api: Speech, slug: "speech"},
+	{path: "/v1/realtime", api: Realtime, slug: "realtime", get: true},
+	{path: "/completion", api: LlamaCompletion, slug: "llama_completion"},
+	{path: "/infill", api: LlamaInfill, slug: "llama_infill"},
+	{path: "/sdapi/v1/txt2img", api: Txt2Img, slug: "txt2img"},
+	{path: "/sdapi/v1/img2img", api: Img2Img, slug: "img2img"},
+}
+
+func (route inferenceRoute) method() string {
+	if route.get {
+		return http.MethodGet
+	}
+	return http.MethodPost
 }
 
 func (route inferenceRoute) anthropic() bool {
@@ -46,6 +74,13 @@ func (route inferenceRoute) supported(e CatalogEntry) bool {
 	if !e.Provisioned {
 		return false
 	}
+	if e.RankingMode {
+		return route.api == Rerank && e.NativeAPIs&Rerank != 0
+	}
+	if route.api == Rerank {
+		return false
+	}
+
 	embeddings := e.EmbeddingMode || e.Workload.Options.Embeddings
 	if route.api != 0 {
 		return !embeddings && e.NativeAPIs&route.api != 0
@@ -63,12 +98,23 @@ func (route inferenceRoute) supported(e CatalogEntry) bool {
 	}
 }
 
-// InferenceEndpoints lists resolved paths independently of operator tags.
+// InferenceEndpoints lists resolved POST paths independently of operator tags.
 func (e CatalogEntry) InferenceEndpoints() []string {
+	return e.paths(false)
+}
+
+// Operations lists model-specific non-POST operations separately.
+func (e CatalogEntry) Operations() []string { return e.paths(true) }
+
+func (e CatalogEntry) paths(operations bool) []string {
 	paths := []string{}
 	for _, route := range inferenceRoutes {
-		if route.supported(e) {
-			paths = append(paths, route.path)
+		if route.get == operations && route.supported(e) {
+			path := route.path
+			if operations {
+				path = route.method() + " " + path
+			}
+			paths = append(paths, path)
 		}
 	}
 	return paths
@@ -76,7 +122,7 @@ func (e CatalogEntry) InferenceEndpoints() []string {
 
 func (rt *Router) registerInference(i int, route inferenceRoute) {
 	m := &rt.metrics.routes[i]
-	rt.mux.HandleFunc("POST "+route.path, func(w http.ResponseWriter, r *http.Request) {
+	rt.mux.HandleFunc(route.method()+" "+route.path, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		m.total.Add(1)
 		m.active.Add(1)
@@ -89,7 +135,7 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 			if canceled {
 				m.canceled.Add(1)
 			}
-			failed := !completed || canceled || rec.status < 200 || rec.status >= 400
+			failed := !completed || canceled || (route.get && rt.shutdown.Err() != nil) || (rec.status < 200 && rec.status != http.StatusSwitchingProtocols) || rec.status >= 400
 			if failed {
 				m.failed.Add(1)
 			}
@@ -102,7 +148,11 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 			}
 		}()
 		if rt.authorized(route, rec, r) {
-			rt.handleInference(route, rec, r)
+			if route.get {
+				rt.handleRealtime(route, rec, r)
+			} else {
+				rt.handleInference(route, rec, r)
+			}
 		}
 		completed = true
 	})

@@ -10,7 +10,7 @@
 // (commit 465191d0b0a7e2432d327b0de06204ab3f94d3a2), verified live
 // against the upstream CPU release binary's `mistralrs --help` and
 // `mistralrs serve --help` inside a bare ubuntu:22.04 container plus the
-// v0.9.5 source (docs/evidence/3B-mistralrs-audit-report.md):
+// v0.9.5 source (docs/evidence/engine-qualification.md#mistralrs):
 //
 //   - safetensors: `serve -m <snapshot-dir> --format plain` — `-m/--model-id`
 //     accepts "Hugging Face model ID or local model directory"; the

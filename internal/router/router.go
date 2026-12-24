@@ -31,6 +31,8 @@ import (
 
 // Router serves the public catalog, inference routes, health and metrics.
 type Router struct {
+	shutdown  context.Context
+	cancel    context.CancelFunc
 	catalog   *Catalog
 	sched     *scheduler
 	limiter   *BodyLimiter
@@ -65,7 +67,9 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	if err != nil {
 		return nil, err
 	}
+	shutdown, cancel := context.WithCancel(context.Background())
 	rt := &Router{
+		shutdown: shutdown, cancel: cancel,
 		catalog:   catalog,
 		sched:     sched,
 		limiter:   NewBodyLimiter(cfg.MaxRequestBodyBytes, cfg.MaxConcurrentBodyBytes),
@@ -80,6 +84,7 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	// /metrics: router telemetry (Prometheus text + JSON), authenticated
 	// like the rest of the protected surface (ARCHITECTURE.md §9).
 	rt.mux.Handle("GET /metrics", rt.requireBearerAuth(http.HandlerFunc(rt.handleMetrics)))
+	rt.mux.Handle("GET /models", rt.requireBearerAuth(http.HandlerFunc(rt.handleModels)))
 	rt.mux.Handle("GET /v1/models", rt.requireBearerAuth(http.HandlerFunc(rt.handleModels)))
 	// Single-model lookup (OpenAI GET /v1/models/{model}); the {id...}
 	// multi-segment wildcard keeps slash-bearing public IDs such as
@@ -102,6 +107,7 @@ func (rt *Router) Handler() http.Handler { return rt.mux }
 // stops the background timers (ARCHITECTURE.md §9). It honors ctx
 // cancellation.
 func (rt *Router) Close(ctx context.Context) error {
+	rt.cancel()
 	err := rt.sched.Close(ctx)
 	if rt.transport != nil {
 		rt.transport.CloseIdleConnections()
@@ -142,6 +148,7 @@ type modelEntryJSON struct {
 	// for vision models).
 	Capabilities []string `json:"capabilities,omitempty"`
 	Endpoints    []string `json:"endpoints,omitempty"`
+	Operations   []string `json:"operations,omitempty"`
 	// Architecture carries the input/output modalities (the
 	// llama.cpp /v1/models convention).
 	Architecture *modelArchitectureJSON `json:"architecture,omitempty"`
@@ -201,15 +208,16 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 	caps := e.Capabilities
 	paths := e.InferenceEndpoints()
 	servesTextGeneration := slices.Contains(paths, "/v1/chat/completions") || slices.Contains(paths, "/v1/completions")
-	vision := visionAdvertised(e)
+	vision := visionAdvertised(e) && !e.AudioOnlyProjector && !e.RankingMode
 	imageGeneration := caps.SupportsImageGeneration
 
 	entry := modelEntryJSON{
-		ID:        e.PublicID,
-		Object:    "model",
-		Created:   now,
-		Status:    rt.sched.statusFor(e),
-		Endpoints: paths,
+		ID:         e.PublicID,
+		Object:     "model",
+		Created:    now,
+		Status:     rt.sched.statusFor(e),
+		Endpoints:  paths,
+		Operations: e.Operations(),
 	}
 	if servesTextGeneration {
 		entry.Capabilities = append(entry.Capabilities, "completion")
@@ -225,7 +233,7 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 	}
 
 	for _, route := range inferenceRoutes {
-		if route.api != 0 && slices.Contains(entry.Endpoints, route.path) {
+		if route.slug != "" && route.supported(e) {
 			entry.Capabilities = append(entry.Capabilities, route.slug)
 		}
 	}
@@ -246,6 +254,12 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 	}
 	if imageGeneration {
 		outputModalities = append(outputModalities, "image")
+	}
+	if slices.Contains(paths, "/v1/audio/transcriptions") || slices.Contains(entry.Operations, "GET /v1/realtime") {
+		inputModalities = append(inputModalities, "audio")
+	}
+	if slices.Contains(paths, "/v1/audio/speech") {
+		outputModalities = append(outputModalities, "audio")
 	}
 	entry.Architecture = &modelArchitectureJSON{
 		InputModalities:  inputModalities,
@@ -317,11 +331,20 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    and ZERO loader invocation. JSON bodies carry "model" as a
 	//    top-level field; multipart/form-data bodies (OpenAI image
 	//    edits) carry it as a form field.
-	if route.api != 0 && (isMultipartRequest(r) || !json.Valid(body) || r.Header.Get("Content-Encoding") != "") {
+	if route.api != 0 && route.api != Transcription && (isMultipartRequest(r) || !json.Valid(body) || len(r.Header.Values("Content-Encoding")) != 0) {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
 		return
 	}
-	m, err := extractModelForRequest(r, body)
+	var m modelSpan
+	if route.api == Transcription {
+		m.id, err = transcriptionModel(r, body)
+		if err != nil {
+			route.writeError(rec, 400, errTypeInvalidRequest, "invalid_body", "", "Expected one model and one file in a multipart transcription request.")
+			return
+		}
+	} else {
+		m, err = extractModelForRequest(r, body)
+	}
 	if err != nil {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest,
 			"missing_model", "model", `request body must carry a top-level string "model" field`)
@@ -357,16 +380,37 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		return
 	}
 
+	autoload := true
+	var rank *rankRequest
+	switch route.api {
+	case Rerank:
+		rank, err = parseRankRequest(r, body)
+	case Speech:
+		err = validateSpeech(r, body)
+	case LlamaCompletion, LlamaInfill:
+		autoload, err = validateLlamaCompletion(r, body, route.api == LlamaInfill)
+	case Txt2Img, Img2Img:
+		err = validateSDRequest(r, body, route.api == Img2Img)
+	}
+	if err != nil {
+		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
+		return
+	}
+
 	// 5. Admission: single-flight coalesced residency with a bounded
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
-	lease, err := rt.sched.Acquire(r.Context(), entry)
+	lease, err := rt.sched.acquire(r.Context(), entry, autoload)
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return
 	}
 	defer lease.Release()
+	if (route.api == LlamaCompletion || route.api == LlamaInfill) && lease.workload.PublicModelID != entry.PublicID {
+		route.writeError(rec, http.StatusConflict, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
+		return
+	}
 
 	// 6. Translate the public model ID only when the adapter requires
 	//    a different engine-side identifier; the bounded body bytes
@@ -375,7 +419,9 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    multipart/form-data body (image edits) is preserved verbatim.
 	var outBody io.Reader = bytes.NewReader(body)
 	outLen := int64(len(body))
-	if entry.Adapter != nil && m.json {
+	// New single-model handlers either echo the selector or report the
+	// resident alias checked above. Preserve the caller's public ID.
+	if entry.Adapter != nil && m.json && (route.endpoint != "" || route.api&AllNativeAPIs != 0) {
 		if translated := entry.Adapter.TranslateModelID(entry.PublicID, lease.workload); translated != m.id {
 			outBody, outLen = rewriteModelReader(body, m, translated)
 		}
@@ -384,7 +430,12 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// 7. Unbuffered reverse proxy with client-cancellation
 	//    propagation. release is called as soon as the request body
 	//    has been transmitted upstream (and guarded by defer release()).
-	rt.proxyTo(route, rec, r, lease, outBody, outLen, release)
+	if rank != nil && rank.returnDocuments {
+		// Keep the request charged while original documents are used in the response.
+		rt.proxyTo(route, rec, r, lease, outBody, outLen, nil, rank.attachDocuments)
+	} else {
+		rt.proxyTo(route, rec, r, lease, outBody, outLen, release, nil)
+	}
 }
 
 // writeAcquireError maps scheduler acquisition errors to protocol-specific
@@ -394,6 +445,8 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	publicID := entry.PublicID
 	var classified interface{ ErrorClass() adapters.ErrorClass }
 	switch {
+	case errors.Is(err, errNotLoaded):
+		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_not_loaded", "model", "The requested model is not ready and autoload is disabled.")
 	case errors.Is(err, ErrQueueFull):
 		route.writeError(w, http.StatusTooManyRequests, errTypeServer, "queue_full", "",
 			"the router admission queue is full; retry shortly")

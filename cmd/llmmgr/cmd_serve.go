@@ -49,7 +49,7 @@ func serveCommand(app *App, args []string) int {
 	placementPolicy := fs.String("placement-policy", "", `multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)`)
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr serve [options]\n\nUse Bearer authentication for protected routes. Anthropic POST routes also\naccept the same key in x-api-key. See llmmgr catalog list --endpoints.\n\noptions:\n")
+		_, _ = fmt.Fprintf(app.Stderr, "usage: llmmgr serve [options]\n\nUse Bearer authentication for protected routes. Anthropic POST routes also\naccept the same key in x-api-key. See llmmgr catalog list --endpoints for POST\npaths and llmmgr catalog list --operations for WebSocket discovery.\n\noptions:\n")
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {

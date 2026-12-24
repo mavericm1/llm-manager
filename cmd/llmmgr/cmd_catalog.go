@@ -183,10 +183,11 @@ func catalogAddCommand(app *App, args []string) int {
 func catalogListCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog list", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	asJSON := fs.Bool("json", false, "print JSON (entries by default, ID-to-path map with --endpoints)")
-	endpoints := fs.Bool("endpoints", false, "list resolved inference paths for exposed catalog IDs (local only)")
+	asJSON := fs.Bool("json", false, "print JSON (entries by default, ID-to-route map with --endpoints or --operations)")
+	endpoints := fs.Bool("endpoints", false, "list resolved POST paths for exposed catalog IDs (local only)")
+	operations := fs.Bool("operations", false, "list resolved non-POST operations for exposed catalog IDs (local only)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr catalog list [--endpoints] [--json]")
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr catalog list [--endpoints | --operations] [--json]")
 		fs.VisitAll(func(f *flag.Flag) { _, _ = fmt.Fprintf(app.Stderr, "  --%-12s %s\n", f.Name, f.Usage) })
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
@@ -194,7 +195,12 @@ func catalogListCommand(app *App, args []string) int {
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
-	if *endpoints {
+	if *endpoints && *operations {
+		_, _ = fmt.Fprintln(app.Stderr, "choose either --endpoints or --operations")
+		fs.Usage()
+		return 2
+	}
+	if *endpoints || *operations {
 		svc := app.workloads()
 		svc.ProfileWarning = func(w string) { _, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: %s\n", w) }
 		entries, _, err := svc.BuildServeCatalog(ctx)
@@ -204,7 +210,11 @@ func catalogListCommand(app *App, args []string) int {
 		paths := make(map[string][]string, len(entries))
 		for _, item := range entries {
 			id := item.Entry.PublicID
-			paths[id] = item.Entry.InferenceEndpoints()
+			if *operations {
+				paths[id] = item.Entry.Operations()
+			} else {
+				paths[id] = item.Entry.InferenceEndpoints()
+			}
 			if !*asJSON {
 				_, _ = fmt.Fprintf(app.Stdout, "%s\t%s\n", id, orDash(strings.Join(paths[id], ", ")))
 			}

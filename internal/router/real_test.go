@@ -219,7 +219,7 @@ func testRealRouter(t *testing.T, variant, bin, family, version string, llamaAda
 		PublicID:     publicID,
 		Workload:     w,
 		Capabilities: llamaAdapter.Capabilities(w.Engine),
-		NativeAPIs:   AllNativeAPIs,
+		NativeAPIs:   AllNativeAPIs | LlamaCompletion,
 		Provisioned:  true,
 		Adapter:      llamaAdapter,
 	}
@@ -361,6 +361,7 @@ func testRealRouter(t *testing.T, variant, bin, family, version string, llamaAda
 
 	// Exercise the engine's own protocols on the same supervised instance.
 	for _, tc := range []struct{ path, fields, marker string }{
+		{"/completion", `"prompt":"The quick","n_predict":4`, `"content"`},
 		{"/v1/responses", `"input":"The quick","max_output_tokens":8`, `"output"`},
 		{"/v1/responses", `"input":[{"role":"user","content":"The quick"}],"stream":true,"max_output_tokens":8`, "response.created"},
 		{"/v1/messages?beta=true", `"messages":[{"role":"user","content":"The quick"}],"max_tokens":8`, `"stop_reason"`},

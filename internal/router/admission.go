@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 // loader.Start. The call blocks until the engine is ready, the request
 // context is canceled, or LoadTimeout expires.
 func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, error) {
+	return s.acquire(ctx, entry, true)
+}
+
+var errNotLoaded = errors.New("model not loaded")
+
+func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bool) (*Lease, error) {
 	key := entry.Workload.ResidencyKey()
 
 	s.mu.Lock()
@@ -32,6 +39,10 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 		lease := &Lease{workload: slot.workload, s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
 		s.mu.Unlock()
 		return lease, nil
+	}
+	if !autoload {
+		s.mu.Unlock()
+		return nil, errNotLoaded
 	}
 	// Bounded queue: reject when queued waiters are at the depth limit.
 	if s.queuedCountLocked() >= s.cfg.MaxQueueDepth {

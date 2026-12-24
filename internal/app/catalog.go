@@ -206,7 +206,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	if aerr != nil {
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
 	}
-	return router.CatalogEntry{
+	entry := router.CatalogEntry{
 		PublicID:      m.ID,
 		Workload:      w,
 		Capabilities:  adapter.Capabilities(w.Engine),
@@ -215,6 +215,8 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 		Provisioned:   true,
 		Adapter:       adapter,
 	}
+	resolveAdditionalAPIs(&entry)
+	return entry
 }
 
 // ParseEnginePolicy maps a catalog engine_policy onto the resolver's

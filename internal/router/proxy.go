@@ -57,7 +57,7 @@ func (b *releaseOnCloseBody) Close() error {
 // the ENTIRE lifetime of the stream — ServeHTTP only returns when the
 // response completed, errored or the connection broke — and a partially
 // generated stream is never replayed on a mid-stream engine failure.
-func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.Request, lease *Lease, body io.Reader, contentLength int64, releaseBody func()) {
+func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.Request, lease *Lease, body io.Reader, contentLength int64, releaseBody func(), modify func(*http.Response) error) {
 	target, err := url.Parse(lease.Endpoint())
 	if err != nil || target.Scheme == "" || target.Host == "" {
 		route.writeError(w, http.StatusBadGateway, errTypeServer, "upstream_error", "",
@@ -69,7 +69,12 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 	outReq.RequestURI = ""
 	outReq.Trailer = nil
 	outReq.TransferEncoding = nil
-	outReq.URL = &url.URL{Path: route.path, RawQuery: r.URL.RawQuery}
+	outReq.URL = &url.URL{Path: route.path}
+	// Only the original protocols forward query parameters. Autoload is
+	// consumed by the scheduler, never by the resident engine.
+	if route.endpoint != "" || route.api&AllNativeAPIs != 0 {
+		outReq.URL.RawQuery = r.URL.RawQuery
+	}
 	// Remove client credentials, forwarding metadata, upgrade requests and
 	// hop-by-hop controls before ReverseProxy inspects the request.
 	outReq.Header = make(http.Header)
@@ -98,6 +103,12 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Set-Cookie")
 			resp.Header.Del("Location")
+			if route.api == Txt2Img || route.api == Img2Img {
+				return scrubSDResponse(resp)
+			}
+			if modify != nil && resp.StatusCode == http.StatusOK {
+				return modify(resp)
+			}
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {

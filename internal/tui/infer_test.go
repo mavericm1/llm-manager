@@ -40,7 +40,7 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 				`{"id":"not-downloaded","status":"missing","capabilities":["completion"]},` +
 				`{"id":"sd-image","status":"ready","capabilities":["image_generation"]},` +
 				`{"id":"llama-3.1-8b","status":"unloaded","capabilities":["completion"]},` +
-				`{"id":"qwen4-35b-a3b","status":"ready","capabilities":["completion","multimodal","responses"],"endpoints":["/v1/chat/completions","/v1/responses"]}` +
+				`{"id":"qwen4-35b-a3b","status":"ready","capabilities":["completion","multimodal","responses"],"endpoints":["/v1/chat/completions","/v1/responses"],"operations":["GET /v1/realtime"]}` +
 				`]}`))
 		case "/v1/chat/completions":
 			var body struct {
@@ -106,6 +106,9 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 	}
 	if got := m.infer.models[0].Endpoints; len(got) != 2 || got[1] != "/v1/responses" {
 		t.Fatalf("native routes missing: %v", got)
+	}
+	if got := m.infer.models[0].Operations; len(got) != 1 || got[0] != "GET /v1/realtime" {
+		t.Fatalf("operations lost: %v", got)
 	}
 	if gotAuth != "Bearer "+secretKey {
 		t.Errorf("/v1/models Authorization = %q, want Bearer <key>", gotAuth)

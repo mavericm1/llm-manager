@@ -19,7 +19,7 @@ layout: <executable>, licenses/, meta.json, manifest.unsigned.json):
              ymm/zmm/k-register/FMA/F16C/SSE3+ instructions. GCC's
              backward-compatible tzcnt/lzcnt encodings (F3 0F BC /
              F3 0F BD = rep bsf / rep bsr, documented in
-             docs/evidence/0D-cpu-build-report.md §6) are recognized and
+             docs/evidence/build-verification.md#cpu-instruction-audit) are recognized and
              NOT counted as violations, while genuine BMI/AVX/AVX2/AVX-512
              instructions (tzcnt/lzcnt WITHOUT the F3 prefix, VEX, EVEX)
              are still caught.
@@ -369,7 +369,7 @@ def _is_tzcnt_lzcnt_compatible(rec: dict) -> bool:
     """True when tzcnt/lzcnt uses the backward-compatible encoding
     F3 [REX] 0F BC (tzcnt == rep bsf) / F3 [REX] 0F BD (lzcnt == rep bsr),
     which executes as plain bsf/bsr on CPUs without BMI1/LZCNT
-    (docs/evidence/0D-cpu-build-report.md §6). A tzcnt/lzcnt WITHOUT the F3
+    (docs/evidence/build-verification.md#cpu-instruction-audit). A tzcnt/lzcnt WITHOUT the F3
     prefix is the genuine BMI1/LZCNT instruction and returns False."""
     b = rec["bytes"]
     op = "bc" if rec["mnemonic"] == "tzcnt" else "bd"

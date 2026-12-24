@@ -196,7 +196,8 @@ options:
 usage: llmmgr serve [options]
 
 Use Bearer authentication for protected routes. Anthropic POST routes also
-accept the same key in x-api-key. See llmmgr catalog list --endpoints.
+accept the same key in x-api-key. See llmmgr catalog list --endpoints for POST
+paths and llmmgr catalog list --operations for WebSocket discovery.
 
 options:
   -api-key string
@@ -452,9 +453,10 @@ options:
 ### llmmgr catalog list
 
 ```text
-usage: llmmgr catalog list [--endpoints] [--json]
-  --endpoints    list resolved inference paths for exposed catalog IDs (local only)
-  --json         print JSON (entries by default, ID-to-path map with --endpoints)
+usage: llmmgr catalog list [--endpoints | --operations] [--json]
+  --endpoints    list resolved POST paths for exposed catalog IDs (local only)
+  --json         print JSON (entries by default, ID-to-route map with --endpoints or --operations)
+  --operations   list resolved non-POST operations for exposed catalog IDs (local only)
 ```
 
 ### llmmgr profile set
