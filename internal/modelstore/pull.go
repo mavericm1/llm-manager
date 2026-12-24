@@ -667,6 +667,9 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 			if mem.Role != aliases.RoleMMProj && mem.Role != aliases.RoleCompanion {
 				continue
 			}
+			if mem.Role == aliases.RoleCompanion && aliases.SupportFileKind(mem.RelativePath) != "" {
+				continue
+			}
 			if _, perr := gguf.ParseFile(dests[i]); perr != nil {
 				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: %s %q: %w", input, mem.Role, mem.RelativePath, perr)
 			}

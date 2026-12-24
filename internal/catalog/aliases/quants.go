@@ -94,7 +94,7 @@ type RepoQuantsReport struct {
 	Quants []QuantSummary `json:"quants"`
 	// Projectors lists the mmproj files, sorted by RelativePath ascending.
 	Projectors []ProjectorSummary `json:"projectors"`
-	// Companions lists optional GGUF files separately from runnable sets.
+	// Companions lists optional files separately from runnable sets.
 	Companions []FileSummary `json:"companions,omitempty"`
 	// Notes records advisory caveats: excluded incomplete shard groups and
 	// explicit-quant references that still list every quant.
@@ -152,6 +152,7 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 	var weights, projectors, safetensors []TreeEntry
 	var auxNotes []string
 	var companions []FileSummary
+	hasGGUF := treeHasGGUFFiles(tree)
 	for _, e := range tree {
 		if err := validateTreePath(e.Path); err != nil {
 			return RepoQuantsReport{}, err
@@ -180,6 +181,8 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 				continue
 			}
 			weights = append(weights, e)
+		case hasGGUF && SupportFileKind(e.Path) != "":
+			companions = append(companions, fileSummary(e))
 		case strings.HasSuffix(strings.ToLower(b), ".safetensors"):
 			// Weight tensor files only: model.safetensors.index.json is a
 			// JSON index, not a weight file, and never matches this suffix.

@@ -28,10 +28,10 @@ func pullCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	quant := fs.String("quant", "", "quantization override (merged with the reference quant)")
 	ggufFile := fs.String("gguf-file", "", "exact repository path to a GGUF weight or shard when several sets share a quant")
-	skip := fs.Bool("no-companions", false, "skip the interactive offer of optional GGUF files")
+	skip := fs.Bool("no-companions", false, "skip the interactive offer of optional companion files")
 	only := fs.Bool("companions-only", false, "download selected companions without weights or model registration")
 	var companions stringListFlag
-	fs.Var(&companions, "companion", "optional GGUF: all, or repeat with dflash, mtp, lora, imatrix or an exact path")
+	fs.Var(&companions, "companion", "optional companion: all, or repeat with dflash, mtp, lora, imatrix, config, params, template or an exact path")
 	includeVision := fs.Bool("include-vision", false, "include the vision projector (mmproj) member")
 	mmproj := fs.String("mmproj", "", "projector disambiguator when the repository has several")
 	refresh := fs.Bool("refresh", false, "force the full pipeline even when a pinned set is already on disk")
@@ -115,7 +115,7 @@ func pullCommand(app *App, args []string) int {
 
 func promptCompanions(app *App, files []aliases.FileSummary) ([]string, error) {
 	var total int64
-	_, _ = fmt.Fprintln(app.Stderr, "Optional GGUF files:")
+	_, _ = fmt.Fprintln(app.Stderr, "Optional companion files:")
 	for i, file := range files {
 		total += file.Size
 		_, _ = fmt.Fprintf(app.Stderr, "  %d. %s  %s  (%s)\n", i+1, aliases.CompanionKind(file.RelativePath), file.RelativePath, humanBytes(file.Size))

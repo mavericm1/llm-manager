@@ -3,6 +3,8 @@ package aliases
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -57,6 +59,9 @@ func (r *Resolver) PreviewPull(ctx context.Context, input, quant string) (*PullP
 	tree, err := r.pinTree(ctx, exp.Ref)
 	if err != nil {
 		return nil, err
+	}
+	if !treeHasGGUFFiles(tree.entries) {
+		return tree, nil
 	}
 	for _, entry := range tree.entries {
 		if entry.Type != TreeTypeFile || CompanionKind(entry.Path) == "" {
@@ -149,7 +154,40 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 	if err != nil {
 		return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
 	}
+	for i := range plan.Members {
+		mem := &plan.Members[i]
+		if mem.Role != RoleCompanion || SupportFileKind(mem.RelativePath) == "" || mem.ExpectedSHA256 != "" {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.Path != mem.RelativePath {
+				continue
+			}
+			raw, err := r.hub.FetchBoundedFile(ctx, mem.ResolveURL)
+			if err != nil {
+				return MemberPlan{}, err
+			}
+			mem.ExpectedSHA256, err = verifiedSupportDigest(entry, raw)
+			if err != nil {
+				return MemberPlan{}, err
+			}
+			break
+		}
+	}
 	return plan, nil
+}
+
+// Small support files are often Git blobs with no LFS digest. Check the
+// pinned tree's Git object ID before deriving the downloader's SHA-256.
+func verifiedSupportDigest(entry TreeEntry, raw []byte) (string, error) {
+	blob := sha1.New()
+	_, _ = fmt.Fprintf(blob, "blob %d\x00", len(raw))
+	blob.Write(raw)
+	if int64(len(raw)) != entry.Size || fmt.Sprintf("%x", blob.Sum(nil)) != entry.GitOID {
+		return "", fmt.Errorf("support file %q does not match the pinned Git blob", entry.Path)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+
 }
 
 // resolveSafetensors builds the safetensors MemberPlan for an already

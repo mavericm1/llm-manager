@@ -691,12 +691,54 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 			return nil
 		}
 	} else {
-		cf := newTextField("companions", "", "all, or space-separated kinds / exact paths")
+		cf := attachModelPicker(newTextField("companions", "", "Ctrl+L to list files, or enter kinds / exact paths"), pickPullCompanions)
+		if available != nil {
+			f.note = func(*formModal) string { return "No optional companions found · Ctrl+L to check again" }
+		}
 		cf.input.CharLimit = 0
 		cf.input.SetValue(strings.Join(saved.Companions, " "))
 		f.fields = slices.Insert(f.fields, 5, cf)
 	}
 	return m.openModal(f)
+}
+
+// pickPullCompanions looks up the current reference, including edits made
+// after the pull form opened. Ignore late results if the user moved on.
+func pickPullCompanions(m *Model, parent *formModal) tea.Cmd {
+	field := parent.findField("companions")
+	model := parent.findField("model ref")
+	ref := model.text()
+	if ref == "" {
+		model.Error = "Enter a model reference to list companions"
+		parent.cursor = 0
+		return parent.focusInput()
+	}
+	svc := m.svc
+	parent.note = func(*formModal) string { return "Looking up companion files…" }
+	return m.startJob("companions "+ref, func(ctx context.Context, _ jobEmitter) (any, error) {
+		return svc.repoFiles(ctx, ref)
+	}, func(value any, err error) tea.Cmd {
+		parent.note = nil
+		if m.modal != parent || model.text() != ref {
+			return nil
+		}
+		if err != nil {
+			field.Error = truncateLine(err.Error(), 66)
+			return parent.focusInput()
+		}
+		field.Error = ""
+		files := value.(aliases.RepoQuantsReport).Companions
+		if len(files) == 0 {
+			parent.note = func(*formModal) string { return "No optional companions found for this reference" }
+			return parent.focusInput()
+		}
+		picker := companionChecklist(ref, files, strings.Fields(field.text()), func(m *Model, paths []string) tea.Cmd {
+			field.input.SetValue(strings.Join(paths, " "))
+			return m.openModal(parent)
+		})
+		picker.onCancel = func(m *Model) tea.Cmd { return m.openModal(parent) }
+		return m.openModal(picker)
+	})
 }
 
 // openMMProjPicker opens a filterable, mouse-clickable list of the
@@ -761,7 +803,7 @@ func (m *Model) offerCompanions(ref string, opts PullOpts, files []aliases.FileS
 // The master checkbox mirrors the individual files. Submit exact paths so
 // resuming a transfer cannot silently expand the selection.
 func companionChecklist(ref string, files []aliases.FileSummary, selected []string, submit func(*Model, []string) tea.Cmd) *formModal {
-	f := &formModal{title: "Optional GGUF files · " + truncateLine(ref, 42)}
+	f := &formModal{title: "Optional companion files · " + truncateLine(ref, 42)}
 	paths := addCompanionFields(f, 0, files, selected)
 	f.onSubmit = func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
 		return submit(m, paths(checks))

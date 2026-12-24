@@ -1346,3 +1346,23 @@ func TestCompanionChecklistSubmit(t *testing.T) {
 		}
 	}
 }
+
+func TestPullCompanionFieldPicker(t *testing.T) {
+	m := hubWithCompanionRepo(t)
+	m.openPullForm("hf:testorg/demo")
+	parent := m.modal.(*formModal)
+	if parent.findField("companions").onPick == nil {
+		t.Fatal("companions field has no picker")
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	m.Update(cmd())
+	picker := m.modal.(*formModal)
+	if picker.findField("Select all") == nil {
+		t.Fatal("picker did not open")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != parent || parent.findField("companions").text() != "dflash/head.gguf mtp-head.gguf" {
+		t.Fatal("did not return selected files to Pull")
+	}
+}

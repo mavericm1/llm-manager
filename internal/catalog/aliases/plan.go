@@ -415,7 +415,7 @@ func appendCompanions(plan MemberPlan, base string, entries []TreeEntry, selecto
 			}
 		}
 		if len(plan.Members) == 0 {
-			return MemberPlan{}, errors.New("no optional GGUF files available")
+			return MemberPlan{}, errors.New("no optional companion files available")
 		}
 		return plan, nil
 	}
@@ -445,8 +445,24 @@ func appendCompanions(plan MemberPlan, base string, entries []TreeEntry, selecto
 	return plan, nil
 }
 
-// CompanionKind identifies optional GGUF downloads without treating them as weights.
+// SupportFileKind identifies the small, non-weight files offered with GGUF models.
+func SupportFileKind(name string) string {
+	switch name {
+	case "config.json", "generation_config.json":
+		return "config"
+	case "template":
+		return "template"
+	case "params":
+		return "params"
+	}
+	return ""
+}
+
+// CompanionKind identifies optional downloads without treating them as weights.
 func CompanionKind(name string) string {
+	if kind := SupportFileKind(name); kind != "" {
+		return kind
+	}
 	if !strings.HasSuffix(strings.ToLower(name), ".gguf") || isMMProjBasename(path.Base(name)) {
 		return ""
 	}

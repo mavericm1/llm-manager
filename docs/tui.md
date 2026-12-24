@@ -238,8 +238,13 @@ filename — including when pulling directly from search results or other
 tabs.
 
 Press **p** on a search result to list optional files before downloading.
-When available, DFlash, MTP, LoRA and imatrix files appear below the model
-reference in the pull form. The same checklist appears when pulling a specific quant.
+The checklist below the model reference includes DFlash, MTP, LoRA and
+imatrix files plus optional GGUF repository support files such as
+`config.json`, `generation_config.json`, `params` and `template`. Support files
+are saved alongside the weights and do not change engine settings.
+The same checklist appears when pulling a specific quant. If you see a
+**companions** text field, click **[Pick]** or press Ctrl+L to check the
+current reference.
 Use Space on **Select all** or individual files, then press Ctrl+S to
 start the pull. Esc returns without downloading. You can clear individual files after selecting all. The total
 updates as you choose. Other weight quantizations and vision projectors

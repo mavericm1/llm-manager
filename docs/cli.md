@@ -235,7 +235,7 @@ usage: llmmgr pull [options] <model-ref>
 
 options:
   -companion value
-    	optional GGUF: all, or repeat with dflash, mtp, lora, imatrix or an exact path
+    	optional companion: all, or repeat with dflash, mtp, lora, imatrix, config, params, template or an exact path
   -companions-only
     	download selected companions without weights or model registration
   -gguf-file string
@@ -245,7 +245,7 @@ options:
   -mmproj string
     	projector disambiguator when the repository has several
   -no-companions
-    	skip the interactive offer of optional GGUF files
+    	skip the interactive offer of optional companion files
   -quant string
     	quantization override (merged with the reference quant)
   -refresh

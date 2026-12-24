@@ -351,7 +351,12 @@ func (s *Service) repoFiles(ctx context.Context, input string) (aliases.RepoQuan
 	al := s.cfg.Aliases
 	s.mu.RUnlock()
 	resolver := aliases.NewResolver(al, hub)
-	return resolver.ListRepoQuants(ctx, input)
+	report, err := resolver.ListRepoQuants(ctx, input)
+	// An empty listing is distinct from a manual pull with no lookup yet.
+	if err == nil && report.Companions == nil {
+		report.Companions = []aliases.FileSummary{}
+	}
+	return report, err
 }
 
 // ListRepoQuants inventories one repository's quants and vision

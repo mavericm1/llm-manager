@@ -224,18 +224,50 @@ func TestSummarizeRepoQuantsNewQuantLabels(t *testing.T) {
 
 func TestAllCompanionsKeepsWeightSelection(t *testing.T) {
 	entries := []TreeEntry{}
-	for _, name := range []string{"model-Q4_K_M.gguf", "model-Q8_0.gguf", "mmproj-F16.gguf", "dflash/a.gguf", "dflash/b.gguf", "mtp-head.gguf", "README.md"} {
+	for _, name := range []string{"model-Q4_K_M.gguf", "model-Q8_0.gguf", "mmproj-F16.gguf", "dflash/a.gguf", "dflash/b.gguf", "mtp-head.gguf", "config.json", "params", "template", "README.md", "notebook.ipynb"} {
 		entries = append(entries, ggufFile(name, 100, testLFSOID))
 	}
 	req := planReq("Q4_K_M")
 	req.Options.Companions = []string{"all"}
 	plan, err := BuildMemberPlan(req, entries)
-	if err != nil || len(plan.Members) != 4 || plan.Members[0].RelativePath != "model-Q4_K_M.gguf" {
+	if err != nil || len(plan.Members) != 7 || plan.Members[0].RelativePath != "model-Q4_K_M.gguf" {
 		t.Fatalf("members %v, err %v", plan.Members, err)
 	}
 	for i, m := range plan.Members[1:] {
 		if m.Role != RoleCompanion || m.RelativePath != entries[i+3].Path {
 			t.Errorf("unexpected companion %v", m)
 		}
+	}
+}
+
+func TestGGUFSupportFiles(t *testing.T) {
+	var entries []TreeEntry
+	for _, name := range []string{"config.json", "params", "template", "README.md", "notebook.ipynb", "gpt-oss-20b-Q4_K_M.gguf"} {
+		entries = append(entries, ggufFile(name, 100, testLFSOID))
+	}
+	report, err := SummarizeRepoQuants(testRef(), testCommit, entries)
+	if err != nil || len(report.Companions) != 3 || len(report.Quants) != 1 {
+		t.Fatalf("unexpected listing %+v: %v", report, err)
+	}
+	req := planReq("Q4_K_M")
+	req.Options.Companions = []string{"template", "config.json"}
+	plan, err := BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 3 || plan.Members[1].RelativePath != "template" || plan.Members[2].RelativePath != "config.json" {
+		t.Fatalf("selected files %+v: %v", plan, err)
+	}
+	entries[len(entries)-1].Path = "model.safetensors"
+	report, err = SummarizeRepoQuants(testRef(), testCommit, entries)
+	if err != nil || len(report.Companions) != 0 {
+		t.Fatalf("snapshot listing %+v: %v", report, err)
+	}
+}
+
+func TestSupportFileDigest(t *testing.T) {
+	entry := TreeEntry{Path: "template", Size: 6, GitOID: "ce013625030ba8dba906f756967f9e9ca394464a"}
+	if digest, err := verifiedSupportDigest(entry, []byte("hello\n")); err != nil || digest != "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" {
+		t.Fatalf("%s: %v", digest, err)
+	}
+	if _, err := verifiedSupportDigest(entry, []byte("other\n")); err == nil {
+		t.Fatal("accepted different content of the same size")
 	}
 }
