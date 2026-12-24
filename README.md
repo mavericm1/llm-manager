@@ -116,7 +116,9 @@ Use `llmmgr engine recipes` to see host compatibility for the recipes embedded i
 
 [vLLM](docs/engines.md#vllm) supports local safetensors snapshots by explicit selection with `--engine vllm`. The manager downloads a private Python runtime and verified wheels on first install. Recipes cover Linux CPU, CUDA, ROCm, Intel XPU and Apple Silicon CPU and Metal.
 
-[Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
+[External inference engines](docs/external-engines.md) let you define your own local foreground HTTP servers (such as custom `llama.cpp` forks, user-managed `vLLM`/`SGLang` virtual environments, or local `mistral.rs` builds) in `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` and select them explicitly with `external:<name>` across `run`, `catalog`, `serve`, `bench`, `optimize` and the TUI. External engines are never auto-selected by `--engine auto`.
+
+[Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [External engines](docs/external-engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
 
 ## How it works
 
@@ -138,7 +140,7 @@ flowchart LR
 ## Documentation
 
 - [Quickstart and build walkthrough](docs/quickstart.md) · [CLI reference](docs/cli.md) · [Terminal UI guide](docs/tui.md) · [Docker guide](docs/docker.md)
-- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm) · [Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
+- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm) · [External engines](docs/external-engines.md) · [Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
 - [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Changelog](CHANGELOG.md) · [Agent skills](skills/README.md) · [Evidence reports](docs/evidence/README.md)
 
 ## Contributing

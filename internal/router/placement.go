@@ -34,12 +34,14 @@ package router
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
@@ -144,6 +146,9 @@ type PlacementPlan struct {
 type PlacementRequest struct {
 	// ExclusiveGPU reserves one whole device for engines with dynamic KV caches.
 	ExclusiveGPU bool `json:"exclusive_gpu,omitempty"`
+	// DisableTensorSplit prevents falling back to multi-GPU tensor splitting
+	// when a workload does not fit on a single GPU.
+	DisableTensorSplit bool `json:"disable_tensor_split,omitempty"`
 	// Backend is the requested engine backend: "cpu", "cuda", "sycl", "rocm" or "vulkan".
 	Backend string `json:"backend"`
 	// Estimate is the advisory memory estimate for the workload
@@ -323,10 +328,11 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 		extraContext = vulkanExtraGPUContextBytes
 	}
 
-	// PolicySingleFirst (and exclusive single-GPU workloads under any GPU
-	// policy): smallest sufficient capacity wins (packs small models onto one
-	// GPU, leaving larger GPUs free for bigger models); tie-break lower GPUIndex.
-	if policy == PolicySingleFirst || req.ExclusiveGPU {
+	// PolicySingleFirst (and exclusive or non-splitting single-GPU workloads
+	// under any GPU policy): smallest sufficient capacity wins (packs small
+	// models onto one GPU, leaving larger GPUs free for bigger models);
+	// tie-break lower GPUIndex.
+	if policy == PolicySingleFirst || req.ExclusiveGPU || req.DisableTensorSplit {
 		best := -1
 		for i := range candidates {
 			cap := deviceCapacityFor(candidates[i], accountReservations)
@@ -357,6 +363,9 @@ func planGPUPlacement(devices []DeviceCapacity, req PlacementRequest, policy Pla
 
 	if req.ExclusiveGPU {
 		return PlacementPlan{}, fmt.Errorf("router: exclusive placement requires one free GPU with sufficient capacity: %w", ErrPlacementImpossible)
+	}
+	if req.DisableTensorSplit {
+		return PlacementPlan{}, fmt.Errorf("router: %s placement requires a single GPU (tensor splitting disabled): %w", req.Backend, ErrPlacementImpossible)
 	}
 	// Tensor split (explicit PolicyTensorSplit, or single-first exhausted):
 	// greedily select the FEWEST GPUs ordered by largest capacity
@@ -585,6 +594,10 @@ func ApplyPlacementToOptions(adapterName string, base adapters.RuntimeOptions, p
 	// Deep-copy ExtraArgs so the caller's base options are never mutated.
 	out.ExtraArgs = append([]string(nil), base.ExtraArgs...)
 
+	if external.IsExternalAdapter(adapterName) {
+		return applyExternalPlacement(out, plan)
+	}
+
 	switch adapterName {
 	case llama.AdapterName, ikllama.AdapterName:
 		return applyLlamaPlacement(out, plan)
@@ -607,6 +620,53 @@ func ApplyPlacementToOptions(adapterName string, base adapters.RuntimeOptions, p
 		return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: unknown adapter %q (known adapters: %q, %q, %q, %q, %q, %q)",
 			adapterName, llama.AdapterName, ikllama.AdapterName, mistralrs.AdapterName, seppia.AdapterName, sdcpp.AdapterName, vllm.AdapterName)
 	}
+}
+
+// formatTensorSplit validates that every GPU split has a finite positive
+// WeightRatio and renders a deterministic comma-separated decimal list. Standard
+// shares use two decimal places ("0.50,0.50", "0.67,0.33"); tiny positive
+// shares that would round to "0.00" preserve full positive decimal precision so
+// the emitted tensor_split never contains zero or non-positive entries.
+func formatTensorSplit(gpus []DeviceSplit) (string, error) {
+	ratios := make([]string, 0, len(gpus))
+	for _, s := range gpus {
+		if math.IsNaN(s.WeightRatio) || math.IsInf(s.WeightRatio, 0) || s.WeightRatio <= 0 {
+			return "", fmt.Errorf("router: placement translation: invalid non-positive weight ratio %v for GPU index %d", s.WeightRatio, s.GPUIndex)
+		}
+		formatted := strconv.FormatFloat(s.WeightRatio, 'f', 2, 64)
+		if formatted == "0.00" {
+			formatted = strconv.FormatFloat(s.WeightRatio, 'f', -1, 64)
+		}
+		ratios = append(ratios, formatted)
+	}
+	return strings.Join(ratios, ","), nil
+}
+
+// applyExternalPlacement translates a placement plan into internal directives
+// consumed and stripped by the external adapter's BuildCmd. It never injects
+// llama.cpp flags or mutates base options.
+func applyExternalPlacement(out adapters.RuntimeOptions, plan PlacementPlan) (adapters.RuntimeOptions, error) {
+	if len(plan.GPUs) == 0 {
+		return out, nil
+	}
+	for _, s := range plan.GPUs {
+		if s.GPUIndex < 0 {
+			return adapters.RuntimeOptions{}, fmt.Errorf("router: placement translation: invalid negative GPU index %d", s.GPUIndex)
+		}
+	}
+	if len(plan.GPUs) == 1 {
+		out.ExtraArgs = append(out.ExtraArgs,
+			external.PlacementArgMainGPU, strconv.Itoa(plan.GPUs[0].GPUIndex))
+		return out, nil
+	}
+	split, err := formatTensorSplit(plan.GPUs)
+	if err != nil {
+		return adapters.RuntimeOptions{}, err
+	}
+	out.ExtraArgs = append(out.ExtraArgs,
+		external.PlacementArgMainGPU, strconv.Itoa(plan.GPUs[0].GPUIndex),
+		external.PlacementArgTensorSplit, split)
+	return out, nil
 }
 
 // applySdcppPlacement translates a placement plan for stable-diffusion.cpp's
@@ -665,13 +725,13 @@ func applyLlamaPlacement(out adapters.RuntimeOptions, plan PlacementPlan) (adapt
 	}
 	// Multi-GPU: layer split with deterministic proportional ratios in
 	// ascending GPUIndex order (the plan's order).
-	ratios := make([]string, 0, len(plan.GPUs))
-	for _, s := range plan.GPUs {
-		ratios = append(ratios, strconv.FormatFloat(s.WeightRatio, 'f', 2, 64))
+	split, err := formatTensorSplit(plan.GPUs)
+	if err != nil {
+		return adapters.RuntimeOptions{}, err
 	}
 	out.ExtraArgs = append(out.ExtraArgs,
 		"--split-mode", "layer",
-		"--tensor-split", strings.Join(ratios, ","))
+		"--tensor-split", split)
 	return out, nil
 }
 

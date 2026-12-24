@@ -25,7 +25,7 @@ Commands:
   logs                 Read, prune, or delete engine logs (including the last failed start)
   bench                Benchmark a model (server-API or llama-bench), list records, or import a verified signed community benchmark bundle (import-community)
   optimize             Measure and rank engine/profile candidates for a model: explainable recommendation from local benchmarks
-  engine               Manage engine packages: list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import
+  engine               Manage engine packages: list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import, external
   catalog              Manage the downloadable-model catalog: add, list, rm
   profile              Manage named runtime profiles: list, show, set, rm
   tui                  Interactive terminal user interface: every llmmgr capability in one TUI
@@ -62,8 +62,26 @@ Subcommands:
   build              Build an engine from a recipe or ingest an already-staged build
   export             Export a signed offline bundle
   import             Import a signed offline bundle (zero network I/O)
+  external           Inspect and validate operator-configured external inference engines
 
 Run "llmmgr engine <subcommand> --help" for subcommand-specific options.
+```
+
+## engine external
+
+```text
+llmmgr engine external — inspect and validate operator-configured external inference engines
+
+Usage:
+  llmmgr engine external <subcommand> [options]
+
+Subcommands:
+  list               List configured external engines and local executable status
+  show               Show detailed configuration, executable digest, and scheduling policy for one engine
+  validate           Validate external-engines.toml and check local executable availability
+  explain            Dry-run external engine workload resolution and command generation without launching
+
+Run "llmmgr engine external <subcommand> --help" for subcommand-specific options.
 ```
 
 ## catalog
@@ -139,55 +157,55 @@ usage: llmmgr run [options] <model-ref>
 
 options:
   -alias string
-    	router-facing public model ID served under GET /v1/models (default: derived from the model reference)
+    router-facing public model ID served under GET /v1/models (default: derived from the model reference)
   -backend string
-    	explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal
+    explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal
   -batch int
-    	logical batch size (0 = engine default)
+    logical batch size (0 = engine default)
   -channel string
-    	registry channel: stable (default) or experimental
+    registry channel: stable (default) or experimental
   -ctx int
-    	context window in tokens (0 = engine default)
+    context window in tokens (0 = engine default)
   -draft-model string
-    	absolute draft GGUF path (optional for embedded MTP)
+    absolute draft GGUF path (optional for embedded MTP)
   -embeddings
-    	request an embeddings-capable workload
+    request an embeddings-capable workload
   -engine string
-    	engine family: auto (default) or an explicit name (e.g. llama.cpp) (default "auto")
+    engine family: auto (default), an explicit name (e.g. llama.cpp), or external:<name> (default "auto")
   -engine-bin string
-    	external engine binary (absolute path); bypasses registry selection
+    external engine binary (absolute path); bypasses registry selection
   -explain
-    	print the deterministic engine selection report
+    print the deterministic engine selection report
   -extra-arg value
-    	additional engine argument, appended verbatim (repeatable)
+    additional engine argument, appended verbatim (repeatable)
   -flash-attention
-    	flash attention: on/off (default: engine)
+    flash attention: on/off (default: engine)
   -gpu-layers value
-    	GPU layer offload count (-1 = all, 0 = CPU only)
+    GPU layer offload count (-1 = all, 0 = CPU only)
   -kv-cache-type-k string
-    	K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
   -kv-cache-type-v string
-    	V-cache type (same vocabulary as --kv-cache-type-k)
+    V-cache type (same vocabulary as --kv-cache-type-k)
   -profile string
-    	named runtime profile from profiles.toml (explicit flags override it)
+    named runtime profile from profiles.toml (explicit flags override it)
   -pubkey value
-    	trusted Minisign public key file or inline key (repeatable)
+    trusted Minisign public key file or inline key (repeatable)
   -quant string
-    	quantization override for the pull fallback
+    quantization override for the pull fallback
   -registry-url string
-    	registry base URL (overrides config engine.registry_url)
+    registry base URL (overrides config engine.registry_url)
   -slots int
-    	parallel request slots (0 = engine default)
+    parallel request slots (0 = engine default)
   -spec-type string
-    	llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
+    llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -startup-timeout duration
-    	bound engine startup readiness timeout (default 5m)
+    bound engine startup readiness timeout (default 5m)
   -threads int
-    	CPU thread count (0 = engine default)
+    CPU thread count (0 = engine default)
   -variant string
-    	explicit engine variant filter (e.g. cpu-avx2)
+    explicit engine variant filter (e.g. cpu-avx2)
   -vision
-    	request a vision workload (requires an mmproj member)
+    request a vision workload (requires an mmproj member)
 ```
 
 ### llmmgr serve
@@ -201,35 +219,35 @@ paths and llmmgr catalog list --operations for WebSocket discovery.
 
 options:
   -api-key string
-    	bearer API key (else LLMMGR_API_KEY, else the configured key env)
+    bearer API key (else LLMMGR_API_KEY, else the configured key env)
   -channel string
-    	registry channel: stable (default) or experimental
+    registry channel: stable (default) or experimental
   -host string
-    	bind host (default: config router.bind host)
+    bind host (default: config router.bind host)
   -idle-ttl duration
-    	unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)
+    unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)
   -load-timeout duration
-    	bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
+    bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
   -max-body-mb int
-    	per-request body limit in MiB; 413 beyond (default: config router.max_body_mb, else 16)
+    per-request body limit in MiB; 413 beyond (default: config router.max_body_mb, else 16)
   -max-loaded int
-    	number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)
+    number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)
   -max-queue int
-    	maximum queued waiters; 429 beyond (default: config router.max_queue, else 32)
+    maximum queued waiters; 429 beyond (default: config router.max_queue, else 32)
   -min-residency duration
-    	minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)
+    minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)
   -orphan-load-grace duration
-    	keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)
+    keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)
   -placement-policy string
-    	multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)
+    multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)
   -port int
-    	bind port; 0 selects an ephemeral port (default: config router.bind port) (default -1)
+    bind port; 0 selects an ephemeral port (default: config router.bind port) (default -1)
   -pubkey value
-    	trusted Minisign public key file or inline key (repeatable)
+    trusted Minisign public key file or inline key (repeatable)
   -registry-url string
-    	registry base URL (overrides config engine.registry_url)
+    registry base URL (overrides config engine.registry_url)
   -startup-timeout duration
-    	bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))
+    bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))
 ```
 
 ### llmmgr pull
@@ -239,21 +257,21 @@ usage: llmmgr pull [options] <model-ref>
 
 options:
   -companion value
-    	optional companion: all, or repeat with dflash, mtp, lora, imatrix, config, params, template or an exact path
+    optional companion: all, or repeat with dflash, mtp, lora, imatrix, config, params, template or an exact path
   -companions-only
-    	download selected companions without weights or model registration
+    download selected companions without weights or model registration
   -gguf-file string
-    	exact repository path to a GGUF weight or shard when several sets share a quant
+    exact repository path to a GGUF weight or shard when several sets share a quant
   -include-vision
-    	include the vision projector (mmproj) member
+    include the vision projector (mmproj) member
   -mmproj string
-    	projector disambiguator when the repository has several
+    projector disambiguator when the repository has several
   -no-companions
-    	skip the interactive offer of optional companion files
+    skip the interactive offer of optional companion files
   -quant string
-    	quantization override (merged with the reference quant)
+    quantization override (merged with the reference quant)
   -refresh
-    	force the full pipeline even when a pinned set is already on disk
+    force the full pipeline even when a pinned set is already on disk
 ```
 
 ### llmmgr import
@@ -264,25 +282,25 @@ usage: llmmgr import [options] <file.gguf|snapshot-dir>
 
 options:
   -alias value
-    	record a user-chosen lookup alias on the set (repeatable)
+    record a user-chosen lookup alias on the set (repeatable)
   -catalog
-    	also register each imported set as a router-exposed catalog entry (downloadableModels.json)
+    also register each imported set as a router-exposed catalog entry (downloadableModels.json)
   -copy
-    	copy the content into the model directory (default: symlink)
+    copy the content into the model directory (default: symlink)
   -dry-run
-    	with --scan: print the discovered models without hashing or modifying any store
+    with --scan: print the discovered models without hashing or modifying any store
   -json
-    	print structured JSON output (progress goes to stderr)
+    print structured JSON output (progress goes to stderr)
   -mmproj string
-    	companion vision projector file to import alongside (GGUF file imports only)
+    companion vision projector file to import alongside (GGUF file imports only)
   -name string
-    	display repo name (default: sanitized filename stem)
+    display repo name (default: sanitized filename stem)
   -quant string
-    	quantization label
+    quantization label
   -scan
-    	scan <dir> recursively for GGUF & safetensors models instead of importing a single file/snapshot
+    scan <dir> recursively for GGUF & safetensors models instead of importing a single file/snapshot
   -symlink
-    	create a managed symlink to the file (default)
+    create a managed symlink to the file (default)
 ```
 
 ### llmmgr search
@@ -295,13 +313,13 @@ usage: llmmgr search [options] <query>
 
 options:
   -format string
-    	format filter: gguf (default), safetensors or all (default "gguf")
+    format filter: gguf (default), safetensors or all (default "gguf")
   -json
-    	print the results as a JSON array
+    print the results as a JSON array
   -limit int
-    	maximum results (1-100, default 15) (default 15)
+    maximum results (1-100, default 15) (default 15)
   -sort string
-    	ordering: downloads (default), likes, trending or lastModified (default "downloads")
+    ordering: downloads (default), likes, trending or lastModified (default "downloads")
 ```
 
 ### llmmgr quants
@@ -315,7 +333,7 @@ usage: llmmgr quants [options] <hf-ref-or-alias>
 
 options:
   -json
-    	print the quant report as JSON
+    print the quant report as JSON
 ```
 
 ### llmmgr list
@@ -323,7 +341,7 @@ options:
 ```text
 Usage of list:
   -json
-    	print the model sets as a JSON array
+    print the model sets as a JSON array
 ```
 
 ### llmmgr inspect
@@ -331,7 +349,7 @@ Usage of list:
 ```text
 Usage of inspect:
   -json
-    	print the full inspection report as JSON
+    print the full inspection report as JSON
 ```
 
 ### llmmgr rm
@@ -339,7 +357,7 @@ Usage of inspect:
 ```text
 Usage of rm:
   -yes
-    	skip the confirmation prompt
+    skip the confirmation prompt
 ```
 
 ### llmmgr ps
@@ -347,7 +365,7 @@ Usage of rm:
 ```text
 Usage of ps:
   -json
-    	print the process leases as a JSON array
+    print the process leases as a JSON array
 ```
 
 ### llmmgr tui
@@ -373,27 +391,29 @@ usage: llmmgr optimize [options] <model-query>
 
 options:
   -engine string
-    	engine family: auto (all installed engines) or an explicit name (e.g. llama.cpp) (default "auto")
+    engine family: auto (all installed managed engines), an explicit name (e.g. llama.cpp), or external:<name> (default "auto")
   -engine-bin string
-    	external engine binary (absolute path); bypasses registry selection
+    external engine binary (absolute path); bypasses registry selection
   -force
-    	re-measure every candidate instead of reusing cached matching records
+    re-measure every candidate instead of reusing cached matching records
   -gen-tokens int
-    	generated tokens per completion (default 32)
+    generated tokens per completion (default 32)
   -goal string
-    	optimization goal: balanced (default), throughput, latency or memory (default "balanced")
+    optimization goal: balanced (default), throughput, latency or memory (default "balanced")
   -json
-    	print the optimize report as JSON
+    print the optimize report as JSON
   -profiles string
-    	comma-separated named profiles from profiles.toml to evaluate (default: conservative built-in candidates)
+    comma-separated named profiles from profiles.toml to evaluate (default: conservative built-in candidates)
   -prompt-tokens int
-    	synthetic prompt size in tokens (default 32)
+    synthetic prompt size in tokens (default 32)
   -runs int
-    	measured iterations (median aggregation) (default 2)
+    measured iterations (median aggregation) (default 2)
   -save-profile string
-    	save the winning options as this named profile in profiles.toml
+    save the winning options as this named profile in profiles.toml
+  -startup-timeout duration
+    bound engine startup readiness timeout (default 5m)
   -warmup int
-    	unrecorded warmup completions (default 1)
+    unrecorded warmup completions (default 1)
 ```
 
 ### llmmgr catalog add
@@ -409,45 +429,45 @@ usage: llmmgr catalog add [options] <id> <ref>
 
 options:
   -batch int
-    	logical batch size (0 = engine default)
+    logical batch size (0 = engine default)
   -capabilities string
-    	comma-separated capability slugs (e.g. chat,completions,embeddings,vision,multimodal,image_generation)
+    comma-separated capability slugs (e.g. chat,completions,embeddings,vision,multimodal,image_generation)
   -ctx int
-    	context window in tokens (0 = engine default)
+    context window in tokens (0 = engine default)
   -description string
-    	human-readable description
+    human-readable description
   -draft-model string
-    	absolute draft GGUF path (optional for embedded MTP)
+    absolute draft GGUF path (optional for embedded MTP)
   -embeddings
-    	request an embeddings-capable workload
+    request an embeddings-capable workload
   -engine-policy string
-    	engine selection policy: auto or an explicit family (default "auto")
+    engine selection policy: auto, an explicit family, or external:<name> (default "auto")
   -extra-arg value
-    	additional engine argument, appended verbatim (repeatable)
+    additional engine argument, appended verbatim (repeatable)
   -flash-attention
-    	flash attention: on/off (default: engine)
+    flash attention: on/off (default: engine)
   -gpu-layers value
-    	GPU layer offload count (-1 = all, 0 = CPU only)
+    GPU layer offload count (-1 = all, 0 = CPU only)
   -kv-cache-type-k string
-    	K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
   -kv-cache-type-v string
-    	V-cache type (same vocabulary as --kv-cache-type-k)
+    V-cache type (same vocabulary as --kv-cache-type-k)
   -no-router
-    	register the model without exposing it on the router
+    register the model without exposing it on the router
   -profile string
-    	named runtime profile from profiles.toml persisted with the entry (explicit flags override it)
+    named runtime profile from profiles.toml persisted with the entry (explicit flags override it)
   -quant string
-    	quantization (normalized to lowercase)
+    quantization (normalized to lowercase)
   -revision string
-    	pinned revision or ref (default: main)
+    pinned revision or ref (default: main)
   -slots int
-    	parallel request slots (0 = engine default)
+    parallel request slots (0 = engine default)
   -spec-type string
-    	llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
+    llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -threads int
-    	CPU thread count (0 = engine default)
+    CPU thread count (0 = engine default)
   -vision
-    	request a vision workload (requires an mmproj member)
+    request a vision workload (requires an mmproj member)
 ```
 
 ### llmmgr catalog list
@@ -466,33 +486,33 @@ usage: llmmgr profile set <name> [options]
 
 options:
   -batch int
-    	logical batch size (0 = engine default)
+    logical batch size (0 = engine default)
   -ctx int
-    	context window in tokens (0 = engine default)
+    context window in tokens (0 = engine default)
   -description string
-    	human-readable profile description
+    human-readable profile description
   -draft-model string
-    	absolute draft GGUF path (optional for embedded MTP)
+    absolute draft GGUF path (optional for embedded MTP)
   -embeddings
-    	request an embeddings-capable workload
+    request an embeddings-capable workload
   -extra-arg value
-    	additional engine argument, appended verbatim (repeatable)
+    additional engine argument, appended verbatim (repeatable)
   -flash-attention
-    	flash attention: on/off (default: engine)
+    flash attention: on/off (default: engine)
   -gpu-layers value
-    	GPU layer offload count (-1 = all, 0 = CPU only)
+    GPU layer offload count (-1 = all, 0 = CPU only)
   -kv-cache-type-k string
-    	K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
   -kv-cache-type-v string
-    	V-cache type (same vocabulary as --kv-cache-type-k)
+    V-cache type (same vocabulary as --kv-cache-type-k)
   -slots int
-    	parallel request slots (0 = engine default)
+    parallel request slots (0 = engine default)
   -spec-type string
-    	llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
+    llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -threads int
-    	CPU thread count (0 = engine default)
+    CPU thread count (0 = engine default)
   -vision
-    	request a vision workload (requires an mmproj member)
+    request a vision workload (requires an mmproj member)
 ```
 
 ### llmmgr engine recipes
@@ -513,15 +533,15 @@ Unless --no-sync is given, the catalog is synced into knownRecipes.json
 
 options:
   -json
-    	print the recipe catalog as a JSON array
+    print the recipe catalog as a JSON array
   -mode string
-    	filter the catalog: all (default), prebuilt or build (default "all")
+    filter the catalog: all (default), prebuilt or build (default "all")
   -no-sync
-    	skip the knownRecipes.json sync
+    skip the knownRecipes.json sync
   -recipes-dir string
-    	discover the catalog from this recipe directory instead of the recipes embedded in this binary
+    discover the catalog from this recipe directory instead of the recipes embedded in this binary
   -sync
-    	upsert the discovered catalog into knownRecipes.json (the default; kept for explicitness)
+    upsert the discovered catalog into knownRecipes.json (the default; kept for explicitness)
 ```
 
 ### llmmgr engine install
@@ -531,17 +551,17 @@ usage: llmmgr engine install [options] <name>/<variant>
 
 options:
   -channel string
-    	registry channel: stable (default) or experimental
+    registry channel: stable (default) or experimental
   -digest string
-    	install this exact artifact digest (required when the channel lists several)
+    install this exact artifact digest (required when the channel lists several)
   -force
-    	activate even when the family is pinned to another digest
+    activate even when the family is pinned to another digest
   -pubkey value
-    	trusted Minisign public key file or inline key (repeatable)
+    trusted Minisign public key file or inline key (repeatable)
   -registry-url string
-    	registry base URL (overrides config engine.registry_url)
+    registry base URL (overrides config engine.registry_url)
   -variant string
-    	explicit variant (e.g. cpu-avx2); alternative to the <name>/<variant> form
+    explicit variant (e.g. cpu-avx2); alternative to the <name>/<variant> form
 ```
 
 ### llmmgr engine install-prebuilt
@@ -565,19 +585,19 @@ under engines/<name>/<variant>/<version>/<digest>/ with origin
 
 options:
   -activate
-    	promote the new install to its family's active pointer
+    promote the new install to its family's active pointer
   -asset string
-    	use this local file as the pinned upstream asset (offline install; must hash to the recipe's pinned sha256)
+    use this local file as the pinned upstream asset (offline install; must hash to the recipe's pinned sha256)
   -companion value
-    	local file for one companion archive (repeatable, in recipe order)
+    local file for one companion archive (repeatable, in recipe order)
   -force
-    	activate even when the family is pinned to another digest
+    activate even when the family is pinned to another digest
   -json
-    	print the install result as JSON
+    print the install result as JSON
   -no-nixos-patch
-    	skip the NixOS interpreter/RUNPATH compatibility patch for prebuilt-upstream executables
+    skip the NixOS interpreter/RUNPATH compatibility patch for prebuilt-upstream executables
   -recipes-dir string
-    	resolve a <name>/<variant> short name from this recipe directory instead of the recipes embedded in this binary
+    resolve a <name>/<variant> short name from this recipe directory instead of the recipes embedded in this binary
 ```
 
 ### llmmgr engine update
@@ -587,17 +607,17 @@ usage: llmmgr engine update [options]
 
 options:
   -channel string
-    	registry channel: stable (default) or experimental
+    registry channel: stable (default) or experimental
   -engine string
-    	restrict the update to one engine family
+    restrict the update to one engine family
   -force
-    	update pinned families too (overrides the pin during activation)
+    update pinned families too (overrides the pin during activation)
   -pubkey value
-    	trusted Minisign public key file or inline key (repeatable)
+    trusted Minisign public key file or inline key (repeatable)
   -registry-url string
-    	registry base URL (overrides config engine.registry_url)
+    registry base URL (overrides config engine.registry_url)
   -variant string
-    	restrict the update to one variant
+    restrict the update to one variant
 ```
 
 ### llmmgr engine build
@@ -618,19 +638,19 @@ engines/<name>/<variant>/<version>/<local-digest>/ with origin
 
 options:
   -activate
-    	promote the new build to its family's active pointer
+    promote the new build to its family's active pointer
   -force
-    	activate even when the family is pinned to another digest
+    activate even when the family is pinned to another digest
   -json
-    	print the build result as JSON (build output is streamed to stderr)
+    print the build result as JSON (build output is streamed to stderr)
   -prebuilt-file string
-    	use this local file as the prebuilt upstream asset (prebuilt recipes only)
+    use this local file as the prebuilt upstream asset (prebuilt recipes only)
   -repo-root string
-    	repository root containing scripts/build-engine.sh (default: $LLMMGR_REPO_ROOT or ".")
+    repository root containing scripts/build-engine.sh (default: $LLMMGR_REPO_ROOT or ".")
   -source-dir string
-    	use this local git checkout as the pinned source (recipe builds only)
+    use this local git checkout as the pinned source (recipe builds only)
   -staged-dir string
-    	ingest an already-staged build directory (recipe-schema.md §10) instead of building from a recipe
+    ingest an already-staged build directory (recipe-schema.md §10) instead of building from a recipe
 ```
 
 ### llmmgr engine export
@@ -640,27 +660,27 @@ usage: llmmgr engine export --output <bundle.tar.zst> [options]
 
 options:
   -archive value
-    	local verified archive file to include (repeatable); fetched from the registry when omitted
+    local verified archive file to include (repeatable); fetched from the registry when omitted
   -channel string
-    	registry channel: stable (default) or experimental
+    registry channel: stable (default) or experimental
   -digest string
-    	restrict the export to one exact artifact digest
+    restrict the export to one exact artifact digest
   -engine string
-    	restrict the export to one engine family
+    restrict the export to one engine family
   -json
-    	print the export result as JSON
+    print the export result as JSON
   -output string
-    	write the signed offline bundle to this path (required)
+    write the signed offline bundle to this path (required)
   -pubkey value
-    	trusted Minisign public key file or inline key (repeatable)
+    trusted Minisign public key file or inline key (repeatable)
   -registry-url string
-    	registry base URL (overrides config engine.registry_url)
+    registry base URL (overrides config engine.registry_url)
   -sig string
-    	snapshot.json.minisig path (default: the cached signature for the channel)
+    snapshot.json.minisig path (default: the cached signature for the channel)
   -snapshot string
-    	snapshot.json path (default: the verified cached snapshot for the channel)
+    snapshot.json path (default: the verified cached snapshot for the channel)
   -variant string
-    	restrict the export to one variant
+    restrict the export to one variant
 ```
 
 ### llmmgr engine import
@@ -670,19 +690,89 @@ usage: llmmgr engine import <bundle.tar.zst> [options]
 
 options:
   -activate
-    	promote each installed engine to its family's active pointer
+    promote each installed engine to its family's active pointer
   -digest string
-    	install only this exact artifact digest
+    install only this exact artifact digest
   -engine string
-    	install only this engine family
+    install only this engine family
   -force
-    	activate even when the family is pinned to another digest
+    activate even when the family is pinned to another digest
   -json
-    	print the import result as JSON
+    print the import result as JSON
   -pubkey value
-    	trusted Minisign public key file or inline key (repeatable)
+    trusted Minisign public key file or inline key (repeatable)
   -registry-url string
-    	registry base URL (overrides config engine.registry_url)
+    registry base URL (overrides config engine.registry_url)
   -variant string
-    	install only this variant
+    install only this variant
+```
+
+### llmmgr engine external list
+
+```text
+usage: llmmgr engine external list [options]
+
+options:
+  -json
+    print configured external engines as a JSON array
+```
+
+### llmmgr engine external show
+
+```text
+usage: llmmgr engine external show [options] <name>
+
+options:
+  -json
+    print the external engine details as JSON
+```
+
+### llmmgr engine external validate
+
+```text
+usage: llmmgr engine external validate [options]
+
+options:
+  -json
+    print the validation report as JSON
+```
+
+### llmmgr engine external explain
+
+```text
+usage: llmmgr engine external explain [options] <name> <model-ref>
+
+options:
+  -alias string
+    router-facing public model ID (default: derived from the model reference)
+  -batch int
+    logical batch size (0 = engine default)
+  -ctx int
+    context window in tokens (0 = engine default)
+  -draft-model string
+    absolute draft GGUF path (optional for embedded MTP)
+  -embeddings
+    request an embeddings-capable workload
+  -extra-arg value
+    additional engine argument, appended verbatim (repeatable)
+  -flash-attention
+    flash attention: on/off (default: engine)
+  -gpu-layers value
+    GPU layer offload count (-1 = all, 0 = CPU only)
+  -json
+    print the dry-run explanation as JSON
+  -kv-cache-type-k string
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+  -kv-cache-type-v string
+    V-cache type (same vocabulary as --kv-cache-type-k)
+  -profile string
+    named runtime profile from profiles.toml (explicit flags override it)
+  -slots int
+    parallel request slots (0 = engine default)
+  -spec-type string
+    llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
+  -threads int
+    CPU thread count (0 = engine default)
+  -vision
+    request a vision workload (requires an mmproj member)
 ```

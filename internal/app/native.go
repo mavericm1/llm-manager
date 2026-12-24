@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
@@ -68,6 +69,23 @@ func reviewedAPIs(a adapters.Adapter, e adapters.EngineRef) router.NativeAPIs {
 
 // Resolve once alongside the adapter capabilities, before catalog publication.
 func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
+	if extAdapter, ok := a.(*external.Adapter); ok {
+		if embeddingMode(w) || extAdapter.EmbeddingsOnly() {
+			return 0
+		}
+		var apis router.NativeAPIs
+		resp, msg, count := extAdapter.DeclaredNativeAPIs()
+		if resp {
+			apis |= router.Responses
+		}
+		if msg {
+			apis |= router.Messages
+		}
+		if count {
+			apis |= router.CountTokens
+		}
+		return apis
+	}
 	e := w.Engine
 	if embeddingMode(w) {
 		return 0
@@ -89,11 +107,33 @@ func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
 	return reviewedAPIs(a, e)
 }
 
+func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
+	if w.ModelSet.Format != "gguf" {
+		return gguf.Info{}, false
+	}
+	projector, ok := w.MMProjPath()
+	if !ok {
+		return gguf.Info{}, false
+	}
+	meta, err := gguf.ParseFile(projector)
+	if err != nil || meta.Architecture != "clip" {
+		return gguf.Info{}, false
+	}
+	return meta, !meta.VisionInput && (meta.AudioInput || meta.AudioOutput)
+}
+
 // resolveAdditionalAPIs runs once per catalog load. Do not trust tags,
 // filenames, or an mmproj member alone as evidence of a model capability.
 func resolveAdditionalAPIs(entry *router.CatalogEntry) {
 	w := entry.Workload
 	e := w.Engine
+	mm, audioOnly := classifyGGUFProjector(w)
+	if audioOnly {
+		entry.AudioOnlyProjector = true
+	}
+	if external.IsExternalAdapter(e.Adapter) {
+		return
+	}
 	if e.Adapter != llama.AdapterName && e.Adapter != ikllama.AdapterName {
 		entry.NativeAPIs |= sdNativeAPIs(w)
 		return
@@ -120,13 +160,6 @@ func resolveAdditionalAPIs(entry *router.CatalogEntry) {
 			entry.NativeAPIs = router.Rerank
 		}
 		return
-	}
-	var mm gguf.Info
-	if projector, ok := w.MMProjPath(); ok {
-		if meta, err := gguf.ParseFile(projector); err == nil && meta.Architecture == "clip" {
-			mm = meta
-			entry.AudioOnlyProjector = !mm.VisionInput && (mm.AudioInput || mm.AudioOutput)
-		}
 	}
 	if info.IsDecision || entry.NativeAPIs == 0 || len(w.Options.ExtraArgs) != 0 || w.PublicModelID == "unknown" {
 		return

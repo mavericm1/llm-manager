@@ -28,16 +28,17 @@ import (
 // The spawn result is reported on started (buffered, exactly one delivery);
 // the terminal wait outcome is delivered on exited (buffered, exactly one
 // delivery) and reaped is closed once the child is fully reaped.
-func startChild(cmd *exec.Cmd, watchWorkers bool) *ownedChild {
+func startChild(cmd *exec.Cmd, watchWorkers bool, shutdownGrace time.Duration) *ownedChild {
 	// A worker may keep the log pipes open after the API process crashes.
 	if watchWorkers {
 		cmd.WaitDelay = 2 * time.Second
 	}
 	c := &ownedChild{
-		cmd:     cmd,
-		started: make(chan error, 1),
-		exited:  make(chan exitOutcome, 1),
-		reaped:  make(chan struct{}),
+		cmd:          cmd,
+		watchWorkers: watchWorkers,
+		started:      make(chan error, 1),
+		exited:       make(chan exitOutcome, 1),
+		reaped:       make(chan struct{}),
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:   true,
@@ -70,9 +71,14 @@ func startChild(cmd *exec.Cmd, watchWorkers bool) *ownedChild {
 		c.started <- nil
 		outcome := waitExitOutcome(cmd)
 		if watchWorkers {
-			// On a crash, closing without the clean sentinel also cleans up
-			// any remaining workers before releasing the placement reservation.
-			if outcome.err == nil {
+			// Even on a clean exit (code 0), a cooperative parent may exit
+			// while a detached grandchild worker in -pgid ignores SIGTERM.
+			// Terminate any remaining group members BEFORE disarming the
+			// watchdog or releasing reservations.
+			if processGroupAlive(c.pid) {
+				terminateProcessGroupUntilGone(c.pid, shutdownGrace)
+			}
+			if !processGroupAlive(c.pid) {
 				_, _ = pipe.Write([]byte{watchdogCleanMsg})
 			}
 			_ = pipe.Close()

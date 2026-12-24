@@ -184,3 +184,70 @@ func TestSaveAliasesEmptyDocument(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFileAtomicModePermissions(t *testing.T) {
+	dir := t.TempDir()
+
+	// New file written with 0600 gets exact 0600 permissions.
+	privPath := filepath.Join(dir, "private.toml")
+	if err := WriteFileAtomicMode("config", privPath, []byte("secret = false\n"), 0o600); err != nil {
+		t.Fatalf("WriteFileAtomicMode 0600: %v", err)
+	}
+	info, err := os.Stat(privPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("new private file perm = %04o, want 0600", got)
+	}
+
+	// Rewriting a 0600 file with WriteFileAtomic (0644) preserves 0600 (existing & mode).
+	if err := WriteFileAtomic("config", privPath, []byte("updated\n")); err != nil {
+		t.Fatalf("WriteFileAtomic over 0600 file: %v", err)
+	}
+	info, err = os.Stat(privPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("rewritten private file perm = %04o, want 0600", got)
+	}
+
+	// Narrowing a looser existing 0644 file with mode 0600 tightens it to 0600.
+	loosePath := filepath.Join(dir, "loose.toml")
+	if err := os.WriteFile(loosePath, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loosePath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomicMode("config", loosePath, []byte("tight\n"), 0o600); err != nil {
+		t.Fatalf("WriteFileAtomicMode 0600 over 0644: %v", err)
+	}
+	info, err = os.Stat(loosePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("tightened file perm = %04o, want 0600", got)
+	}
+
+	// More restrictive existing mode (0400) is preserved when mode is 0600.
+	roPath := filepath.Join(dir, "readonly.toml")
+	if err := os.WriteFile(roPath, []byte("v1\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomicMode("config", roPath, []byte("v2\n"), 0o600); err != nil {
+		t.Fatalf("WriteFileAtomicMode 0600 over 0400: %v", err)
+	}
+	info, err = os.Stat(roPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o400 {
+		t.Errorf("readonly preserved perm = %04o, want 0400", got)
+	}
+}

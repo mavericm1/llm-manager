@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 )
 
 // Router serves the public catalog, inference routes, health and metrics.
@@ -161,18 +162,31 @@ type modelArchitectureJSON struct {
 }
 
 // visionAdvertised reports whether an entry should be advertised as
-// image-capable: it is provisioned, its workload carries an mmproj
-// projector member, and the selected engine (or the workload options)
-// supports vision. Unprovisioned stubs carry no members and stay
-// text-only.
+// image-capable: it is provisioned, and either it is a safetensors model
+// served by a vision-capable external engine, or its workload carries a
+// non-audio-only mmproj projector member with a vision-capable engine (or
+// workload option). Unprovisioned stubs carry no members and stay text-only.
 func visionAdvertised(e CatalogEntry) bool {
 	if !e.Provisioned {
+		return false
+	}
+	if e.Workload.ModelSet.Format == "safetensors" && e.Capabilities.SupportsVision && isExternalEntry(e) {
+		return true
+	}
+	if e.AudioOnlyProjector {
 		return false
 	}
 	if _, ok := e.Workload.MMProjPath(); !ok {
 		return false
 	}
 	return e.Capabilities.SupportsVision || e.Workload.Options.Vision
+}
+
+func isExternalEntry(e CatalogEntry) bool {
+	if e.Adapter != nil && external.IsExternalAdapter(e.Adapter.Name()) {
+		return true
+	}
+	return external.IsExternalAdapter(e.Workload.Engine.Adapter)
 }
 
 // modelsResponseJSON is the OpenAI list envelope.

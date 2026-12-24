@@ -13,11 +13,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 
 	llmmanager "github.com/mavericm1/llm-manager"
 	internalapp "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -620,3 +625,228 @@ const (
 	ModePrebuilt = store.ModePrebuilt
 	ModeBuild    = store.ModeBuild
 )
+
+// ---------------------------------------------------------------------------
+// External (user-managed) inference engines (external-engines.toml).
+// ---------------------------------------------------------------------------
+
+// ExternalEngineRow summarizes one user-managed external inference engine from
+// external-engines.toml for the Engines tab, inspect modal, and engine pickers.
+// Every field is derived purely via static configuration validation and
+// filesystem metadata — external binaries are NEVER executed.
+type ExternalEngineRow struct {
+	Name               string
+	Policy             string // "external:<name>"
+	Description        string
+	Backend            string
+	Formats            []string
+	Status             string // "available" | "disabled" | "missing" | "invalid"
+	Enabled            bool
+	Available          bool
+	Executable         string
+	ResolvedExecutable string
+	ExecutableSHA256   string
+	ConfigDigest       string
+	IdentityDigest     string
+	WorkingDirectory   string
+	UpstreamModelID    string
+	DeclaredCaps       []string
+	HealthPath         string
+	HealthReadyStatus  []int
+	HealthLoading      []int
+	HealthTimeout      string
+	SchedulingSummary  string
+	Resources          config.ExternalResourcesConfig
+	Defaults           config.ExternalEngineDefaults
+	Args               []string
+	OptionalArgs       []config.ExternalOptionalArgGroup
+	Environment        []string // sorted "KEY=VALUE" entries with sensitive values redacted
+	Notes              string   // non-empty issue/error note when unavailable or invalid
+	ConfigPath         string
+}
+
+// ListExternalEngines reloads external-engines.toml (preserving the last valid
+// configuration when the file currently fails validation) and inspects every
+// configured external engine without ever executing external binaries. It
+// returns the inspected rows plus any current configuration validation error.
+func (s *Service) ListExternalEngines(ctx context.Context) ([]ExternalEngineRow, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cfgErr := s.ReloadExternalEngines()
+	cfg := s.ExternalEngines()
+	cfgPath := s.BasePaths().ExternalEnginesFile()
+
+	names := cfg.SortedNames()
+	rows := make([]ExternalEngineRow, 0, len(names))
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		def := cfg.Engines[name]
+		st := config.InspectExternalEngine(name, def)
+		cfgDigest := config.CanonicalConfigDigest(name, def)
+
+		identityDigest := ""
+		if st.ExecutableSHA256 != "" {
+			resolved := st.ResolvedExecutable
+			if resolved == "" {
+				resolved = st.ExecutablePath
+			}
+			identityDigest = config.CanonicalIdentityDigest(name, def, st.ExecutableSHA256, resolved)
+		}
+
+		timeoutStr := def.Health.StartupTimeout
+		if d, terr := def.Health.EffectiveStartupTimeout(); terr == nil {
+			timeoutStr = d.String()
+		}
+
+		schedSummary := ""
+		if extAdapter, aerr := external.NewAdapter(name, def, nil); aerr == nil {
+			schedSummary = internalapp.ExternalSchedulingPolicy(extAdapter, adapters.Workload{}).PolicySummary
+		} else if st.Issue == "" {
+			st.Issue = aerr.Error()
+		}
+
+		rows = append(rows, ExternalEngineRow{
+			Name:               name,
+			Policy:             config.FormatExternalEnginePolicy(name),
+			Description:        def.Description,
+			Backend:            def.Backend,
+			Formats:            slices.Clone(def.Formats),
+			Status:             st.Status,
+			Enabled:            st.Enabled,
+			Available:          st.Available,
+			Executable:         st.ExecutablePath,
+			ResolvedExecutable: st.ResolvedExecutable,
+			ExecutableSHA256:   st.ExecutableSHA256,
+			ConfigDigest:       cfgDigest,
+			IdentityDigest:     identityDigest,
+			WorkingDirectory:   def.WorkingDirectory,
+			UpstreamModelID:    def.UpstreamModelID,
+			DeclaredCaps:       def.Capabilities.DeclaredList(),
+			HealthPath:         def.Health.EffectivePath(),
+			HealthReadyStatus:  def.Health.EffectiveReadyStatus(),
+			HealthLoading:      def.Health.EffectiveLoadingStatus(),
+			HealthTimeout:      timeoutStr,
+			SchedulingSummary:  schedSummary,
+			Resources:          def.Resources,
+			Defaults:           def.Defaults,
+			Args:               slices.Clone(def.Args),
+			OptionalArgs:       slices.Clone(def.OptionalArgs),
+			Environment:        formatRedactedExternalEnv(def.Environment),
+			Notes:              st.Issue,
+			ConfigPath:         cfgPath,
+		})
+	}
+	return rows, cfgErr
+}
+
+// ExplainExternalEngine resolves modelRef locally (no download) and computes
+// a dry-run ExternalExplanation for the named external engine without ever
+// executing the external binary.
+func (s *Service) ExplainExternalEngine(ctx context.Context, name, modelRef string, opts adapters.RuntimeOptions) (internalapp.ExternalExplanation, error) {
+	if err := ctx.Err(); err != nil {
+		return internalapp.ExternalExplanation{}, err
+	}
+	models, err := s.ModelManager()
+	if err != nil {
+		return internalapp.ExternalExplanation{}, err
+	}
+	ref := strings.TrimSpace(modelRef)
+	set, err := models.Lookup(ctx, ref)
+	if err != nil {
+		return internalapp.ExternalExplanation{}, fmt.Errorf("tui: resolve model %s: %w", ref, err)
+	}
+	publicID := DefaultRunAlias(ref, set)
+	return s.workloads().ExplainExternalWorkload(ctx, name, set, opts, publicID)
+}
+
+// GetExternalEngine returns the current in-memory configuration for one
+// external engine by name (for lossless TUI editing).
+func (s *Service) GetExternalEngine(name string) (config.ExternalEngineConfig, bool) {
+	cfg := s.ExternalEngines()
+	def, ok := cfg.Engines[strings.TrimSpace(name)]
+	return def, ok
+}
+
+// SaveExternalEngine validates and atomically persists one external engine
+// definition into external-engines.toml, then reloads the in-memory snapshot.
+// If the existing external-engines.toml cannot currently be parsed/validated,
+// SaveExternalEngine refuses to overwrite it so hand-edited files are never
+// clobbered.
+func (s *Service) SaveExternalEngine(ctx context.Context, name string, def config.ExternalEngineConfig, overwrite bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	if err := config.ValidateExternalEngineName(name); err != nil {
+		return err
+	}
+	if err := config.ValidateExternalEngine(name, def); err != nil {
+		return err
+	}
+	cfgPath := s.BasePaths().ExternalEnginesFile()
+	cfg, err := config.LoadExternalEngines(cfgPath)
+	if err != nil {
+		return fmt.Errorf("cannot modify invalid %s (fix the existing file first): %w", cfgPath, err)
+	}
+	if cfg.Schema == 0 {
+		cfg.Schema = config.ExternalEnginesSchemaVersion
+	}
+	if cfg.Engines == nil {
+		cfg.Engines = map[string]config.ExternalEngineConfig{}
+	}
+	if !overwrite {
+		if _, exists := cfg.Engines[name]; exists {
+			return fmt.Errorf("external engine %q already exists", name)
+		}
+	}
+	cfg.Engines[name] = def
+	if err := config.SaveExternalEngines(cfgPath, cfg); err != nil {
+		return err
+	}
+	return s.ReloadExternalEngines()
+}
+
+// SetExternalEngineEnabled updates the enabled flag for an existing external
+// engine in external-engines.toml and reloads the in-memory snapshot.
+func (s *Service) SetExternalEngineEnabled(ctx context.Context, name string, enabled bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	name = strings.TrimSpace(name)
+	cfgPath := s.BasePaths().ExternalEnginesFile()
+	cfg, err := config.LoadExternalEngines(cfgPath)
+	if err != nil {
+		return fmt.Errorf("cannot modify invalid %s (fix the existing file first): %w", cfgPath, err)
+	}
+	def, ok := cfg.Engines[name]
+	if !ok {
+		return fmt.Errorf("external engine %q not found", name)
+	}
+	v := enabled
+	def.Enabled = &v
+	cfg.Engines[name] = def
+	if err := config.SaveExternalEngines(cfgPath, cfg); err != nil {
+		return err
+	}
+	return s.ReloadExternalEngines()
+}
+
+func formatRedactedExternalEnv(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	redacted := config.RedactExternalEnv(env)
+	keys := make([]string, 0, len(redacted))
+	for k := range redacted {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+redacted[k])
+	}
+	return out
+}

@@ -280,7 +280,7 @@ func (w Workload) Validate() error {
 	if err := w.Options.validate(); err != nil {
 		return fmt.Errorf("adapters: workload %q: options: %w", w.ID, err)
 	}
-	if w.Options.Vision {
+	if w.Options.Vision && w.ModelSet.Format != "safetensors" {
 		if _, ok := w.MMProjPath(); !ok {
 			return fmt.Errorf("adapters: workload %q: vision workload has no mmproj member", w.ID)
 		}
