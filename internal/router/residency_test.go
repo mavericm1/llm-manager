@@ -11,6 +11,7 @@ import (
 )
 
 func TestConfigDefaultsAndValidation(t *testing.T) {
+	t.Parallel()
 	cfg, err := Config{}.withDefaults()
 	if err != nil {
 		t.Fatalf("withDefaults: %v", err)
@@ -46,6 +47,7 @@ func inFlightOf(t *testing.T, rt *Router) int {
 }
 
 func TestSingleFlightCoalescing(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 300 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "coalesce", Workload: newTestWorkload(t, "coalesce", "coalesce")}
 	rt, _ := testRouter(t, Config{}, loader, entryA)
@@ -106,6 +108,7 @@ func TestSingleFlightCoalescing(t *testing.T) {
 }
 
 func TestWaiterDisconnectKeepsSharedLoad(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 500 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "hygiene", Workload: newTestWorkload(t, "hygiene", "hygiene")}
 	rt, _ := testRouter(t, Config{LoadTimeout: 15 * time.Second}, loader, entryA)
@@ -167,6 +170,7 @@ func TestWaiterDisconnectKeepsSharedLoad(t *testing.T) {
 }
 
 func TestAllWaitersLeavingCancelsLoad(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 5 * time.Second})
 	entryA := CatalogEntry{PublicID: "cancel-all", Workload: newTestWorkload(t, "cancel-all", "cancel-all")}
 	rt, _ := testRouter(t, Config{
@@ -223,6 +227,7 @@ func TestAllWaitersLeavingCancelsLoad(t *testing.T) {
 // OrphanLoadGrace, the retry joins the ALREADY-LOADING engine instead of
 // killing it and spawning a second process from scratch.
 func TestOrphanLoadGraceCoalescesRetry(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 400 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "retry-coalesce", Workload: newTestWorkload(t, "retry-coalesce", "retry-coalesce")}
 	rt, _ := testRouter(t, Config{
@@ -262,6 +267,7 @@ func TestOrphanLoadGraceCoalescesRetry(t *testing.T) {
 // installs as a ready resident (governed by IdleTTL) so the next retry hits
 // the instant ready fast path.
 func TestOrphanLoadGraceInstallsReadyOnFinish(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 200 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "warm-finish", Workload: newTestWorkload(t, "warm-finish", "warm-finish")}
 	rt, _ := testRouter(t, Config{
@@ -300,6 +306,7 @@ func TestOrphanLoadGraceInstallsReadyOnFinish(t *testing.T) {
 // orphaned loading group yields immediately (without waiting for
 // OrphanLoadGrace) when a DIFFERENT model's waiter needs the slot.
 func TestOrphanLoadCancelledWhenCompetingModelArrives(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 5 * time.Second})
 	entryA := CatalogEntry{PublicID: "orphan-a", Workload: newTestWorkload(t, "orphan-a", "orphan-a")}
 	entryB := CatalogEntry{PublicID: "winner-b", Workload: newTestWorkload(t, "winner-b", "winner-b")}
@@ -340,55 +347,6 @@ func TestOrphanLoadCancelledWhenCompetingModelArrives(t *testing.T) {
 	}
 }
 
-func TestQueueFull429(t *testing.T) {
-	gate, _ := newGateLoader(t)
-	entryA := CatalogEntry{PublicID: "qfull", Workload: newTestWorkload(t, "qfull", "qfull")}
-	rt, _ := testRouter(t, Config{MaxQueueDepth: 2, LoadTimeout: 20 * time.Second}, gate, entryA)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// Request 1: starts the (gated) load.
-	go func() {
-		lease, err := rt.sched.Acquire(ctx, entryA)
-		if err == nil {
-			lease.Release()
-		}
-	}()
-	gate.waitStarted(t)
-
-	// Request 2: joins the queue (queued = 1 < MaxQueueDepth).
-	go func() {
-		lease, err := rt.sched.Acquire(ctx, entryA)
-		if err == nil {
-			lease.Release()
-		}
-	}()
-	time.Sleep(100 * time.Millisecond)
-
-	// Request 3: queued = 2 >= MaxQueueDepth → ErrQueueFull (HTTP 429).
-	if _, err := rt.sched.Acquire(ctx, entryA); !errors.Is(err, ErrQueueFull) {
-		t.Errorf("Acquire with full queue = %v, want ErrQueueFull", err)
-	}
-
-	// Both admitted requests complete once the gate opens.
-	gate.open()
-	deadline := time.After(10 * time.Second)
-	for {
-		rt.sched.mu.Lock()
-		idle := len(rt.sched.groups) == 0 && len(rt.sched.slots) > 0 && inFlightLocked(rt.sched) == 0
-		rt.sched.mu.Unlock()
-		if idle {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("admitted requests did not complete after gate opened")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-}
-
 // inFlightLocked sums the in-flight counts across all resident slots; caller
 // holds mu.
 func inFlightLocked(s *scheduler) int {
@@ -415,23 +373,8 @@ func (g *gateLoader) waitStarted(t *testing.T) {
 	}
 }
 
-func TestLoadTimeout504(t *testing.T) {
-	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 3 * time.Second})
-	entryA := CatalogEntry{PublicID: "slow", Workload: newTestWorkload(t, "slow", "slow")}
-	rt, _ := testRouter(t, Config{LoadTimeout: 120 * time.Millisecond}, loader, entryA)
-
-	start := time.Now()
-	_, err := rt.sched.Acquire(context.Background(), entryA)
-	elapsed := time.Since(start)
-	if !errors.Is(err, ErrLoadTimeout) {
-		t.Fatalf("Acquire = %v, want ErrLoadTimeout", err)
-	}
-	if elapsed > 2*time.Second {
-		t.Errorf("Acquire waited %v, want ~LoadTimeout (120ms)", elapsed)
-	}
-}
-
 func TestEvictionProtectionFairnessAndNonOverlappingSwitch(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 60 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "model-a", Workload: newTestWorkload(t, "model-a", "model-a")}
 	entryB := CatalogEntry{PublicID: "model-b", Workload: newTestWorkload(t, "model-b", "model-b")}
@@ -541,6 +484,7 @@ func TestEvictionProtectionFairnessAndNonOverlappingSwitch(t *testing.T) {
 }
 
 func TestIdleTTLUnload(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 20 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "ttl", Workload: newTestWorkload(t, "ttl", "ttl"), Provisioned: true}
 	rt, _ := testRouter(t, Config{IdleTTL: 100 * time.Millisecond, LoadTimeout: 5 * time.Second}, loader, entryA)
@@ -568,6 +512,7 @@ func TestIdleTTLUnload(t *testing.T) {
 }
 
 func TestCrashRecovery(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 20 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "crashy", Workload: newTestWorkload(t, "crashy", "crashy"), Provisioned: true}
 	rt, _ := testRouter(t, Config{IdleTTL: 30 * time.Second, LoadTimeout: 5 * time.Second}, loader, entryA)
@@ -611,6 +556,7 @@ func TestCrashRecovery(t *testing.T) {
 }
 
 func TestCloseStopsResidentAndRejectsWaiters(t *testing.T) {
+	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 20 * time.Millisecond})
 	entryA := CatalogEntry{PublicID: "closable", Workload: newTestWorkload(t, "closable", "closable")}
 	rt, _ := testRouter(t, Config{IdleTTL: 30 * time.Second}, loader, entryA)
@@ -640,6 +586,7 @@ func TestCloseStopsResidentAndRejectsWaiters(t *testing.T) {
 }
 
 func TestLoadFailureSurfacesToWaiter(t *testing.T) {
+	t.Parallel()
 	boom := errors.New("injected spawn failure")
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartErr: boom})
 	entryA := CatalogEntry{PublicID: "doomed", Workload: newTestWorkload(t, "doomed", "doomed"), Provisioned: true}

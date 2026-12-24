@@ -60,6 +60,7 @@ func deviceOf(t *testing.T, l *ResourceLedger, id DeviceID) DeviceCapacity {
 }
 
 func TestLedgerFromSnapshotInventory(t *testing.T) {
+	t.Parallel()
 	snap := hwdetect.Snapshot{
 		OS:   "linux",
 		Arch: "x86_64",
@@ -146,6 +147,7 @@ func TestLedgerFromSnapshotInventory(t *testing.T) {
 }
 
 func TestLedgerFromSnapshotHeadroomClamping(t *testing.T) {
+	t.Parallel()
 	snap := hwdetect.Snapshot{
 		Memory: hwdetect.MemoryInfo{TotalBytes: 16 * testGib, AvailableBytes: 16 * testGib},
 		CUDA: hwdetect.CUDAInfo{
@@ -174,6 +176,7 @@ func TestLedgerFromSnapshotHeadroomClamping(t *testing.T) {
 }
 
 func TestNewResourceLedgerValidation(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		devices []DeviceCapacity
@@ -208,6 +211,7 @@ func TestNewResourceLedgerValidation(t *testing.T) {
 }
 
 func TestTryReserveSingleDevice(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testGPU(0, 24*testGib))
 
 	res, err := l.TryReserve("wk-a", []Allocation{{Device: "cuda:0", Bytes: 10 * testGib}})
@@ -249,6 +253,7 @@ func TestTryReserveSingleDevice(t *testing.T) {
 }
 
 func TestTryReserveAtomicAllOrNothing(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -292,6 +297,7 @@ func TestTryReserveAtomicAllOrNothing(t *testing.T) {
 }
 
 func TestTryReserveValidation(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testGPU(0, 8*testGib))
 
 	cases := []struct {
@@ -316,6 +322,7 @@ func TestTryReserveValidation(t *testing.T) {
 }
 
 func TestReleaseIdempotentNeverUnderflows(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testGPU(0, 8*testGib), testHostRAM(16*testGib))
 
 	res, err := l.TryReserve("wk", []Allocation{
@@ -354,6 +361,7 @@ func TestReleaseIdempotentNeverUnderflows(t *testing.T) {
 }
 
 func TestCanFitWithEviction(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -463,6 +471,7 @@ func TestCanFitWithEviction(t *testing.T) {
 }
 
 func TestInvariantCheckDetectsCorruption(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testGPU(0, 8*testGib))
 	if _, err := l.TryReserve("wk", []Allocation{{Device: "cuda:0", Bytes: 4 * testGib}}); err != nil {
 		t.Fatalf("TryReserve: %v", err)
@@ -481,6 +490,7 @@ func TestInvariantCheckDetectsCorruption(t *testing.T) {
 }
 
 func TestLedgerConcurrentReserveRelease(t *testing.T) {
+	t.Parallel()
 	// 500 concurrent reserve/release operations across 10 goroutines on a
 	// multi-device ledger: no double-booking, no underflow, invariants
 	// intact (run under -race in CI).

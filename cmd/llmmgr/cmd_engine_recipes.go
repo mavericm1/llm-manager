@@ -4,34 +4,17 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 
-	llmmanager "github.com/mavericm1/llm-manager"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
-// embeddedRecipesRoot is the catalog root inside the embedded FS
-// (//go:embed recipes/*/*.toml keeps the "recipes/" prefix).
 const embeddedRecipesRoot = "recipes"
 
-// recipeCatalogFS resolves the recipe catalog filesystem: a non-empty dir
-// names a local recipe directory (os.DirFS, root "."), otherwise the
-// recipes EMBEDDED in this binary are used (root "recipes") — so the
-// catalog works from ANY working directory with ZERO repository checkout.
 func recipeCatalogFS(dir string) (fs.FS, string, error) {
-	if d := strings.TrimSpace(dir); d != "" {
-		st, err := os.Stat(d)
-		if err != nil {
-			return nil, "", fmt.Errorf("recipes dir %s: %w", d, err)
-		}
-		if !st.IsDir() {
-			return nil, "", fmt.Errorf("recipes dir %s is not a directory", d)
-		}
-		return os.DirFS(d), ".", nil
-	}
-	return llmmanager.EmbeddedRecipes, embeddedRecipesRoot, nil
+	return internalapp.RecipeCatalogFS(dir)
 }
 
 // engineRecipeJSON is the machine-readable row of `engine recipes --json`.

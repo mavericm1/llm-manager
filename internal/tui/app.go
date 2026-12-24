@@ -698,98 +698,61 @@ func (m *Model) paletteActions() []paletteAction {
 	return actions
 }
 
-// submitFilter routes a committed inline filter to the active tab.
-func (m *Model) submitFilter(value string) tea.Cmd {
+func (m *Model) activeFilterTarget() (filter *string, cursor *int, resetOnSubmit bool, onChange func() tea.Cmd) {
 	switch m.tab {
 	case TabModels:
-		m.models.filter = value
-		return m.refreshModels()
+		return &m.models.filter, &m.models.cursor, false, m.refreshModels
 	case TabHub:
 		if m.hub.inDownloads {
-			m.downloads.filter = value
-			m.downloads.cursor = 0
+			return &m.downloads.filter, &m.downloads.cursor, true, nil
 		}
-		return nil
 	case TabEngines:
-		m.engines.filter = value
-		m.engines.cursor = 0
+		return &m.engines.filter, &m.engines.cursor, true, nil
 	case TabCatalog:
-		m.catalog.filter = value
-		m.catalog.cursor = 0
-		return nil
+		return &m.catalog.filter, &m.catalog.cursor, true, nil
 	case TabAliasesProfiles:
 		if m.aliasesProfiles.view == 0 {
-			m.aliasesProfiles.filter = value
-			m.aliasesProfiles.cursor = 0
+			return &m.aliasesProfiles.filter, &m.aliasesProfiles.cursor, true, nil
 		}
-		return nil
 	case TabBench:
-		m.bench.filter = value
-		return m.refreshBench()
+		return &m.bench.filter, &m.bench.cursor, false, m.refreshBench
 	case TabLogs:
-		m.logs.filter = value
-		m.logs.cursor = 0
-		return m.loadSelectedLogPreview()
+		return &m.logs.filter, &m.logs.cursor, true, m.loadSelectedLogPreview
+	}
+	return nil, nil, false, nil
+}
+
+// submitFilter routes a committed inline filter to the active tab.
+func (m *Model) submitFilter(value string) tea.Cmd {
+	filter, cursor, resetCursor, onChange := m.activeFilterTarget()
+	if filter == nil {
+		return nil
+	}
+	*filter = value
+	if resetCursor && cursor != nil {
+		*cursor = 0
+	}
+	if onChange != nil {
+		return onChange()
 	}
 	return nil
 }
 
-// clearActiveFilter clears the active tab's inline filter when non-empty
-// (bound to Esc on root screens so "Esc clears" works across every filtered
-// tab). Returns (cmd, true) when a filter was cleared.
+// clearActiveFilter clears the active tab's inline filter when non-empty.
 func (m *Model) clearActiveFilter() (tea.Cmd, bool) {
-	switch m.tab {
-	case TabModels:
-		if m.models.filter != "" {
-			m.models.filter = ""
-			m.models.cursor = 0
-			m.setStatus("filter cleared")
-			return m.refreshModels(), true
-		}
-	case TabHub:
-		if m.hub.inDownloads && m.downloads.filter != "" {
-			m.downloads.filter = ""
-			m.downloads.cursor = 0
-			m.setStatus("filter cleared")
-			return nil, true
-		}
-	case TabEngines:
-		if m.engines.filter != "" {
-			m.engines.filter = ""
-			m.engines.cursor = 0
-			m.setStatus("filter cleared")
-			return nil, true
-		}
-	case TabCatalog:
-		if m.catalog.filter != "" {
-			m.catalog.filter = ""
-			m.catalog.cursor = 0
-			m.setStatus("filter cleared")
-			return nil, true
-		}
-	case TabAliasesProfiles:
-		if m.aliasesProfiles.view == 0 && m.aliasesProfiles.filter != "" {
-			m.aliasesProfiles.filter = ""
-			m.aliasesProfiles.cursor = 0
-			m.setStatus("filter cleared")
-			return nil, true
-		}
-	case TabLogs:
-		if m.logs.filter != "" {
-			m.logs.filter = ""
-			m.logs.cursor = 0
-			m.setStatus("filter cleared")
-			return m.loadSelectedLogPreview(), true
-		}
-	case TabBench:
-		if m.bench.filter != "" {
-			m.bench.filter = ""
-			m.bench.cursor = 0
-			m.setStatus("filter cleared")
-			return m.refreshBench(), true
-		}
+	filter, cursor, _, onChange := m.activeFilterTarget()
+	if filter == nil || *filter == "" {
+		return nil, false
 	}
-	return nil, false
+	*filter = ""
+	if cursor != nil {
+		*cursor = 0
+	}
+	m.setStatus("filter cleared")
+	if onChange != nil {
+		return onChange(), true
+	}
+	return nil, true
 }
 
 // updateTab routes a key message to the active tab's handler.

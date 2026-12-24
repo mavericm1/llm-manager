@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -462,26 +463,11 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 // checkRevokedPair reports whether any non-empty digest in digests is revoked,
 // reading engineList.json once.
 func (in *Installer) checkRevokedPair(ctx context.Context, digests ...string) (bool, error) {
-	hasAny := false
-	for _, d := range digests {
-		if d != "" {
-			hasAny = true
-			break
-		}
+	err := in.checkNotRevoked(ctx, digests...)
+	if errors.Is(err, ErrArtifactRevoked) {
+		return true, nil
 	}
-	if !hasAny {
-		return false, nil
-	}
-	revokedSet, err := in.Index.RevokedDigests(ctx)
-	if err != nil {
-		return false, fmt.Errorf("installer: revocation check: %w", err)
-	}
-	for _, d := range digests {
-		if d != "" && revokedSet[d] {
-			return true, nil
-		}
-	}
-	return false, nil
+	return false, err
 }
 
 // withinRoot reports (cleaned) whether p lies within root, refusing any

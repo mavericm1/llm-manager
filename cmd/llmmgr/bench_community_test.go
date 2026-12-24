@@ -18,7 +18,6 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -192,7 +191,7 @@ func TestCLICommunityEvidenceFlow(t *testing.T) {
 		t.Fatalf("normalize options: %v", err)
 	}
 	profileFp := profiles.Fingerprint(normOpts)
-	snap, err := hwdetect.NewProber().Detect(ctx)
+	snap, err := testCLIProber().Detect(ctx)
 	if err != nil {
 		t.Fatalf("detect hardware: %v", err)
 	}

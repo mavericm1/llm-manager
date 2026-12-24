@@ -54,80 +54,32 @@ package ikllama
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 const (
-	// AdapterName is the adapter identifier this implementation registers
-	// under (EngineRef.Adapter). Distinct from the llama-server adapter:
-	// ik_llama.cpp is a separate engine with divergent CLI flags and
-	// health/error semantics (ARCHITECTURE.md §5 P2, §11 2E).
-	AdapterName = "ik-llama-server"
-	// AdapterVersion is the frozen runtime adapter contract version this
-	// implementation satisfies (docs/contracts/runtime-adapter.md §12:
-	// the contract is frozen at v1).
+	AdapterName    = "ik-llama-server"
 	AdapterVersion = 1
 )
 
-const (
-	// maxHealthBodyBytes bounds the /health response body read (64 KiB):
-	// a health probe must never buffer an unbounded body.
-	maxHealthBodyBytes = 64 << 10
-	// maxStderrTailBytes bounds the stderr tail ParseError keeps for
-	// diagnostics. Inputs are already bounded by the supervisor's
-	// diagnostic ring; this is a defensive second bound.
-	maxStderrTailBytes = 64 << 10
-	// maxMessageBytes bounds the body excerpt embedded in HealthResult
-	// messages so probe results stay one-line and small.
-	maxMessageBytes = 256
-)
-
-// Compile-time proof that Adapter satisfies the frozen contract.
 var _ adapters.Adapter = (*Adapter)(nil)
 
-// Adapter implements adapters.Adapter for ik_llama.cpp's llama-server. One
-// adapter implementation exists per engine family (ARCHITECTURE.md §7);
-// adapters are resolved by (Name, Version) through adapters.Registry, so
-// this registers independently of — and alongside — the llama-server
-// adapter.
 type Adapter struct {
-	// client is the HTTP client used by HealthCheck. It is never nil
-	// (NewAdapter installs a default).
 	client *http.Client
 }
 
-// NewAdapter returns an ik-llama-server adapter. client may be nil, in
-// which case a default client with a 5s timeout is used; a supplied client
-// is honored for its transport and timeout, while HealthCheck still
-// enforces the contract's no-redirect policy per probe.
 func NewAdapter(client *http.Client) *Adapter {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	return &Adapter{client: client}
+	return &Adapter{client: adapters.DefaultHTTPClient(client)}
 }
 
-// Register adds the adapter to r under (AdapterName, AdapterVersion).
-// Duplicate (name, version) registrations are rejected by the registry.
 func (a *Adapter) Register(r *adapters.Registry) error {
-	if a == nil {
-		return errors.New("ikllama adapter: cannot register a nil adapter")
-	}
-	if r == nil {
-		return errors.New("ikllama adapter: cannot register into a nil registry")
-	}
-	return r.Register(a)
+	return adapters.RegisterAdapter("ikllama", a, r)
 }
 
 // Name implements adapters.Adapter.
@@ -334,215 +286,25 @@ func validatePublicModelID(id string) error {
 	return nil
 }
 
-// healthBody is the bounded JSON shape of the ik_llama.cpp /health
-// endpoint:
-//
-//	ready:   {"status":"ok","slots_idle":N,"slots_processing":N}
-//	busy:    {"status":"no slot available","slots_idle":0,...}  (HTTP 200;
-//	         503 only when the fail_on_no_slot query param is sent, which
-//	         this adapter never does)
-//	loading: {"error":{"code":503,"message":"Loading model",
-//	         "type":"unavailable_error"}}
-type healthBody struct {
-	Status string `json:"status"`
-	Error  *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
-}
-
-// HealthCheck implements adapters.Adapter: it GETs <endpoint>/health with
-// a bounded (64 KiB) body read and no redirects, and distinguishes
-// loading, ready and terminal failure while honoring context cancellation
-// (docs/contracts/runtime-adapter.md §7, §9.5):
-//
-//   - HTTP 200 with status "ok" (or an empty body) → HealthReady;
-//   - HTTP 200 with the fork-specific status "no slot available" →
-//     HealthReady: the engine is up and serving, every request slot is
-//     merely busy. This is NOT a terminal failure (the process is healthy;
-//     killing it would be wrong) and NOT loading (it already serves);
-//   - HTTP 503 (model loading) → HealthLoading;
-//   - connection refused / dial error while the context is live →
-//     HealthLoading (the engine has not bound its socket yet);
-//   - canceled context → HealthFailed wrapping ctx.Err();
-//   - other terminal 4xx/5xx or malformed responses → HealthFailed.
 func (a *Adapter) HealthCheck(ctx context.Context, endpoint string) adapters.HealthResult {
-	if err := ctx.Err(); err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe canceled: " + err.Error(),
-			Err:     err,
-		}
-	}
-	url := strings.TrimSuffix(endpoint, "/") + "/health"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "invalid health endpoint " + strconv.Quote(endpoint) + ": " + err.Error(),
-			Err:     err,
-		}
-	}
-
-	// Never follow redirects: a redirect from an unrelated listener must
-	// never be interpreted as engine readiness (ARCHITECTURE.md §7 step
-	// 2). The client is copied by value (http.Client is safe to copy; it
-	// holds no locks) so the configured transport and timeout are
-	// preserved while the no-redirect policy is enforced per probe.
-	client := *a.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return adapters.HealthResult{
-				State:   adapters.HealthFailed,
-				Message: "health probe canceled: " + ctxErr.Error(),
-				Err:     ctxErr,
-			}
-		}
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" {
-			// Connection refused / dial error: the engine is still
-			// binding its socket — keep polling.
-			return adapters.HealthResult{
-				State:   adapters.HealthLoading,
-				Message: "engine is still binding its socket: " + err.Error(),
-				Err:     err,
-			}
-		}
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe failed: " + err.Error(),
-			Err:     err,
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHealthBodyBytes))
-	text := strings.TrimSpace(string(body))
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		if readErr != nil {
-			return adapters.HealthResult{
-				State:      adapters.HealthFailed,
-				Message:    "health probe: unreadable response body: " + readErr.Error(),
-				StatusCode: resp.StatusCode,
-				Err:        readErr,
-			}
-		}
-		if text == "" {
-			return adapters.HealthResult{
-				State:      adapters.HealthReady,
-				Message:    "engine is ready",
-				StatusCode: resp.StatusCode,
-			}
-		}
-		var hb healthBody
-		if err := json.Unmarshal(body, &hb); err != nil {
-			return adapters.HealthResult{
-				State:      adapters.HealthFailed,
-				Message:    "malformed health response: " + err.Error() + ": " + boundedText(text, maxMessageBytes),
-				StatusCode: resp.StatusCode,
-				Err:        err,
-			}
-		}
-		switch hb.Status {
-		case "ok":
-			return adapters.HealthResult{
-				State:      adapters.HealthReady,
-				Message:    boundedText(text, maxMessageBytes),
-				StatusCode: resp.StatusCode,
-			}
-		case "no slot available":
-			// FORK DIVERGENCE: ik_llama.cpp reports {"status":"no slot
-			// available"} with HTTP 200 when every request slot is busy
-			// (503 only with the fail_on_no_slot query param, which this
-			// adapter never sends). The engine is UP and serving — this
-			// is neither a terminal failure (never kill a healthy busy
-			// engine) nor loading (it already serves) — so it maps to
-			// HealthReady with an explanatory message.
-			return adapters.HealthResult{
-				State:      adapters.HealthReady,
-				Message:    "engine is ready (all request slots busy): " + boundedText(text, maxMessageBytes),
-				StatusCode: resp.StatusCode,
-			}
-		default:
-			return adapters.HealthResult{
-				State:      adapters.HealthFailed,
-				Message:    fmt.Sprintf("unexpected health status %q", boundedText(hb.Status, 100)),
-				StatusCode: resp.StatusCode,
-			}
-		}
-	case http.StatusServiceUnavailable:
-		// 503 while the model loads:
-		// {"error":{"code":503,"message":"Loading model",
-		// "type":"unavailable_error"}}; the raw body is the fallback.
-		msg := "engine is loading"
-		var hb healthBody
-		switch {
-		case json.Unmarshal(body, &hb) == nil:
-			switch {
-			case hb.Error != nil && hb.Error.Message != "":
-				msg = boundedText(hb.Error.Message, maxMessageBytes)
-			case hb.Status != "":
-				msg = boundedText(hb.Status, maxMessageBytes)
-			}
-		case text != "":
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthLoading,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	default:
-		return adapters.HealthResult{
-			State:      adapters.HealthFailed,
-			Message:    fmt.Sprintf("health probe returned %d: %s", resp.StatusCode, boundedText(text, maxMessageBytes)),
-			StatusCode: resp.StatusCode,
-		}
-	}
+	return adapters.ProbeLlamaHealth(ctx, a.client, endpoint, true)
 }
 
-// errorPattern is one ordered ParseError classification rule: the first
-// rule whose marker occurs in the (lowercased) stderr tail wins.
-type errorPattern struct {
-	class   adapters.ErrorClass
-	summary string
-	markers []string
-}
-
-// errorPatterns classifies real ik_llama.cpp stderr failures (pinned
-// commit d3d432da, verified against the fork's source). Order matters: the
-// address-in-use check comes first because it is the only retryable class
-// and must win over co-occurring noise; memory comes before device so
-// "CUDA error: out of memory" is not misread as a device problem; model
-// file content failures (incompatible weights) come before generic
-// file-open failures (model not found).
-var errorPatterns = []errorPattern{
+var errorPatterns = []adapters.ErrorPattern{
 	{
-		class:   adapters.ErrClassAddressInUse,
-		summary: "port already bound; retry with a fresh ephemeral port",
-		markers: []string{
-			// Real fork message (server.cpp): "couldn't bind to server
-			// socket: hostname=127.0.0.1 port=9931" — NOTE the different
-			// spelling vs upstream b13449 ("couldn't bind HTTP server
-			// socket, hostname: ..., port: ...").
+		Class:   adapters.ErrClassAddressInUse,
+		Summary: "port already bound; retry with a fresh ephemeral port",
+		Markers: []string{
 			"couldn't bind to server socket",
 			"address already in use",
 			"eaddrinuse",
 		},
 	},
 	{
-		class:   adapters.ErrClassInsufficientMemory,
-		summary: "engine ran out of memory (RAM or VRAM)",
-		markers: []string{
+		Class:   adapters.ErrClassInsufficientMemory,
+		Summary: "engine ran out of memory (RAM or VRAM)",
+		Markers: []string{
 			"out of memory",
-			// Real fork message (ggml.c): "failed to allocate 123.45 MB".
 			"failed to allocate",
 			"cannot allocate memory",
 			"allocation failure",
@@ -550,9 +312,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassUnsupportedDevice,
-		summary: "no usable device or driver for the requested backend",
-		markers: []string{
+		Class:   adapters.ErrClassUnsupportedDevice,
+		Summary: "no usable device or driver for the requested backend",
+		Markers: []string{
 			"no cuda-capable device",
 			"no compatible gpu",
 			"vulkan loader not found",
@@ -562,19 +324,12 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassIncompatibleWeights,
-		summary: "model file set is incompatible with this engine build (unknown architecture, unsupported quant or corrupted weights)",
-		markers: []string{
-			// Real fork message (src/llama.cpp): "unknown model
-			// architecture: '<arch>'".
+		Class:   adapters.ErrClassIncompatibleWeights,
+		Summary: "model file set is incompatible with this engine build (unknown architecture, unsupported quant or corrupted weights)",
+		Markers: []string{
 			"unknown model architecture",
 			"unknown architecture",
-			// Real fork message (ggml.c): "invalid magic characters
-			// 'xxxx'" — NOTE: no ", expected 'GGUF'" suffix like
-			// upstream b13449.
 			"invalid magic",
-			// Real fork messages (src/llama.cpp): "error loading model:
-			// ...", "failed to load model".
 			"error loading model",
 			"failed to load model",
 			"unsupported architecture",
@@ -582,12 +337,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassModelNotFound,
-		summary: "engine could not find or open the model file set",
-		markers: []string{
-			// Real fork message (ggml.c): "failed to open '<path>': 'No
-			// such file or directory'" — NOTE the different spelling vs
-			// upstream b13449 ("failed to open GGUF file '<path>' ...").
+		Class:   adapters.ErrClassModelNotFound,
+		Summary: "engine could not find or open the model file set",
+		Markers: []string{
 			"failed to open '",
 			"no such file or directory",
 			"model not found",
@@ -595,11 +347,9 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassInvalidArgs,
-		summary: "engine rejected the argument vector",
-		markers: []string{
-			// Real fork message (common.cpp): "error: unknown argument:
-			// --no-webui" (the fork rejects upstream-only flags this way).
+		Class:   adapters.ErrClassInvalidArgs,
+		Summary: "engine rejected the argument vector",
+		Markers: []string{
 			"unknown argument",
 			"invalid argument",
 			"error: invalid",
@@ -607,44 +357,10 @@ var errorPatterns = []errorPattern{
 	},
 }
 
-// ParseError implements adapters.Adapter: it classifies a bounded stderr
-// tail from a failed ik_llama.cpp process into one of the frozen error
-// classes (docs/contracts/runtime-adapter.md §8). Only
-// ErrClassAddressInUse is retryable (ephemeral port bind race,
-// ARCHITECTURE.md §7 step 2); every other class is terminal. The bounded
-// stderr tail the classification was derived from is preserved for
-// diagnostics.
 func (a *Adapter) ParseError(stderrTail string) adapters.ClassifiedError {
-	tail := stderrTail
-	if len(tail) > maxStderrTailBytes {
-		tail = tail[len(tail)-maxStderrTailBytes:]
-	}
-	lower := strings.ToLower(tail)
-	for _, p := range errorPatterns {
-		for _, marker := range p.markers {
-			if strings.Contains(lower, marker) {
-				return adapters.ClassifiedError{
-					Class:      p.class,
-					Summary:    p.summary,
-					Retryable:  p.class == adapters.ErrClassAddressInUse,
-					StderrTail: tail,
-				}
-			}
-		}
-	}
-	return adapters.ClassifiedError{
-		Class:      adapters.ErrClassUnknown,
-		Summary:    "unclassified engine failure",
-		StderrTail: tail,
-	}
+	return adapters.ClassifyStderr(stderrTail, errorPatterns)
 }
 
-// TranslateModelID implements adapters.Adapter: BuildCmd passes the
-// workload's PublicModelID as the ik_llama.cpp --alias, so the engine
-// serves exactly that name in the OpenAI-compatible API (its /v1/models
-// lists data[].id = the alias); without an alias the engine names the
-// model "unknown". The mapping is the inverse of that rule (ARCHITECTURE.md
-// §9: "translating the public model ID if the adapter requires it").
 func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 	if w.PublicModelID != "" {
 		return w.PublicModelID
@@ -653,13 +369,4 @@ func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 		return filepath.Base(p)
 	}
 	return publicID
-}
-
-// boundedText truncates s to at most max bytes for one-line diagnostic
-// messages.
-func boundedText(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
 }

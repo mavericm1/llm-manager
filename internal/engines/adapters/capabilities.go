@@ -3,6 +3,7 @@ package adapters
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -175,16 +176,6 @@ func isQuantKV(t string) bool {
 	}
 }
 
-// containsString reports whether list contains s.
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 // orUnknown renders a list for error messages, or "(none)" when empty.
 func orUnknown(list []string) string {
 	if len(list) == 0 {
@@ -198,7 +189,7 @@ func (c Capabilities) CheckModel(engine, format, arch string) error {
 	if format != "" && !c.SupportsFormat(format) {
 		return &ModelMismatchError{modelFormatMismatch(engine, format, c.Formats)}
 	}
-	if arch != "" && c.Architectures != nil && !containsString(c.Architectures, arch) {
+	if arch != "" && c.Architectures != nil && !slices.Contains(c.Architectures, arch) {
 		return &ModelMismatchError{modelArchitectureMismatch(engine, arch, c.Architectures)}
 	}
 	return nil

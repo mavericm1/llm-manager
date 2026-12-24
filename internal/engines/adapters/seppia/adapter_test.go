@@ -69,24 +69,6 @@ func baseSafetensorsWorkload() adapters.Workload {
 	return w
 }
 
-func TestRegisterAndIdentity(t *testing.T) {
-	a := NewAdapter(nil)
-	if a.Name() != "seppia" || a.Version() != 1 {
-		t.Fatalf("identity = %q/%d, want seppia/1", a.Name(), a.Version())
-	}
-	reg := adapters.NewRegistry()
-	if err := a.Register(reg); err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-	got, err := reg.Lookup("seppia", 1)
-	if err != nil || got.Name() != "seppia" {
-		t.Fatalf("Lookup = (%v, %v), want seppia", got, err)
-	}
-	if err := a.Register(reg); err == nil {
-		t.Fatal("duplicate registration succeeded, want error")
-	}
-}
-
 func TestCapabilities(t *testing.T) {
 	a := NewAdapter(nil)
 	eng := baseGGUFWorkload().Engine

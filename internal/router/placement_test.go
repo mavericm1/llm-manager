@@ -48,6 +48,7 @@ func mustPlan(t *testing.T, l *ResourceLedger, req PlacementRequest) PlacementPl
 // model packs onto the same GPU (smallest sufficient free VRAM wins), and
 // a 6 GiB model lands on the still-free GPU 1.
 func TestPlanPlacementTwoRTX3090BestFitPacking(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -110,6 +111,7 @@ func TestPlanPlacementTwoRTX3090BestFitPacking(t *testing.T) {
 // allocations (including one extra-GPU driver context and the host
 // overhead), and translates to a deterministic llama-server tensor-split.
 func TestPlanPlacementTensorSplit36GiB(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -184,6 +186,7 @@ func TestPlanPlacementTensorSplit36GiB(t *testing.T) {
 // (~0.67 / ~0.33), the valid llama-server / ik-llama-server tensor-split
 // args AND the mistralrs layer split.
 func TestPlanPlacementAsymmetric24Plus12(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -250,6 +253,7 @@ func TestPlanPlacementAsymmetric24Plus12(t *testing.T) {
 }
 
 func TestPlanPlacementAllowedGPUs(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -289,6 +293,7 @@ func TestPlanPlacementAllowedGPUs(t *testing.T) {
 }
 
 func TestPlanPlacementCPU(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testHostRAM(64*testGib))
 
 	// Backend "cpu": the whole estimate books on host-ram.
@@ -321,6 +326,7 @@ func TestPlanPlacementCPU(t *testing.T) {
 }
 
 func TestPlanPlacementImpossible(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t,
 		testHostRAM(64*testGib),
 		testGPU(0, 24*testGib),
@@ -342,6 +348,7 @@ func TestPlanPlacementImpossible(t *testing.T) {
 }
 
 func TestPlanPlacementForCapacity(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testHostRAM(64*testGib), testGPU(0, 24*testGib))
 
 	// cuda:0 is fully booked.
@@ -372,6 +379,7 @@ func TestPlanPlacementForCapacity(t *testing.T) {
 }
 
 func TestPlanPlacementHostOverheadConfigurable(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testHostRAM(64*testGib), testGPU(0, 24*testGib))
 
 	plan := mustPlan(t, l, PlacementRequest{
@@ -413,6 +421,7 @@ func TestPlanPlacementHostOverheadConfigurable(t *testing.T) {
 }
 
 func TestPlanPlacementValidation(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testGPU(0, 8*testGib))
 
 	if _, err := PlanPlacement(nil, PlacementRequest{Backend: "cpu", Estimate: est(testGib)}); err == nil {
@@ -430,6 +439,7 @@ func TestPlanPlacementValidation(t *testing.T) {
 }
 
 func TestApplyPlacementToOptionsLlama(t *testing.T) {
+	t.Parallel()
 	single := PlacementPlan{
 		Backend: "cuda",
 		Policy:  PolicySingleFirst,
@@ -514,6 +524,7 @@ func TestApplyPlacementToOptionsLlama(t *testing.T) {
 }
 
 func TestApplyPlacementToOptionsMistralrs(t *testing.T) {
+	t.Parallel()
 	single0 := PlacementPlan{
 		Backend: "cuda",
 		GPUs:    []DeviceSplit{{Device: "cuda:0", GPUIndex: 0, VRAMBytes: 10 * testGib, WeightRatio: 1.0}},
@@ -595,6 +606,7 @@ func TestApplyPlacementToOptionsMistralrs(t *testing.T) {
 }
 
 func TestApplyPlacementToOptionsSeppia(t *testing.T) {
+	t.Parallel()
 	cpu := PlacementPlan{Backend: "cpu"}
 	if _, err := ApplyPlacementToOptions(seppia.AdapterName, adapters.RuntimeOptions{}, cpu); err == nil {
 		t.Error("seppia accepted CPU-only plan, want rejection")
@@ -627,6 +639,7 @@ func TestApplyPlacementToOptionsSeppia(t *testing.T) {
 }
 
 func TestApplyPlacementToOptionsUnknownAdapter(t *testing.T) {
+	t.Parallel()
 	plan := PlacementPlan{Backend: "cuda", GPUs: []DeviceSplit{{Device: "cuda:0", GPUIndex: 0}}}
 	if _, err := ApplyPlacementToOptions("vllm-server", adapters.RuntimeOptions{}, plan); err == nil {
 		t.Error("unknown adapter accepted, want rejection")
@@ -634,6 +647,7 @@ func TestApplyPlacementToOptionsUnknownAdapter(t *testing.T) {
 }
 
 func TestVLLMExclusiveGPU(t *testing.T) {
+	t.Parallel()
 	l := mustNewLedger(t, testGPU(0, 24*testGib), testGPU(1, 24*testGib))
 	p := mustPlan(t, l, PlacementRequest{Backend: "cuda", Estimate: est(testGib)})
 	if _, err := l.TryReserve("first", p.Allocations); err != nil {
@@ -670,6 +684,7 @@ func TestVLLMExclusiveGPU(t *testing.T) {
 }
 
 func TestVLLMPlacementBackends(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"cpu", "metal"} {
 		opts, err := ApplyPlacementToOptions("vllm", adapters.RuntimeOptions{}, PlacementPlan{Backend: backend})
 		if err != nil || len(opts.ExtraArgs) != 0 {

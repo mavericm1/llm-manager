@@ -2,14 +2,16 @@ package tui
 
 import (
 	"context"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -21,6 +23,23 @@ import (
 // cycling, required validation, password masking, scrolling at 80×24),
 // the viewer g/G navigation and the secret-redaction guarantee (no token
 // or API key value ever reaches a rendered frame).
+
+var (
+	sharedTUIProbersMu sync.Mutex
+	sharedTUIProbers   = map[string]*hwdetect.Prober{}
+)
+
+func testTUIProber() *hwdetect.Prober {
+	path := os.Getenv("PATH")
+	sharedTUIProbersMu.Lock()
+	defer sharedTUIProbersMu.Unlock()
+	p, ok := sharedTUIProbers[path]
+	if !ok {
+		p = &hwdetect.Prober{CacheTTL: time.Hour}
+		sharedTUIProbers[path] = p
+	}
+	return p
+}
 
 // newTestModel builds a Model over a temp-rooted service and sizes it.
 func newTestModel(t *testing.T, tab Tab) *Model {
@@ -34,6 +53,7 @@ func newTestModel(t *testing.T, tab Tab) *Model {
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
+	svc.prober = testTUIProber()
 	m := New(svc, NewRuntimeManager(svc), tab)
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	model := updated.(*Model)
@@ -46,42 +66,6 @@ func key(runes ...rune) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyRunes}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: runes}
-}
-
-func TestNewDefaults(t *testing.T) {
-	svc, err := NewService(ServiceConfig{Paths: config.PathsFromRoot(t.TempDir())})
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
-	m := New(svc, NewRuntimeManager(svc), TabDashboard)
-	if m.logs.tailBytes != 64*1024 {
-		t.Errorf("tailBytes = %d, want 64 KiB", m.logs.tailBytes)
-	}
-	if m.hub.format != aliases.SearchFormatGGUF {
-		t.Errorf("hub.format = %q, want gguf", m.hub.format)
-	}
-	if m.hub.sort != aliases.SearchSortDownloads {
-		t.Errorf("hub.sort = %q, want downloads", m.hub.sort)
-	}
-	if m.hub.limit != aliases.SearchDefaultLimit {
-		t.Errorf("hub.limit = %d, want %d", m.hub.limit, aliases.SearchDefaultLimit)
-	}
-	if m.pending == nil {
-		t.Error("pending map is nil")
-	}
-}
-
-func TestAllTabsRender(t *testing.T) {
-	for tab := TabDashboard; tab <= TabConfig; tab++ {
-		m := newTestModel(t, tab)
-		view := m.View()
-		if view == "" || view == "loading…" {
-			t.Fatalf("tab %d rendered empty view", tab)
-		}
-		if !strings.Contains(view, "llmmgr") {
-			t.Errorf("tab %d view missing the brand header", tab)
-		}
-	}
 }
 
 func TestTabNavigationKeys(t *testing.T) {

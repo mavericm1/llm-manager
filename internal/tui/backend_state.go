@@ -202,10 +202,7 @@ func (s *Service) ListAliases() []AliasRow {
 	return out
 }
 
-// SetAlias validates, atomically saves and reloads one alias entry. An
-// empty entry deletes nothing (use DeleteAlias); an entry with an empty
-// HFRef is rejected by the document validation.
-func (s *Service) SetAlias(name string, entry config.AliasEntry) error {
+func (s *Service) mutateAliases(fn func(entries map[string]config.AliasEntry) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := *s.cfg.Aliases
@@ -213,72 +210,50 @@ func (s *Service) SetAlias(name string, entry config.AliasEntry) error {
 	for k, v := range next.Entries {
 		entries[k] = v
 	}
-	entries[name] = entry
+	if err := fn(entries); err != nil {
+		return err
+	}
 	next.Entries = entries
-
 	doc := next
 	if err := config.SaveAliases(s.cfg.Paths.AliasesFile(), &doc); err != nil {
 		return err
 	}
 	s.cfg.Aliases = &doc
 	return nil
+}
+
+// SetAlias validates, atomically saves and reloads one alias entry.
+func (s *Service) SetAlias(name string, entry config.AliasEntry) error {
+	return s.mutateAliases(func(entries map[string]config.AliasEntry) error {
+		entries[name] = entry
+		return nil
+	})
 }
 
 // DeleteAlias removes one alias entry (atomic save + reload).
 func (s *Service) DeleteAlias(name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := *s.cfg.Aliases
-	if _, ok := next.Entries[name]; !ok {
-		return fmt.Errorf("config: alias %q is not configured", name)
-	}
-	entries := make(map[string]config.AliasEntry, len(next.Entries))
-	for k, v := range next.Entries {
-		if k == name {
-			continue
+	return s.mutateAliases(func(entries map[string]config.AliasEntry) error {
+		if _, ok := entries[name]; !ok {
+			return fmt.Errorf("config: alias %q is not configured", name)
 		}
-		entries[k] = v
-	}
-	next.Entries = entries
-
-	doc := next
-	if err := config.SaveAliases(s.cfg.Paths.AliasesFile(), &doc); err != nil {
-		return err
-	}
-	s.cfg.Aliases = &doc
-	return nil
+		delete(entries, name)
+		return nil
+	})
 }
 
-// RenameAlias atomically renames one alias entry: the old name is removed
-// and the new name installed in a SINGLE save, so a failure (e.g. an
-// invalid new name) leaves the document untouched instead of losing the
-// alias (the delete-then-set sequence would not).
+// RenameAlias atomically renames one alias entry in a single save.
 func (s *Service) RenameAlias(oldName, newName string, entry config.AliasEntry) error {
 	if oldName == newName {
 		return s.SetAlias(oldName, entry)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := *s.cfg.Aliases
-	if _, ok := next.Entries[oldName]; !ok {
-		return fmt.Errorf("config: alias %q is not configured", oldName)
-	}
-	entries := make(map[string]config.AliasEntry, len(next.Entries))
-	for k, v := range next.Entries {
-		if k == oldName {
-			continue
+	return s.mutateAliases(func(entries map[string]config.AliasEntry) error {
+		if _, ok := entries[oldName]; !ok {
+			return fmt.Errorf("config: alias %q is not configured", oldName)
 		}
-		entries[k] = v
-	}
-	entries[newName] = entry
-	next.Entries = entries
-
-	doc := next
-	if err := config.SaveAliases(s.cfg.Paths.AliasesFile(), &doc); err != nil {
-		return err
-	}
-	s.cfg.Aliases = &doc
-	return nil
+		delete(entries, oldName)
+		entries[newName] = entry
+		return nil
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -290,78 +265,49 @@ func (s *Service) profilesPath() string {
 	return profiles.DefaultPath(s.cfg.Paths.ConfigHome())
 }
 
-// ListProfiles loads and returns every profile sorted by name.
-func (s *Service) ListProfiles() ([]profiles.Profile, error) {
-	doc, err := profiles.LoadProfiles(s.profilesPath())
-	if err != nil {
-		return nil, err
-	}
-	return profiles.List(doc), nil
-}
-
-// SaveProfile validates, normalizes and atomically saves one profile
-// (REPLACE semantics, like the CLI's profile set).
-func (s *Service) SaveProfile(p profiles.Profile) error {
+func (s *Service) mutateProfiles(fn func(doc map[string]profiles.Profile) error) error {
 	path := s.profilesPath()
 	doc, err := profiles.LoadProfiles(path)
 	if err != nil {
 		return err
 	}
-	if err := profiles.Set(doc, p); err != nil {
+	if err := fn(doc); err != nil {
 		return err
 	}
 	return profiles.SaveProfiles(path, doc)
+}
+
+// SaveProfile validates, normalizes and atomically saves one profile.
+func (s *Service) SaveProfile(p profiles.Profile) error {
+	return s.mutateProfiles(func(doc map[string]profiles.Profile) error {
+		return profiles.Set(doc, p)
+	})
 }
 
 // DeleteProfile removes one profile (atomic save).
 func (s *Service) DeleteProfile(name string) error {
-	path := s.profilesPath()
-	doc, err := profiles.LoadProfiles(path)
-	if err != nil {
-		return err
-	}
-	if err := profiles.Delete(doc, name); err != nil {
-		return err
-	}
-	return profiles.SaveProfiles(path, doc)
+	return s.mutateProfiles(func(doc map[string]profiles.Profile) error {
+		return profiles.Delete(doc, name)
+	})
 }
 
-// RenameProfile atomically renames a profile: the document is loaded, the
-// new profile is validated + installed and the old one removed in a SINGLE
-// save, so a failed validation (e.g. an invalid new name) never loses the
-// old profile (the delete-then-set sequence would not). The replacement
-// profile p carries the (possibly edited) description and options; its
-// Name is overwritten with newName.
+// RenameProfile atomically renames a profile in a single save.
 func (s *Service) RenameProfile(oldName, newName string, p profiles.Profile) error {
 	if oldName == newName {
 		p.Name = newName
 		return s.SaveProfile(p)
 	}
-	path := s.profilesPath()
-	doc, err := profiles.LoadProfiles(path)
-	if err != nil {
-		return err
-	}
-	if _, ok := doc[oldName]; !ok {
-		return fmt.Errorf("profiles: profile %q is not configured", oldName)
-	}
-	if _, exists := doc[newName]; exists {
-		return fmt.Errorf("profiles: profile %q already exists", newName)
-	}
-	p.Name = newName
-	// Set validates the new name AND normalizes the options BEFORE any
-	// mutation is persisted, so an invalid rename leaves the document
-	// untouched.
-	next := make(map[string]profiles.Profile, len(doc))
-	for k, v := range doc {
-		if k != oldName {
-			next[k] = v
+	return s.mutateProfiles(func(doc map[string]profiles.Profile) error {
+		if _, ok := doc[oldName]; !ok {
+			return fmt.Errorf("profiles: profile %q is not configured", oldName)
 		}
-	}
-	if err := profiles.Set(next, p); err != nil {
-		return err
-	}
-	return profiles.SaveProfiles(path, next)
+		if _, exists := doc[newName]; exists {
+			return fmt.Errorf("profiles: profile %q already exists", newName)
+		}
+		p.Name = newName
+		delete(doc, oldName)
+		return profiles.Set(doc, p)
+	})
 }
 
 // ResolveProfileOptions merges the named profile under explicit options
@@ -802,27 +748,6 @@ func benchKeyFor(w adapters.Workload, options adapters.RuntimeOptions, snap hwde
 // ---------------------------------------------------------------------------
 // Logs.
 // ---------------------------------------------------------------------------
-
-// ListLogIDs lists the instance log file identifiers (file stems) in the
-// logs directory, sorted.
-func (s *Service) ListLogIDs() ([]string, error) {
-	entries, err := os.ReadDir(s.effPaths().LogsDir())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("tui: read logs dir: %w", err)
-	}
-	var ids []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
-			continue
-		}
-		ids = append(ids, strings.TrimSuffix(e.Name(), ".log"))
-	}
-	sort.Strings(ids)
-	return ids, nil
-}
 
 // ReadLog reads the tail of one instance log (maxBytes bounds the read) by
 // seeking directly near EOF so tailing large multi-megabyte active logs

@@ -54,78 +54,33 @@ package mistralrs
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 const (
-	// AdapterName is the adapter identifier this implementation registers
-	// under (EngineRef.Adapter).
-	AdapterName = "mistralrs"
-	// AdapterVersion is the frozen runtime adapter contract version this
-	// implementation satisfies (docs/contracts/runtime-adapter.md §12:
-	// the contract is frozen at v1).
+	AdapterName    = "mistralrs"
 	AdapterVersion = 1
 )
 
-const (
-	// maxHealthBodyBytes bounds the /health response body read (64 KiB):
-	// a health probe must never buffer an unbounded body.
-	maxHealthBodyBytes = 64 << 10
-	// maxStderrTailBytes bounds the stderr tail ParseError keeps for
-	// diagnostics. Inputs are already bounded by the supervisor's
-	// diagnostic ring; this is a defensive second bound.
-	maxStderrTailBytes = 64 << 10
-	// maxMessageBytes bounds the body excerpt embedded in HealthResult
-	// messages so probe results stay one-line and small.
-	maxMessageBytes = 256
-)
-
-// Compile-time proof that Adapter satisfies the frozen contract.
 var _ adapters.Adapter = (*Adapter)(nil)
 
-// Adapter implements adapters.Adapter for mistral.rs's mistralrs server.
-// One adapter implementation exists per engine family (ARCHITECTURE.md
-// §7); adapters are resolved by (Name, Version) through
-// adapters.Registry, and the mistralrs record coexists side by side with
-// llama-server and ik-llama-server.
 type Adapter struct {
-	// client is the HTTP client used by HealthCheck. It is never nil
-	// (NewAdapter installs a default).
 	client *http.Client
 }
 
-// NewAdapter returns a mistralrs adapter. client may be nil, in which
-// case a default client with a 5s timeout is used; a supplied client is
-// honored for its transport and timeout, while HealthCheck still enforces
-// the contract's no-redirect policy per probe.
 func NewAdapter(client *http.Client) *Adapter {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	return &Adapter{client: client}
+	return &Adapter{client: adapters.DefaultHTTPClient(client)}
 }
 
-// Register adds the adapter to r under (AdapterName, AdapterVersion).
-// Duplicate (name, version) registrations are rejected by the registry.
 func (a *Adapter) Register(r *adapters.Registry) error {
-	if a == nil {
-		return errors.New("mistralrs adapter: cannot register a nil adapter")
-	}
-	if r == nil {
-		return errors.New("mistralrs adapter: cannot register into a nil registry")
-	}
-	return r.Register(a)
+	return adapters.RegisterAdapter("mistralrs", a, r)
 }
 
 // Name implements adapters.Adapter.
@@ -244,7 +199,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	var workDir string
 	switch format {
 	case "safetensors":
-		snapshotDir, serr := snapshotDirFor(w)
+		snapshotDir, serr := adapters.SnapshotDir(w)
 		if serr != nil {
 			return adapters.CmdSpec{}, fmt.Errorf("mistralrs adapter: %w", serr)
 		}
@@ -334,20 +289,6 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	}, nil
 }
 
-// snapshotDirFor locates the safetensors snapshot directory of a workload:
-// the parent directory of its config.json member. The root config.json is
-// REQUIRED (frozen 3A snapshot sets always carry it; mistral.rs needs it
-// to determine the model type — without it the loader fails with
-// "Auto loader could not determine model type: missing `config.json`").
-func snapshotDirFor(w adapters.Workload) (string, error) {
-	for _, m := range w.Members {
-		if m.Role == adapters.RoleConfig && filepath.Base(m.RelativePath) == "config.json" {
-			return filepath.Dir(m.AbsPath), nil
-		}
-	}
-	return "", fmt.Errorf("workload %q: safetensors workload has no config.json member (a complete safetensors snapshot set requires it)", w.ID)
-}
-
 // ggufFilesFor collects the GGUF weights file paths of a workload in
 // deterministic (sorted) order and returns their shared parent directory.
 // Single GGUF and split GGUF sets are both supported: upstream accepts
@@ -397,144 +338,34 @@ func ggufFilesFor(w adapters.Workload) ([]string, string, error) {
 //   - canceled context → HealthFailed wrapping ctx.Err();
 //   - other terminal 4xx/5xx → HealthFailed.
 func (a *Adapter) HealthCheck(ctx context.Context, endpoint string) adapters.HealthResult {
-	if err := ctx.Err(); err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe canceled: " + err.Error(),
-			Err:     err,
-		}
-	}
-	url := strings.TrimSuffix(endpoint, "/") + "/health"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "invalid health endpoint " + strconv.Quote(endpoint) + ": " + err.Error(),
-			Err:     err,
-		}
-	}
-
-	// Never follow redirects: a redirect from an unrelated listener must
-	// never be interpreted as engine readiness (ARCHITECTURE.md §7 step
-	// 2). The client is copied by value (http.Client is safe to copy; it
-	// holds no locks) so the configured transport and timeout are
-	// preserved while the no-redirect policy is enforced per probe.
-	client := *a.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return adapters.HealthResult{
-				State:   adapters.HealthFailed,
-				Message: "health probe canceled: " + ctxErr.Error(),
-				Err:     ctxErr,
-			}
-		}
-		var opErr *net.OpError
-		if errors.As(err, &opErr) && opErr.Op == "dial" {
-			// Connection refused / dial error: the engine is still
-			// loading or binding its socket — keep polling.
-			return adapters.HealthResult{
-				State:   adapters.HealthLoading,
-				Message: "engine is still binding its socket: " + err.Error(),
-				Err:     err,
-			}
-		}
-		return adapters.HealthResult{
-			State:   adapters.HealthFailed,
-			Message: "health probe failed: " + err.Error(),
-			Err:     err,
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHealthBodyBytes))
-	text := strings.TrimSpace(string(body))
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		if readErr != nil {
-			return adapters.HealthResult{
-				State:      adapters.HealthFailed,
-				Message:    "health probe: unreadable response body: " + readErr.Error(),
-				StatusCode: resp.StatusCode,
-				Err:        readErr,
-			}
-		}
-		msg := "engine is ready"
-		if text != "" {
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthReady,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	case http.StatusServiceUnavailable:
-		// 503 while the model loads: the raw body is the message.
-		msg := "engine is loading"
-		if text != "" {
-			msg = boundedText(text, maxMessageBytes)
-		}
-		return adapters.HealthResult{
-			State:      adapters.HealthLoading,
-			Message:    msg,
-			StatusCode: resp.StatusCode,
-		}
-	default:
-		return adapters.HealthResult{
-			State:      adapters.HealthFailed,
-			Message:    fmt.Sprintf("health probe returned %d: %s", resp.StatusCode, boundedText(text, maxMessageBytes)),
-			StatusCode: resp.StatusCode,
-		}
-	}
+	return adapters.ProbeHealth(ctx, a.client, endpoint, "/health", nil, nil)
 }
 
-// errorPattern is one ordered ParseError classification rule: the first
-// rule whose marker occurs in the (lowercased) stderr tail wins.
-type errorPattern struct {
-	class   adapters.ErrorClass
-	summary string
-	markers []string
-}
-
-// errorPatterns classifies real mistral.rs (Rust/Candle/axum) stderr
-// failures at the pinned v0.9.5 commit. Markers marked (v0.9.5) were
-// captured empirically from the upstream release binary or its source
-// (docs/evidence/3B-mistralrs-audit-report.md). Order matters: the
-// address-in-use check comes first because it is the only retryable class
-// and must win over co-occurring noise; memory comes before device so
-// "CUDA error: out of memory" is not misread as a device problem; model
-// file-set content failures (incompatible weights) come before generic
-// file-open failures (model not found).
-var errorPatterns = []errorPattern{
+var errorPatterns = []adapters.ErrorPattern{
 	{
-		class:   adapters.ErrClassAddressInUse,
-		summary: "port already bound; retry with a fresh ephemeral port",
-		markers: []string{
-			"address already in use", // Rust/OS: "Address already in use (os error 98)"
+		Class:   adapters.ErrClassAddressInUse,
+		Summary: "port already bound; retry with a fresh ephemeral port",
+		Markers: []string{
+			"address already in use",
 			"eaddrinuse",
-			"failed to bind", // v0.9.5: "Failed to bind MCP server to ..." / axum bind failures
+			"failed to bind",
 		},
 	},
 	{
-		class:   adapters.ErrClassInsufficientMemory,
-		summary: "engine ran out of memory (RAM or VRAM)",
-		markers: []string{
-			"out of memory",            // v0.9.5/CUDA: "CUDA error: out of memory"
-			"cuda_error_out_of_memory", // v0.9.5/CUDA: "CUDA_ERROR_OUT_OF_MEMORY"
-			"memory allocation",        // Rust: "memory allocation of N bytes failed"
+		Class:   adapters.ErrClassInsufficientMemory,
+		Summary: "engine ran out of memory (RAM or VRAM)",
+		Markers: []string{
+			"out of memory",
+			"cuda_error_out_of_memory",
+			"memory allocation",
 			"cannot allocate memory",
 			"failed to allocate",
 		},
 	},
 	{
-		class:   adapters.ErrClassUnsupportedDevice,
-		summary: "no usable device or driver for the requested backend",
-		markers: []string{
+		Class:   adapters.ErrClassUnsupportedDevice,
+		Summary: "no usable device or driver for the requested backend",
+		Markers: []string{
 			"no cuda-capable device",
 			"cuda driver",
 			"no compatible gpu",
@@ -545,10 +376,10 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassIncompatibleWeights,
-		summary: "model file set is incompatible with this engine build (unknown architecture, unsupported quant or corrupted weights)",
-		markers: []string{
-			"could not determine model type", // v0.9.5: "Auto loader could not determine model type: missing `config.json` ..."
+		Class:   adapters.ErrClassIncompatibleWeights,
+		Summary: "model file set is incompatible with this engine build (unknown architecture, unsupported quant or corrupted weights)",
+		Markers: []string{
+			"could not determine model type",
 			"unknown model architecture",
 			"unknown architecture",
 			"unsupported architecture",
@@ -559,20 +390,20 @@ var errorPatterns = []errorPattern{
 		},
 	},
 	{
-		class:   adapters.ErrClassModelNotFound,
-		summary: "engine could not find or open the model file set",
-		markers: []string{
-			"does not exist or is not a file", // v0.9.5: "Local quantized model file `...` does not exist or is not a file"
+		Class:   adapters.ErrClassModelNotFound,
+		Summary: "engine could not find or open the model file set",
+		Markers: []string{
+			"does not exist or is not a file",
 			"no such file or directory",
 			"model not found",
 			"could not find model",
 		},
 	},
 	{
-		class:   adapters.ErrClassInvalidArgs,
-		summary: "engine rejected the argument vector",
-		markers: []string{
-			"unexpected argument", // v0.9.5 clap: "error: unexpected argument '--x' found"
+		Class:   adapters.ErrClassInvalidArgs,
+		Summary: "engine rejected the argument vector",
+		Markers: []string{
+			"unexpected argument",
 			"invalid value for",
 			"error: invalid",
 			"invalid argument",
@@ -580,57 +411,12 @@ var errorPatterns = []errorPattern{
 	},
 }
 
-// ParseError implements adapters.Adapter: it classifies a bounded stderr
-// tail from a failed mistralrs process into one of the frozen error
-// classes (docs/contracts/runtime-adapter.md §8). Only
-// ErrClassAddressInUse is retryable (ephemeral port bind race,
-// ARCHITECTURE.md §7 step 2); every other class is terminal. The bounded
-// stderr tail the classification was derived from is preserved for
-// diagnostics.
 func (a *Adapter) ParseError(stderrTail string) adapters.ClassifiedError {
-	tail := stderrTail
-	if len(tail) > maxStderrTailBytes {
-		tail = tail[len(tail)-maxStderrTailBytes:]
-	}
-	lower := strings.ToLower(tail)
-	for _, p := range errorPatterns {
-		for _, marker := range p.markers {
-			if strings.Contains(lower, marker) {
-				return adapters.ClassifiedError{
-					Class:      p.class,
-					Summary:    p.summary,
-					Retryable:  p.class == adapters.ErrClassAddressInUse,
-					StderrTail: tail,
-				}
-			}
-		}
-	}
-	return adapters.ClassifiedError{
-		Class:      adapters.ErrClassUnknown,
-		Summary:    "unclassified engine failure",
-		StderrTail: tail,
-	}
+	return adapters.ClassifyStderr(stderrTail, errorPatterns)
 }
 
-// servedModelID is the fixed model ID mistralrs serve reports for its
-// single resident model (verified in mistralrs-server-core/src/handlers.rs
-// at the pinned commit: /v1/models lists the resident model as "default").
 const servedModelID = "default"
 
-// TranslateModelID implements adapters.Adapter: mistralrs serve names its
-// resident model "default" regardless of the source path (verified), and
-// v0.9.5 has no alias flag; the router translates the public model ID
-// onto that fixed ID (ARCHITECTURE.md §9: "translating the public model
-// ID if the adapter requires it").
 func (*Adapter) TranslateModelID(_ string, _ adapters.Workload) string {
 	return servedModelID
-}
-
-// boundedText truncates s to at most max bytes for one-line diagnostic
-// messages.
-func boundedText(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
 }

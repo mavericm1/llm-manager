@@ -1,18 +1,18 @@
 package profiles
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
@@ -194,101 +194,19 @@ func List(profiles map[string]Profile) []Profile {
 
 // toTOMLOptions converts contract options into the TOML mirror.
 func toTOMLOptions(opts adapters.RuntimeOptions) tomlOptions {
-	out := tomlOptions{
-		ContextSize:    opts.ContextSize,
-		Threads:        opts.Threads,
-		GPULayers:      opts.GPULayers,
-		ParallelSlots:  opts.ParallelSlots,
-		BatchSize:      opts.BatchSize,
-		FlashAttention: opts.FlashAttention,
-		KVCacheTypeK:   opts.KVCacheTypeK,
-		KVCacheTypeV:   opts.KVCacheTypeV,
-		Embeddings:     opts.Embeddings,
-		Vision:         opts.Vision,
-	}
-	if opts.ExtraArgs != nil {
-		out.ExtraArgs = make([]string, len(opts.ExtraArgs))
-		copy(out.ExtraArgs, opts.ExtraArgs)
-	}
+	out := tomlOptions(opts)
+	out.ExtraArgs = slices.Clone(opts.ExtraArgs)
 	return out
 }
 
 // fromTOMLOptions converts the TOML mirror back into contract options.
 // The returned options never alias the TOML slice.
 func fromTOMLOptions(t tomlOptions) adapters.RuntimeOptions {
-	out := adapters.RuntimeOptions{
-		ContextSize:    t.ContextSize,
-		Threads:        t.Threads,
-		GPULayers:      t.GPULayers,
-		ParallelSlots:  t.ParallelSlots,
-		BatchSize:      t.BatchSize,
-		FlashAttention: t.FlashAttention,
-		KVCacheTypeK:   t.KVCacheTypeK,
-		KVCacheTypeV:   t.KVCacheTypeV,
-		Embeddings:     t.Embeddings,
-		Vision:         t.Vision,
-	}
-	if t.ExtraArgs != nil {
-		out.ExtraArgs = make([]string, len(t.ExtraArgs))
-		copy(out.ExtraArgs, t.ExtraArgs)
-	}
+	out := adapters.RuntimeOptions(t)
+	out.ExtraArgs = slices.Clone(t.ExtraArgs)
 	return out
 }
 
-// writeFileAtomic writes data to path atomically: sibling temp file in
-// the same directory, fsync the temp file, rename over the target, fsync
-// the parent directory so the rename is durable. The temp file is removed
-// on any error, so no stray .tmp files survive (same discipline as
-// store.WriteJSONAtomic, for TOML bytes instead of JSON).
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("profiles: create dir %s: %w", dir, err)
-	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%s", filepath.Base(path), os.Getpid(), randToken())
-	tmpPath := filepath.Join(dir, tmp)
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return fmt.Errorf("profiles: create temp file: %w", err)
-	}
-	err = func() error {
-		if _, err := f.Write(data); err != nil {
-			return fmt.Errorf("profiles: write temp file: %w", err)
-		}
-		if err := f.Sync(); err != nil {
-			return fmt.Errorf("profiles: fsync temp file: %w", err)
-		}
-		return f.Close()
-	}()
-	if err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("profiles: rename %s -> %s: %w", tmp, path, err)
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("profiles: open dir %s for fsync: %w", dir, err)
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return fmt.Errorf("profiles: fsync dir %s: %w", dir, err)
-	}
-	if err := d.Close(); err != nil {
-		return fmt.Errorf("profiles: close dir %s: %w", dir, err)
-	}
-	return nil
-}
-
-func randToken() string {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand never fails on Linux; fall back to a timestamp so
-		// uniqueness still holds in practice.
-		return fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b[:])
+	return config.WriteFileAtomic("profiles", path, data)
 }

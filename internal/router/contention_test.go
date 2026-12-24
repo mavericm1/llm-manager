@@ -225,6 +225,7 @@ type stormMetrics struct {
 //   - after Router.Close: InvariantCheck() == nil, ReservedBytes == 0 on
 //     EVERY device and zero surviving active handles.
 func TestMixedEngineChaosContention(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t,
 		testGPU(0, 24*testGib),
 		testGPU(1, 24*testGib),
@@ -673,6 +674,7 @@ func singleGPUEstimate(weights, kv uint64) *hwdetect.MemoryEstimate {
 // engine then crashes and the ledger immediately releases BOTH GPUs
 // (ReservedBytes == 0), and the single-GPU models recover cleanly.
 func TestMultiGPUSplitEvictionAndRecovery(t *testing.T) {
+	t.Parallel()
 	ledger := mustNewLedger(t,
 		testGPU(0, 24*testGib),
 		testGPU(1, 24*testGib),

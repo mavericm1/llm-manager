@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	llmmanager "github.com/mavericm1/llm-manager"
@@ -15,20 +16,22 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
-// ---------------------------------------------------------------------------
-// Embedded recipe catalog: DiscoverRecipes over the REAL embedded FS,
-// LookupRecipe, SyncKnownRecipes, EvaluateRecipeCompatibility and
-// InstallFromPrebuiltRecipeFS.
-// ---------------------------------------------------------------------------
+var (
+	embeddedCatalogOnce    sync.Once
+	embeddedCatalogEntries []RecipeEntry
+	embeddedCatalogErr     error
+)
 
-// embeddedCatalog discovers the REAL shipped catalog from the embedded FS.
+// embeddedCatalog discovers the REAL shipped catalog from the embedded FS once.
 func embeddedCatalog(t *testing.T) []RecipeEntry {
 	t.Helper()
-	entries, err := DiscoverRecipes(llmmanager.EmbeddedRecipes, "recipes")
-	if err != nil {
-		t.Fatalf("DiscoverRecipes(embedded): %v", err)
+	embeddedCatalogOnce.Do(func() {
+		embeddedCatalogEntries, embeddedCatalogErr = DiscoverRecipes(llmmanager.EmbeddedRecipes, "recipes")
+	})
+	if embeddedCatalogErr != nil {
+		t.Fatalf("DiscoverRecipes(embedded): %v", embeddedCatalogErr)
 	}
-	return entries
+	return embeddedCatalogEntries
 }
 
 func countMode(entries []RecipeEntry, mode string) int {

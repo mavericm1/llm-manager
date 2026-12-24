@@ -9,7 +9,6 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
-	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 )
 
@@ -56,7 +55,7 @@ func seedBenchRecord(t *testing.T, app *App, key bench.BenchmarkKey, opts adapte
 // ResolveWorkload and the bench command do.
 func hostFingerprint(t *testing.T) string {
 	t.Helper()
-	snap, err := hwdetect.NewProber().Detect(context.Background())
+	snap, err := testCLIProber().Detect(context.Background())
 	if err != nil {
 		t.Fatalf("detect hardware: %v", err)
 	}

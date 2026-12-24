@@ -369,38 +369,13 @@ func (m *Model) updateEnginesInstalled(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "W":
 		return m, m.openUpdateConfirm("", "")
 	case "A": // promote / activate
-		if !ok {
-			m.setStatusErr("no engine selected")
-			return m, nil
-		}
-		svc := m.svc
-		digest := view.Install.Digest
-		return m, m.startJob("promote", func(ctx context.Context, _ jobEmitter) (any, error) {
-			return nil, svc.PromoteEngine(ctx, digest)
-		}, func(_ any, err error) tea.Cmd {
-			if err != nil {
-				m.setStatusErr("promote: %v", err)
-				return nil
-			}
-			m.setStatus("Activated %s", ShortDigest(digest))
-			return m.refreshEngineCatalog()
+		return m, m.runSelectedEngineJob(ok, "promote", func(ctx context.Context) (string, error) {
+			return fmt.Sprintf("Activated %s", ShortDigest(view.Install.Digest)), m.svc.PromoteEngine(ctx, view.Install.Digest)
 		})
 	case "D": // deactivate family
-		if !ok {
-			m.setStatusErr("no engine selected")
-			return m, nil
-		}
-		svc := m.svc
-		in := view.Install
-		return m, m.startJob("deactivate", func(ctx context.Context, _ jobEmitter) (any, error) {
-			return nil, svc.DeactivateEngine(ctx, in.Name, in.Variant)
-		}, func(_ any, err error) tea.Cmd {
-			if err != nil {
-				m.setStatusErr("deactivate: %v", err)
-				return nil
-			}
-			m.setStatus("deactivated %s/%s", in.Name, in.Variant)
-			return m.refreshEngineCatalog()
+		return m, m.runSelectedEngineJob(ok, "deactivate", func(ctx context.Context) (string, error) {
+			in := view.Install
+			return fmt.Sprintf("deactivated %s/%s", in.Name, in.Variant), m.svc.DeactivateEngine(ctx, in.Name, in.Variant)
 		})
 	case "d", "delete", "backspace": // delete installed engine
 		if !ok {
@@ -409,56 +384,20 @@ func (m *Model) updateEnginesInstalled(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.openRemoveEngineConfirm(view)
 	case "p": // pin
-		if !ok {
-			m.setStatusErr("no engine selected")
-			return m, nil
-		}
-		svc := m.svc
-		in := view.Install
-		return m, m.startJob("pin", func(ctx context.Context, _ jobEmitter) (any, error) {
-			return nil, svc.PinEngine(ctx, in.Name, in.Variant, in.Digest)
-		}, func(_ any, err error) tea.Cmd {
-			if err != nil {
-				m.setStatusErr("pin: %v", err)
-				return nil
-			}
-			m.setStatus("pinned %s/%s", in.Name, in.Variant)
-			return m.refreshEngineCatalog()
+		return m, m.runSelectedEngineJob(ok, "pin", func(ctx context.Context) (string, error) {
+			in := view.Install
+			return fmt.Sprintf("pinned %s/%s", in.Name, in.Variant), m.svc.PinEngine(ctx, in.Name, in.Variant, in.Digest)
 		})
 	case "u": // unpin the family
-		if !ok {
-			m.setStatusErr("no engine selected")
-			return m, nil
-		}
-		svc := m.svc
-		in := view.Install
-		return m, m.startJob("unpin", func(ctx context.Context, _ jobEmitter) (any, error) {
-			return nil, svc.UnpinEngine(ctx, in.Name, in.Variant)
-		}, func(_ any, err error) tea.Cmd {
-			if err != nil {
-				m.setStatusErr("unpin: %v", err)
-				return nil
-			}
-			m.setStatus("unpinned %s/%s", in.Name, in.Variant)
-			return m.refreshEngineCatalog()
+		return m, m.runSelectedEngineJob(ok, "unpin", func(ctx context.Context) (string, error) {
+			in := view.Install
+			return fmt.Sprintf("unpinned %s/%s", in.Name, in.Variant), m.svc.UnpinEngine(ctx, in.Name, in.Variant)
 		})
 	case "b": // rollback
-		if !ok {
-			m.setStatusErr("no engine selected")
-			return m, nil
-		}
-		svc := m.svc
-		in := view.Install
-		return m, m.startJob("rollback", func(ctx context.Context, _ jobEmitter) (any, error) {
-			return svc.RollbackEngine(ctx, in.Name, in.Variant)
-		}, func(value any, err error) tea.Cmd {
-			if err != nil {
-				m.setStatusErr("rollback: %v", err)
-				return nil
-			}
-			digest, _ := value.(string)
-			m.setStatus("Rolled back %s/%s → %s", in.Name, in.Variant, ShortDigest(digest))
-			return m.refreshEngineCatalog()
+		return m, m.runSelectedEngineJob(ok, "rollback", func(ctx context.Context) (string, error) {
+			in := view.Install
+			digest, err := m.svc.RollbackEngine(ctx, in.Name, in.Variant)
+			return fmt.Sprintf("Rolled back %s/%s → %s", in.Name, in.Variant, ShortDigest(digest)), err
 		})
 	case "x": // export bundle
 		return m, m.openExportForm()
@@ -1012,4 +951,23 @@ func (m *Model) viewEngines() string {
 	return pane("Recipe Catalog (engine recipes)", true, header+renderTable(
 		[]string{"recipe", "mode", "backend", "linkage", "version", "rev", "host compat"},
 		rows, m.engines.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
+}
+
+func (m *Model) runSelectedEngineJob(selected bool, action string, fn func(context.Context) (string, error)) tea.Cmd {
+	if !selected {
+		m.setStatusErr("no engine selected")
+		return nil
+	}
+	return m.startJob(action, func(ctx context.Context, _ jobEmitter) (any, error) {
+		return fn(ctx)
+	}, func(value any, err error) tea.Cmd {
+		if err != nil {
+			m.setStatusErr("%s: %v", action, err)
+			return nil
+		}
+		if msg, _ := value.(string); msg != "" {
+			m.setStatus("%s", msg)
+		}
+		return m.refreshEngineCatalog()
+	})
 }

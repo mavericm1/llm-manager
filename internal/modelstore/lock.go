@@ -4,17 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
-	"time"
-)
 
-// modelLockPollInterval is how often a contended model lock re-checks the
-// context while waiting for the OS flock.
-const modelLockPollInterval = 5 * time.Millisecond
+	"github.com/mavericm1/llm-manager/internal/store"
+)
 
 // ModelLock is a per-model flock under
 // <state>/locks/model-<sha256(org/repo@rev)>.lock. It serializes mutations
@@ -45,40 +39,13 @@ func (m *Manager) LockModel(ctx context.Context, org, repo, rev string) (*ModelL
 // file is <locksDir>/model-<sha256(key)>.lock; the key is hashed so any
 // safe or long identity maps to a fixed-size, filename-safe lock name.
 func acquireModelLock(ctx context.Context, locksDir, key string) (*ModelLock, error) {
-	if err := ctx.Err(); err != nil {
+	sum := sha256.Sum256([]byte(key))
+	path := filepath.Join(locksDir, "model-"+hex.EncodeToString(sum[:])+".lock")
+	f, err := store.AcquireFileLock(ctx, path, true)
+	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(key))
-	name := "model-" + hex.EncodeToString(sum[:]) + ".lock"
-	if err := os.MkdirAll(locksDir, 0o755); err != nil {
-		return nil, fmt.Errorf("modelstore: create locks dir: %w", err)
-	}
-	path := filepath.Join(locksDir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("modelstore: open model lock %s: %w", path, err)
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return &ModelLock{path: path, file: f}, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
-			_ = f.Close()
-			return nil, fmt.Errorf("modelstore: flock %s: %w", path, err)
-		}
-		// Contended: wait briefly and re-check cancellation.
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, fmt.Errorf("modelstore: acquire model lock %s: %w", path, ctx.Err())
-		case <-time.After(modelLockPollInterval):
-		}
-	}
+	return &ModelLock{path: path, file: f}, nil
 }
 
 // Path returns the lock file path.
@@ -90,7 +57,6 @@ func (l *ModelLock) Unlock() {
 	if l == nil || l.file == nil {
 		return
 	}
-	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
-	_ = l.file.Close()
+	store.ReleaseFileLock(l.file)
 	l.file = nil
 }

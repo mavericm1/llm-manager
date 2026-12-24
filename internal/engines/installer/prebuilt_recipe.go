@@ -213,17 +213,10 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	defer release()
 
 	// Step 5: pin fast-fail + idempotent reuse.
-	if opts.Activate && !opts.Force {
-		doc, rerr := in.Stores.EngineInventory().Read(ctx)
-		if rerr != nil {
-			return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", rerr)
-		}
-		if ptr, ok := doc.Pointers[artifact.Name+"/"+artifact.Variant]; ok &&
-			ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && ptr.ActiveDigest != "" {
-			return store.EngineInstall{}, fmt.Errorf("%w: %s/%s is pinned to %s", ErrPinnedConflict, artifact.Name, artifact.Variant, ptr.PinnedDigest)
-		}
+	if err := in.checkPinConflict(ctx, artifact.Name, artifact.Variant, digest, opts.Activate, opts.Force); err != nil {
+		return store.EngineInstall{}, err
 	}
-	if existing, done, ierr := in.prebuiltIdempotent(ctx, digest, opts); ierr != nil || done {
+	if existing, done, ierr := in.reuseInstalledDigest(ctx, digest, opts.Activate, opts.Force); ierr != nil || done {
 		return existing, ierr
 	}
 
@@ -265,41 +258,16 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 	}
 
 	// Steps 7–9: stage, verify, patch, promote, commit.
-	now := time.Now().UTC()
-	if in.Now != nil {
-		now = in.Now().UTC()
-	}
+	now := in.nowUTC()
 	staged, execSHA, _, serr := in.stagePrebuilt(ctx, artifact, recipe, asset.path, companionPaths, now, opts.SkipNixOSPatch)
 	if serr != nil {
 		return store.EngineInstall{}, serr
 	}
 
 	version := VersionString(artifact)
-	installDir, err := in.Paths.EngineInstallDir(artifact.Name, artifact.Variant, version, digest)
+	installDir, promoted, err := in.promoteStagedDir(staged, artifact.Name, artifact.Variant, version, digest, artifact.Linkage)
 	if err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: resolve install dir: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(installDir), 0o755); err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: create parent of %s: %w", installDir, err)
-	}
-	promoted := false
-	if _, statErr := os.Stat(installDir); statErr == nil {
-		if artifact.Linkage == store.LinkageManagedPython {
-			// A verified inventory match already returned above. Never
-			// adopt an untracked environment at the expected location.
-			_ = os.RemoveAll(staged)
-			return store.EngineInstall{}, fmt.Errorf("installer: untracked managed runtime at %s", installDir)
-		}
-		// A concurrent/prior run already published this exact digest:
-		// drop the staging copy and reuse the published install.
-		_ = os.RemoveAll(staged)
-	} else if err := os.Rename(staged, installDir); err != nil {
-		_ = os.RemoveAll(staged)
-		return store.EngineInstall{}, fmt.Errorf("installer: promote staged prebuilt install to %s: %w", installDir, err)
-	} else {
-		promoted = true
+		return store.EngineInstall{}, err
 	}
 
 	record, err := in.commitPrebuiltRecipe(ctx, recipe, artifact, digest, version, installDir, execSHA, now, opts)
@@ -310,31 +278,6 @@ func (in *Installer) InstallFromPrebuiltRecipe(ctx context.Context, variantTOMLP
 		return store.EngineInstall{}, err
 	}
 	return record, nil
-}
-
-// prebuiltIdempotent returns the existing record when this exact digest
-// is already installed and verified on disk, optionally applying the
-// activation rules. It reports done=true when the caller can return
-// immediately.
-func (in *Installer) prebuiltIdempotent(ctx context.Context, digest string, opts PrebuiltRecipeOptions) (store.EngineInstall, bool, error) {
-	doc, err := in.Stores.EngineInventory().Read(ctx)
-	if err != nil {
-		return store.EngineInstall{}, false, fmt.Errorf("installer: read engineInventory: %w", err)
-	}
-	existing, ok := doc.Installs[digest]
-	if !ok {
-		return store.EngineInstall{}, false, nil
-	}
-	if err := verifyInstalledExecutable(existing); err != nil {
-		return store.EngineInstall{}, false, fmt.Errorf("installer: existing prebuilt install %s failed verification: %w", digest, err)
-	}
-	if !opts.Activate {
-		return existing, true, nil
-	}
-	if err := in.activateDigest(ctx, existing.Name, existing.Variant, digest, InstallOptions{Force: opts.Force}); err != nil {
-		return store.EngineInstall{}, false, err
-	}
-	return existing, true, nil
 }
 
 // resolvedAsset is one resolved (downloaded or locally supplied) main
@@ -351,91 +294,38 @@ type resolvedAsset struct {
 func (in *Installer) resolvePrebuiltAsset(ctx context.Context, artifact store.RegistryArtifact, opts PrebuiltRecipeOptions) (resolvedAsset, error) {
 	if strings.TrimSpace(opts.LocalAssetPath) != "" {
 		p := opts.LocalAssetPath
-		fi, err := os.Lstat(p)
+		size, err := verifyLocalRegularFile(p, artifact.SHA256, "local asset "+p)
 		if err != nil {
-			return resolvedAsset{}, fmt.Errorf("installer: local asset %s: %w", p, err)
+			return resolvedAsset{}, err
 		}
-		if !fi.Mode().IsRegular() {
-			return resolvedAsset{}, fmt.Errorf("installer: local asset %s is not a regular file", p)
-		}
-		got, err := hashFileSHA256(p)
-		if err != nil {
-			return resolvedAsset{}, fmt.Errorf("installer: hash local asset %s: %w", p, err)
-		}
-		if got != artifact.SHA256 {
-			return resolvedAsset{}, fmt.Errorf("%w: local asset %s: recipe pins %s, file hashes to %s", ErrExecutableDigestMismatch, p, artifact.SHA256, got)
-		}
-		return resolvedAsset{path: p, size: fi.Size(), cleanup: func() {}}, nil
+		return resolvedAsset{path: p, size: size, cleanup: func() {}}, nil
 	}
 	if in.Downloads == nil {
 		return resolvedAsset{}, errors.New("installer: no asset source: pass --asset <local-file> or configure the download client")
 	}
-	destDir := in.Paths.DownloadsCacheDir()
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return resolvedAsset{}, fmt.Errorf("installer: create downloads cache dir: %w", err)
-	}
-	ext := ".bin"
-	if artifact.ArchiveFormat != FormatRaw {
-		ext = "." + artifact.ArchiveFormat
-	}
-	dest := filepath.Join(destDir, fmt.Sprintf("engine-prebuilt-%s%s", artifact.SHA256, ext))
-	res, err := in.Downloads.Download(ctx, download.Request{
-		URLs:           artifact.URLs,
-		DestPath:       dest,
-		BookkeepingDir: destDir,
-		ExpectedSHA256: artifact.SHA256,
-		RequireSHA256:  true,
-		OnProgress:     opts.OnProgress,
-	})
+	name := fmt.Sprintf("engine-prebuilt-%s%s", artifact.SHA256, archiveExt(artifact.ArchiveFormat))
+	res, err := in.downloadVerifiedAsset(ctx, artifact.URLs, name, artifact.SHA256, 0, opts.OnProgress)
 	if err != nil {
 		return resolvedAsset{}, fmt.Errorf("installer: download prebuilt asset %s/%s %s: %w", artifact.Name, artifact.Variant, artifact.SHA256, err)
 	}
 	return resolvedAsset{path: res.DestPath, size: res.Size, cleanup: func() { _ = os.Remove(res.DestPath) }}, nil
 }
 
-// downloadPrebuiltCompanion verifies one companion archive through the
-// 1D client (full SHA-256 verification; the recipe contract pins no
-// companion size) into the downloads cache. onProgress (may be nil) is
-// forwarded into the download request.
 func (in *Installer) downloadPrebuiltCompanion(ctx context.Context, artifact store.RegistryArtifact, index int, comp store.CompanionArchive, onProgress func(download.ProgressEvent)) (string, int64, error) {
 	if in.Downloads == nil {
 		return "", 0, fmt.Errorf("installer: companion %d of %s/%s has no local file and no download client is configured", index, artifact.Name, artifact.Variant)
 	}
-	destDir := in.Paths.DownloadsCacheDir()
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return "", 0, fmt.Errorf("installer: create downloads cache dir: %w", err)
-	}
-	dest := filepath.Join(destDir, fmt.Sprintf("engine-prebuilt-companion-%s-%d.%s", artifact.SHA256, index, comp.ArchiveFormat))
-	res, err := in.Downloads.Download(ctx, download.Request{
-		URLs:           comp.URLs,
-		DestPath:       dest,
-		BookkeepingDir: destDir,
-		ExpectedSHA256: comp.SHA256,
-		RequireSHA256:  true,
-		OnProgress:     onProgress,
-	})
+	name := fmt.Sprintf("engine-prebuilt-companion-%s-%d.%s", artifact.SHA256, index, comp.ArchiveFormat)
+	res, err := in.downloadVerifiedAsset(ctx, comp.URLs, name, comp.SHA256, 0, onProgress)
 	if err != nil {
 		return "", 0, fmt.Errorf("installer: download companion %d of %s/%s %s: %w", index, artifact.Name, artifact.Variant, comp.SHA256, err)
 	}
 	return res.DestPath, res.Size, nil
 }
 
-// verifyLocalCompanion checks that a locally supplied companion file is a
-// regular file hashing to the pinned SHA-256.
 func verifyLocalCompanion(path, wantSHA256 string, index int) (string, error) {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("installer: companion file %d (%s): %w", index, path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("installer: companion file %d (%s) is not a regular file", index, path)
-	}
-	got, err := hashFileSHA256(path)
-	if err != nil {
-		return "", fmt.Errorf("installer: hash companion file %d (%s): %w", index, path, err)
-	}
-	if got != wantSHA256 {
-		return "", fmt.Errorf("%w: companion file %d (%s): recipe pins %s, file hashes to %s", ErrExecutableDigestMismatch, index, path, wantSHA256, got)
+	if _, err := verifyLocalRegularFile(path, wantSHA256, fmt.Sprintf("companion file %d (%s)", index, path)); err != nil {
+		return "", err
 	}
 	return path, nil
 }
@@ -636,29 +526,7 @@ func (in *Installer) commitPrebuiltRecipe(ctx context.Context, recipe *parsedPre
 		record.PythonInputSHA256 = append(record.PythonInputSHA256, artifact.SHA256, lockDigest)
 	}
 	err = in.Stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
-		if doc.Installs == nil {
-			doc.Installs = map[string]store.EngineInstall{}
-		}
-		doc.Installs[digest] = record
-		key := artifact.Name + "/" + artifact.Variant
-		if doc.Pointers == nil {
-			doc.Pointers = map[string]store.EnginePointer{}
-		}
-		ptr := doc.Pointers[key]
-		if ptr.ActiveDigest == "" {
-			// First install for this family: it becomes active.
-			ptr.ActiveDigest = digest
-		} else if opts.Activate {
-			if ptr.PinnedDigest != "" && ptr.PinnedDigest != digest && !opts.Force {
-				return fmt.Errorf("%w: %s is pinned to %s", ErrPinnedConflict, key, ptr.PinnedDigest)
-			}
-			if ptr.ActiveDigest != digest {
-				ptr.LastKnownGoodDigest = ptr.ActiveDigest
-			}
-			ptr.ActiveDigest = digest
-		}
-		doc.Pointers[key] = ptr
-		return nil
+		return applyInstallRecord(doc, artifact.Name+"/"+artifact.Variant, digest, record, opts.Activate, opts.Force, false)
 	})
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("installer: commit engineInventory: %w", err)

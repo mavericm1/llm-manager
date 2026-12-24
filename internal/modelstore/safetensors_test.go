@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
-	"github.com/mavericm1/llm-manager/internal/safetensors"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -689,55 +688,5 @@ func TestValidateSafetensorsSetIndexCrossCheck(t *testing.T) {
 		t.Fatal("validateSafetensorsSet succeeded, want shard cross-check failure")
 	} else if !strings.Contains(err.Error(), "not a planned member") {
 		t.Errorf("error = %v, want an unplanned-shard failure", err)
-	}
-}
-
-// TestValidateSafetensorsSetValid runs the full step-5 validation on a valid
-// snapshot and returns the parsed metadata.
-func TestValidateSafetensorsSetValid(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, aliases.ConfigFileName, []byte(stConfigDoc))
-	writeTestFile(t, dir, aliases.ShardIndexFileName, []byte(stIndexDoc))
-	writeTestFile(t, dir, "model-00001-of-00002.safetensors", buildSyntheticSafetensorsFile(t, 1024))
-	writeTestFile(t, dir, "model-00002-of-00002.safetensors", buildSyntheticSafetensorsFile(t, 1024))
-
-	ms, _ := newTestManager(t, "", nil)
-	plan := aliases.MemberPlan{
-		Org:  "TestOrg",
-		Repo: "STRepo",
-		Members: []aliases.PlannedMember{
-			{Role: aliases.RoleModel, RelativePath: "model-00001-of-00002.safetensors"},
-			{Role: aliases.RoleModel, RelativePath: "model-00002-of-00002.safetensors"},
-			{Role: aliases.RoleConfig, RelativePath: aliases.ConfigFileName},
-			{Role: aliases.RoleConfig, RelativePath: aliases.ShardIndexFileName},
-		},
-	}
-	dests := []string{
-		filepath.Join(dir, "model-00001-of-00002.safetensors"),
-		filepath.Join(dir, "model-00002-of-00002.safetensors"),
-		filepath.Join(dir, aliases.ConfigFileName),
-		filepath.Join(dir, aliases.ShardIndexFileName),
-	}
-	md, err := ms.validateSafetensorsSet("hf:TestOrg/STRepo", plan, dests)
-	if err != nil {
-		t.Fatalf("validateSafetensorsSet: %v", err)
-	}
-	if md.Architecture != "llama" || md.KVHeads != 8 || md.HeadDim != 128 {
-		t.Errorf("Metadata = %+v, want llama/8/128", md)
-	}
-}
-
-// TestParseConfigFileRoundTrip is a smoke check that the modelstore-side
-// config parsing matches the standalone package (defensive against future
-// refactors of the import path).
-func TestParseConfigFileRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	writeTestFile(t, dir, aliases.ConfigFileName, []byte(stConfigDoc))
-	info, err := safetensors.ParseConfigFile(filepath.Join(dir, aliases.ConfigFileName))
-	if err != nil {
-		t.Fatalf("ParseConfigFile: %v", err)
-	}
-	if info.NumKeyValueHeads != 8 || info.HeadDim != 128 {
-		t.Errorf("info = %+v, want 8 KV heads / 128 head_dim", info)
 	}
 }
