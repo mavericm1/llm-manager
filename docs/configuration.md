@@ -61,6 +61,8 @@ The timeout and capacity overrides below use zero to select defaults.
 | `max_queue` | 32 | Waiting requests |
 | `max_body_mb` | 16 MiB | Individual request limit |
 
+OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.
+
 Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. Both remote URLs require HTTPS. The token and API key fields name environment variables (note that the historical default `router.api_key_env` is `LLMGR_ROUTER_API_KEY` with one `M`, while the direct CLI fallback is `LLMMGR_API_KEY` with two `M`s; `LLMMGR_ROUTER_API_KEY` is also accepted when `api_key_env` is left at its default). Keep secret values outside TOML.
 
 Optional absolute directory overrides are `data_dir`, `models_dir`, `engines_dir`, `cache_dir`, `state_dir` and `logs_dir`. Changing a path does not migrate files. Stop the manager and move the corresponding data before switching paths.

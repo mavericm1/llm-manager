@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,12 +38,16 @@ type inferMessage struct {
 // inferModelInfo is one model entry discovered from GET <endpoint>/v1/models.
 type inferModelInfo struct {
 	ID           string
-	Status       string   // e.g. "ready", "unloaded", "loading", "missing" (empty for raw engines)
+	Status       string // e.g. "ready", "unloaded", "loading", "missing" (empty for raw engines)
+	Endpoints    []string
 	Capabilities []string // e.g. ["completion"], ["image_generation"]
 }
 
 // supportsChat reports whether the model can handle /v1/chat/completions.
 func (mi inferModelInfo) supportsChat() bool {
+	if len(mi.Endpoints) > 0 {
+		return slices.Contains(mi.Endpoints, "/v1/chat/completions")
+	}
 	if len(mi.Capabilities) == 0 {
 		return true
 	}
@@ -298,6 +303,7 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 		Data []struct {
 			ID           string   `json:"id"`
 			Status       string   `json:"status"`
+			Endpoints    []string `json:"endpoints"`
 			Capabilities []string `json:"capabilities"`
 		} `json:"data"`
 	}
@@ -311,6 +317,7 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 				ID:           id,
 				Status:       strings.TrimSpace(item.Status),
 				Capabilities: item.Capabilities,
+				Endpoints:    item.Endpoints,
 			})
 		}
 	}
@@ -571,6 +578,12 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 		}
 		if info.Status != "" {
 			hint += " · " + info.Status
+		}
+		for _, path := range info.Endpoints {
+			switch path {
+			case "/v1/responses", "/v1/messages", "/v1/messages/count_tokens":
+				hint += " · " + strings.TrimPrefix(path, "/v1/")
+			}
 		}
 		actions = append(actions, paletteAction{
 			Title: info.ID,

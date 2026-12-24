@@ -27,6 +27,7 @@ import (
 // is an atomic.Uint64: increments happen from request goroutines, the
 // scheduler and the catalog reload path without any lock.
 type routerMetrics struct {
+	routes [len(inferenceRoutes)]routeMetrics
 	// requestsTotal counts every inference request that passed the bounded
 	// body read and entered admission (the inference endpoints only;
 	// /healthz, /v1/models and /metrics are not counted).
@@ -55,6 +56,23 @@ type routerMetrics struct {
 	catalogReloads atomic.Uint64
 }
 
+type routeMetrics struct {
+	total, failed, canceled, streams, duration atomic.Uint64
+	active                                     atomic.Int64
+}
+
+// EndpointMetrics describes one registered POST route, including requests
+// rejected before admission. DurationSeconds sums complete request lifetimes.
+type EndpointMetrics struct {
+	Path            string  `json:"path"`
+	Requests        uint64  `json:"requests"`
+	Errors          uint64  `json:"errors"`
+	Canceled        uint64  `json:"canceled"`
+	Streams         uint64  `json:"streams"`
+	Active          int64   `json:"active"`
+	DurationSeconds float64 `json:"duration_seconds"`
+}
+
 // DeviceMetrics is one bookable device's live capacity gauge triple, taken
 // from the resource ledger snapshot. Device is the canonical device ID
 // ("host-ram", "cuda:0", ...) and Kind the device class ("ram", "cuda",
@@ -77,6 +95,7 @@ type DeviceMetrics struct {
 // counts and per-device ledger gauges. It NEVER carries credentials or
 // filesystem paths.
 type MetricsSnapshot struct {
+	Endpoints []EndpointMetrics `json:"endpoints"`
 	// RequestsTotal is the total admitted inference requests.
 	RequestsTotal uint64 `json:"requests_total"`
 	// RequestsSucceeded is the total requests completed below HTTP 400.
@@ -133,6 +152,14 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 		Devices:             []DeviceMetrics{},
 	}
 
+	for i, route := range inferenceRoutes {
+		m := &rt.metrics.routes[i]
+		snap.Endpoints = append(snap.Endpoints, EndpointMetrics{
+			Path: route.path, Requests: m.total.Load(), Errors: m.failed.Load(),
+			Canceled: m.canceled.Load(), Streams: m.streams.Load(), Active: m.active.Load(),
+			DurationSeconds: float64(m.duration.Load()) / 1e9,
+		})
+	}
 	// Live gauges: snapshotted cleanly under the scheduler mutex so a
 	// scrape never observes a torn residency state.
 	s := rt.sched
@@ -188,12 +215,18 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 // telemetry wrapper.
 type statusRecorder struct {
 	http.ResponseWriter
-	status int
+	status   int
+	admitted bool
+	metrics  *routeMetrics
 }
 
 // WriteHeader records the status (first write wins) and forwards it.
 func (r *statusRecorder) WriteHeader(code int) {
-	if r.status == 0 {
+	if r.status == 0 && code >= 200 {
+		mediaType, _, _ := strings.Cut(r.Header().Get("Content-Type"), ";")
+		if r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
+			r.metrics.streams.Add(1)
+		}
 		r.status = code
 	}
 	r.ResponseWriter.WriteHeader(code)
@@ -276,6 +309,23 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 	writeDeviceGauge("llmmgr_router_device_usable_bytes", "Bookable device capacity in bytes after the safety headroom.", func(d DeviceMetrics) uint64 { return d.UsableBytes })
 	writeDeviceGauge("llmmgr_router_device_reserved_bytes", "Reserved device bytes across all active reservations.", func(d DeviceMetrics) uint64 { return d.ReservedBytes })
 
+	for _, metric := range []struct {
+		name, kind, help string
+		value            func(EndpointMetrics) any
+	}{
+		{"requests_total", "counter", "Inference attempts.", func(m EndpointMetrics) any { return m.Requests }},
+		{"errors_total", "counter", "Failed or interrupted attempts.", func(m EndpointMetrics) any { return m.Errors }},
+		{"canceled_total", "counter", "Client cancellations.", func(m EndpointMetrics) any { return m.Canceled }},
+		{"streams_total", "counter", "SSE responses started.", func(m EndpointMetrics) any { return m.Streams }},
+		{"active", "gauge", "Active inference requests.", func(m EndpointMetrics) any { return m.Active }},
+		{"duration_seconds_total", "counter", "Cumulative request duration including streaming.", func(m EndpointMetrics) any { return m.DurationSeconds }},
+	} {
+		name := "llmmgr_router_endpoint_" + metric.name
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, metric.help, name, metric.kind)
+		for _, m := range s.Endpoints {
+			fmt.Fprintf(&b, "%s{endpoint=%q} %v\n", name, m.Path, metric.value(m))
+		}
+	}
 	return b.String()
 }
 

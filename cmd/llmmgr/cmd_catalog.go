@@ -183,12 +183,39 @@ func catalogAddCommand(app *App, args []string) int {
 func catalogListCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog list", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	asJSON := fs.Bool("json", false, "print the catalog entries as a JSON array")
+	asJSON := fs.Bool("json", false, "print JSON (entries by default, ID-to-path map with --endpoints)")
+	endpoints := fs.Bool("endpoints", false, "list resolved inference paths for exposed catalog IDs (local only)")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr catalog list [--endpoints] [--json]")
+		fs.VisitAll(func(f *flag.Flag) { _, _ = fmt.Fprintf(app.Stderr, "  --%-12s %s\n", f.Name, f.Usage) })
+	}
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
+	if *endpoints {
+		svc := app.workloads()
+		svc.ProfileWarning = func(w string) { _, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: %s\n", w) }
+		entries, _, err := svc.BuildServeCatalog(ctx)
+		if err != nil {
+			return fail(app, err)
+		}
+		paths := make(map[string][]string, len(entries))
+		for _, item := range entries {
+			id := item.Entry.PublicID
+			paths[id] = item.Entry.InferenceEndpoints()
+			if !*asJSON {
+				_, _ = fmt.Fprintf(app.Stdout, "%s\t%s\n", id, orDash(strings.Join(paths[id], ", ")))
+			}
+		}
+		if *asJSON {
+			if err := writeJSON(app.Stdout, paths); err != nil {
+				return fail(app, err)
+			}
+		}
+		return 0
+	}
 	doc, err := app.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return fail(app, err)

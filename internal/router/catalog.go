@@ -46,6 +46,10 @@ type CatalogEntry struct {
 	// Capabilities describes the selected engine build (endpoint support
 	// is checked before residency acquisition).
 	Capabilities adapters.Capabilities
+	// NativeAPIs holds reviewed protocol support for the resolved build.
+	NativeAPIs NativeAPIs
+	// EmbeddingMode includes adapter-specific flags in existing profiles.
+	EmbeddingMode bool
 	// Provisioned reports whether the model file set and engine are
 	// locally available. Unprovisioned entries return actionable 503s.
 	Provisioned bool

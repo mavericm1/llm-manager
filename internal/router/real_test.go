@@ -20,6 +20,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -120,6 +121,21 @@ func TestRealLlamaServerRouter(t *testing.T) {
 	if bin == "" {
 		t.Skip("real llama-server binary not found under build/out/ (gitignored; skips inside the Nix check sandbox)")
 	}
+	testRealRouter(t, variant, bin, "llama.cpp", "b13449-r1", llama.NewAdapter(nil))
+}
+
+func TestRealIKLlamaServerRouter(t *testing.T) {
+	bin, err := filepath.Abs("../../build/out/ik_llama.cpp/cpu-avx2/main-d3d432da-r1/llama-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bin); os.IsNotExist(err) {
+		t.Skip("local ik_llama.cpp binary unavailable")
+	}
+	testRealRouter(t, "cpu-avx2", bin, "ik_llama.cpp", "main-d3d432da-r1", ikllama.NewAdapter(nil))
+}
+
+func testRealRouter(t *testing.T, variant, bin, family, version string, llamaAdapter adapters.Adapter) {
 	modelPath, err := filepath.Abs("../../testdata/models/stories260K-f32.gguf")
 	if err != nil {
 		t.Fatalf("resolve model path: %v", err)
@@ -129,6 +145,15 @@ func TestRealLlamaServerRouter(t *testing.T) {
 		// testdata/ is git-tracked: a missing fixture is a repo error.
 		t.Fatalf("model %s missing (testdata is tracked in git): %v", modelPath, err)
 	}
+	// ik_llama.cpp can create llama.log beside the weights.
+	fixture, err := os.ReadFile(modelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelPath = filepath.Join(t.TempDir(), filepath.Base(modelPath))
+	if err := os.WriteFile(modelPath, fixture, 0600); err != nil {
+		t.Fatal(err)
+	}
 	modelDigest, err := fileSHA256Real(modelPath)
 	if err != nil {
 		t.Fatalf("hash model: %v", err)
@@ -137,7 +162,7 @@ func TestRealLlamaServerRouter(t *testing.T) {
 	// Production supervisor over the real binary.
 	paths := config.PathsFromRoot(t.TempDir())
 	reg := adapters.NewRegistry()
-	llamaAdapter := llama.NewAdapter(nil)
+
 	if err := reg.Register(llamaAdapter); err != nil {
 		t.Fatalf("register llama adapter: %v", err)
 	}
@@ -173,11 +198,11 @@ func TestRealLlamaServerRouter(t *testing.T) {
 		Engine: adapters.EngineRef{
 			Digest:                 strings.Repeat("b", 64),
 			ExecutablePath:         bin,
-			Name:                   "llama.cpp",
+			Name:                   family,
 			Variant:                variant,
-			Version:                "b13449-r1",
-			Adapter:                llama.AdapterName,
-			AdapterVersion:         llama.AdapterVersion,
+			Version:                version,
+			Adapter:                llamaAdapter.Name(),
+			AdapterVersion:         llamaAdapter.Version(),
 			Backend:                "cpu",
 			Linkage:                adapters.LinkageFullyStatic,
 			Origin:                 adapters.OriginRegistry,
@@ -194,6 +219,7 @@ func TestRealLlamaServerRouter(t *testing.T) {
 		PublicID:     publicID,
 		Workload:     w,
 		Capabilities: llamaAdapter.Capabilities(w.Engine),
+		NativeAPIs:   AllNativeAPIs,
 		Provisioned:  true,
 		Adapter:      llamaAdapter,
 	}
@@ -331,6 +357,38 @@ func TestRealLlamaServerRouter(t *testing.T) {
 	// 4. /v1/models now reports the resident model as "ready".
 	if got := modelsStatuses(t, srv)[publicID]; got != StatusReady {
 		t.Fatalf("GET /v1/models (warm) status = %q, want ready", got)
+	}
+
+	// Exercise the engine's own protocols on the same supervised instance.
+	for _, tc := range []struct{ path, fields, marker string }{
+		{"/v1/responses", `"input":"The quick","max_output_tokens":8`, `"output"`},
+		{"/v1/responses", `"input":[{"role":"user","content":"The quick"}],"stream":true,"max_output_tokens":8`, "response.created"},
+		{"/v1/messages?beta=true", `"messages":[{"role":"user","content":"The quick"}],"max_tokens":8`, `"stop_reason"`},
+		{"/v1/messages", `"messages":[{"role":"user","content":"The quick"}],"max_tokens":8,"stream":true`, "message_stop"},
+		{"/v1/messages/count_tokens", `"messages":[{"role":"user","content":"The quick"}]`, `"input_tokens"`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, srv.URL+tc.path, strings.NewReader(`{"model":"`+publicID+`",`+tc.fields+`}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if strings.HasPrefix(tc.path, "/v1/messages") {
+				req.Header.Set("Anthropic-Version", "2023-06-01")
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil || resp.StatusCode != 200 || !strings.Contains(string(b), tc.marker) {
+				t.Fatalf("status %d, err %v, want %q in %s", resp.StatusCode, err, tc.marker, tailOf(string(b), 700))
+			}
+		})
+	}
+	if got := len(loader.snapshot()); got != 1 {
+		t.Errorf("mixed API requests started %d engines", got)
 	}
 
 	// 5. Router.Close gracefully stops the resident and the supervisor

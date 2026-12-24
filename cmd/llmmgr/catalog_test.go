@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +62,18 @@ func TestCatalogAddListRm(t *testing.T) {
 		t.Fatalf("catalog list missing entry:\n%s", out)
 	}
 
+	// An unprovisioned model cannot gain routes from its operator tags.
+	app.Stdout = &safeBuffer{}
+	if code := dispatchCLI(app, "catalog", "list", "--endpoints", "--json"); code != 0 {
+		t.Fatalf("catalog endpoints exit %d", code)
+	}
+	var paths map[string][]string
+	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &paths); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := paths["qwen3:8b"]; !ok || got == nil || len(got) != 0 {
+		t.Fatalf("unexpected inferred endpoints %v", paths)
+	}
 	// rm
 	app.Stdout = &safeBuffer{}
 	code = dispatchCLI(app, "catalog", "rm", "qwen3:8b")
@@ -231,5 +245,32 @@ func TestCatalogWarnsOnKnownModelMismatch(t *testing.T) {
 	doc, err := app.Stores().DownloadableModels().Read(t.Context())
 	if err != nil || doc.Models["tiny-api"].EnginePolicy != "test-engine" {
 		t.Fatalf("mismatched entry lost: %v", err)
+	}
+}
+
+func TestCatalogEndpointsUseResolvedBuild(t *testing.T) {
+	app := newTestApp(t)
+	seedEngineInstall(t, app, writeFakeEngine(t))
+	seedHubModelSet(t, app, "org", "stories", testCommit40, "f32", realModelFixture(t))
+	for _, args := range [][]string{
+		{"catalog", "add", "stories", "hf:org/stories:f32"},
+		{"catalog", "add", "--extra-arg=--embeddings", "vector", "hf:org/stories:f32"},
+		{"catalog", "add", "--no-router", "hidden", "hf:org/stories:f32"},
+	} {
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("catalog add: %s", app.Stderr.(*safeBuffer).String())
+		}
+	}
+	app.Stdout = &safeBuffer{}
+	if code := dispatchCLI(app, "catalog", "list", "--endpoints", "--json"); code != 0 {
+		t.Fatalf("list: %s", app.Stderr.(*safeBuffer).String())
+	}
+	var paths map[string][]string
+	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &paths); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens"}
+	if len(paths) != 2 || !slices.Equal(paths["vector"], []string{"/v1/embeddings"}) || !slices.Equal(paths["stories"], want) {
+		t.Fatalf("resolved routes %v, want vector for embeddings and stories with %v", paths, want)
 	}
 }
