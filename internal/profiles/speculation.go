@@ -48,6 +48,28 @@ func SplitSpecArgs(args []string) (mode, file string, rest []string) {
 	return
 }
 
+// StripSpecArgs removes any speculative-decoding flags (including standalone
+// --model-draft/-md or custom --spec-type values) when a higher config layer
+// overrides speculation.
+func StripSpecArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		flag, _, inline := strings.Cut(args[i], "=")
+		switch flag {
+		case "--spec-type", "--spec-draft-model", "--model-draft", "-md":
+			if !inline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	return rest
+}
+
 // SpecArgs stores the selection in the existing profile argv representation.
 func SpecArgs(args []string, mode, file string) ([]string, error) {
 	if mode == "" || mode == "default" {
@@ -72,9 +94,9 @@ func SpecArgs(args []string, mode, file string) ([]string, error) {
 			return nil, fmt.Errorf("remove conflicting %s from extra-arg", flag)
 		}
 	}
-	args = append(args, "--spec-type", mode)
+	out := append(slices.Clip(args), "--spec-type", mode)
 	if file != "" {
-		args = append(args, "--spec-draft-model", file)
+		out = append(out, "--spec-draft-model", file)
 	}
-	return args, nil
+	return out, nil
 }

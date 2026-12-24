@@ -121,6 +121,10 @@ type PlannedMember struct {
 	// ResolveURL is the pinned download URL
 	// "<base>/<org>/<repo>/resolve/<commit>/<escaped-path>".
 	ResolveURL string
+	// InlineBytes optionally carries already-fetched, digest-verified small
+	// support file bytes (such as Git-blob config.json/params/template) so
+	// Pull can write them directly without a second HTTP fetch.
+	InlineBytes []byte `json:"-"`
 }
 
 // MemberPlan is the planned model file set: the resolved set identity, kept
@@ -408,28 +412,33 @@ func BuildMemberPlan(req PlanRequest, entries []TreeEntry) (MemberPlan, error) {
 }
 
 func appendCompanions(plan MemberPlan, base string, entries []TreeEntry, selectors []string) (MemberPlan, error) {
-	if len(selectors) == 1 && selectors[0] == "all" {
-		for _, e := range entries {
-			if e.Type == TreeTypeFile && CompanionKind(e.Path) != "" {
-				plan.Members = append(plan.Members, plannedMemberFor(base, plan.Org, plan.Repo, plan.ResolvedCommit, RoleCompanion, e))
-			}
+	if len(selectors) == 0 {
+		return plan, nil
+	}
+	var companions []TreeEntry
+	for _, e := range entries {
+		if e.Type == TreeTypeFile && CompanionKind(e.Path) != "" {
+			companions = append(companions, e)
 		}
-		if len(plan.Members) == 0 {
+	}
+	sort.Slice(companions, func(i, j int) bool { return companions[i].Path < companions[j].Path })
+	if len(selectors) == 1 && selectors[0] == "all" {
+		if len(companions) == 0 {
 			return MemberPlan{}, errors.New("no optional companion files available")
+		}
+		for _, e := range companions {
+			plan.Members = append(plan.Members, plannedMemberFor(base, plan.Org, plan.Repo, plan.ResolvedCommit, RoleCompanion, e))
 		}
 		return plan, nil
 	}
+	seen := make(map[string]bool, len(selectors))
 	for _, selector := range selectors {
 		if selector == "all" {
 			return MemberPlan{}, errors.New("use --companion all by itself")
 		}
 		var matches []TreeEntry
-		for _, e := range entries {
-			if e.Type != TreeTypeFile {
-				continue
-			}
-			kind := CompanionKind(e.Path)
-			if kind != "" && (selector == kind || selector == e.Path) {
+		for _, e := range companions {
+			if selector == CompanionKind(e.Path) || selector == e.Path {
 				matches = append(matches, e)
 			}
 		}
@@ -440,6 +449,10 @@ func appendCompanions(plan MemberPlan, base string, entries []TreeEntry, selecto
 			}
 			return MemberPlan{}, fmt.Errorf("companion %q matched %d files %v; choose an exact path from llmmgr quants", selector, len(matches), names)
 		}
+		if seen[matches[0].Path] {
+			continue
+		}
+		seen[matches[0].Path] = true
 		plan.Members = append(plan.Members, plannedMemberFor(base, plan.Org, plan.Repo, plan.ResolvedCommit, RoleCompanion, matches[0]))
 	}
 	return plan, nil

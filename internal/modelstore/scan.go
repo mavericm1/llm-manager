@@ -216,13 +216,16 @@ func scanOneDir(dir string, entries []os.DirEntry, run *scanRun) {
 		lower := strings.ToLower(name)
 		switch {
 		case strings.HasSuffix(lower, ".gguf"):
-			// Keep optional downloads in nested dflash/ and mtp/ directories
-			// out of the standalone model list even when the basename is generic.
-			rel, err := filepath.Rel(run.root, full)
-			if err != nil {
-				rel = name
+			// Keep optional downloads in immediate dflash/ and mtp/ directories
+			// out of the standalone model list without misclassifying weights
+			// stored under an unrelated ancestor folder name.
+			kind := aliases.CompanionKind(name)
+			if kind == "" && filepath.Dir(full) != run.root {
+				parent := filepath.Base(filepath.Dir(full))
+				if strings.EqualFold(parent, "dflash") || strings.EqualFold(parent, "mtp") {
+					kind = aliases.CompanionKind(parent + "/" + name)
+				}
 			}
-			kind := aliases.CompanionKind(filepath.ToSlash(rel))
 			switch {
 			case strings.Contains(lower, "mmproj"):
 				ds.mmprojs = append(ds.mmprojs, full)

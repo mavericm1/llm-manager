@@ -2,6 +2,7 @@ package modelstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -585,33 +586,41 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 					}
 					mem := plan.Members[i]
 					dest := dests[i]
-					requireSHA := true
-					if plainBlobMember(plan, mem) && mem.ExpectedSHA256 == "" {
-						requireSHA = false
+					var (
+						res  download.Result
+						derr error
+					)
+					if len(mem.InlineBytes) > 0 {
+						res, derr = writeInlineMember(dest, mem.InlineBytes, mem.ExpectedSHA256)
+					} else {
+						requireSHA := true
+						if plainBlobMember(plan, mem) && mem.ExpectedSHA256 == "" {
+							requireSHA = false
+						}
+						res, derr = m.download.Download(dlCtx, download.Request{
+							URLs:           []string{mem.ResolveURL},
+							DestPath:       dest,
+							BookkeepingDir: m.paths.DownloadsCacheDir(),
+							ExpectedSHA256: mem.ExpectedSHA256,
+							ExpectedSize:   mem.ExpectedSize,
+							RequireSHA256:  requireSHA,
+							Label:          label,
+							OnProgress: func(ev download.ProgressEvent) {
+								mu.Lock()
+								curDone := done
+								emit(PullProgress{
+									Phase:            mapPullPhase(ev.Phase),
+									RelativePath:     mem.RelativePath,
+									BytesTransferred: ev.BytesTransferred,
+									ResumedFrom:      ev.ResumedFrom,
+									TotalBytes:       ev.TotalBytes,
+									MembersDone:      curDone,
+									MembersTotal:     total,
+								})
+								mu.Unlock()
+							},
+						})
 					}
-					res, derr := m.download.Download(dlCtx, download.Request{
-						URLs:           []string{mem.ResolveURL},
-						DestPath:       dest,
-						BookkeepingDir: m.paths.DownloadsCacheDir(),
-						ExpectedSHA256: mem.ExpectedSHA256,
-						ExpectedSize:   mem.ExpectedSize,
-						RequireSHA256:  requireSHA,
-						Label:          label,
-						OnProgress: func(ev download.ProgressEvent) {
-							mu.Lock()
-							curDone := done
-							emit(PullProgress{
-								Phase:            mapPullPhase(ev.Phase),
-								RelativePath:     mem.RelativePath,
-								BytesTransferred: ev.BytesTransferred,
-								ResumedFrom:      ev.ResumedFrom,
-								TotalBytes:       ev.TotalBytes,
-								MembersDone:      curDone,
-								MembersTotal:     total,
-							})
-							mu.Unlock()
-						},
-					})
 					if derr != nil {
 						mu.Lock()
 						if firstErr == nil {
@@ -827,6 +836,39 @@ func recordedAliases(inputSpelling, canonicalRef string) []string {
 		return nil
 	}
 	return []string{inputSpelling}
+}
+
+// writeInlineMember atomically writes already-fetched, digest-verified small
+// support bytes (e.g. Git-blob config.json/params/template) without a second
+// HTTP fetch.
+func writeInlineMember(dest string, data []byte, expectedSHA256 string) (download.Result, error) {
+	got := fmt.Sprintf("%x", sha256.Sum256(data))
+	if expectedSHA256 != "" && got != expectedSHA256 {
+		return download.Result{}, fmt.Errorf("inline digest mismatch: expected %s, got %s", expectedSHA256, got)
+	}
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return download.Result{}, err
+	}
+	tmp, err := os.CreateTemp(dir, ".inline-*.tmp")
+	if err != nil {
+		return download.Result{}, err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return download.Result{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return download.Result{}, err
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
+		return download.Result{}, err
+	}
+	return download.Result{DestPath: dest, SHA256: got, Size: int64(len(data))}, nil
 }
 
 // mapPullPhase maps a 1D transfer phase onto a pull phase.

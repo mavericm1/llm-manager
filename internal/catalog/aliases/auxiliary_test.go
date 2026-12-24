@@ -233,10 +233,23 @@ func TestAllCompanionsKeepsWeightSelection(t *testing.T) {
 	if err != nil || len(plan.Members) != 7 || plan.Members[0].RelativePath != "model-Q4_K_M.gguf" {
 		t.Fatalf("members %v, err %v", plan.Members, err)
 	}
+	want := []string{"config.json", "dflash/a.gguf", "dflash/b.gguf", "mtp-head.gguf", "params", "template"}
 	for i, m := range plan.Members[1:] {
-		if m.Role != RoleCompanion || m.RelativePath != entries[i+3].Path {
-			t.Errorf("unexpected companion %v", m)
+		if m.Role != RoleCompanion || m.RelativePath != want[i] {
+			t.Errorf("unexpected companion[%d] %v, want %s", i, m, want[i])
 		}
+	}
+	// Duplicate / overlapping selectors must deduplicate cleanly.
+	req.Options.Companions = []string{"mtp", "mtp-head.gguf", "template", "template"}
+	plan, err = BuildMemberPlan(req, entries)
+	if err != nil || len(plan.Members) != 3 {
+		t.Fatalf("dedup members %v, err %v", plan.Members, err)
+	}
+	// --companion all on a weight-only repo with zero companions must fail.
+	weightOnly := []TreeEntry{ggufFile("model-Q4_K_M.gguf", 100, testLFSOID)}
+	req.Options.Companions = []string{"all"}
+	if _, err := BuildMemberPlan(req, weightOnly); err == nil {
+		t.Fatal("--companion all succeeded on repository with no companions")
 	}
 }
 
