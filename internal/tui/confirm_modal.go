@@ -21,6 +21,7 @@ type confirmModal struct {
 	title     string
 	body      string
 	onConfirm func(m *Model) tea.Cmd
+	onCancel  func(m *Model) tea.Cmd
 
 	// offset is the first visible body line (scroll state).
 	offset int
@@ -172,6 +173,9 @@ func (c *confirmModal) mouse(m *Model, msg tea.MouseMsg) (tea.Cmd, bool) {
 		}
 		return cmd, true
 	case col >= 2+confirmW+2 && col < 2+confirmW+2+cancelW:
+		if c.onCancel != nil {
+			return c.onCancel(m), true
+		}
 		return nil, true
 	}
 	return nil, false
@@ -195,6 +199,9 @@ func (c *confirmModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 	}
 	switch {
 	case keyMsg.Type == tea.KeyEsc || keyRune(keyMsg) == "n":
+		if c.onCancel != nil {
+			return c.onCancel(m), true
+		}
 		return nil, true
 	case keyRune(keyMsg) == "y" || keyMsg.Type == tea.KeyEnter:
 		var cmd tea.Cmd

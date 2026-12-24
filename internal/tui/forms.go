@@ -25,6 +25,7 @@ const (
 	fieldText fieldKind = iota
 	fieldBool
 	fieldChoice
+	fieldAction
 )
 
 // formField is one form field.
@@ -128,6 +129,8 @@ func (f *formField) pickButton() string {
 // textView renders the field's current value for display.
 func (f *formField) textView(focused bool) string {
 	switch f.Kind {
+	case fieldAction:
+		return f.pickButton()
 	case fieldText:
 		v := f.input.View()
 		if focused {
@@ -322,6 +325,9 @@ func (f *formModal) update(m *Model, msg tea.Msg) (tea.Cmd, bool) {
 			return f.fields[idx].onPick(m, f), false
 		}
 		return nil, false
+	}
+	if f.cursor < len(f.fields) && f.fields[f.cursor].Kind == fieldAction && (keyMsg.Type == tea.KeyEnter || keyMsg.Type == tea.KeySpace) {
+		return f.fields[f.cursor].onPick(m, f), false
 	}
 	// Left/Right cycle choice fields; on text fields they move the text
 	// cursor (the input router below handles them).

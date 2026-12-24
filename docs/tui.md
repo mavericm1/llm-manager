@@ -442,6 +442,18 @@ including `auto`, and model settings stay intact.
 Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
 computed strictly read-only — the catalog view never downloads.
 
+In the catalog add/edit form, open **companions** with Enter or a click.
+Choose a drafter, vision projector or LoRA adapter with the arrow keys.
+Local drafters come from the selected model directory. Shared files come
+from other directories and need a compatible target. Use **Embedded MTP**
+only when the model includes prediction heads. For DFlash files with
+ambiguous names, set the version explicitly.
+
+Press Ctrl+S to review the engine policy and generated arguments. Esc goes
+back without applying the preview. Confirm to update the editor, then press
+Ctrl+S to save. The next launch uses the saved options. Custom LoRA lists
+and scaled adapters remain in `extra-arg`. Imatrix data is for calibration.
+
 In the catalog add/edit form, toggling `vision` or `embeddings` automatically
 adds or removes the corresponding slug in `capabilities` (informational catalog
 metadata; `/v1/models` derives runtime capabilities such as `multimodal` from

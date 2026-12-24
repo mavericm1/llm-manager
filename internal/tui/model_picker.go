@@ -300,9 +300,15 @@ type localDraft struct {
 // Walk only the selected revision for inline choices. The explicit picker
 // also includes shared drafters downloaded from a different repository.
 func localDrafts(root string) []localDraft {
+	drafts, _ := localCompanions(root)
+	return drafts
+}
+
+func localCompanions(root string) ([]localDraft, []string) {
 	if root == "" {
-		return nil
+		return nil, nil
 	}
+	var loras []string
 	var files []localDraft
 	_ = filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -319,6 +325,10 @@ func localDrafts(root string) []localDraft {
 			return err
 		}
 		kind := aliases.CompanionKind(filepath.ToSlash(rel))
+		if kind == "lora" {
+			loras = append(loras, name)
+			return nil
+		}
 		if kind != "dflash" && kind != "mtp" {
 			return nil
 		}
@@ -329,7 +339,7 @@ func localDrafts(root string) []localDraft {
 		files = append(files, localDraft{name, rel, mode})
 		return nil
 	})
-	return files
+	return files, loras
 }
 
 // configureDraftChoices adds one choice per local drafter alongside the

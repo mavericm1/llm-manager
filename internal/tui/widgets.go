@@ -243,6 +243,8 @@ func parseOptInt(label, s string) (int, error) {
 func runtimeFormFields() []formField {
 	draft := attachModelPicker(newTextField("draft-model", "", "absolute GGUF path · blank for embedded MTP · Ctrl+L to pick"), pickDraftModel)
 	draft.input.CharLimit = 0
+	extra := newTextField("extra-arg", "", "additional engine arguments, space-separated (e.g. --temp 1.0 --top-p 0.95)")
+	extra.input.CharLimit = 0
 	return []formField{
 		newTextField("ctx", "", "context window in tokens (empty = engine default)"),
 		newTextField("threads", "", "CPU thread count (empty = engine default)"),
@@ -256,7 +258,7 @@ func runtimeFormFields() []formField {
 		newBoolField("vision", false),
 		newChoiceField("spec-type", profiles.SpecTypes, 0),
 		draft,
-		newTextField("extra-arg", "", "additional engine arguments, space-separated (e.g. --temp 1.0 --top-p 0.95)"),
+		extra,
 	}
 }
 

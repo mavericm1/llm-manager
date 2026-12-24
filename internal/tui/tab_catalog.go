@@ -434,6 +434,9 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 		newTextField("revision", pre.Revision, "pinned revision or ref (default: main)"),
 		newTextField("description", pre.Description, "human-readable description"),
 		newChoiceField("engine-policy", policyOpts, policyIdx),
+		{Kind: fieldAction, Label: "companions", pickLabel: "[ Set up vision, drafting and LoRA ]", Hint: "Enter to choose files and review engine arguments", onPick: func(m *Model, parent *formModal) tea.Cmd {
+			return m.openCompanionGuide(parent, state)
+		}},
 		newTextField("capabilities", strings.Join(pre.Capabilities, ","), "e.g. chat,completions,embeddings,vision,multimodal,image_generation"),
 		newBoolField("router-exposed", pre.RouterExposed),
 		newTextField("profile", pre.ProfileName, "named runtime profile persisted with the entry (optional)"),
