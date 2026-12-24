@@ -174,7 +174,7 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 			// draft heads, calibration imatrix data, LoRA adapters) are
 			// never standalone weight sets: excluded with an advisory note.
 			if kind := classifyAuxiliaryGGUF(e.Path); kind != "" {
-				companions = append(companions, FileSummary{Filename: b, RelativePath: e.Path, Size: entrySizeBytes(e)})
+				companions = append(companions, fileSummary(e))
 				auxNotes = append(auxNotes, fmt.Sprintf(
 					"excluded from weights, optional %s: %s", auxKindDescription(kind), e.Path))
 				continue
@@ -298,15 +298,11 @@ func (r *Resolver) ListRepoQuants(ctx context.Context, input string) (RepoQuants
 		return RepoQuantsReport{}, err
 	}
 	ref := exp.Ref
-	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
+	tree, err := r.pinTree(ctx, ref)
 	if err != nil {
 		return RepoQuantsReport{}, err
 	}
-	entries, err := r.hub.ListTree(ctx, ref.Org, ref.Repo, commit)
-	if err != nil {
-		return RepoQuantsReport{}, err
-	}
-	report, err := SummarizeRepoQuants(ref, commit, entries)
+	report, err := SummarizeRepoQuants(ref, tree.commit, tree.entries)
 	if err != nil {
 		return RepoQuantsReport{}, fmt.Errorf("quants %q: %w", input, err)
 	}
@@ -332,4 +328,8 @@ func entrySizeBytes(e TreeEntry) int64 {
 		return e.LFS.Size
 	}
 	return e.Size
+}
+
+func fileSummary(e TreeEntry) FileSummary {
+	return FileSummary{Filename: path.Base(e.Path), RelativePath: e.Path, Size: entrySizeBytes(e)}
 }

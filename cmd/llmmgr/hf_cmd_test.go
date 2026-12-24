@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 )
 
@@ -372,5 +373,20 @@ func TestShortCommitSHA(t *testing.T) {
 	}
 	if got := shortCommitSHA("abc"); got != "abc" {
 		t.Errorf("shortCommitSHA(short) = %q, want the input verbatim", got)
+	}
+}
+
+func TestPromptCompanions(t *testing.T) {
+	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf", Size: 100}, {RelativePath: "mtp.gguf", Size: 200}}
+	for input, want := range map[string]string{"\n": "", "2,1 2\n": "mtp.gguf dflash/a.gguf", "0\n1\n": "dflash/a.gguf"} {
+		app := newTestApp(t)
+		app.Stdin = strings.NewReader(input)
+		got, err := promptCompanions(app, files)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("choice %q: %v %v", input, got, err)
+		}
+		if out := app.Stderr.(*safeBuffer).String(); !strings.Contains(out, "dflash/a.gguf") || !strings.Contains(out, "mtp.gguf") {
+			t.Fatalf("missing offer: %s", out)
+		}
 	}
 }

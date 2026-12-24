@@ -24,6 +24,8 @@ func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // PullOpts controls one PullModel call.
 type PullOpts struct {
+	preview        *aliases.PullPreview
+	offered        bool
 	Companions     []string
 	CompanionsOnly bool
 	GGUFFile       string
@@ -67,7 +69,12 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 	if opts.update != nil {
 		updateFrom = opts.update.LocalSet.SetDigest
 	}
-	return models.Pull(ctx, ref, modelstore.PullOptions{
+	return models.Pull(ctx, ref, opts.storeOptions(updateFrom))
+}
+
+func (opts PullOpts) storeOptions(updateFrom string) modelstore.PullOptions {
+	return modelstore.PullOptions{
+		Preview:        opts.preview,
 		UpdateFrom:     updateFrom,
 		Companions:     opts.Companions,
 		CompanionsOnly: opts.CompanionsOnly,
@@ -78,7 +85,7 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 		Refresh:        opts.Refresh,
 		Label:          opts.Label,
 		OnProgress:     opts.OnProgress,
-	})
+	}
 }
 
 // ImportOpts controls one ImportModel call.

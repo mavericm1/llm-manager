@@ -126,6 +126,7 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 
 // PullOptions controls one pull.
 type PullOptions struct {
+	Preview        *aliases.PullPreview
 	Companions     []string
 	CompanionsOnly bool
 	// GGUFFile selects a specific weight set when a quant is shared.
@@ -151,6 +152,20 @@ type PullOptions struct {
 	Label string
 	// OnProgress, when non-nil, receives aggregate and per-file progress.
 	OnProgress func(PullProgress)
+}
+
+// PreviewPull discovers optional downloads before a user-initiated pull.
+// Keep offline reuse available when the pinned set is already installed.
+func (m *Manager) PreviewPull(ctx context.Context, input string, opts PullOptions) (*aliases.PullPreview, error) {
+	if m.resolver == nil {
+		return nil, nil
+	}
+	if !opts.Refresh && !opts.CompanionsOnly {
+		if _, ok, err := m.findPinnedSet(ctx, input, opts); err != nil || ok {
+			return nil, err
+		}
+	}
+	return m.resolver.PreviewPull(ctx, input, opts.Quant)
 }
 
 // Pull performs the full 6-step pull transaction (ARCHITECTURE.md §3) for a
@@ -304,6 +319,7 @@ func (m *Manager) pullInternal(ctx context.Context, input string, opts PullOptio
 	// Step 1: resolve the reference (Hub queries; no locks held).
 	emit(PullProgress{Phase: PullPhaseResolving})
 	plan, err := m.resolver.Resolve(ctx, input, opts.Quant, aliases.PlanOptions{
+		Preview:        opts.Preview,
 		Companions:     opts.Companions,
 		CompanionsOnly: opts.CompanionsOnly,
 		GGUFFile:       opts.GGUFFile,
@@ -731,6 +747,26 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 // set matches that identity with every member file verified on disk, the
 // set is reused without any Hub access.
 func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOptions) (store.ModelSet, bool, error) {
+	match, ok, err := m.findPinnedSet(ctx, input, opts)
+	if !ok || err != nil {
+		return store.ModelSet{}, false, err
+	}
+	absBase, berr := m.baseDirFor(match)
+	if berr != nil {
+		return store.ModelSet{}, false, nil
+	}
+	for _, mem := range match.Members {
+		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
+		if herr != nil || sha != mem.SHA256 || size != mem.Size {
+			return store.ModelSet{}, false, nil
+		}
+	}
+	return match, true, nil
+}
+
+// findPinnedSet checks inventory identity only. The pull itself hashes
+// the files once, after the interactive preview.
+func (m *Manager) findPinnedSet(ctx context.Context, input string, opts PullOptions) (store.ModelSet, bool, error) {
 	expanded, err := aliases.Expand(input, nil, opts.Quant)
 	ref := expanded.Ref
 	if err != nil || !aliases.IsCommitSHA(ref.Rev) {
@@ -776,16 +812,6 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 	}
 	if !found {
 		return store.ModelSet{}, false, nil
-	}
-	absBase, berr := m.baseDirFor(match)
-	if berr != nil {
-		return store.ModelSet{}, false, nil
-	}
-	for _, mem := range match.Members {
-		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
-		if herr != nil || sha != mem.SHA256 || size != mem.Size {
-			return store.ModelSet{}, false, nil
-		}
 	}
 	return match, true, nil
 }

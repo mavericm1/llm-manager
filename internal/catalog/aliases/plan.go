@@ -69,6 +69,7 @@ var (
 
 // PlanOptions controls format, weight, projector and optional file selection.
 type PlanOptions struct {
+	Preview        *PullPreview
 	Companions     []string
 	CompanionsOnly bool
 	// GGUFFile is an exact repository path to one weight file or shard.

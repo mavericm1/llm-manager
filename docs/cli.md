@@ -244,6 +244,8 @@ options:
     	include the vision projector (mmproj) member
   -mmproj string
     	projector disambiguator when the repository has several
+  -no-companions
+    	skip the interactive offer of optional GGUF files
   -quant string
     	quantization override (merged with the reference quant)
   -refresh

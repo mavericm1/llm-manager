@@ -38,11 +38,15 @@ type formField struct {
 
 	// Text state.
 	input textinput.Model
-	// Bool state.
-	value bool
+	// Bool state. Optional caption keeps a file name visible next to the checkbox.
+	caption string
+	value   bool
 	// Choice state.
-	options []string
-	idx     int
+	options      []string
+	optionLabels []string
+	onCycle      func(int)
+	onFocus      func()
+	idx          int
 	// Error is the inline validation error.
 	Error string
 	// Required marks a field that must not be empty (submitForm blocks
@@ -138,12 +142,19 @@ func (f *formField) textView(focused bool) string {
 		if f.value {
 			box = "[x]"
 		}
+		if f.caption != "" {
+			box += " " + f.caption
+		}
 		if focused {
 			return lipgloss.NewStyle().Foreground(colorCyan).Render(box)
 		}
 		return box
 	case fieldChoice:
-		v := fmt.Sprintf("‹ %s ›", f.options[f.idx])
+		label := f.options[f.idx]
+		if len(f.optionLabels) == len(f.options) {
+			label = f.optionLabels[f.idx]
+		}
+		v := fmt.Sprintf("‹ %s ›", label)
 		if focused {
 			v = lipgloss.NewStyle().Foreground(colorCyan).Render(v)
 		}
@@ -156,12 +167,18 @@ func (f *formField) textView(focused bool) string {
 func (f *formField) cycleLeft() {
 	if f.Kind == fieldChoice && len(f.options) > 0 {
 		f.idx = (f.idx - 1 + len(f.options)) % len(f.options)
+		if f.onCycle != nil {
+			f.onCycle(f.idx)
+		}
 	}
 }
 
 func (f *formField) cycleRight() {
 	if f.Kind == fieldChoice && len(f.options) > 0 {
 		f.idx = (f.idx + 1) % len(f.options)
+		if f.onCycle != nil {
+			f.onCycle(f.idx)
+		}
 	}
 }
 
@@ -266,6 +283,9 @@ func (f *formModal) fieldLine(i int, focused bool) string {
 
 // focusInput focuses the active text field.
 func (f *formModal) focusInput() tea.Cmd {
+	if f.cursor < len(f.fields) && f.fields[f.cursor].onFocus != nil {
+		f.fields[f.cursor].onFocus()
+	}
 	if f.cursor < len(f.fields) && f.fields[f.cursor].Kind == fieldText {
 		return f.fields[f.cursor].input.Focus()
 	}

@@ -673,3 +673,35 @@ func TestCompanionsOnly(t *testing.T) {
 		t.Fatalf("journal: %+v, %v", records, err)
 	}
 }
+
+func TestPreviewPullReusesPinnedTree(t *testing.T) {
+	for _, choose := range []bool{false, true} {
+		hub, srv := newMockHub(t)
+		hub.addFile("base-Q4_K_M.gguf", readFixture(t))
+		hub.addFile("dflash/head.gguf", buildSyntheticGGUF(t, "dflash", 1, nil))
+		ms, _ := newTestManager(t, srv.URL, nil)
+		ref := "hf:TestOrg/Model:Q4_K_M"
+		ctx := context.Background()
+		preview, err := ms.PreviewPull(ctx, ref, PullOptions{})
+		if err != nil || len(preview.Companions) != 1 {
+			t.Fatalf("preview: %v %v", preview, err)
+		}
+		n, _, queries := hub.counts()
+		if n != 0 {
+			t.Fatal("download started before selection")
+		}
+		opts := PullOptions{Preview: preview}
+		if _, err := ms.Pull(ctx, "hf:TestOrg/Other", opts); err == nil {
+			t.Fatal("accepted mismatched preview")
+		}
+		want := 1
+		if choose {
+			opts.Companions = []string{preview.Companions[0].RelativePath}
+			want++
+		}
+		mustPull(t, ms, ref, opts)
+		if got, _, after := hub.counts(); got != want || after != queries {
+			t.Fatalf("downloads %d want %d, API calls %d -> %d", got, want, queries, after)
+		}
+	}
+}

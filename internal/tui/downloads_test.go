@@ -1232,3 +1232,42 @@ func TestHubCompanionOnlyPicker(t *testing.T) {
 		}
 	}
 }
+
+func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/models/testorg/demo/revision/main":
+			_, _ = w.Write([]byte(`{"sha":"` + commit + `"}`))
+		case "/api/models/testorg/demo/tree/" + commit:
+			_, _ = w.Write([]byte(`[{"type":"file","path":"model-Q4_K_M.gguf","size":100},{"type":"file","path":"mtp-head.gguf","size":10},{"type":"file","path":"dflash/head.gguf","size":20}]`))
+		default:
+			t.Errorf("unexpected request %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := config.DefaultConfig()
+	cfg.Download.HFEndpoint = srv.URL
+	svc, err := NewService(ServiceConfig{Paths: config.PathsFromRoot(t.TempDir()), Config: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModel(t, TabHub)
+	m.svc = svc
+	m.openPullForm("hf:testorg/demo:Q4_K_M")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	m.Update(cmd())
+	f, ok := m.modal.(*formModal)
+	if !ok || len(f.fields) != 2 || f.fields[0].value || f.fields[1].value {
+		t.Fatalf("expected two optional downloads, got %T, %s", m.modal, m.statusMsg)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if !strings.Contains(f.note(f), "1 selected") {
+		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != nil {
+		t.Fatal("cancel did not close offer")
+	}
+}

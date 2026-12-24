@@ -941,3 +941,35 @@ func TestDraftPickerRunAndCatalog(t *testing.T) {
 		t.Fatal("draft selection failed to round trip")
 	}
 }
+
+func TestCatalogInlineDrafters(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	rev := strings.Repeat("a", 40)
+	seedLocalModelSet(t, m, "org", "model", rev, "q4_k_m", "", false, nil)
+	dir := filepath.Join(m.svc.Paths().ModelsDir(), "org", "model", rev)
+	for _, name := range []string{"draft-DFlash2.gguf", "mtp-head.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.openCatalogForm(catalogPrefill{Ref: "hf:org/model", Quant: "q4_k_m"})
+	fm := m.modal.(*formModal)
+	setFormCursor(t, fm, "spec-type")
+	spec := fm.findField("spec-type")
+	path := fm.findField("draft-model")
+	if len(spec.options) != len(profiles.SpecTypes)+2 {
+		t.Fatalf("choices: %v", spec.optionLabels)
+	}
+	for _, name := range []string{"mtp-head.gguf", "draft-DFlash2.gguf"} {
+		m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+		if path.text() != filepath.Join(dir, name) || !strings.Contains(spec.optionLabels[spec.idx], name) {
+			t.Errorf("choice %s, path %s", spec.optionLabels[spec.idx], path.text())
+		}
+	}
+	for range 3 {
+		m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	}
+	if spec.options[spec.idx] != "none" || path.text() != "" {
+		t.Fatal("disabling speculation should clear the file")
+	}
+}

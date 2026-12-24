@@ -464,6 +464,7 @@ func (m *Model) openRunForm(prefillRef string) tea.Cmd {
 			return m.submitRunForm(values, checks)
 		},
 	}
+	m.configureDraftChoices(f)
 	return m.openModal(f)
 }
 
@@ -576,6 +577,7 @@ func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
 			return m.submitRunForm(values, checks)
 		},
 	}
+	m.configureDraftChoices(f)
 	return m.openModal(f)
 }
 
@@ -685,6 +687,9 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 			} else {
 				opts.MMProj = strings.TrimSpace(values["mmproj"])
 			}
+			if len(available) > 0 && len(opts.Companions) == 0 && ref == prefillRef {
+				return m.offerCompanions(ref, opts, available)
+			}
 			return m.startPullJob(ref, opts)
 		},
 	}
@@ -725,6 +730,62 @@ func pullProgressEmitter(emit jobEmitter) func(modelstore.PullProgress) {
 	}
 }
 
+// Companion variants often differ only in the quantization suffix.
+func companionLabel(name string, width int) string {
+	runes := []rune(name)
+	if len(runes) <= width {
+		return name
+	}
+	prefix := width / 3
+	return string(runes[:prefix]) + "…" + string(runes[len(runes)-(width-prefix-1):])
+}
+
+// offerCompanions lets users opt into any combination before transfer.
+// No files are selected implicitly, including when there is only one match.
+func (m *Model) offerCompanions(ref string, opts PullOpts, files []aliases.FileSummary) tea.Cmd {
+	opts.offered = true
+	fields := make([]formField, 0, len(files))
+	for i, file := range files {
+		field := newBoolField(fmt.Sprintf("%d. %s", i+1, aliases.CompanionKind(file.RelativePath)), false)
+		field.Hint = companionLabel(file.RelativePath, max(32, m.width-18))
+		field.caption = companionLabel(file.RelativePath, 38) + " · " + HumanBytes(file.Size)
+		fields = append(fields, field)
+	}
+	return m.openModal(&formModal{
+		title:  "Optional GGUF files · " + truncateLine(ref, 42),
+		fields: fields,
+		note: func(f *formModal) string {
+			var total int64
+			count := 0
+			for i, field := range f.fields {
+				if field.value {
+					count++
+					total += files[i].Size
+				}
+			}
+			if count == 0 {
+				if opts.CompanionsOnly {
+					return "Choose files to download · Esc cancels"
+				}
+				return "Ctrl+S pulls the model without extra files"
+			}
+			return fmt.Sprintf("%d selected · %s extra · Ctrl+S to download", count, HumanBytes(total))
+		},
+		onSubmit: func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+			for i, field := range fields {
+				if checks[field.Label] {
+					opts.Companions = append(opts.Companions, files[i].RelativePath)
+				}
+			}
+			if opts.CompanionsOnly && len(opts.Companions) == 0 {
+				m.setStatus("No companions selected")
+				return nil
+			}
+			return m.startPullJob(ref, opts)
+		},
+	})
+}
+
 // startPullJob executes a model pull in the background with live progress,
 // recent-history recording, and automatic multi-mmproj picker fallback when
 // include-vision hits an ambiguous projector repository.
@@ -735,6 +796,21 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 	}
 	return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
 		defer svc.DownloadTracker().SetLabelPaused(opts.Label, false)
+		if opts.update == nil && !opts.offered && len(opts.Companions) == 0 {
+			models, err := svc.ModelManager()
+			if err != nil {
+				return nil, err
+			}
+			emit("resolving", "Checking optional files", -1, 0, 0)
+			opts.preview, err = models.PreviewPull(ctx, ref, opts.storeOptions(""))
+			if err != nil {
+				return nil, err
+			}
+			opts.offered = true
+			if opts.preview != nil && len(opts.preview.Companions) > 0 {
+				return opts.preview, nil
+			}
+		}
 		opts.OnProgress = pullProgressEmitter(emit)
 		return svc.PullModel(ctx, ref, opts)
 	}, func(value any, err error) tea.Cmd {
@@ -744,6 +820,10 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 				return m.refreshDownloads()
 			}
 			return nil
+		}
+		if preview, ok := value.(*aliases.PullPreview); ok {
+			opts.CompanionsOnly = opts.CompanionsOnly || preview.CompanionsOnly
+			return m.offerCompanions(ref, opts, preview.Companions)
 		}
 		// When include-vision was requested on a repo with multiple mmproj
 		// files and no unambiguous selector was given, fetch the projector

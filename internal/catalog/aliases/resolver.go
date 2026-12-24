@@ -38,6 +38,60 @@ func NewResolver(aliases *config.Aliases, hub *HubClient) *Resolver {
 	return r
 }
 
+// PullPreview keeps the displayed optional files and the eventual download
+// on the same repository snapshot, even if the branch moves during selection.
+type PullPreview struct {
+	ref            Ref
+	endpoint       string
+	commit         string
+	entries        []TreeEntry
+	Companions     []FileSummary
+	CompanionsOnly bool
+}
+
+func (r *Resolver) PreviewPull(ctx context.Context, input, quant string) (*PullPreview, error) {
+	exp, err := Expand(input, r.aliases, quant)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := r.pinTree(ctx, exp.Ref)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range tree.entries {
+		if entry.Type != TreeTypeFile || CompanionKind(entry.Path) == "" {
+			continue
+		}
+		if err := validateTreePath(entry.Path); err != nil {
+			return nil, err
+		}
+		tree.Companions = append(tree.Companions, fileSummary(entry))
+	}
+	if len(tree.Companions) > 0 {
+		sets, _, err := ggufSets(tree.entries)
+		if err != nil {
+			return nil, err
+		}
+		tree.CompanionsOnly = len(sets) == 0 && exp.Ref.Quant == ""
+	}
+	return tree, nil
+}
+
+func (r *Resolver) pinTree(ctx context.Context, ref Ref) (*PullPreview, error) {
+	if r.hub == nil {
+		return nil, errors.New("aliases: resolver: nil hub client")
+	}
+	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := r.hub.ListTree(ctx, ref.Org, ref.Repo, commit)
+	if err != nil {
+		return nil, err
+	}
+	return &PullPreview{ref: ref, endpoint: r.hub.BaseURL, commit: commit, entries: entries}, nil
+}
+
 // Resolve resolves a user input (alias name or hf: reference) with an
 // optional explicit CLI --quant override and format/vision options into a
 // pinned MemberPlan.
@@ -60,14 +114,16 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 		return MemberPlan{}, err
 	}
 	ref := exp.Ref
-	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
-	if err != nil {
-		return MemberPlan{}, err
+	tree := opts.Preview
+	if tree == nil {
+		tree, err = r.pinTree(ctx, ref)
+		if err != nil {
+			return MemberPlan{}, err
+		}
+	} else if tree.ref != ref || tree.endpoint != r.hub.BaseURL {
+		return MemberPlan{}, errors.New("pull selection no longer matches the previewed repository")
 	}
-	entries, err := r.hub.ListTree(ctx, ref.Org, ref.Repo, commit)
-	if err != nil {
-		return MemberPlan{}, err
-	}
+	commit, entries := tree.commit, tree.entries
 	format, ferr := selectPlanFormat(opts.Format, entries)
 	if ferr != nil {
 		return MemberPlan{}, ferr

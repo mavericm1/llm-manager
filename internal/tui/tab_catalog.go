@@ -533,6 +533,7 @@ func (m *Model) openCatalogForm(pre catalogPrefill) tea.Cmd {
 			return m.submitCatalogForm(pre.Existing, values, checks, choices, state.mmprojs)
 		},
 	}
+	m.configureDraftChoices(f)
 	return m.openModal(f)
 }
 
