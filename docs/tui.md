@@ -434,8 +434,10 @@ under `auto`, and cannot be combined with `--engine-bin`). See
 
 ### 6. Catalog — the router-allowed model catalog
 
-Saving a model or changing an engine refreshes the catalog and requests a
-hot reload of the managed router. Existing streams continue uninterrupted.
+Saving a catalog entry or activating a managed engine refreshes the catalog
+and requests a hot reload of the managed router. Editing or toggling an
+external definition refreshes the External view. Press `R` on Dashboard or
+Catalog to apply that change to a running router. Existing streams continue.
 Check **engine ver** in the table or open a model for its resolved engine
 and version.
 
@@ -571,10 +573,16 @@ them automatically on launch.
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by model |
-| `b` | run a benchmark: server-API or `llama-bench` kernel mode, every bench flag (backend, engine/variant/bin, profile, runtime options, prompt/gen tokens, runs, warmup, `--no-save`) |
+| `b` | run a benchmark: server-API or `llama-bench` kernel mode, with engine, profile, runtime settings, prompt/gen tokens, runs, warmup and `--no-save` |
 | `o` | run optimize: goal (`balanced`/`throughput`/`latency`/`memory`), candidate profiles, tokens/runs/warmup, `--save-profile`, `--force` → ranked comparison report |
 | `c` | import a signed community benchmark bundle (bundle + optional Minisign signature) |
 | `Enter` | record detail viewer |
+
+For an external server, enter `external:<name>` in **engine** and leave
+**engine-bin**, **variant** and **llama-bench** empty where shown. Use
+**(any)** or a matching backend. Bench and Optimize require streaming chat
+support and `chat_completions = true`. To override the external startup
+timeout for one measurement, use the CLI's `--startup-timeout`.
 
 ### 10. Config & About
 

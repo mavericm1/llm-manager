@@ -1,17 +1,24 @@
 # Configuration & state reference (verified against source)
 
-All paths verified against `internal/config/` and `internal/store/`. Secrets
-(`HF_TOKEN`, router API key) are **never** part of any config or state
-document — only environment-variable *names* are stored in `config.toml`.
+Keep secrets out of shared configuration and state files. Store only
+environment-variable names in `config.toml`. Use the installed CLI's help to
+check version-specific options before editing strict TOML. See
+[cluster operations](cluster.md) for builds that also support saved router
+credentials and cluster roles.
 
 ## XDG layout
 
 | Base (default) | Directory | Contents |
 | --- | --- | --- |
-| `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml` |
+| `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` |
 | `$XDG_DATA_HOME` → `~/.local/share/llm-manager/` | data home | `models/`, `engines/` |
 | `$XDG_STATE_HOME` → `~/.local/state/llm-manager/` | state home | the five JSON files, `locks/`, `logs/` |
-| `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/` |
+| `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/`, `benchmarks/` |
+
+Use `llmmgr bench list --json` to inspect local measurements cached in
+`<cache>/benchmarks/records.json`. Verified community imports use
+`<cache>/benchmarks/community.json`. Both follow `paths.cache_dir` and
+are separate from the five state files.
 
 All four XDG bases are honored. `config.toml` may additionally override
 storage paths (see `[paths]` below) — the **config home is never
@@ -54,7 +61,7 @@ concurrent = 4                           # concurrent file transfers; >= 1
 
 [paths]                                 # ALL optional; empty = XDG default;
 data_dir = ""                           # absolute or ~/... path (leading ~
-models_dir = ""                         # expands); validated against traversal
+models_dir = ""                         # expands), no control characters
 engines_dir = ""
 cache_dir = ""
 state_dir = ""
@@ -63,6 +70,34 @@ logs_dir = ""
 
 Precedence for `serve`: CLI flags > `config.toml [router]` > documented
 defaults (`127.0.0.1:8080`, `max_loaded 1`, `idle_ttl 300s`).
+
+## `external-engines.toml` (`<config>/external-engines.toml`)
+
+Optional `schema = 1` file for trusted, user-maintained local foreground
+HTTP servers. Maintain it separately from the signed engine inventory. Use
+the TUI editor or merge into the existing file, preserving other definitions.
+Keep credentials out of arguments and environment values. The TUI saves
+with mode `0600`. Unknown keys invalidate the file.
+
+- Each `[engines.<name>]` needs an absolute `executable`, `formats`
+  (`gguf` or `safetensors`) and `backend` (`cpu`, `cuda`, `vulkan`, `sycl`,
+  `rocm` or `metal`). Use a distinct local name like `my-llama`. Managed
+  engine names are reserved.
+- Include `${HOST}`, `${PORT}` and the model in unconditional `args` or
+  `environment`. Use `${MODEL_PATH}` for GGUF and `${MODEL_DIR}` for a
+  safetensors snapshot. Templates expand once without a shell.
+- Declare at least one supported endpoint under `[engines.<name>.capabilities]`.
+  Set `health.path` and `health.startup_timeout` if the server differs from
+  `/health` and `180s`. The default ready and loading codes are 200 and 503.
+- `defaults` can supply `context_size`, `gpu_layers`, `threads`, `batch_size`
+  and `parallel_slots` below profile and explicit workload settings. Wire
+  these options to the command, often via `[[engines.<name>.optional_args]]`.
+  External definitions reject explicit `--flash-attention=false`, KV cache
+  type overrides and arbitrary `--extra-arg` values.
+- Run `llmmgr engine external validate --json` and then
+  `llmmgr engine external explain <name> <local-ref> --json` before launch.
+  The identity digest includes the definition, resolved executable path
+  and executable hash. It cannot track changes to imported Python packages.
 
 ## `aliases.toml` (`<config>/aliases.toml`)
 
@@ -81,9 +116,12 @@ description = "my daily driver"     # optional free text
 ```
 
 Alias names must be safe path segments (no `/`, `\`, whitespace, control
-characters, not `.`/`..`). `llmmgr run|pull|inspect|rm|quants <name>`
-resolves them. `llmmgr import --alias <name>` (repeatable) records aliases
-on imported sets directly.
+characters, excluding `.` and `..`). Hub resolution for `pull` and `quants`
+uses this file. Local lookup for `inspect`, `rm`, `bench` and `optimize`
+uses aliases recorded on installed sets. Adding a TOML alias alone does
+not rename a local set. `run` tries local lookup first and can pull on a miss.
+`llmmgr import --alias <name>` (repeatable) records aliases directly on the
+imported set. For an unambiguous benchmark, use the full set digest.
 
 ## `profiles.toml` (`<config>/profiles.toml`)
 
@@ -100,26 +138,34 @@ updated_at = "2026-12-21T00:00:00Z"    # stamped by `profile set`
 [profiles.coder-fast.options]
 context_size = 16384        # int, 0 = engine default
 threads = 8                 # int, 0 = engine default
-gpu_layers = -1             # int|null; null = engine default, -1 = all, 0 = CPU only
+gpu_layers = -1             # -1 = all, 0 = CPU only, positive = layer count
 parallel_slots = 4          # int, 0 = engine default
 batch_size = 0              # int, 0 = engine default
-flash_attention = true      # bool|null; null = engine default
+flash_attention = true      # true or false
 kv_cache_type_k = "q8_0"    # "" | f32 | f16 | bf16 | q8_0 | q5_1 | q5_0 | q4_1 | q4_0 | iq4_nl
 kv_cache_type_v = "q8_0"    # same vocabulary
 embeddings = false          # request an embeddings-capable workload
-vision = false              # request a vision workload (requires an mmproj member)
-extra_args = ["--no-mmap"]  # array of strings|null; appended verbatim to engine argv
+vision = false              # external safetensors vision can work without mmproj
+extra_args = ["--no-mmap"]  # array of engine arguments
 ```
 
-Tri-state semantics: `gpu_layers` and `flash_attention` distinguish
-null (engine default) from explicit 0/false/-1/true. Unknown KV-cache types
-or out-of-range values fail the whole file load loudly.
+Omit `gpu_layers` and `flash_attention` to use engine defaults. TOML has
+no `null` value. Unknown KV-cache types or out-of-range values fail the
+whole profile file load.
+
+Use `llmmgr profile set` with `--spec-type` and, when needed, `--draft-model`
+(an absolute path). These map to `--spec-type` and `--spec-draft-model`
+inside `extra_args` in profiles and catalog entries. There are no separate
+`spec_type` or `draft_model` keys. Embedded MTP can use `--spec-type draft-mtp`
+without a draft file.
 
 ## `downloadableModels.json` — the router catalog (state file #2)
 
-Path: `<state>/downloadableModels.json`. **Managed exclusively via
-`llmmgr catalog add/list/rm` and `llmmgr import --catalog`** — never
-hand-edit while `llmmgr` is running. This is what `llmmgr serve` exposes.
+Manage `<state>/downloadableModels.json` through `llmmgr catalog add/list/rm`,
+`llmmgr import --catalog` or the TUI Catalog tab. Avoid manual edits.
+`catalog add --profile` copies the merged options into the entry. After
+changing a named profile, reapply it with the full catalog settings and
+reload the running router to pick up the change.
 
 ```json
 {
@@ -143,8 +189,7 @@ hand-edit while `llmmgr` is running. This is what `llmmgr serve` exposes.
         "kv_cache_type_v": "",
         "embeddings": false,
         "vision": false,
-        "extra_args": null,
-        "profile_fingerprint": "<64-hex, metadata only>"
+        "extra_args": null
       },
       "capabilities": ["chat"],
       "router_exposed": true,
@@ -154,15 +199,17 @@ hand-edit while `llmmgr` is running. This is what `llmmgr serve` exposes.
 }
 ```
 
-Field rules (enforced by the store):
+### Catalog validation and runtime resolution
 
 - Map key **must equal** `id`.
 - `hf_ref` must be one of: `hf:<org>/<repo>[:<quant>][@<rev>]`,
   `local:<repo>[:<quant>][@<rev>]` (single safe segment repo), or
   `sha256:<64-hex lowercase set digest>`.
 - `quant` must be lowercase when non-empty.
-- `engine_policy`: `""`/`"auto"` → automatic selection; `"<family>"` or
-  `"<family>/<variant>"` → strict filter (never silently falls back).
+- `engine_policy` selects managed engines via `""`, `"auto"`, `"<family>"`
+  or `"<family>/<variant>"`. Use `"external:<name>"` to require a named
+  server from `external-engines.toml`. An unavailable server keeps the
+  entry unprovisioned.
 - `runtime_options`: the exact keys above (plus optional
   `profile_fingerprint`, 64-char lowercase hex). Unknown keys, wrong types
   or malformed values keep the entry **registered but unprovisioned** with
@@ -170,9 +217,12 @@ Field rules (enforced by the store):
   `gpu_layers`/`flash_attention`/`extra_args` mean "engine default".
 - `router_exposed: false` (`catalog add --no-router`) → entry stays in the
   file but is NEVER served on the router HTTP API.
-- `capabilities` is informational (shown by `catalog list`); the router's
-  real endpoint/vision/image capabilities come from the resolved engine
-  adapter at serve time.
+- `capabilities` contains informational tags. The router derives supported
+  routes from the resolved model, engine build, adapter and runtime options.
+  Check `llmmgr catalog list --endpoints --json` for POST paths and
+  `llmmgr catalog list --operations --json` for other operations. These
+  resolve locally. Check `endpoints` and `operations` on `GET /v1/models`
+  for the running router. These fields are computed during discovery.
 
 ## The five JSON state files (never an embedded DB)
 
@@ -192,16 +242,18 @@ runs — use the CLI commands below.**
 `variant`, `mode` (`build`|`prebuilt`), `revision` (>=1),
 `upstream_version`, `commit`, `recipe_sha256`, `updated_at`, and
 `compatibility`: `os` (`linux`|`darwin`), `arch` (`x86_64`|`aarch64`),
-`backend` (`cpu`|`cuda`|`vulkan`|`sycl`|`rocm`|`metal`, accepting `hip` as a
-selection alias), `linkage` (`fully-static`|`driver-dependent`|
+`backend` (`cpu`|`cuda`|`vulkan`|`sycl`|`rocm`|`metal`, also `hip` in
+some managed Python records), `linkage` (`fully-static`|`driver-dependent`|
 `prebuilt-upstream`|`managed-python`), `cpu_features[]`, `formats[]`,
 `glibc_min` (required for driver-dependent/prebuilt-upstream/managed-python on
 Linux, absent for fully-static/darwin), `cuda{toolkit_version,
 min_driver_version,sm_targets[],ptx_targets[]}` (iff backend=cuda),
 `vulkan{min_api_version,loader_discovery}` (iff backend=vulkan),
-`sycl{runtime_version,loader_discovery}` (iff backend=sycl),
-`rocm{runtime_version,gfx_targets[]}` (iff backend=rocm). Populated by
-`engine recipes` / `engine install-prebuilt` syncs.
+`sycl{runtime_version,loader_discovery}` (native SYCL),
+`rocm{runtime_version,gfx_targets[]}` (backend=rocm). Managed Python
+records for `hip` or `sycl` without a native block use `gpu_targets[]`.
+`engine recipes` syncs this file by default. Use `engine recipes --no-sync`
+for read-only discovery.
 
 ### 2. `downloadableModels.json` — router catalog
 
@@ -217,7 +269,10 @@ equal it), `source`, `org`, `repo`, `revision`, `quant`, `format`, `origin`
 `symlink_target`), `metadata` (`architecture`, `context_length`,
 `quant_type`, `layer_count`, `kv_heads`, `head_dim`, `file_type`),
 `aliases[]`, `verified_origin`, `created_at`, `last_used_at`. Member roles
-include the model weights and the vision `mmproj` projector.
+include the model weights and the vision `mmproj` projector. Optional
+`--companion` downloads such as draft files and LoRAs stay outside
+`members[]` and leave the set digest unchanged. A `--companions-only`
+pull does not create a runnable model set.
 
 ### 4. `engineList.json` — verified registry engines
 

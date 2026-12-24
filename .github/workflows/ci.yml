@@ -65,6 +65,7 @@ jobs:
             golangci-lint run
             CGO_ENABLED=1 go test -race -count=1 ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/supervisor/... ./internal/tui/...
             python3 -m unittest discover -s build/tests -v
+            python3 -m unittest discover -s tests/skills -v
             python3 -m unittest discover -s build/release -v
             python3 -m unittest discover -s build/verification -v
             python3 - <<PYEOF

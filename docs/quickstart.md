@@ -4,12 +4,10 @@ For a first run with an installed binary, use the [short walkthrough](../README.
 design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (frozen); contributor
 onboarding: [`../AGENTGUIDE.md`](../AGENTGUIDE.md) (frozen).
 
-> **Using an AI agent?** This repository bundles an Agent Skills skill at
-> [`../skills/llm-manager/SKILL.md`](../skills/llm-manager/SKILL.md): point
-> your agent at it (or link it into `~/.config/opencode/skills/` /
-> `~/.claude/skills/`, see [`../skills/README.md`](../skills/README.md)) and
-> let it set up, configure and manage `llmmgr` for you — every command, flag
-> and endpoint in the skill is verified against the source.
+> **Using an AI agent?** Choose the [operating guide](../skills/llm-manager/SKILL.md),
+> [external engine setup](../skills/llm-manager-external/SKILL.md) or
+> [model tuning](../skills/llm-manager-tune/SKILL.md). See the
+> [skills directory](../skills/README.md) for discovery and installation.
 
 **Prerequisites**
 
@@ -263,6 +261,19 @@ the deterministic engine-selection report. Useful verified flags: `--ctx
 cuda`, `--profile fast` (step 6), `--variant cpu-avx2`, `--engine-bin
 /path/to/llama-server` (bypass registry selection entirely).
 
+For a [configured external engine](external-engines.md) named `my-llama`,
+check how it will launch against a local model, then start it explicitly.
+Only the first command is a dry run.
+
+```sh
+./result/bin/llmmgr engine external explain my-llama mymodel
+./result/bin/llmmgr run mymodel --engine external:my-llama --explain
+```
+
+Use Ctrl+C to stop the foreground process before benchmarking or serving.
+To select that same engine for a new router ID, use
+`llmmgr catalog add mychat mymodel --engine-policy external:my-llama`.
+
 ### Cold start: `run` auto-installs the matching engine (one command)
 
 On a completely cold host — no installed engine and no signed-registry
@@ -374,9 +385,29 @@ as a profile:
 ./result/bin/llmmgr optimize mymodel --goal balanced --save-profile balanced-fast
 ```
 
-`--goal` is one of `balanced` (default), `throughput`, `latency` or
-`memory`; `--force` re-measures instead of reusing cached records; `--json`
-prints the machine-readable report.
+Choose `balanced` (default), `throughput`, `latency` or `memory`. Use
+`--force` to remeasure cached candidates. A saved profile holds runtime
+options only. Pass the winning engine separately when you run the model.
+Use `--json` alone for machine-readable output. Adding `--save-profile`
+prints a confirmation before the JSON.
+
+The default optimizer compares installed managed engines. For an external
+server that declares `chat_completions = true` and supports streaming, run
+a separate comparison. Use the same prompt and generation sizes, warmup
+count and runs for every engine you compare.
+
+```sh
+./result/bin/llmmgr bench mymodel --engine external:my-llama \
+  --prompt-tokens 64 --gen-tokens 32 --warmup 1 --runs 3 --json
+./result/bin/llmmgr optimize mymodel --engine external:my-llama --goal latency \
+  --prompt-tokens 64 --gen-tokens 32 --warmup 1 --runs 3 --force --json
+```
+
+External engines support server-API measurements only. Use `--profiles`
+with comma-separated profile names to test specific settings. The optimizer
+skips settings the engine definition cannot express. Check stderr for
+skipped named profiles and the report for failures. For a complete comparison
+workflow see [the tuning skill](../skills/llm-manager-tune/SKILL.md).
 
 ## 7. Inspect state & logs
 

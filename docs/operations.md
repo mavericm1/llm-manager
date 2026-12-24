@@ -1,17 +1,39 @@
 # Operating the router
 
-1. Install a compatible engine and import a model with `--catalog`, or use `llmmgr catalog add <id> <ref>` for a provisioned set. Check `llmmgr engine list` and `llmmgr catalog list`.
+1. Install a compatible managed engine or [configure an external engine](#external-engines). Use `llmmgr import --catalog` for automatic managed selection or `llmmgr catalog add <id> <ref> --engine-policy <policy>` to choose the engine explicitly. Check `llmmgr catalog list --endpoints`.
 2. Start `llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1`. Keep the process supervised for persistent operation. Standalone CLI `llmmgr serve` sessions are automatically recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to them automatically. The [production Compose example](docker.md) provides a restart policy and persistent volume.
 3. Check `curl -fsS http://127.0.0.1:8080/healthz` for router health and `curl -fsS http://127.0.0.1:8080/v1/models` for model availability. A healthy router may have no provisioned models.
 4. After editing the catalog or `external-engines.toml`, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Validation runs before the atomic swap, so an invalid reload logs a warning and keeps the last-known-good catalog active. Existing streams can finish. Restart to apply changes to bind addresses and server limits.
 
 ## External engines
 
-Catalog entries can target user-managed local HTTP servers declared in `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` via `--engine-policy external:<name>`. `llmmgr serve`, `llmmgr bench` (server-API mode), and `llmmgr optimize` all support explicit `external:<name>` selection.
+Set `--engine-policy external:<name>` on the catalog entry. The router starts
+the configured local executable on demand. For example, to expose a local
+model named `mymodel` under a new ID `mychat`, first check the configuration
+and preview the launch without running the executable.
 
-- **SIGHUP reload:** Reloading re-reads and validates both `downloadableModels.json` and `external-engines.toml`. Running slots keep their digest-pinned immutable adapter while active requests complete; updated external definitions produce a new identity digest and start fresh instances on subsequent requests.
-- **Resource scheduling (`--max-loaded > 1`):** External engines use conservative admission to keep managed-engine VRAM ledger accounting sound. Backends whose VRAM is untracked (`vulkan`, `rocm`, `sycl`) and `cuda` external engines without `${MAIN_GPU}`/`resources.gpu_index` or a memory budget run as `exclusive-all` (draining other resident slots before loading). Inspect derived scheduling with `llmmgr engine external explain <name> <model-ref>`.
-- **Capabilities:** Routes advertised on `GET /v1/models` and enforced before residency come strictly from the operator's `[engines.<name>.capabilities]` declarations.
+```sh
+llmmgr engine external validate
+llmmgr engine external explain my-llama mymodel
+llmmgr catalog add mychat mymodel --engine-policy external:my-llama
+llmmgr catalog list --endpoints
+```
+
+- **Provisioning** — A saved entry can still be missing its engine. At startup,
+  invalid external TOML leaves external entries unprovisioned while managed
+  entries remain usable. A rejected SIGHUP reload keeps the previous catalog
+  and definitions. A valid reload can mark individual models missing, such as
+  when an executable disappears. Check the startup or reload log and verify
+  the live routes with `GET /v1/models`.
+- **Placement** — With `--max-loaded > 1`, external Vulkan, ROCm and SYCL
+  workloads require exclusive residency. CUDA needs enforceable placement
+  through `${MAIN_GPU}` or `${TENSOR_SPLIT}`. A fixed `resources.gpu_index`
+  requires `${MAIN_GPU}`. Without an explicit VRAM budget the router can
+  still reserve a GPU exclusively using complete GGUF metadata. Check the
+  scheduling policy in the explanation before enabling concurrent models.
+- **Capabilities** — The router filters operator-declared routes by workload.
+  Test each required endpoint against the actual server. A successful
+  readiness check does not verify protocol support.
 
 See [External Inference Engines](external-engines.md) for schema details, reload semantics, and scheduling rules.
 
@@ -26,8 +48,8 @@ See [External Inference Engines](external-engines.md) for schema details, reload
 | `POST /v1/responses` | Bearer (if set) | Native OpenAI Responses, JSON or SSE. |
 | `POST /v1/messages` | Bearer or `x-api-key` (if set) | Native Anthropic Messages, JSON or SSE. |
 | `POST /v1/messages/count_tokens` | Bearer or `x-api-key` (if set) | Independent capability. May cold-load the selected engine. |
-| `POST /v1/embeddings` | Bearer (if set) | Requires `--embeddings` and an embedding-capable engine. Use a separate catalog ID for generation. |
-| `POST /v1/images/generations`, `POST /v1/images/edits` | Bearer (if set) | OpenAI-compatible image generation (JSON) and editing (`multipart/form-data`) for `stable-diffusion.cpp` (`sd-server`) entries. |
+| `POST /v1/embeddings` | Bearer (if set) | Use `--embeddings` on a capable engine. Embeddings-only external engines select this mode automatically. Use a separate ID for generation. |
+| `POST /v1/images/generations`, `POST /v1/images/edits` | Bearer (if set) | OpenAI-compatible image generation (JSON) and editing (`multipart/form-data`) for `sd-server` or compatible external engines. |
 | `POST /v1/rerank`, `/rerank`, `/reranking`, `/v1/reranking` | Bearer (if set) | Dedicated ranking profile. JSON text documents only. |
 | `POST /v1/audio/transcriptions`, `POST /v1/audio/speech` | Bearer (if set) | Multipart upload or JSON speech request. Normal upload limits apply. |
 | `GET /v1/realtime?model=ID` | Bearer (if set) | HTTP/1.1 WebSocket. A live session holds a slot until disconnect or router shutdown. |

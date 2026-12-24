@@ -175,7 +175,7 @@ options:
   -engine-bin string
     external engine binary (absolute path); bypasses registry selection
   -explain
-    print the deterministic engine selection report
+    print engine selection and continue startup (use engine external explain for a dry run)
   -extra-arg value
     additional engine argument, appended verbatim (repeatable)
   -flash-attention
@@ -199,13 +199,13 @@ options:
   -spec-type string
     llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
   -startup-timeout duration
-    bound engine startup readiness timeout (default 5m)
+    override startup readiness timeout (default 5m for managed engines, health.startup_timeout for external:<name>)
   -threads int
     CPU thread count (0 = engine default)
   -variant string
-    explicit engine variant filter (e.g. cpu-avx2)
+    managed engine variant filter (e.g. cpu-avx2)
   -vision
-    request a vision workload (requires an mmproj member)
+    request a vision workload (GGUF requires an mmproj member)
 ```
 
 ### llmmgr serve
@@ -384,6 +384,98 @@ options:
   -h                print this help
 ```
 
+### llmmgr bench <model-query>
+
+```text
+usage: llmmgr bench [options] <model-query>
+
+options:
+  -backend string
+    explicit backend filter: cpu, cuda, vulkan, sycl, rocm (hip) or metal
+  -batch int
+    logical batch size (0 = engine default)
+  -ctx int
+    context window in tokens (0 = engine default)
+  -draft-model string
+    absolute draft GGUF path (optional for embedded MTP)
+  -embeddings
+    request an embeddings-capable workload
+  -engine string
+    engine family: auto (default), an explicit name (e.g. llama.cpp), or external:<name> (default "auto")
+  -engine-bin string
+    external engine binary (absolute path); bypasses registry selection
+  -extra-arg value
+    additional engine argument, appended verbatim (repeatable)
+  -flash-attention
+    flash attention: on/off (default: engine)
+  -gen-tokens int
+    generated tokens per completion (default 32)
+  -gpu-layers value
+    GPU layer offload count (-1 = all, 0 = CPU only)
+  -json
+    print the benchmark record as JSON
+  -kv-cache-type-k string
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+  -kv-cache-type-v string
+    V-cache type (same vocabulary as --kv-cache-type-k)
+  -llama-bench string
+    path to a llama-bench binary: measure kernel throughput instead of the server API
+  -no-save
+    do not persist the record to the benchmark cache store
+  -profile string
+    named runtime profile from profiles.toml (explicit flags override it)
+  -prompt-tokens int
+    synthetic prompt size in tokens (default 64)
+  -pubkey value
+    trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    registry base URL (overrides config engine.registry_url)
+  -runs int
+    measured iterations (median aggregation) (default 3)
+  -slots int
+    parallel request slots (0 = engine default)
+  -spec-type string
+    llama.cpp speculative decoding: none, draft-mtp, draft-dflash, draft-dflash2, draft-simple, draft-eagle3
+  -startup-timeout duration
+    override startup readiness timeout (default 5m for managed engines, health.startup_timeout for external:<name>)
+  -threads int
+    CPU thread count (0 = engine default)
+  -variant string
+    managed engine variant filter (e.g. cpu-avx2)
+  -vision
+    request a vision workload (GGUF requires an mmproj member)
+  -warmup int
+    unrecorded warmup completions (default 1)
+```
+
+### llmmgr bench list
+
+```text
+usage: llmmgr bench list [options]
+
+options:
+  -json
+    print the records as a JSON array
+  -model string
+    filter records by model reference substring or set digest
+```
+
+### llmmgr bench import-community
+
+```text
+usage: llmmgr bench import-community [options] <bundle.json>
+
+options:
+  -json
+    print the imported bundle as JSON
+  -pubkey value
+    trusted Minisign public key file or inline key (repeatable)
+  -registry-url string
+    registry base URL (overrides config engine.registry_url)
+  -sig string
+    detached Minisign signature file (default: <bundle>.minisig)
+```
+
 ### llmmgr optimize
 
 ```text
@@ -411,7 +503,7 @@ options:
   -save-profile string
     save the winning options as this named profile in profiles.toml
   -startup-timeout duration
-    bound engine startup readiness timeout (default 5m)
+    override startup readiness timeout (default 5m for managed engines, health.startup_timeout for external:<name>)
   -warmup int
     unrecorded warmup completions (default 1)
 ```
@@ -467,7 +559,7 @@ options:
   -threads int
     CPU thread count (0 = engine default)
   -vision
-    request a vision workload (requires an mmproj member)
+    request a vision workload (GGUF requires an mmproj member)
 ```
 
 ### llmmgr catalog list
@@ -512,7 +604,7 @@ options:
   -threads int
     CPU thread count (0 = engine default)
   -vision
-    request a vision workload (requires an mmproj member)
+    request a vision workload (GGUF requires an mmproj member)
 ```
 
 ### llmmgr engine recipes
@@ -774,5 +866,5 @@ options:
   -threads int
     CPU thread count (0 = engine default)
   -vision
-    request a vision workload (requires an mmproj member)
+    request a vision workload (GGUF requires an mmproj member)
 ```

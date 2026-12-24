@@ -116,7 +116,7 @@ Use `llmmgr engine recipes` to see host compatibility for the recipes embedded i
 
 [vLLM](docs/engines.md#vllm) supports local safetensors snapshots by explicit selection with `--engine vllm`. The manager downloads a private Python runtime and verified wheels on first install. Recipes cover Linux CPU, CUDA, ROCm, Intel XPU and Apple Silicon CPU and Metal.
 
-[External inference engines](docs/external-engines.md) let you define your own local foreground HTTP servers (such as custom `llama.cpp` forks, user-managed `vLLM`/`SGLang` virtual environments, or local `mistral.rs` builds) in `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` and select them explicitly with `external:<name>` across `run`, `catalog`, `serve`, `bench`, `optimize` and the TUI. External engines are never auto-selected by `--engine auto`.
+[External inference engines](docs/external-engines.md) let `llmmgr` start and supervise your own local foreground HTTP server. Define it in `~/.config/llm-manager/external-engines.toml` or in the TUI's **Engines → External** view. For a definition named `my-llama`, preview the launch without executing the binary using `llmmgr engine external explain my-llama mymodel`. Select it with `--engine external:my-llama` for `run`, `bench` or `optimize`. For `serve`, use `catalog add` with `--engine-policy external:my-llama`. Automatic selection skips external engines.
 
 [Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [External engines](docs/external-engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
 

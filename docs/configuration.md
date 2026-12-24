@@ -11,7 +11,7 @@
 | `~/.local/state/llm-manager/engineInventory.json` | installed/built engines, active & last-known-good pointers, leases |
 | `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` |
 | `~/.local/share/llm-manager/` | `models/`, `engines/` |
-| `~/.cache/llm-manager/` | `downloads/`, `indexes/` |
+| `~/.cache/llm-manager/` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` |
 
 All XDG bases are honored (`XDG_STATE_HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_CACHE_HOME`). Locks live in `state/locks/`, engine logs
@@ -60,6 +60,11 @@ The timeout and capacity overrides below use zero to select defaults.
 | `min_residency_seconds` | 10 s | Minimum residence before switching workloads |
 | `max_queue` | 32 | Waiting requests |
 | `max_body_mb` | 16 MiB | Individual request limit |
+
+[External engines](external-engines.md) use their own `health.startup_timeout`
+(default `180s`) ahead of the router's configured startup deadline. A positive
+`--startup-timeout` CLI override takes precedence. The router's
+`load_timeout_seconds` separately limits how long a cold request can wait.
 
 OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "External engines for llm-manager"
+  short_description: "Configure and verify local HTTP inference engines"
+  default_prompt: "Use $llm-manager-external to configure my local inference server and preview the exact launch arguments before starting it."

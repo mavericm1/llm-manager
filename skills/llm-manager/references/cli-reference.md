@@ -1,13 +1,14 @@
 # `llmmgr` CLI reference (verified against source)
 
-Every command, subcommand and flag below was verified against
-`cmd/llmmgr/*.go`. Conventions:
+Check `llmmgr <command> [subcommand] --help` against the installed version.
 
 - Flags may appear **before or after** positional arguments; `--` ends flag
   parsing. Boolean flags never consume the next token (`--flag=false` to
   disable explicitly).
-- `--json` output is indented JSON on **stdout**; progress bars and logs go
-  to **stderr** (stdout stays parseable).
+- Read `--json` on stdout and keep stderr separate. Check for profile
+  warnings before the JSON when using `bench`. Avoid combining
+  `optimize --json` with `--save-profile` because the confirmation precedes
+  the JSON on stdout.
 - Exit codes: `0` success, `1` runtime failure, `2` usage/flag error.
 - Global: `llmmgr --version` / `llmmgr version`, `llmmgr help`.
 
@@ -17,7 +18,7 @@ Every command, subcommand and flag below was verified against
 | --- | --- |
 | One-line installer (Linux x86_64/arm64, macOS arm64; installs `~/.local/bin`, SHA-256 verified) | `curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh \| sh` |
 | Nix (run / build) | `nix run github:mavericm1/llm-manager -- --help` · `nix build github:mavericm1/llm-manager#llmmgr` |
-| Docker (multi-arch amd64+arm64) | `docker pull ghcr.io/mavericm1/llm-manager:latest` · `LLMMGR_API_KEY=secret docker compose -f docker-compose.serve.yml up -d` |
+| Docker (multi-arch amd64+arm64) | `docker pull ghcr.io/mavericm1/llm-manager:latest` · export a private `LLMMGR_API_KEY`, then `docker compose -f docker-compose.serve.yml up -d` |
 
 `install.sh` env overrides: `LLMMGR_VERSION` (release tag),
 `LLMMGR_INSTALL_DIR` (default `~/.local/bin`), `LLMMGR_REPO`,
@@ -88,7 +89,8 @@ pinning; publishes into the model store.
 | `--alias` | Record a lookup alias on the set (repeatable) |
 | `--copy` | Copy content into the model dir (default: managed symlink) |
 | `--symlink` | Managed symlink (default) — `--copy` + `--symlink` is rejected |
-| `--catalog` | Also register a router-exposed catalog entry (id = first `--alias` or repo name) |
+| `--catalog` | Register or replace a router-exposed catalog entry (ID = first `--alias` or repo name) |
+| `--json` | Print `kind`, `mode`, optional `catalog_id` and the imported `set` |
 
 A directory source imports as a **safetensors snapshot set** (requires root
 `config.json`, a tokenizer file and safetensors weights). Importing ANY
@@ -107,21 +109,24 @@ mmproj auto-paired, auxiliary files skipped with reasons).
 | `--copy` | Copy instead of symlink |
 
 `--name/--quant/--alias/--mmproj` are rejected with `--scan` (derived per
-discovered model). Re-runs skip already-imported sets cleanly.
+discovered model). Check `failed` even when some imports succeeded.
+Re-running with `--catalog` replaces matching IDs with exposed, automatic
+entries even for sets reported as `already-present`. Preview aliases with
+`--dry-run --json` and compare them with `catalog list --json` first.
 
 ### `llmmgr list` / `llmmgr inspect <query>` / `llmmgr rm <query>`
 
 - `list --json` — all local model sets (digest, source, quant, format,
   members, origin `hub|import-copy|import-symlink`, last-used).
 - `inspect <query> --json` — full report: members (role, relative_path,
-  size, sha256, exists), parsed GGUF metadata (architecture, context
+  size, sha256, exists, status), parsed GGUF metadata (architecture, context
   length, quant type, layers), aliases, lease status, base dir.
 - `rm <query> --yes` — remove a model set (interactive confirmation without
   `--yes`); shared files (e.g. mmproj referenced by another set) are kept.
 
 ## Engine management — `llmmgr engine <sub>`
 
-Subcommands: `list`, `recipes`, `install`, `install-prebuilt`, `update`,
+Subcommands: `list`, `external`, `recipes`, `install`, `install-prebuilt`, `update`,
 `activate` (alias `promote`), `deactivate`, `rm` (aliases `remove`,
 `delete`), `pin`, `unpin`, `rollback`, `prune`, `build`, `export`, `import`.
 
@@ -143,6 +148,24 @@ Subcommands: `list`, `recipes`, `install`, `install-prebuilt`, `update`,
 | `engine export --output <bundle.tar.zst>` | `--engine`, `--variant`, `--digest`, `--archive` (repeatable local verified archives), `--snapshot`, `--sig`, `--json`, plus registry flags (`--registry-url`, `--channel`, `--pubkey`) — signed offline bundle (includes companions; excludes `managed-python` / `vllm` artifacts) |
 | `engine import <bundle.tar.zst>` | `--activate`, `--force`, `--engine`, `--variant`, `--digest`, `--json`, plus `--registry-url`, `--pubkey` — zero network I/O (rejects `managed-python` artifacts without wheel payload) |
 
+### Configured local servers — `llmmgr engine external`
+
+These commands inspect `external-engines.toml` without starting the executable.
+All four accept `--json`. Check exit status even when a JSON report is present.
+
+| Subcommand | What to check |
+| --- | --- |
+| `list` | Configured engines and their availability, separately from managed `engine list`. |
+| `show <name>` | Executable path, config and identity digests, declared capabilities, health and placement settings. |
+| `validate` | File syntax, schema and enabled engines' local availability. A missing file is valid with `exists: false`. |
+| `explain <name> <model-ref>` | Dry run for a local model. Accepts `--alias`, `--profile` and runtime flags. Inspect `effective_options`, `dry_run_args`, `scheduling` and any `compatibility_error`. |
+
+Select a configured server explicitly with `--engine external:<name>` for
+`run`, `bench` or `optimize`. Omit `--variant` and `--engine-bin`. A backend
+filter on `run` or `bench` must match the definition. Automatic selection
+excludes configured servers. A positive `--startup-timeout` overrides the
+definition's `health.startup_timeout` (default 3m).
+
 ## Router catalog — `llmmgr catalog <sub>`
 
 ### `llmmgr catalog add [options] <id> <ref>`
@@ -157,22 +180,41 @@ canonical source ref; `--quant` then defaults to the set's quant).
 | `--quant` | Quantization (normalized to lowercase) |
 | `--revision` | Pinned revision or ref (default: main) |
 | `--description` | Human-readable description |
-| `--engine-policy` | `auto` (default) \| `<family>` \| `<family>/<variant>` (e.g. `llama.cpp/prebuilt-cuda12`) |
+| `--engine-policy` | `auto` (default) \| `<family>` \| `<family>/<variant>` \| `external:<name>` |
 | `--capabilities` | Comma-separated capability slugs, e.g. `chat,completions,embeddings,vision,multimodal,image_generation` (informational; the router's actual capabilities come from the resolved engine adapter) |
 | `--no-router` | Register without exposing on the router |
 | `--profile` | Named runtime profile from `profiles.toml` persisted with the entry (explicit flags override it) |
 | runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` (repeatable) |
 
+An unavailable or undefined external engine can produce a warning **after**
+the entry is saved. Verify provisioning with `catalog list --endpoints --json`
+and the live router before sending traffic.
+
 Passing `--profile` or ANY runtime flag persists a normalized
 `runtime_options` map (+ `profile_fingerprint` metadata key) with the entry;
 `serve` provisions the entry with those options. Re-adding the same `<id>`
-replaces the entry.
+replaces the entry. A later profile edit requires re-adding the entry with
+the full intended settings. Send SIGHUP to the target `llmmgr serve` process
+to load changes.
 
-### `llmmgr catalog list [--json]` / `llmmgr catalog rm <id>`
+### `llmmgr catalog list [--endpoints | --operations] [--json]` / `llmmgr catalog rm <id>`
 
 `list --json` prints the entries as a JSON array (id, hf_ref, quant,
 revision, description, engine_policy, runtime_options, capabilities,
 router_exposed, updated_at). `rm` deletes one entry.
+
+Choose one discovery flag per call. Both resolve locally without downloads.
+With `--json` each returns a map keyed by exposed catalog ID. An empty array
+means no resolved routes of that kind.
+
+- `llmmgr catalog list --endpoints --json` lists POST paths such as
+  `/v1/responses`, `/v1/messages`, `/v1/messages/count_tokens` and `/v1/rerank`.
+- `llmmgr catalog list --operations --json` lists non-POST operations such
+  as `GET /v1/realtime`.
+
+On a running router check `GET /v1/models` for the current `endpoints` and
+`operations` of each ID. Empty fields may be omitted. Capability tags on a
+catalog entry cannot add support for an endpoint.
 
 ## Runtime profiles — `llmmgr profile <sub>`
 
@@ -192,26 +234,26 @@ Names must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
 
 ### `llmmgr run <model-ref>`
 
-Resolves the model (pulls when absent), ensures an engine (installs the
-resolver-selected artifact when missing; cold-start auto-install of the best
-embedded prebuilt recipe when nothing fits), starts and supervises it in the
-foreground. Ctrl-C / SIGINT / SIGTERM shut the engine down cleanly.
+Resolves the model, pulling it if missing. It can install an engine from
+the registry or a compatible embedded prebuilt recipe on a fresh host.
+The engine runs in the foreground until it exits or receives Ctrl-C, SIGINT
+or SIGTERM.
 
 | Flag | Meaning |
 | --- | --- |
-| `--engine` | Family: `auto` (default) or explicit name (e.g. `llama.cpp`) |
+| `--engine` | `auto` (default), managed family (e.g. `llama.cpp`) or `external:<name>` |
 | `--variant` | Explicit variant filter (e.g. `cpu-avx2`) |
 | `--backend` | `cpu` \| `cuda` \| `vulkan` \| `sycl` \| `rocm` (alias `hip`) \| `metal` |
-| `--engine-bin <path>` | External engine binary (absolute path); bypasses registry selection |
-| `--explain` | Deterministic engine-selection report (hardware evidence, every rejected recipe + reason, selected recipe) |
+| `--engine-bin <path>` | Absolute executable path using a built-in adapter. Bypasses registry selection and named definitions. |
+| `--explain` | Print selection evidence and reasons during a normal run. This can pull a model, install an engine and start a foreground server. |
 | `--quant` | Quantization override for the pull fallback |
 | `--alias` | Router-facing public model ID (default derived from the ref; no commas/control chars) |
 | `--profile` | Named runtime profile (explicit flags override it) |
-| `--startup-timeout` | Engine readiness bound (default 5m) |
-| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` |
+| `--startup-timeout` | Readiness timeout (managed default 5m, external definition default 3m) |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` |
 | registry flags | `--registry-url`, `--channel`, `--pubkey` |
 
-Cold-start auto-install gates: only `run`/`bench` acquire; a signed registry
+For managed engines, only `run`/`bench` acquire; a signed registry
 or installed engine keeps precedence; revocations/pins are never bypassed;
 `--engine`/`--variant`/`--backend` restrict strictly; the model format must
 be supported; `--gpu-layers 0` → CPU backends only, non-zero → GPU backend
@@ -219,7 +261,9 @@ required.
 
 ### `llmmgr serve`
 
-See `references/router-api.md` for the full HTTP surface. Flags:
+See `references/router-api.md` for route contracts and examples. Use the
+configured key in a Bearer header. Anthropic Messages and token counting
+also accept `x-api-key`. Multiple credentials are rejected.
 
 | Flag | Meaning (default) |
 | --- | --- |
@@ -228,7 +272,7 @@ See `references/router-api.md` for the full HTTP surface. Flags:
 | `--api-key` | Bearer key (else `LLMMGR_API_KEY`, else env named by `router.api_key_env`) |
 | `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
 | `--load-timeout` | Cold-load wait per request, 504 on expiry (default `3m`) |
-| `--startup-timeout` | Engine startup readiness bound (default `max(5m, --load-timeout)`) |
+| `--startup-timeout` | Startup readiness bound (managed default `max(5m, --load-timeout)`). See external timeout rules in `router-api.md`. |
 | `--orphan-load-grace` | Keep an in-flight cold load alive for retries after its last waiter leaves (default `30s`; `<0` disables) |
 | `--min-residency` | Minimum time a resident engine stays before a switch (default `10s`) |
 | `--max-queue` | Max queued waiters; 429 beyond (default `32`) |
@@ -237,9 +281,9 @@ See `references/router-api.md` for the full HTTP surface. Flags:
 | `--placement-policy` | `single-first` (default) \| `tensor-split` \| `cpu-only` |
 | registry flags | `--registry-url`, `--channel`, `--pubkey` |
 
-SIGHUP hot-reloads the catalog from `downloadableModels.json` (atomic,
-no-download; an invalid reload keeps the previous catalog). SIGINT/SIGTERM
-shut down HTTP + router + every supervised engine cleanly.
+SIGHUP reloads `downloadableModels.json` and `external-engines.toml` together
+without downloads. An invalid reload preserves the previous configuration.
+SIGINT/SIGTERM shut down HTTP, the router and its supervised engines.
 
 ### `llmmgr ps [--json]`
 
@@ -261,14 +305,19 @@ model set digest, created.
 
 ### `llmmgr bench [options] <model-query>`
 
-Server-API measurement by default (median of N streaming completions,
-persisted to the local benchmark cache):
+Requires a local model and may acquire a missing managed engine. The
+benchmark runs synthetic streaming chat completions and saves the medians
+and samples to a local cache. For `external:<name>`, both `bench` and
+`optimize` require declared `chat_completions` and a working streaming chat
+endpoint. External definitions cannot use `--llama-bench`. Test non-chat
+workloads on their own endpoints.
 
 | Flag | Meaning |
 | --- | --- |
 | `--engine` / `--variant` / `--backend` / `--engine-bin` | Engine selection (same semantics as `run`; supports `cpu`, `cuda`, `vulkan`, `sycl`, `rocm`/`hip`, `metal`) |
 | `--profile` | Named runtime profile |
-| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` |
+| `--startup-timeout` | Override server startup timeout |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` |
 | `--prompt-tokens` / `--gen-tokens` | Synthetic prompt / completion size (defaults `64` / `32`) |
 | `--runs` / `--warmup` | Measured iterations (median) / unrecorded warmups (defaults `3` / `1`) |
 | `--llama-bench <path>` | Measure kernel throughput via llama-bench JSON instead |
@@ -279,7 +328,7 @@ persisted to the local benchmark cache):
 ### `llmmgr bench list [--model <substr>] [--json]`
 
 Saved records with hardware/profile fingerprints; `--model` filters by
-model ref substring or set digest.
+model ref substring or the full 64-character set digest.
 
 ### `llmmgr bench import-community <bundle.json>`
 
@@ -289,19 +338,28 @@ caches verified submissions as trusted secondary ranking evidence.
 
 ### `llmmgr optimize <model>`
 
+Use a local model. The optimizer runs streaming chat benchmarks for the
+selected engine and profile combinations. Check `engine list --json` before
+running. The default search enumerates managed builds, including inactive
+versions, independently of normal automatic selection. Use `bench` for
+specific variants, backends, individual runtime flags or `--no-save`.
+For `external:<name>`, incompatible profiles are removed before ranking.
+Check stderr for skipped named profiles. The command fails if none qualify.
+
 | Flag | Meaning |
 | --- | --- |
 | `--goal` | `balanced` (default) \| `throughput` \| `latency` \| `memory` |
-| `--profiles` | Comma-separated named profiles to evaluate (default: conservative built-in candidates) |
-| `--engine` / `--engine-bin` | Engine selection |
+| `--profiles` | Comma-separated names replace the two built-ins (engine defaults and flash attention enabled) |
+| `--engine` / `--engine-bin` | Managed builds (`auto`), a family, `external:<name>` or an absolute binary path |
+| `--startup-timeout` | Override server startup timeout |
 | `--prompt-tokens` / `--gen-tokens` / `--runs` / `--warmup` | Measurement shape (defaults 32/32/2/1) |
-| `--save-profile <name>` | Save the winning options as a named profile |
-| `--force` | Re-measure instead of reusing cached records |
-| `--json` | Machine-readable report |
+| `--save-profile <name>` | Create or replace a profile with winning runtime options. Engine selection remains separate. |
+| `--force` | Re-measure all candidates. A change in run or warmup count alone can reuse cached results. |
+| `--json` | Check `ranked`, optional `recommended` and `failures`. Exit 0 is possible with no successful measurements. |
 
 ## `llmmgr tui`
 
-Interactive terminal UI with full CLI parity: `--tab` (dashboard, models,
+Interactive terminal UI flags include `--tab` (dashboard, models,
 hub, infer, downloads, engines, catalog, aliases, profiles, logs, bench,
 config; unknown tab exits 2), `--no-mouse`, `--registry-url`, `--channel`,
 `--pubkey`. Full guide: `docs/tui.md`.

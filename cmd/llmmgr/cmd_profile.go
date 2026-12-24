@@ -45,7 +45,7 @@ func registerRuntimeFlags(fs *flag.FlagSet) *runtimeFlags {
 	f.kvCacheTypeK = fs.String("kv-cache-type-k", "", "K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; \"\" = engine default)")
 	f.kvCacheTypeV = fs.String("kv-cache-type-v", "", "V-cache type (same vocabulary as --kv-cache-type-k)")
 	f.embeddings = fs.Bool("embeddings", false, "request an embeddings-capable workload")
-	f.vision = fs.Bool("vision", false, "request a vision workload (requires an mmproj member)")
+	f.vision = fs.Bool("vision", false, "request a vision workload (GGUF requires an mmproj member)")
 	f.specType = fs.String("spec-type", "", "llama.cpp speculative decoding: "+strings.Join(profiles.SpecTypes[1:], ", "))
 	f.draftModel = fs.String("draft-model", "", "absolute draft GGUF path (optional for embedded MTP)")
 	f.extraArgs = &stringListFlag{}

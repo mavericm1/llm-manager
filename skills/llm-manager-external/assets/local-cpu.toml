@@ -1,0 +1,27 @@
+# Example for a CPU build of llama-server. Set the actual executable path.
+schema = 1
+
+[engines.local-cpu]
+executable = "/usr/local/bin/llama-server"
+formats = ["gguf"]
+backend = "cpu"
+args = [
+  "--host", "${HOST}", "--port", "${PORT}",
+  "--model", "${MODEL_PATH}", "--alias", "${MODEL_ID}",
+  "--no-webui",
+]
+
+[[engines.local-cpu.optional_args]]
+when = "context_size"
+args = ["--ctx-size", "${CONTEXT_SIZE}"]
+
+[[engines.local-cpu.optional_args]]
+when = "threads"
+args = ["--threads", "${THREADS}"]
+
+[[engines.local-cpu.optional_args]]
+when = "parallel_slots"
+args = ["--parallel", "${PARALLEL_SLOTS}"]
+
+[engines.local-cpu.capabilities]
+chat_completions = true

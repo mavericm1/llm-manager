@@ -69,8 +69,9 @@ curl -fsS -H "Authorization: Bearer ${LLMMGR_API_KEY}" \
   -d '{"model": "<your-catalog-model>", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-Hot-reload the catalog/state without restarting the router — send `SIGHUP`
-(`tini` forwards signals as PID 1):
+Send `SIGHUP` to reload the catalog and external engine definitions.
+`tini` forwards signals as PID 1. Restart to apply changes to bind addresses
+or router limits.
 
 ```sh
 docker exec <container> kill -s HUP 1
@@ -90,9 +91,13 @@ whole XDG tree owned by `llmmgr:llmmgr` (`10001:10001`):
 | `/data/share/llm-manager/engines` | installed engine packages (`XDG_DATA_HOME=/data/share`) |
 | `/data/share/llm-manager/models` | models pulled/imported into the store (`XDG_DATA_HOME`) |
 | `/data/state/llm-manager` | the five JSON state files, `locks/`, `logs/` (`XDG_STATE_HOME=/data/state`) |
-| `/data/cache/llm-manager` | `downloads/`, `indexes/` (`XDG_CACHE_HOME=/data/cache`) |
-| `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml` (`XDG_CONFIG_HOME=/data/config`) |
+| `/data/cache/llm-manager` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` (`XDG_CACHE_HOME=/data/cache`) |
+| `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` (`XDG_CONFIG_HOME=/data/config`) |
 | `/models` | conventional mount point for a host model library (read-only) |
+
+For [external engines](external-engines.md), the executable, working directory
+and dependencies must be accessible **inside the container** to UID 10001.
+Run `llmmgr engine external validate` there to check the mounted configuration.
 
 With **zero** `-v` flags, Docker automatically creates a persistent
 anonymous volume for `/data`: engines, pulled models, the catalog/state
