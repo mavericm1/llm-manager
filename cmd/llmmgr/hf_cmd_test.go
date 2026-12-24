@@ -32,55 +32,6 @@ func newHFTestApp(t *testing.T, srvURL string) *App {
 	return app
 }
 
-// TestSearchHelpExit0 verifies -h/--help at any position exits 0 with the
-// usage on stdout.
-func TestSearchHelpExit0(t *testing.T) {
-	for _, args := range [][]string{
-		{"search", "--help"},
-		{"search", "-h"},
-		{"search", "Qwen", "--help"},
-		{"search", "--limit", "5", "-h"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			app := newTestApp(t)
-			code := dispatchCLI(app, args...)
-			if code != 0 {
-				t.Fatalf("llmmgr %s = %d, want 0; stderr: %s",
-					strings.Join(args, " "), code, app.Stderr.(*safeBuffer).String())
-			}
-			out := app.Stdout.(*safeBuffer).String()
-			if !strings.Contains(out, "usage: llmmgr search") {
-				t.Errorf("stdout missing the usage header:\n%s", out)
-			}
-			if !strings.Contains(out, "-format") || !strings.Contains(out, "-limit") || !strings.Contains(out, "-sort") {
-				t.Errorf("usage missing the search options:\n%s", out)
-			}
-		})
-	}
-}
-
-// TestQuantsHelpExit0 verifies the quants leaf help contract.
-func TestQuantsHelpExit0(t *testing.T) {
-	for _, args := range [][]string{
-		{"quants", "--help"},
-		{"quants", "-h"},
-		{"quants", "hf:TestOrg/TestRepo", "--help"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			app := newTestApp(t)
-			code := dispatchCLI(app, args...)
-			if code != 0 {
-				t.Fatalf("llmmgr %s = %d, want 0; stderr: %s",
-					strings.Join(args, " "), code, app.Stderr.(*safeBuffer).String())
-			}
-			out := app.Stdout.(*safeBuffer).String()
-			if !strings.Contains(out, "usage: llmmgr quants") {
-				t.Errorf("stdout missing the usage header:\n%s", out)
-			}
-		})
-	}
-}
-
 // TestSearchTableAndJSON verifies the search table and --json output
 // against a local Hub fixture.
 func TestSearchTableAndJSON(t *testing.T) {

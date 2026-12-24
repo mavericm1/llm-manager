@@ -20,9 +20,12 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+var sharedCLIProber = &hwdetect.Prober{CacheTTL: time.Hour}
 
 // ---------------------------------------------------------------------------
 // Test App wiring.
@@ -63,6 +66,7 @@ func newTestApp(t *testing.T) *App {
 		Date:                  "test",
 		AllowInsecureLoopback: true,
 		DisableEmbeddedKeys:   true,
+		prober:                sharedCLIProber,
 	}
 	if err := app.loadConfig(); err != nil {
 		t.Fatalf("load config: %v", err)

@@ -7,22 +7,15 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
 
-	llmmanager "github.com/mavericm1/llm-manager"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
@@ -225,101 +218,19 @@ func (a *App) ChannelOrDefault() string {
 	return store.ChannelStable
 }
 
-// embeddedTrustedKeysPattern is the glob inside EmbeddedRegistryKeys that
-// selects every trusted Minisign Ed25519 public key embedded in llmmgr
-// (overlapping key rotation: docs/contracts/registry-schema.md §10).
-const embeddedTrustedKeysPattern = "registry/keys/*.pub"
+const embeddedTrustedKeysPattern = internalapp.EmbeddedTrustedKeysPattern
 
-// parseEmbeddedTrustedKeys parses every Minisign Ed25519 public key file
-// matching pattern inside fsys in deterministic lexical path order. An
-// empty match set returns nil (fail closed); a malformed .pub file returns
-// an error.
 func parseEmbeddedTrustedKeys(fsys fs.FS, pattern string) ([]index.PublicKey, error) {
-	matches, err := fs.Glob(fsys, pattern)
-	if err != nil {
-		return nil, fmt.Errorf("llmmgr: glob embedded public keys (%s): %w", pattern, err)
-	}
-	if len(matches) == 0 {
-		return nil, nil
-	}
-	sort.Strings(matches)
-	keys := make([]index.PublicKey, 0, len(matches))
-	for _, path := range matches {
-		data, rerr := fs.ReadFile(fsys, path)
-		if rerr != nil {
-			return nil, fmt.Errorf("llmmgr: read embedded public key %s: %w", path, rerr)
-		}
-		k, perr := index.ParsePublicKey(data)
-		if perr != nil {
-			return nil, fmt.Errorf("llmmgr: parse embedded public key %s: %w", path, perr)
-		}
-		keys = append(keys, k)
-	}
-	return keys, nil
+	return internalapp.ParseEmbeddedTrustedKeys(fsys, pattern)
 }
 
-// embeddedTrustedKeys returns the production trusted Minisign public keys
-// embedded in the binary from registry/keys/*.pub (ARCHITECTURE.md §6 step
-// 1: "Embed trusted Ed25519 public keys in llmmgr").
-//
-// When no .pub file has been provisioned yet, this returns nil and fails
-// closed (operators must supply --pubkey or LLMMGR_TRUSTED_PUBKEY). Once
-// registry/keys/release-trusted.pub (and any overlapping rotation *.pub
-// files) are committed, they are automatically embedded and verified here.
 func embeddedTrustedKeys() []index.PublicKey {
-	keys, err := parseEmbeddedTrustedKeys(llmmanager.EmbeddedRegistryKeys, embeddedTrustedKeysPattern)
-	if err != nil {
-		// Unreachable unless a malformed .pub file is committed to
-		// registry/keys/; panic loudly rather than silently dropping trust.
-		panic(err.Error())
-	}
-	return keys
+	return internalapp.EmbeddedTrustedKeys()
 }
 
-// TrustedKeys resolves the trusted Minisign public key set, in precedence
-// order: --pubkey flags, then the LLMMGR_TRUSTED_PUBKEY environment
-// variable (a key file path or inline key content), then the embedded
-// production keys from registry/keys/*.pub (unless DisableEmbeddedKeys is
-// set for hermetic tests). Every value is parsed with index.ParsePublicKey;
-// malformed keys are rejected loudly.
+// TrustedKeys resolves the trusted Minisign public key set.
 func (a *App) TrustedKeys() ([]index.PublicKey, error) {
-	var keys []index.PublicKey
-	appendKey := func(raw string) error {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return nil
-		}
-		data := []byte(raw)
-		// A value that names an existing readable file is the key file;
-		// anything else is interpreted as inline key content.
-		if st, err := os.Stat(raw); err == nil && !st.IsDir() {
-			b, rerr := os.ReadFile(raw)
-			if rerr != nil {
-				return fmt.Errorf("llmmgr: read public key file %s: %w", raw, rerr)
-			}
-			data = b
-		}
-		k, err := index.ParsePublicKey(data)
-		if err != nil {
-			return fmt.Errorf("llmmgr: parse public key: %w", err)
-		}
-		keys = append(keys, k)
-		return nil
-	}
-	for _, p := range a.Pubkeys {
-		if err := appendKey(p); err != nil {
-			return nil, err
-		}
-	}
-	if env := strings.TrimSpace(os.Getenv("LLMMGR_TRUSTED_PUBKEY")); env != "" {
-		if err := appendKey(env); err != nil {
-			return nil, err
-		}
-	}
-	if !a.DisableEmbeddedKeys {
-		keys = append(keys, embeddedTrustedKeys()...)
-	}
-	return keys, nil
+	return internalapp.ResolveTrustedKeys(a.Pubkeys, a.DisableEmbeddedKeys)
 }
 
 // IndexClient builds the signed registry index client over the shared
@@ -371,48 +282,9 @@ func (a *App) Installer() (*installer.Installer, error) {
 	}, nil
 }
 
-// AdapterRegistry builds the adapter registry with the v1 llama-server
-// adapter, the experimental ik-llama-server adapter, the workstream 3B
-// mistral.rs adapter AND the stable-diffusion.cpp sd-server adapter
-// registered (ARCHITECTURE.md §7). mistral.rs is a separate engine family
-// with its own adapter record (§5 P2 "Rust driver, safetensors set support
-// and adapter conformance", §11 Phase 3 task 3B); sd-server is the
-// diffusion engine family serving the OpenAI-compatible image endpoints:
-// all adapters coexist side by side, resolved by (name, version).
+// AdapterRegistry builds the compiled-in adapter registry.
 func (a *App) AdapterRegistry() *adapters.Registry {
-	reg := adapters.NewRegistry()
-	// The adapters take no HTTP client at construction; the supervisor
-	// owns process lifecycle. Registration cannot fail for the built-in
-	// adapters, but the error is surfaced regardless.
-	if err := llama.NewAdapter(nil).Register(reg); err != nil {
-		// Unreachable for the built-in adapter; panic loudly rather
-		// than serve a broken registry.
-		panic(fmt.Sprintf("llmmgr: register llama adapter: %v", err))
-	}
-	if err := ikllama.NewAdapter(nil).Register(reg); err != nil {
-		// Unreachable for the built-in adapter; panic loudly rather
-		// than serve a broken registry.
-		panic(fmt.Sprintf("llmmgr: register ik-llama-server adapter: %v", err))
-	}
-	if err := mistralrs.NewAdapter(nil).Register(reg); err != nil {
-		// Unreachable for the built-in adapter; panic loudly rather
-		// than serve a broken registry.
-		panic(fmt.Sprintf("llmmgr: register mistralrs adapter: %v", err))
-	}
-	if err := sdcpp.NewAdapter(nil).Register(reg); err != nil {
-		// Unreachable for the built-in adapter; panic loudly rather
-		// than serve a broken registry.
-		panic(fmt.Sprintf("llmmgr: register sd-server adapter: %v", err))
-	}
-	if err := reg.Register(vllm.Adapter{}); err != nil {
-		panic(err)
-	}
-	if err := seppia.NewAdapter(nil).Register(reg); err != nil {
-		// Unreachable for the built-in adapter; panic loudly rather
-		// than serve a broken registry.
-		panic(fmt.Sprintf("llmmgr: register seppia adapter: %v", err))
-	}
-	return reg
+	return internalapp.DefaultAdapterRegistry()
 }
 
 // Supervisor builds the engine process supervisor with default timeouts

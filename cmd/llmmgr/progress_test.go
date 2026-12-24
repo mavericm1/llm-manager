@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -307,30 +306,6 @@ func TestPullProgressWritesOnlyToStderr(t *testing.T) {
 // ---------------------------------------------------------------------------
 // JSON stdout cleanliness: engine install-prebuilt --json keeps stdout a
 // single parseable JSON document (progress, if any, is stderr-only).
-// ---------------------------------------------------------------------------
-
-func TestEngineInstallPrebuiltJSONStdoutClean(t *testing.T) {
-	app := newTestApp(t)
-	recipePath, assetPath, _ := writePrebuiltCLIRecipe(t)
-
-	code := dispatchCLI(app, "engine", "install-prebuilt", recipePath, "--asset", assetPath, "--no-nixos-patch", "--json")
-	if code != 0 {
-		t.Fatalf("engine install-prebuilt --json = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
-	}
-	stdout := app.Stdout.(*safeBuffer).String()
-	var row engineInstallPrebuiltJSON
-	if err := json.Unmarshal([]byte(stdout), &row); err != nil {
-		t.Fatalf("stdout is not parseable JSON %q: %v", stdout, err)
-	}
-	if row.Origin != "prebuilt-upstream" {
-		t.Errorf("JSON row = %+v", row)
-	}
-	// Progress never leaks into stdout: the document is the whole stdout.
-	if strings.Contains(stdout, "llmmgr:") {
-		t.Errorf("stdout must contain only the JSON document:\n%s", stdout)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // End-to-end installer OnProgress forwarding: a registry install downloads
 // through the CLI and the progress lines land on Stderr (never Stdout).

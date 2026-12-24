@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -375,66 +376,10 @@ func engineUpdateCommand(app *App, args []string) int {
 	return exit
 }
 
-// pickFamilyArtifact resolves the channel artifact to install for one
-// family: an explicit --digest wins; otherwise the family must have exactly
-// one candidate (several require an explicit choice, never a guess).
 func pickFamilyArtifact(ctx context.Context, app *App, name, variant, digest string) (store.RegistryArtifact, error) {
-	ch := app.ChannelOrDefault()
 	idx, err := app.IndexClient()
 	if err != nil {
 		return store.RegistryArtifact{}, err
 	}
-	view, err := idx.Candidates(ctx, ch)
-	if err != nil {
-		return store.RegistryArtifact{}, err
-	}
-	// Cold or stale cache: bootstrap from the registry once, exactly like
-	// run does (workload.go resolveEngineRef). A truly cold store reports
-	// an empty STALE view (AuthorizesNewInstalls false), so the refresh
-	// must also fire on cold state when trusted keys and a registry URL
-	// are configured; a failed refresh degrades silently to the existing
-	// "channel lists no artifacts" error below.
-	cold := view.LastSnapshot == 0 && view.LastSHA256 == ""
-	canRefresh := len(idx.TrustedKeys) > 0 && strings.TrimSpace(idx.RegistryURL) != ""
-	if len(view.Artifacts) == 0 && (view.AuthorizesNewInstalls || (cold && canRefresh)) {
-		if _, rerr := idx.Refresh(ctx, ch); rerr == nil {
-			if view, err = idx.Candidates(ctx, ch); err != nil {
-				return store.RegistryArtifact{}, err
-			}
-		}
-	}
-	var matches []store.RegistryArtifact
-	var available []string
-	for _, a := range view.Artifacts {
-		available = append(available, a.Name+"/"+a.Variant+"@"+shortDigest(a.SHA256))
-		if a.Name == name && a.Variant == variant {
-			matches = append(matches, a)
-		}
-	}
-	if digest != "" {
-		for _, a := range matches {
-			if a.SHA256 == digest {
-				return a, nil
-			}
-		}
-		return store.RegistryArtifact{}, fmt.Errorf("digest %s does not match any %s/%s artifact in channel %s",
-			shortDigest(digest), name, variant, ch)
-	}
-	switch len(matches) {
-	case 0:
-		if len(available) == 0 {
-			return store.RegistryArtifact{}, fmt.Errorf("channel %s lists no artifacts (is the index bootstrapped? use --registry-url/--pubkey or 'llmmgr engine update')", ch)
-		}
-		return store.RegistryArtifact{}, fmt.Errorf("no %s/%s artifact in channel %s; available: %s",
-			name, variant, ch, strings.Join(available, ", "))
-	case 1:
-		return matches[0], nil
-	default:
-		digests := make([]string, 0, len(matches))
-		for _, a := range matches {
-			digests = append(digests, a.UpstreamVersion+"@"+shortDigest(a.SHA256))
-		}
-		return store.RegistryArtifact{}, fmt.Errorf("channel %s lists %d %s artifacts (%s); pass --digest <sha256> to choose one",
-			ch, len(matches), name+"/"+variant, strings.Join(digests, ", "))
-	}
+	return internalapp.PickFamilyArtifact(ctx, idx, app.ChannelOrDefault(), name, variant, digest)
 }

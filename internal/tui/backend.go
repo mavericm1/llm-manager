@@ -18,23 +18,15 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"os"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	llmmanager "github.com/mavericm1/llm-manager"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
@@ -382,91 +374,22 @@ func (s *Service) ModelManager() (*modelstore.Manager, error) {
 	return mgr, nil
 }
 
-// embeddedTrustedKeysPattern selects every trusted Minisign Ed25519 public
-// key embedded in llmmanager.EmbeddedRegistryKeys (overlapping key rotation:
-// docs/contracts/registry-schema.md §10).
-const embeddedTrustedKeysPattern = "registry/keys/*.pub"
-
-// embeddedTrustedKeys parses the production trusted Minisign public keys
-// embedded in the binary from registry/keys/*.pub.
-func embeddedTrustedKeys() []index.PublicKey {
-	matches, err := fs.Glob(llmmanager.EmbeddedRegistryKeys, embeddedTrustedKeysPattern)
-	if err != nil {
-		panic(fmt.Sprintf("tui: glob embedded public keys (%s): %v", embeddedTrustedKeysPattern, err))
-	}
-	if len(matches) == 0 {
-		return nil
-	}
-	sort.Strings(matches)
-	keys := make([]index.PublicKey, 0, len(matches))
-	for _, path := range matches {
-		data, rerr := fs.ReadFile(llmmanager.EmbeddedRegistryKeys, path)
-		if rerr != nil {
-			panic(fmt.Sprintf("tui: read embedded public key %s: %v", path, rerr))
-		}
-		k, perr := index.ParsePublicKey(data)
-		if perr != nil {
-			panic(fmt.Sprintf("tui: parse embedded public key %s: %v", path, perr))
-		}
-		keys = append(keys, k)
-	}
-	return keys
-}
-
 // EmbeddedPubkeyCount returns the number of production Minisign public keys
 // embedded in this binary (0 when DisableEmbeddedKeys is set).
 func (s *Service) EmbeddedPubkeyCount() int {
 	if s.cfg.DisableEmbeddedKeys {
 		return 0
 	}
-	return len(embeddedTrustedKeys())
+	return len(internalapp.EmbeddedTrustedKeys())
 }
 
-// TrustedKeys resolves the trusted Minisign public key set, matching the
-// CLI's exact precedence order: session --pubkey overrides, then
-// LLMMGR_TRUSTED_PUBKEY, then the embedded production keys from
-// registry/keys/*.pub (unless DisableEmbeddedKeys is set for hermetic
-// tests). Malformed keys are rejected loudly.
+// TrustedKeys resolves the trusted Minisign public key set.
 func (s *Service) TrustedKeys() ([]index.PublicKey, error) {
 	s.mu.RLock()
 	pubkeys := append([]string(nil), s.cfg.Pubkeys...)
 	disableEmbedded := s.cfg.DisableEmbeddedKeys
 	s.mu.RUnlock()
-	var keys []index.PublicKey
-	appendKey := func(raw string) error {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return nil
-		}
-		data := []byte(raw)
-		if st, err := os.Stat(raw); err == nil && !st.IsDir() {
-			b, rerr := os.ReadFile(raw)
-			if rerr != nil {
-				return fmt.Errorf("tui: read public key file %s: %w", raw, rerr)
-			}
-			data = b
-		}
-		k, err := index.ParsePublicKey(data)
-		if err != nil {
-			return fmt.Errorf("tui: parse public key: %w", err)
-		}
-		keys = append(keys, k)
-		return nil
-	}
-	for _, p := range pubkeys {
-		if err := appendKey(p); err != nil {
-			return nil, err
-		}
-	}
-	if env := strings.TrimSpace(os.Getenv("LLMMGR_TRUSTED_PUBKEY")); env != "" {
-		if err := appendKey(env); err != nil {
-			return nil, err
-		}
-	}
-	if !disableEmbedded {
-		keys = append(keys, embeddedTrustedKeys()...)
-	}
-	return keys, nil
+	return internalapp.ResolveTrustedKeys(pubkeys, disableEmbedded)
 }
 
 // IndexClient builds the signed registry index client over the shared
@@ -499,30 +422,9 @@ func (s *Service) Installer() (*installer.Installer, error) {
 	}, nil
 }
 
-// AdapterRegistry builds the adapter registry with the llama-server,
-// ik-llama-server, mistral.rs and stable-diffusion.cpp sd-server adapters
-// registered (the same registry the CLI serves).
+// AdapterRegistry builds the compiled-in adapter registry.
 func (s *Service) AdapterRegistry() *adapters.Registry {
-	reg := adapters.NewRegistry()
-	if err := llama.NewAdapter(nil).Register(reg); err != nil {
-		panic(fmt.Sprintf("tui: register llama adapter: %v", err))
-	}
-	if err := ikllama.NewAdapter(nil).Register(reg); err != nil {
-		panic(fmt.Sprintf("tui: register ik-llama-server adapter: %v", err))
-	}
-	if err := mistralrs.NewAdapter(nil).Register(reg); err != nil {
-		panic(fmt.Sprintf("tui: register mistralrs adapter: %v", err))
-	}
-	if err := sdcpp.NewAdapter(nil).Register(reg); err != nil {
-		panic(fmt.Sprintf("tui: register sd-server adapter: %v", err))
-	}
-	if err := reg.Register(vllm.Adapter{}); err != nil {
-		panic(err)
-	}
-	if err := seppia.NewAdapter(nil).Register(reg); err != nil {
-		panic(fmt.Sprintf("tui: register seppia adapter: %v", err))
-	}
-	return reg
+	return internalapp.DefaultAdapterRegistry()
 }
 
 // NewSupervisor builds a supervisor over the shared stores with the given
