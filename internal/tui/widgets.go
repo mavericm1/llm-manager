@@ -602,22 +602,7 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 }
 
 func (m *Model) companionPullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string, available []aliases.FileSummary, saved PullOpts) tea.Cmd {
-	cf := newTextField("companions", "", "all, or space-separated kinds / exact paths")
-	cf.input.CharLimit = 0
-	cf.input.SetValue(strings.Join(saved.Companions, " "))
-	reviewed := false
-	if len(available) > 0 {
-		cf = attachModelPicker(cf, func(m *Model, parent *formModal) tea.Cmd {
-			field := parent.findField("companions")
-			picker := companionChecklist(prefillRef, available, strings.Fields(field.text()), func(m *Model, paths []string) tea.Cmd {
-				field.input.SetValue(strings.Join(paths, " "))
-				reviewed = true
-				return m.openModal(parent)
-			})
-			picker.onCancel = func(m *Model) tea.Cmd { return m.openModal(parent) }
-			return m.openModal(picker)
-		})
-	}
+	var selectedFiles func(map[string]bool) []string
 	var mmprojField formField
 	multiProjector := len(projectors) > 1
 	switch {
@@ -641,7 +626,6 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 			newTextField("gguf-file", ggufFile, "exact GGUF path within the repository (optional)"),
 			newBoolField("include-vision", savedProjector != ""),
 			mmprojField,
-			cf,
 			newBoolField("companions-only", saved.CompanionsOnly),
 			newBoolField("refresh", false),
 		},
@@ -662,6 +646,14 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 				// the live member transfer of THIS pull by reference.
 				Label: ref,
 			}
+			if selectedFiles != nil {
+				opts.Companions = selectedFiles(checks)
+				opts.offered = true
+				if opts.CompanionsOnly && len(opts.Companions) == 0 {
+					m.setStatus("No companions selected")
+					return nil
+				}
+			}
 			if opts.CompanionsOnly {
 				opts.GGUFFile = ""
 				if parsed, err := aliases.ParseRef(ref); err == nil {
@@ -681,12 +673,28 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 			} else {
 				opts.MMProj = strings.TrimSpace(values["mmproj"])
 			}
-			opts.offered = reviewed && ref == prefillRef
-			if !opts.offered && len(available) > 0 && len(opts.Companions) == 0 && ref == prefillRef {
-				return m.offerCompanions(ref, opts, available)
-			}
 			return m.startPullJob(ref, opts)
 		},
+	}
+	if len(available) > 0 {
+		f.title = "Pull model · optional companions"
+		selectedFiles = addCompanionFields(f, 1, available, saved.Companions)
+		f.validate = func(values map[string]string) map[string]string {
+			ref := strings.TrimSpace(values["model ref"])
+			if ref != prefillRef {
+				original, err := aliases.ParseRef(prefillRef)
+				edited, editErr := aliases.ParseRef(ref)
+				if err != nil || editErr != nil || original.Org != edited.Org || original.Repo != edited.Repo || original.Rev != edited.Rev {
+					return map[string]string{"model ref": "Reopen Pull for a different repository or revision."}
+				}
+			}
+			return nil
+		}
+	} else {
+		cf := newTextField("companions", "", "all, or space-separated kinds / exact paths")
+		cf.input.CharLimit = 0
+		cf.input.SetValue(strings.Join(saved.Companions, " "))
+		f.fields = slices.Insert(f.fields, 5, cf)
 	}
 	return m.openModal(f)
 }
@@ -753,6 +761,15 @@ func (m *Model) offerCompanions(ref string, opts PullOpts, files []aliases.FileS
 // The master checkbox mirrors the individual files. Submit exact paths so
 // resuming a transfer cannot silently expand the selection.
 func companionChecklist(ref string, files []aliases.FileSummary, selected []string, submit func(*Model, []string) tea.Cmd) *formModal {
+	f := &formModal{title: "Optional GGUF files · " + truncateLine(ref, 42)}
+	paths := addCompanionFields(f, 0, files, selected)
+	f.onSubmit = func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
+		return submit(m, paths(checks))
+	}
+	return f
+}
+
+func addCompanionFields(form *formModal, offset int, files []aliases.FileSummary, selected []string) func(map[string]bool) []string {
 	counts := map[string]int{}
 	var totalBytes int64
 	for _, file := range files {
@@ -774,45 +791,40 @@ func companionChecklist(ref string, files []aliases.FileSummary, selected []stri
 		fields = append(fields, field)
 		fields[0].value = fields[0].value && checked
 	}
-	return &formModal{
-		title:  "Optional GGUF files · " + truncateLine(ref, 42),
-		fields: fields,
-		onBoolToggle: func(f *formModal, idx int) {
-			all := &f.fields[0]
-			if idx == 0 {
-				for i := 1; i < len(f.fields); i++ {
-					f.fields[i].value = all.value
-				}
-				return
+	form.fields = slices.Insert(form.fields, offset, fields...)
+	end := offset + len(fields)
+	form.onBoolToggle = func(f *formModal, idx int) {
+		if idx < offset || idx >= end {
+			return
+		}
+		group := f.fields[offset:end]
+		if idx == offset {
+			for i := 1; i < len(group); i++ {
+				group[i].value = group[0].value
 			}
-			all.value = true
-			for _, field := range f.fields[1:] {
-				if !field.value {
-					all.value = false
-					break
-				}
+		} else {
+			group[0].value = !slices.ContainsFunc(group[1:], func(field formField) bool { return !field.value })
+		}
+	}
+	form.note = func(f *formModal) string {
+		var total int64
+		count := 0
+		for i, field := range f.fields[offset+1 : end] {
+			if field.value {
+				count++
+				total += files[i].Size
 			}
-		},
-		note: func(f *formModal) string {
-			var total int64
-			count := 0
-			for i, field := range f.fields[1:] {
-				if field.value {
-					count++
-					total += files[i].Size
-				}
+		}
+		return fmt.Sprintf("%d selected · %s extra · Space toggles · Ctrl+S confirms", count, HumanBytes(total))
+	}
+	return func(checks map[string]bool) []string {
+		var paths []string
+		for i, field := range fields[1:] {
+			if checks[field.Label] {
+				paths = append(paths, files[i].RelativePath)
 			}
-			return fmt.Sprintf("%d selected · %s extra · Space toggles · Ctrl+S confirms", count, HumanBytes(total))
-		},
-		onSubmit: func(m *Model, _ map[string]string, checks map[string]bool, _ map[string]int) tea.Cmd {
-			var paths []string
-			for i, field := range fields[1:] {
-				if checks[field.Label] {
-					paths = append(paths, files[i].RelativePath)
-				}
-			}
-			return submit(m, paths)
-		},
+		}
+		return paths
 	}
 }
 

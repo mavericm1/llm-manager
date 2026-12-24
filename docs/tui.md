@@ -237,9 +237,11 @@ filterable picker modal on submit rather than requiring you to type a
 filename — including when pulling directly from search results or other
 tabs.
 
-The optional GGUF checklist shows DFlash, MTP, LoRA and imatrix files.
+Press **p** on a search result to list optional files before downloading.
+When available, DFlash, MTP, LoRA and imatrix files appear below the model
+reference in the pull form. The same checklist appears when pulling a specific quant.
 Use Space on **Select all** or individual files, then press Ctrl+S to
-confirm. You can clear individual files after selecting all. The total
+start the pull. Esc returns without downloading. You can clear individual files after selecting all. The total
 updates as you choose. Other weight quantizations and vision projectors
 stay separate.
 

@@ -2,6 +2,7 @@
 
 ## v0.5.7
 
+- Hub search now lists available companions directly in the pull form before downloading.
 - Interactive pulls now offer optional DFlash, MTP, LoRA and imatrix GGUF files with their sizes. Use **Select all** or `--companion all` for every companion, `--companion` to select files, `--companions-only` for separate repositories or `--no-companions` to skip the prompt.
 - The Catalog companion guide previews engine arguments for drafting, vision and LoRA before saving.
 - Catalog and Run now list local draft files and support embedded MTP. Use Ctrl+L on `draft-model` to browse other repositories. The CLI accepts `--spec-type` and `--draft-model` for runs, catalog entries and profiles.

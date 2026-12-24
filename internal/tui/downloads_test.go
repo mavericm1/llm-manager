@@ -1223,17 +1223,16 @@ func TestHubCompanionOnlyPicker(t *testing.T) {
 	if !fm.findField("companions-only").value || fm.findField("model ref").text() != "hf:test/drafts@"+commit {
 		t.Fatal("expected pinned companion-only pull")
 	}
-	for _, want := range []string{"dflash/head.gguf", ""} {
-		fm.findField("companions").onPick(m, fm)
-		m.Update(tea.KeyMsg{Type: tea.KeySpace})
-		m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
-		if got := fm.findField("companions").text(); got != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
+	if fm.fields[2].Hint != "dflash/head.gguf" {
+		t.Fatal("missing companion")
+	}
+	fm.toggleBool(1)
+	if !fm.fields[2].value || !fm.findField("companions-only").value {
+		t.Fatal("select all should only affect companion files")
 	}
 }
 
-func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
+func hubWithCompanionRepo(t *testing.T) *Model {
 	commit := strings.Repeat("a", 40)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1246,7 +1245,7 @@ func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	cfg := config.DefaultConfig()
 	cfg.Download.HFEndpoint = srv.URL
 	svc, err := NewService(ServiceConfig{Paths: config.PathsFromRoot(t.TempDir()), Config: cfg})
@@ -1255,6 +1254,54 @@ func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
 	}
 	m := newTestModel(t, TabHub)
 	m.svc = svc
+	return m
+}
+
+func TestHubSearchPullCompanions(t *testing.T) {
+	m := hubWithCompanionRepo(t)
+	m.hub.results = []aliases.SearchResult{{ID: "testorg/demo", CanonicalRef: "hf:testorg/demo"}}
+	m.hub.loaded = true
+	_, cmd := m.Update(key('p'))
+	if cmd != nil {
+		m.Update(cmd())
+	}
+	f, ok := m.modal.(*formModal)
+	if !ok || f.findField("Select all") == nil {
+		t.Fatalf("Search Pull did not show companions: %T %s", m.modal, m.statusMsg)
+	}
+	view := f.view(100, 24)
+	for _, label := range []string{"Select all", "mtp-head.gguf", "dflash/head.gguf", "0 selected"} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("missing %q in %s", label, view)
+		}
+	}
+	if f.findField("model ref").text() != "hf:testorg/demo@"+strings.Repeat("a", 40) {
+		t.Fatal("missing pinned revision")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if !strings.Contains(f.note(f), "2 selected") {
+		t.Fatal(f.note(f))
+	}
+	for _, label := range []string{"include-vision", "refresh", "companions-only"} {
+		if f.findField(label).value {
+			t.Fatalf("Select all changed %s", label)
+		}
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	if f.findField("Select all").value || !strings.Contains(f.note(f), "1 selected") {
+		t.Fatal(f.note(f))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != nil || m.hub.inQuants {
+		t.Fatal("expected to be back at search")
+	}
+
+}
+
+func TestPullOffersCompanionsBeforeTransfer(t *testing.T) {
+	m := hubWithCompanionRepo(t)
 	m.openPullForm("hf:testorg/demo:Q4_K_M")
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
 	m.Update(cmd())

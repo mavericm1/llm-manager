@@ -342,19 +342,23 @@ type QuantListing struct {
 	HostRAMBytes uint64
 }
 
-// ListRepoQuants inventories one repository's quants and vision
-// projectors with advisory HOST FIT tags derived from the probed hardware
-// (the exact cmd_hf.go hostFitTag thresholds).
-func (s *Service) ListRepoQuants(ctx context.Context, input string) (QuantListing, error) {
+func (s *Service) repoFiles(ctx context.Context, input string) (aliases.RepoQuantsReport, error) {
 	hub, err := s.HubClient()
 	if err != nil {
-		return QuantListing{}, err
+		return aliases.RepoQuantsReport{}, err
 	}
 	s.mu.RLock()
 	al := s.cfg.Aliases
 	s.mu.RUnlock()
 	resolver := aliases.NewResolver(al, hub)
-	report, err := resolver.ListRepoQuants(ctx, input)
+	return resolver.ListRepoQuants(ctx, input)
+}
+
+// ListRepoQuants inventories one repository's quants and vision
+// projectors with advisory HOST FIT tags derived from the probed hardware
+// (the exact cmd_hf.go hostFitTag thresholds).
+func (s *Service) ListRepoQuants(ctx context.Context, input string) (QuantListing, error) {
+	report, err := s.repoFiles(ctx, input)
 	if err != nil {
 		return QuantListing{}, err
 	}

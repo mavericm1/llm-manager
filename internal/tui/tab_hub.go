@@ -223,8 +223,22 @@ func (m *Model) updateHub(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "enter": // browse the selected repo's quants (inline)
 		return m, m.loadHubQuants(res.CanonicalRef)
-	case "p": // pull the selected repo (gguf default quant flow)
-		return m, m.openPullForm(res.CanonicalRef)
+	case "p":
+		ref := res.CanonicalRef
+		svc := m.svc
+		return m, m.startJob("files "+ref, func(ctx context.Context, _ jobEmitter) (any, error) {
+			return svc.repoFiles(ctx, ref)
+		}, func(value any, err error) tea.Cmd {
+			if err != nil {
+				m.setStatusErr("Could not list files: %v", err)
+				return nil
+			}
+			r := value.(aliases.RepoQuantsReport)
+			if aliases.IsCommitSHA(r.ResolvedCommit) && len(r.Companions) > 0 {
+				ref = "hf:" + r.Org + "/" + r.Repo + "@" + r.ResolvedCommit
+			}
+			return m.companionPullForm(ref, r.Projectors, "", "", r.Companions, PullOpts{CompanionsOnly: len(r.Quants) == 0 && len(r.Companions) > 0})
+		})
 	case "a": // save as a global alias (safe name; the ref is pre-filled)
 		return m, m.openAliasEditForm(safeAliasName(res.ID), "", config.AliasEntry{HFRef: res.CanonicalRef})
 	case "c": // add to the catalog (router-exposed with auto policy, the
@@ -296,7 +310,7 @@ func (m *Model) updateHubQuants(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.companionPullForm(ref, l.Report.Projectors, "", q.Files[0], l.Report.Companions, PullOpts{})
 		}
-		return m, m.openPullFormWithProjectors(q.PullRef, l.Report.Projectors)
+		return m, m.companionPullForm(q.PullRef, l.Report.Projectors, "", "", l.Report.Companions, PullOpts{})
 	case "a": // alias for this quant (safe name from the lowercased repo)
 		ref := l.Report.CanonicalRef
 		name := safeAliasName(l.Report.Org + "/" + l.Report.Repo)
@@ -420,6 +434,13 @@ func (m *Model) viewHub() string {
 		rows, m.hub.cursor, m.tableRows(), m.paneTableWidth()), m.width, m.bodyBudget())
 }
 
+func (m *Model) hubQuantFile() string {
+	if q, ok := m.selectedHubQuant(); ok && q.Format == aliases.FormatGGUF && len(q.Files) > 0 {
+		return q.Files[0]
+	}
+	return ""
+}
+
 // viewHubQuants renders the interactive quant browser: pinned commit,
 // format, host memory evidence, the per-quant table with HOST FIT badges
 // and the vision projectors.
@@ -439,14 +460,14 @@ func (m *Model) viewHubQuants() string {
 		humanBytesOrUnknown(int64(l.GPUVRAMBytes)), humanBytesOrUnknown(int64(l.HostRAMBytes))), innerW) + "\n")
 	b.WriteString(truncateLine("j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back", innerW) + "\n")
 	if len(r.Companions) > 0 {
-		fmt.Fprintf(&b, "%d optional companions · Ctrl+L in the pull form to select files\n", len(r.Companions))
+		fmt.Fprintf(&b, "%d optional companions · Enter/p to choose files\n", len(r.Companions))
 	}
 	if len(r.Notes) > 0 {
 		b.WriteString(mutedStyle.Render(truncateLine("notes: "+strings.Join(r.Notes, "; "), innerW)) + "\n")
 	}
 	b.WriteString("\n")
-	if q, ok := m.selectedHubQuant(); ok && q.Format == aliases.FormatGGUF && len(q.Files) > 0 {
-		b.WriteString(truncateLine("file: "+q.Files[0], innerW) + "\n")
+	if file := m.hubQuantFile(); file != "" {
+		b.WriteString(truncateLine("file: "+file, innerW) + "\n")
 	}
 	rows := make([][]string, 0, len(r.Quants))
 	for i, q := range r.Quants {
