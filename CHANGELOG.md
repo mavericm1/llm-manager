@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.8
 
 - `llmmgr serve` forwards native OpenAI Responses, Anthropic Messages and Anthropic token counting to compatible local engines. Responses and Messages support SSE. Both Anthropic routes accept the router key via `x-api-key` or Bearer authentication.
 - Model discovery lists supported inference paths. Router metrics now break down attempts, errors, active requests, streams, cancellations and elapsed time by endpoint. The proxy filters client headers and rejects ambiguous credentials.
