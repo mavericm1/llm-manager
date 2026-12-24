@@ -24,12 +24,14 @@ func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // PullOpts controls one PullModel call.
 type PullOpts struct {
-	GGUFFile      string
-	update        *ModelUpdateReport
-	Quant         string
-	IncludeVision bool
-	MMProj        string
-	Refresh       bool
+	Companions     []string
+	CompanionsOnly bool
+	GGUFFile       string
+	update         *ModelUpdateReport
+	Quant          string
+	IncludeVision  bool
+	MMProj         string
+	Refresh        bool
 	// Label is the human-readable transfer label recorded in the shared
 	// download tracker (the Downloads tab matches pull jobs on it).
 	Label      string
@@ -67,6 +69,8 @@ func (s *Service) PullModel(ctx context.Context, ref string, opts PullOpts) (sto
 	}
 	return models.Pull(ctx, ref, modelstore.PullOptions{
 		UpdateFrom:     updateFrom,
+		Companions:     opts.Companions,
+		CompanionsOnly: opts.CompanionsOnly,
 		GGUFFile:       opts.GGUFFile,
 		Quant:          opts.Quant,
 		IncludeVision:  opts.IncludeVision,

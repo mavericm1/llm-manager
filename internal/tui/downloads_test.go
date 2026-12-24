@@ -1213,3 +1213,22 @@ func TestDiscardDownloadIncludesCompletedMembers(t *testing.T) {
 		})
 	}
 }
+
+func TestHubCompanionOnlyPicker(t *testing.T) {
+	m := newTestModel(t, TabHub)
+	commit := strings.Repeat("a", 40)
+	m.hub.quants = &QuantListing{Report: aliases.RepoQuantsReport{Org: "test", Repo: "drafts", ResolvedCommit: commit, Companions: []aliases.FileSummary{{RelativePath: "dflash/head.gguf"}}}}
+	m.updateHubQuants(tea.KeyMsg{Type: tea.KeyEnter})
+	fm := m.modal.(*formModal)
+	if !fm.findField("companions-only").value || fm.findField("model ref").text() != "hf:test/drafts@"+commit {
+		t.Fatal("expected pinned companion-only pull")
+	}
+	for _, want := range []string{"dflash/head.gguf", ""} {
+		fm.findField("companions").onPick(m, fm)
+		pm := m.modal.(*paletteModal)
+		pm.actions[0].Run(m)
+		if got := fm.findField("companions").text(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}

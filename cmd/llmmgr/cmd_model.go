@@ -26,6 +26,9 @@ func pullCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	quant := fs.String("quant", "", "quantization override (merged with the reference quant)")
 	ggufFile := fs.String("gguf-file", "", "exact repository path to a GGUF weight or shard when several sets share a quant")
+	only := fs.Bool("companions-only", false, "download selected companions without weights or model registration")
+	var companions stringListFlag
+	fs.Var(&companions, "companion", "optional GGUF: dflash, mtp, lora, imatrix or exact repository path (repeatable)")
 	includeVision := fs.Bool("include-vision", false, "include the vision projector (mmproj) member")
 	mmproj := fs.String("mmproj", "", "projector disambiguator when the repository has several")
 	refresh := fs.Bool("refresh", false, "force the full pipeline even when a pinned set is already on disk")
@@ -49,14 +52,20 @@ func pullCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
+	var files []string
 	warnedPLE := false
 	set, err := models.Pull(ctx, fs.Arg(0), modelstore.PullOptions{
+		Companions:     companions,
+		CompanionsOnly: *only,
 		GGUFFile:       *ggufFile,
 		Quant:          *quant,
 		IncludeVision:  *includeVision,
 		MMProjSelector: *mmproj,
 		Refresh:        *refresh,
 		OnProgress: func(progress modelstore.PullProgress) {
+			if len(companions) > 0 && progress.Phase == modelstore.PullPhaseChecking && aliases.CompanionKind(progress.RelativePath) != "" {
+				files = append(files, progress.DestPath)
+			}
 			if !warnedPLE && aliases.IsPLETable(progress.RelativePath) {
 				_, _ = fmt.Fprintln(app.Stderr, "llmmgr:", aliases.PLETableWarning)
 				warnedPLE = true
@@ -66,6 +75,12 @@ func pullCommand(app *App, args []string) int {
 	})
 	if err != nil {
 		return fail(app, fmt.Errorf("pull %s: %w", fs.Arg(0), err))
+	}
+	for _, file := range files {
+		_, _ = fmt.Fprintln(app.Stdout, "companion:", file)
+	}
+	if *only {
+		return 0
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: pulled %s (%d member(s), digest %s)\n",
 		modelDisplayID(set), len(set.Members), shortDigest(set.SetDigest))

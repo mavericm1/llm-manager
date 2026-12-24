@@ -230,8 +230,7 @@ func (f *formModal) hasPicker() bool {
 }
 
 // pickerFieldIndex returns the focused field's index when it has an onPick
-// callback, or the unique picker-enabled field index across the form (-1 if
-// none or ambiguous).
+// callback. Otherwise prefer the model reference over the draft picker.
 func (f *formModal) pickerFieldIndex() int {
 	if f.cursor >= 0 && f.cursor < len(f.fields) && f.fields[f.cursor].onPick != nil {
 		return f.cursor
@@ -239,6 +238,9 @@ func (f *formModal) pickerFieldIndex() int {
 	found := -1
 	for i := range f.fields {
 		if f.fields[i].onPick != nil {
+			if f.fields[i].Label == "ref" || f.fields[i].Label == "model ref" {
+				return i
+			}
 			if found >= 0 {
 				return -1
 			}

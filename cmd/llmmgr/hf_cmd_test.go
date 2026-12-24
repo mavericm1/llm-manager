@@ -189,7 +189,8 @@ func TestQuantsTableAndJSON(t *testing.T) {
 	treeJSON := `[
 	  {"type":"file","oid":"` + hfTestGitOID + `","size":300,"path":"test-Q4_K_M.gguf"},
 	  {"type":"file","oid":"` + hfTestGitOID + `","size":100,"path":"test-Q2_K.gguf"},
-	  {"type":"file","oid":"` + hfTestGitOID + `","size":50,"path":"mmproj-F16.gguf","lfs":{"oid":"` + hfTestLFSOID + `","size":50}}
+	  {"type":"file","oid":"` + hfTestGitOID + `","size":10,"path":"dflash/head.gguf"},
+   {"type":"file","oid":"` + hfTestGitOID + `","size":50,"path":"mmproj-F16.gguf","lfs":{"oid":"` + hfTestLFSOID + `","size":50}}
 	]`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -230,6 +231,7 @@ func TestQuantsTableAndJSON(t *testing.T) {
 		"Q2_K", "Q4_K_M",
 		"hf:TestOrg/TestRepo:Q2_K", "hf:TestOrg/TestRepo:Q4_K_M",
 		"VISION PROJECTORS (mmproj)", "mmproj-F16.gguf",
+		"OPTIONAL COMPANIONS", "dflash/head.gguf",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("quants table missing %q:\n%s", want, out)
@@ -275,6 +277,9 @@ func TestQuantsTableAndJSON(t *testing.T) {
 	}
 	if _, ok := doc["host"].(map[string]any); !ok {
 		t.Errorf("quants JSON missing the host evidence: %+v", doc)
+	}
+	if c, _ := doc["companions"].([]any); len(c) != 1 {
+		t.Errorf("companions = %v", c)
 	}
 	projectors, _ := doc["projectors"].([]any)
 	if len(projectors) != 1 {

@@ -766,7 +766,10 @@ func applyPresetToForm(fields []formField, p presetOptions) {
 	setBool("embeddings", p.Embeddings)
 	setBool("vision", p.Vision)
 	if len(p.ExtraArgs) > 0 {
-		setText("extra-arg", formatExtraArgs(p.ExtraArgs))
+		mode, file, rest := profiles.SplitSpecArgs(p.ExtraArgs)
+		setChoice("spec-type", mode, profiles.SpecTypes)
+		setText("draft-model", file)
+		setText("extra-arg", formatExtraArgs(rest))
 	}
 }
 

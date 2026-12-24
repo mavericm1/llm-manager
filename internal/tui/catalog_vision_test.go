@@ -894,3 +894,50 @@ func TestPageUpAndPageDownAcrossListsAndForms(t *testing.T) {
 		t.Errorf("PgUp on formModal cursor = %d, want 0", fm.cursor)
 	}
 }
+
+func TestDraftPickerRunAndCatalog(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	dir := filepath.Join(m.svc.Paths().ModelsDir(), "provider", "other-repo")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(dir, "target-DFlash2-Q4.gguf")
+	if err := os.WriteFile(draft, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, catalog := range []bool{false, true} {
+		if catalog {
+			m.openCatalogForm(catalogPrefill{ID: "draft-test", Ref: "hf:test/model"})
+		} else {
+			m.openRunForm("hf:test/model")
+		}
+		fm := m.modal.(*formModal)
+		setFormCursor(t, fm, "draft-model")
+		m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+		pm := m.modal.(*paletteModal)
+		pm.actions[0].Run(m)
+		field := fm.findField("spec-type")
+		if field.options[field.idx] != "draft-dflash2" || fm.findField("draft-model").text() != draft {
+			t.Fatal("draft picker did not populate both fields")
+		}
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	msg := cmd()
+	if jr, ok := msg.(jobResult); ok && jr.Err != nil {
+		t.Fatal(jr.Err)
+	}
+	doc, err := m.svc.Stores().DownloadableModels().Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := doc.Models["draft-test"]
+	opts, err := profiles.FromMap(entry.RuntimeOptions)
+	if err != nil || !slices.Equal(opts.ExtraArgs, []string{"--spec-type", "draft-dflash2", "--spec-draft-model", draft}) {
+		t.Fatalf("args %v, %v", opts.ExtraArgs, err)
+	}
+	m.openCatalogForm(catalogPrefillFromEntry(entry))
+	fm := m.modal.(*formModal)
+	if fm.findField("draft-model").text() != draft || fm.findField("extra-arg").text() != "" {
+		t.Fatal("draft selection failed to round trip")
+	}
+}

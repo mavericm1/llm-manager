@@ -68,12 +68,6 @@ var (
 	// IQ4_XS, Q8_0, MXFP4, MXFP4_MOE, NVFP4, TQ1_0, TQ2_0, F8_E4M3,
 	// PTQ1_0, F16, BF16, F32, ...).
 	scanQuantTokenPattern = regexp.MustCompile(`(?i)^(?:iq[0-9][a-z0-9_]*|q[0-9][a-z0-9_]*|bf16|f16|f32|mxfp4_moe|mxfp4|nvfp4|tq[12]_0|f8_e4m3|ptq1_0)$`)
-	// scanMtpPattern matches MTP / speculative-decoding draft heads.
-	scanMtpPattern = regexp.MustCompile(`(?i)^mtp[-_.]|[-_.]mtp[-_.]`)
-	// scanLoRAPattern matches a "lora" token in a GGUF basename stem
-	// (Muse Glimmer 1.5 LoRA adapters, e.g.
-	// "Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf").
-	scanLoRAPattern = regexp.MustCompile(`(?i)(?:^|[-_.])lora(?:[-_.]|$)`)
 )
 
 // ScanDirectory recursively scans rootDir for importable local models:
@@ -116,7 +110,7 @@ func ScanDirectory(rootDir string) (ScanResult, error) {
 	}
 
 	res := ScanResult{}
-	run := &scanRun{res: &res}
+	run := &scanRun{root: root, res: &res}
 	scanDirTree(root, run)
 	// Ancestor pairing pass: projectors without a weight group in their own
 	// directory pair with the unambiguous weight group strictly below them
@@ -140,6 +134,7 @@ func ScanDirectory(rootDir string) (ScanResult, error) {
 // projector files that had no weight group in their own directory and are
 // deferred to the ancestor pairing pass.
 type scanRun struct {
+	root    string
 	res     *ScanResult
 	pending []pendingMMProj
 }
@@ -221,14 +216,21 @@ func scanOneDir(dir string, entries []os.DirEntry, run *scanRun) {
 		lower := strings.ToLower(name)
 		switch {
 		case strings.HasSuffix(lower, ".gguf"):
+			// Keep optional downloads in nested dflash/ and mtp/ directories
+			// out of the standalone model list even when the basename is generic.
+			rel, err := filepath.Rel(run.root, full)
+			if err != nil {
+				rel = name
+			}
+			kind := aliases.CompanionKind(filepath.ToSlash(rel))
 			switch {
 			case strings.Contains(lower, "mmproj"):
 				ds.mmprojs = append(ds.mmprojs, full)
-			case strings.Contains(lower, "imatrix"):
+			case kind == "imatrix":
 				res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "calibration imatrix (not standalone weights)"})
-			case scanMtpPattern.MatchString(name) || strings.Contains(lower, "dflash"):
+			case kind == "mtp" || kind == "dflash":
 				res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "MTP / speculative-decoding draft head (not standalone weights)"})
-			case scanLoRAPattern.MatchString(strings.TrimSuffix(name, filepath.Ext(name))):
+			case kind == "lora":
 				res.Skipped = append(res.Skipped, ScannedFile{Path: full, Reason: "LoRA adapter (not standalone weights)"})
 			default:
 				if m := scanShardPattern.FindStringSubmatch(name); m != nil {

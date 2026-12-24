@@ -255,6 +255,11 @@ func MergeOptions(layers ...adapters.RuntimeOptions) adapters.RuntimeOptions {
 		out.Embeddings = out.Embeddings || l.Embeddings
 		out.Vision = out.Vision || l.Vision
 		if len(l.ExtraArgs) > 0 {
+			// A strategy override replaces the previous strategy and its file
+			// together. Embedded MTP and "none" must not inherit a drafter.
+			if mode, _, _ := SplitSpecArgs(l.ExtraArgs); mode != "" {
+				_, _, out.ExtraArgs = SplitSpecArgs(out.ExtraArgs)
+			}
 			out.ExtraArgs = append(out.ExtraArgs, l.ExtraArgs...)
 		}
 	}

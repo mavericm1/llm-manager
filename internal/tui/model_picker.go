@@ -2,11 +2,14 @@ package tui
 
 import (
 	"context"
+	"io/fs"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -286,4 +289,51 @@ func (m *Model) openRefModelPicker(fm *formModal, title, fieldLabel string) tea.
 			m.setStatus("selected model %s", ref)
 		},
 	})
+}
+
+// Drafters may live in separate repositories shared by several models.
+// Only scan on explicit picker requests. Never follow directory symlinks.
+func pickDraftModel(m *Model, fm *formModal) tea.Cmd {
+	if m.svc == nil {
+		return nil
+	}
+	root := m.svc.Paths().ModelsDir()
+	var actions []paletteAction
+	err := filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if name == root {
+				return err
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		kind := aliases.CompanionKind(filepath.ToSlash(rel))
+		if kind != "dflash" && kind != "mtp" {
+			return nil
+		}
+		mode := "draft-" + kind
+		if lower := strings.ToLower(rel); kind == "dflash" && (strings.Contains(lower, "dflash2") || strings.Contains(lower, "dflash-2")) {
+			mode = "draft-dflash2"
+		}
+		actions = append(actions, paletteAction{Title: d.Name(), Hint: rel, Run: func(m *Model) tea.Cmd {
+			fm.findField("draft-model").input.SetValue(name)
+			field := fm.findField("spec-type")
+			field.idx = formatIndex(field.options, mode)
+			return m.openModal(fm)
+		}})
+		return nil
+	})
+	if err != nil || len(actions) == 0 {
+		m.setStatusErr("No local DFlash or MTP files found under %s. Enter an absolute path.", root)
+		return fm.focusInput()
+	}
+	pm := newPickerModal("Select draft model · verify compatibility with target", actions)
+	pm.onCancel = func(m *Model) tea.Cmd { return m.openModal(fm) }
+	return m.openModal(pm)
 }

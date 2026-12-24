@@ -72,7 +72,7 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 	if ferr != nil {
 		return MemberPlan{}, ferr
 	}
-	if format == FormatSafetensors && opts.GGUFFile != "" {
+	if format == FormatSafetensors && (opts.GGUFFile != "" || len(opts.Companions) > 0 || opts.CompanionsOnly) {
 		return MemberPlan{}, fmt.Errorf("%w: GGUF file requested for a safetensors snapshot", ErrNoMatchingQuant)
 	}
 	if format == FormatSafetensors {

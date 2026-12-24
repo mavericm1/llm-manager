@@ -24,6 +24,8 @@ type runtimeFlags struct {
 	kvCacheTypeV   *string
 	embeddings     *bool
 	vision         *bool
+	specType       *string
+	draftModel     *string
 	extraArgs      *stringListFlag
 }
 
@@ -44,6 +46,8 @@ func registerRuntimeFlags(fs *flag.FlagSet) *runtimeFlags {
 	f.kvCacheTypeV = fs.String("kv-cache-type-v", "", "V-cache type (same vocabulary as --kv-cache-type-k)")
 	f.embeddings = fs.Bool("embeddings", false, "request an embeddings-capable workload")
 	f.vision = fs.Bool("vision", false, "request a vision workload (requires an mmproj member)")
+	f.specType = fs.String("spec-type", "", "llama.cpp speculative decoding: "+strings.Join(profiles.SpecTypes[1:], ", "))
+	f.draftModel = fs.String("draft-model", "", "absolute draft GGUF path (optional for embedded MTP)")
 	f.extraArgs = &stringListFlag{}
 	fs.Var(f.extraArgs, "extra-arg", "additional engine argument, appended verbatim (repeatable)")
 	return f
@@ -52,7 +56,11 @@ func registerRuntimeFlags(fs *flag.FlagSet) *runtimeFlags {
 // options builds the runtime options from the flag values. Flags never
 // passed stay unset (0 / "" / nil pointers), so merging a profile underneath
 // the CLI layer preserves the profile's explicit values.
-func (f *runtimeFlags) options() adapters.RuntimeOptions {
+func (f *runtimeFlags) options() (adapters.RuntimeOptions, error) {
+	args, err := profiles.SpecArgs(*f.extraArgs, *f.specType, *f.draftModel)
+	if err != nil {
+		return adapters.RuntimeOptions{}, err
+	}
 	return adapters.RuntimeOptions{
 		ContextSize:    *f.ctxSize,
 		Threads:        *f.threads,
@@ -64,15 +72,18 @@ func (f *runtimeFlags) options() adapters.RuntimeOptions {
 		KVCacheTypeV:   *f.kvCacheTypeV,
 		Embeddings:     *f.embeddings,
 		Vision:         *f.vision,
-		ExtraArgs:      *f.extraArgs,
-	}
+		ExtraArgs:      args,
+	}, nil
 }
 
 // resolveRuntimeOptions merges the named profile (when requested) under the
 // explicit CLI flags — the CLI layer always wins (ARCHITECTURE.md §3) — and
 // returns the normalized result. An empty profileName means "CLI flags only".
 func resolveRuntimeOptions(app *App, profileName string, rt *runtimeFlags) (adapters.RuntimeOptions, error) {
-	opts := rt.options()
+	opts, err := rt.options()
+	if err != nil {
+		return opts, err
+	}
 	if name := strings.TrimSpace(profileName); name != "" {
 		doc, err := profiles.LoadProfiles(profilesPath(app))
 		if err != nil {
@@ -82,7 +93,7 @@ func resolveRuntimeOptions(app *App, profileName string, rt *runtimeFlags) (adap
 		if err != nil {
 			return adapters.RuntimeOptions{}, err
 		}
-		opts = profiles.MergeOptions(p.Options, rt.options())
+		opts = profiles.MergeOptions(p.Options, opts)
 	}
 	return profiles.NormalizeOptions(opts)
 }
@@ -92,7 +103,7 @@ func resolveRuntimeOptions(app *App, profileName string, rt *runtimeFlags) (adap
 // user expressed any runtime-profile intent on the command line.
 var runtimeFlagNames = []string{
 	"ctx", "threads", "gpu-layers", "flash-attention", "slots", "batch",
-	"kv-cache-type-k", "kv-cache-type-v", "embeddings", "vision", "extra-arg",
+	"kv-cache-type-k", "kv-cache-type-v", "embeddings", "vision", "extra-arg", "spec-type", "draft-model",
 	"profile",
 }
 
@@ -271,10 +282,14 @@ func profileSetCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
+	opts, err := rt.options()
+	if err != nil {
+		return fail(app, err)
+	}
 	err = profiles.Set(doc, profiles.Profile{
 		Name:        name,
 		Description: strings.TrimSpace(*description),
-		Options:     rt.options(),
+		Options:     opts,
 	})
 	if err != nil {
 		return fail(app, err)

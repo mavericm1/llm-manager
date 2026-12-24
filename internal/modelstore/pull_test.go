@@ -614,3 +614,62 @@ func TestSetProgressInterleavedOffsets(t *testing.T) {
 		}
 	}
 }
+
+func TestPullCompanions(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("base-Q4_K_M.gguf", readFixture(t))
+	hub.addFile("dflash/a.gguf", buildSyntheticGGUF(t, "dflash", 1, nil))
+	hub.addFile("dflash/b.gguf", buildSyntheticGGUF(t, "dflash", 2, nil))
+	hub.addFile("mtp/head.gguf", buildSyntheticGGUF(t, "llama", 2, nil))
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ref := "hf:TestOrg/SharedRepo:Q4_K_M@" + hub.commit
+	plain := mustPull(t, ms, ref, PullOptions{})
+	dir, err := paths.ModelDir("TestOrg", "SharedRepo", hub.commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dflash/a.gguf")); !os.IsNotExist(err) {
+		t.Fatal("unexpected default companion")
+	}
+	for _, sel := range []string{"dflash", "missing.gguf", "../a.gguf", "base-Q4_K_M.gguf"} {
+		if _, err := ms.Pull(context.Background(), ref, PullOptions{Companions: []string{sel}}); err == nil {
+			t.Errorf("accepted %s", sel)
+		}
+	}
+	opts := PullOptions{Companions: []string{"dflash/a.gguf", "mtp"}}
+	got := mustPull(t, ms, ref, opts)
+	if got.SetDigest != plain.SetDigest || len(got.Members) != 1 {
+		t.Fatalf("changed model identity: %+v", got)
+	}
+	for _, name := range []string{"dflash/a.gguf", "mtp/head.gguf"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := ScanDirectory(dir)
+	if err != nil || len(scan.Candidates) != 1 || len(scan.Skipped) != 2 {
+		t.Fatalf("scan of downloaded companions: %+v %v", scan, err)
+	}
+	if n, _, _ := hub.counts(); n != 3 {
+		t.Fatalf("downloads=%d, want 3", n)
+	}
+	mustPull(t, ms, ref, opts)
+	if n, _, _ := hub.counts(); n != 3 {
+		t.Fatal("downloaded verified files again")
+	}
+}
+
+func TestCompanionsOnly(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("target-DFlash2-Q4.gguf", buildSyntheticGGUF(t, "dflash", 1, nil))
+	ms, paths := newTestManager(t, srv.URL, nil)
+	set := mustPull(t, ms, "hf:TestOrg/Draft", PullOptions{CompanionsOnly: true, Companions: []string{"dflash"}})
+	sets, err := ms.List(context.Background())
+	if err != nil || len(sets) != 0 || set.SetDigest != "" {
+		t.Fatalf("unexpected registration %v, %v", sets, err)
+	}
+	records, err := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
+	if err != nil || len(records) != 1 || !records[0].CompanionsOnly || strings.Join(records[0].Companions, ",") != "dflash" {
+		t.Fatalf("journal: %+v, %v", records, err)
+	}
+}

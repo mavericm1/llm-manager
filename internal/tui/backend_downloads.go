@@ -263,8 +263,10 @@ func partialFamily(dest string) string {
 // disk: a <dest>.partial file, optionally with its resume-identity
 // bookkeeping entry in the downloads cache directory.
 type PartialTransfer struct {
-	GGUFFile   string
-	UpdateFrom string
+	Companions     []string
+	CompanionsOnly bool
+	GGUFFile       string
+	UpdateFrom     string
 	// Quant is the original selection for this exact destination, when known.
 	Quant  string
 	MMProj string
@@ -326,11 +328,13 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 	// those records, but they still identify the quant for a staged file.
 	records, _ := download.ListActivityRecords(download.ActivityDir(paths.CacheHome()))
 	type selection struct {
-		ref        aliases.Ref
-		journal    string
-		updateFrom string
-		ggufFile   string
-		mmproj     string
+		companions     []string
+		companionsOnly bool
+		ref            aliases.Ref
+		journal        string
+		updateFrom     string
+		ggufFile       string
+		mmproj         string
 	}
 	byFamily := make(map[string]selection)
 	for _, rec := range records { // newest first
@@ -348,7 +352,7 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 		if len(dests) == 0 {
 			dests = []string{rec.DestPath}
 		}
-		sel := selection{ref: ref, journal: rec.Path, updateFrom: rec.UpdateFrom, ggufFile: rec.GGUFFile, mmproj: journalProjector(rec, paths.ModelsDir())}
+		sel := selection{companions: rec.Companions, companionsOnly: rec.CompanionsOnly, ref: ref, journal: rec.Path, updateFrom: rec.UpdateFrom, ggufFile: rec.GGUFFile, mmproj: journalProjector(rec, paths.ModelsDir())}
 		for _, dest := range dests {
 			key := partialFamily(dest)
 			if _, ok := byFamily[key]; !ok {
@@ -381,6 +385,8 @@ func (s *Service) ListPartialTransfers() ([]PartialTransfer, error) {
 				pt.MMProj = sel.mmproj
 				pt.UpdateFrom = sel.updateFrom
 				pt.GGUFFile = sel.ggufFile
+				pt.Companions = sel.companions
+				pt.CompanionsOnly = sel.companionsOnly
 				pt.JournalPath = sel.journal
 			}
 		}

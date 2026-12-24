@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -240,6 +241,8 @@ func parseOptInt(label, s string) (int, error) {
 // --kv-cache-type-k, --kv-cache-type-v, --embeddings, --vision and
 // --extra-arg, with sensible defaults pre-filled (empty = engine default).
 func runtimeFormFields() []formField {
+	draft := attachModelPicker(newTextField("draft-model", "", "absolute GGUF path · blank for embedded MTP · Ctrl+L to pick"), pickDraftModel)
+	draft.input.CharLimit = 0
 	return []formField{
 		newTextField("ctx", "", "context window in tokens (empty = engine default)"),
 		newTextField("threads", "", "CPU thread count (empty = engine default)"),
@@ -251,6 +254,8 @@ func runtimeFormFields() []formField {
 		newChoiceField("kv-cache-type-v", kvCacheTypeOptions, 0),
 		newBoolField("embeddings", false),
 		newBoolField("vision", false),
+		newChoiceField("spec-type", profiles.SpecTypes, 0),
+		draft,
 		newTextField("extra-arg", "", "additional engine arguments, space-separated (e.g. --temp 1.0 --top-p 0.95)"),
 	}
 }
@@ -296,8 +301,8 @@ func runtimeOptionsFromForm(values map[string]string, checks map[string]bool) (a
 	}
 	opts.Embeddings = checks["embeddings"]
 	opts.Vision = checks["vision"]
-	opts.ExtraArgs = parseExtraArgs(values["extra-arg"])
-	return opts, nil
+	opts.ExtraArgs, err = profiles.SpecArgs(parseExtraArgs(values["extra-arg"]), values["spec-type"], strings.TrimSpace(values["draft-model"]))
+	return opts, err
 }
 
 // parseExtraArgs splits a user-entered extra-arg field into individual argv
@@ -408,6 +413,9 @@ func runtimeIntentPresent(values map[string]string, checks map[string]bool) bool
 		if strings.TrimSpace(values[label]) != "" {
 			return true
 		}
+	}
+	if v := values["spec-type"]; v != "" && v != "default" {
+		return true
 	}
 	if v := strings.TrimSpace(values["flash-attention"]); v != "" && v != "engine default" {
 		return true
@@ -586,6 +594,34 @@ func (m *Model) openPullFormWithProjectors(prefillRef string, projectors []alias
 }
 
 func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string) tea.Cmd {
+	return m.companionPullForm(prefillRef, projectors, savedProjector, ggufFile, nil, PullOpts{})
+}
+
+func (m *Model) companionPullForm(prefillRef string, projectors []aliases.ProjectorSummary, savedProjector, ggufFile string, available []aliases.FileSummary, saved PullOpts) tea.Cmd {
+	cf := newTextField("companions", "", "space-separated: dflash, mtp, lora, imatrix or exact paths")
+	cf.input.CharLimit = 0
+	cf.input.SetValue(strings.Join(saved.Companions, " "))
+	if len(available) > 0 {
+		cf = attachModelPicker(cf, func(m *Model, fm *formModal) tea.Cmd {
+			var actions []paletteAction
+			for _, c := range available {
+				actions = append(actions, paletteAction{Title: c.RelativePath, Hint: HumanBytes(c.Size), Run: func(m *Model) tea.Cmd {
+					field := fm.findField("companions")
+					files := strings.Fields(field.text())
+					if i := slices.Index(files, c.RelativePath); i >= 0 {
+						files = slices.Delete(files, i, i+1)
+					} else {
+						files = append(files, c.RelativePath)
+					}
+					field.input.SetValue(strings.Join(files, " "))
+					return m.openModal(fm)
+				}})
+			}
+			pm := newPickerModal("Toggle a companion file", actions)
+			pm.onCancel = func(m *Model) tea.Cmd { return m.openModal(fm) }
+			return m.openModal(pm)
+		})
+	}
 	var mmprojField formField
 	multiProjector := len(projectors) > 1
 	switch {
@@ -609,6 +645,8 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 			newTextField("gguf-file", ggufFile, "exact GGUF path within the repository (optional)"),
 			newBoolField("include-vision", savedProjector != ""),
 			mmprojField,
+			cf,
+			newBoolField("companions-only", saved.CompanionsOnly),
 			newBoolField("refresh", false),
 		},
 		onSubmit: func(m *Model, values map[string]string, checks map[string]bool, choices map[string]int) tea.Cmd {
@@ -618,13 +656,23 @@ func (m *Model) pullForm(prefillRef string, projectors []aliases.ProjectorSummar
 				return nil
 			}
 			opts := PullOpts{
-				GGUFFile:      strings.TrimSpace(values["gguf-file"]),
-				Quant:         strings.TrimSpace(values["quant"]),
-				IncludeVision: checks["include-vision"],
-				Refresh:       checks["refresh"],
+				Companions:     strings.Fields(values["companions"]),
+				CompanionsOnly: checks["companions-only"],
+				GGUFFile:       strings.TrimSpace(values["gguf-file"]),
+				Quant:          strings.TrimSpace(values["quant"]),
+				IncludeVision:  checks["include-vision"],
+				Refresh:        checks["refresh"],
 				// The tracker label lets the Downloads tab pause/resume
 				// the live member transfer of THIS pull by reference.
 				Label: ref,
+			}
+			if opts.CompanionsOnly {
+				opts.GGUFFile = ""
+				if parsed, err := aliases.ParseRef(ref); err == nil {
+					parsed.Quant = ""
+					ref = parsed.String()
+					opts.Label = ref
+				}
 			}
 			if multiProjector {
 				if opts.IncludeVision {
@@ -719,7 +767,8 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		// Record the terminal outcome in the Downloads tab's
 		// bounded recent list (state mutations happen here, in
 		// Update — never in the job goroutine).
-		entry := downloadHistory{Ref: ref, GGUFFile: opts.GGUFFile, At: time.Now()}
+		entry := downloadHistory{Ref: ref, GGUFFile: opts.GGUFFile, Companions: opts.Companions,
+			CompanionsOnly: opts.CompanionsOnly, At: time.Now()}
 		if opts.IncludeVision {
 			entry.MMProj = opts.MMProj
 		}
@@ -737,6 +786,10 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 			return nil
 		}
 		set, _ := value.(store.ModelSet)
+		if opts.CompanionsOnly {
+			m.setStatus("Downloaded companions for %s", ref)
+			return m.refreshDownloads()
+		}
 		m.setStatus("pulled %s", ModelDisplayID(set))
 		if opts.update != nil && len(opts.update.Catalog) > 0 {
 			return m.finishModelUpdate(*opts.update, set)

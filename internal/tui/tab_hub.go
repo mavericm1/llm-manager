@@ -278,6 +278,10 @@ func (m *Model) updateHubQuants(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r": // reload this listing
 		return m, m.loadHubQuants(m.hub.quantRef)
 	}
+	if l != nil && count == 0 && len(l.Report.Companions) > 0 && (key.String() == "enter" || key.String() == "p") {
+		r := l.Report
+		return m, m.companionPullForm("hf:"+r.Org+"/"+r.Repo+"@"+r.ResolvedCommit, nil, "", "", r.Companions, PullOpts{CompanionsOnly: true})
+	}
 	q, ok := m.selectedHubQuant()
 	if !ok || l == nil {
 		return m, nil
@@ -290,7 +294,7 @@ func (m *Model) updateHubQuants(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if aliases.IsCommitSHA(l.Report.ResolvedCommit) {
 				ref += "@" + l.Report.ResolvedCommit
 			}
-			return m, m.pullForm(ref, l.Report.Projectors, "", q.Files[0])
+			return m, m.companionPullForm(ref, l.Report.Projectors, "", q.Files[0], l.Report.Companions, PullOpts{})
 		}
 		return m, m.openPullFormWithProjectors(q.PullRef, l.Report.Projectors)
 	case "a": // alias for this quant (safe name from the lowercased repo)
@@ -434,6 +438,9 @@ func (m *Model) viewHubQuants() string {
 	b.WriteString(truncateLine(fmt.Sprintf("host:       GPU VRAM %s · RAM %s",
 		humanBytesOrUnknown(int64(l.GPUVRAMBytes)), humanBytesOrUnknown(int64(l.HostRAMBytes))), innerW) + "\n")
 	b.WriteString(truncateLine("j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back", innerW) + "\n")
+	if len(r.Companions) > 0 {
+		fmt.Fprintf(&b, "%d optional companions · Ctrl+L in the pull form to select files\n", len(r.Companions))
+	}
 	if len(r.Notes) > 0 {
 		b.WriteString(mutedStyle.Render(truncateLine("notes: "+strings.Join(r.Notes, "; "), innerW)) + "\n")
 	}
