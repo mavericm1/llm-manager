@@ -16,7 +16,7 @@
 | `POST /v1/responses` | Bearer (if set) | Native OpenAI Responses, JSON or SSE. |
 | `POST /v1/messages` | Bearer or `x-api-key` (if set) | Native Anthropic Messages, JSON or SSE. |
 | `POST /v1/messages/count_tokens` | Bearer or `x-api-key` (if set) | Independent capability. May cold-load the selected engine. |
-| `POST /v1/embeddings` | Bearer (if set) | Requires an embedding-capable workload. |
+| `POST /v1/embeddings` | Bearer (if set) | Requires `--embeddings` and an embedding-capable engine. Use a separate catalog ID for generation. |
 | `POST /v1/images/generations`, `POST /v1/images/edits` | Bearer (if set) | OpenAI-compatible image generation (JSON) and editing (`multipart/form-data`) for `stable-diffusion.cpp` (`sd-server`) entries. |
 
 Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSON on the other inference routes. Status codes include `400` for invalid input or unsupported capabilities, `401` for auth, `404` for unknown models or endpoints, `413` for body limits, `429` for a full queue, `502` for upstream connection failures, `503` for provisioning, capacity or startup failures and `504` for cold-load timeouts. Native engine errors retain their status and body. See [native API examples](native-apis.md).
@@ -29,7 +29,7 @@ Loopback is the default. A non-loopback bind requires a bearer key. The CLI chec
 curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" http://127.0.0.1:8080/v1/models
 ```
 
-On the Anthropic routes, send the same router key in exactly one of `Authorization: Bearer <key>` or `x-api-key: <key>`. Duplicate or mixed credentials are rejected. Use Bearer for discovery and metrics. The router strips client credentials and cookies before forwarding.
+On the Anthropic routes, send the same router key in exactly one of `Authorization: Bearer <key>` or `x-api-key: <key>`. Duplicate or mixed credentials are rejected. Native routes also reject malformed credential headers on keyless loopback servers. Use Bearer for discovery and metrics. The router strips client credentials and cookies before forwarding.
 
 ## Monitor and stop
 

@@ -13,7 +13,6 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 )
 
 func TestNativeStreams(t *testing.T) {
@@ -30,7 +29,7 @@ func TestNativeStreams(t *testing.T) {
 				canceled := make(chan struct{}, 1)
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls.Add(1)
-					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+					w.Header().Set("Content-Type", "Text/Event-Stream; charset=utf-8")
 					_, _ = io.WriteString(w, tc.first)
 					w.(http.Flusher).Flush()
 					select {
@@ -46,8 +45,8 @@ func TestNativeStreams(t *testing.T) {
 				}))
 				t.Cleanup(upstream.Close)
 				loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
-				other := nativeEntry(t, "other", native.Messages)
-				rt, srv := testRouter(t, Config{MinResidency: time.Millisecond, IdleTTL: 50 * time.Millisecond}, nativeLoader{loader, upstream.URL}, nativeEntry(t, "x", native.All), other)
+				other := nativeEntry(t, "other", Messages)
+				rt, srv := testRouter(t, Config{MinResidency: time.Millisecond, IdleTTL: 50 * time.Millisecond}, nativeLoader{loader, upstream.URL}, nativeEntry(t, "x", AllNativeAPIs), other)
 				defer release()
 				client := &http.Client{Timeout: 4 * time.Second}
 				resp, err := client.Post(srv.URL+tc.path, "application/json", strings.NewReader(`{"model":"x","stream":true}`))
@@ -111,7 +110,7 @@ func TestNativeSharedColdLoad(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	gate, _ := newGateLoader(t)
 	open := sync.OnceFunc(gate.open)
-	rt, srv := testRouter(t, Config{MaxQueueDepth: 4}, nativeLoader{gate, upstream.URL}, nativeEntry(t, "x", native.All))
+	rt, srv := testRouter(t, Config{MaxQueueDepth: 4}, nativeLoader{gate, upstream.URL}, nativeEntry(t, "x", AllNativeAPIs))
 	defer open()
 	results := make(chan int, 4)
 	for _, path := range []string{"/v1/messages", "/v1/responses", "/v1/chat/completions", "/v1/messages/count_tokens"} {
@@ -156,7 +155,7 @@ func TestNativeAdmissionErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{}
-			entry := nativeEntry(t, "x", native.All)
+			entry := nativeEntry(t, "x", AllNativeAPIs)
 			var opt fake.LoaderConfig
 			switch tc.name {
 			case "startup":

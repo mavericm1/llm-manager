@@ -2,7 +2,7 @@
 
 Use [the API guide](native-apis.md) to check a catalog ID and make requests.
 The router forwards each POST to the same path on the resident engine.
-Each adapter declares the three routes independently. The table applies to
+Catalog resolution checks the adapter, build and workload configuration for each route. The table applies to
 generation workloads with the reviewed recipe revisions. Versions use
 `-r1` unless specified. See [source pins](#source-pins) for the exact commits.
 
@@ -71,8 +71,11 @@ Claude Code and the SDK examples have documentation checks only.
 ## Source pins
 
 Each version links to its upstream route registrations. Recheck those
-registrations and their handlers before adding a version to the adapter's
-allowlist and [capability tests](../internal/engines/adapters/native/native_test.go).
+registrations and their handlers before adding a version to the [reviewed builds](../internal/app/native.go)
+and [capability tests](../internal/app/native_test.go). New engine releases
+start with these routes disabled until their exact version and recipe
+revision have been checked. Recheck `llmmgr catalog list --endpoints` after
+an engine update.
 The reviewed registry release b13665 is also included for existing installs.
 A missing build number in the table, such as llama.cpp b13674, is intentional.
 

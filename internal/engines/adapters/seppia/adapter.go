@@ -38,7 +38,6 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 )
 
 const (
@@ -302,12 +301,4 @@ func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 		return filepath.Base(p)
 	}
 	return publicID
-}
-
-// NativeAPIs lists the POST routes verified for these exact recipe pins.
-func (*Adapter) NativeAPIs(e adapters.EngineRef) native.Set {
-	if e.Name == "seppia" && (e.Version == "v0.8.2-r1" || e.Version == "v0.8.3-r1") {
-		return native.All
-	}
-	return 0
 }

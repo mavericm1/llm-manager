@@ -62,7 +62,6 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 )
 
 const (
@@ -420,12 +419,4 @@ const servedModelID = "default"
 
 func (*Adapter) TranslateModelID(_ string, _ adapters.Workload) string {
 	return servedModelID
-}
-
-// NativeAPIs lists the POST routes verified for these exact recipe pins.
-func (*Adapter) NativeAPIs(e adapters.EngineRef) native.Set {
-	if e.Name == "mistral.rs" && (e.Version == "v0.9.4-r1" || e.Version == "v0.9.5-r1") {
-		return native.All
-	}
-	return 0
 }

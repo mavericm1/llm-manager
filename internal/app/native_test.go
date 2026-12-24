@@ -1,4 +1,4 @@
-package native_test
+package app
 
 import (
 	"testing"
@@ -7,10 +7,10 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/ikllama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/mistralrs"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
+	"github.com/mavericm1/llm-manager/internal/router"
 )
 
 // These expectations follow the pinned route registrations in
@@ -49,11 +49,11 @@ func TestReviewedNativeAPIs(t *testing.T) {
 				if tc.name == "vllm" {
 					w.Engine.Linkage = "managed-python"
 				}
-				if got := native.ForWorkload(tc.adapter, w); got != native.Responses|native.Messages|native.CountTokens {
+				if got := nativeAPIs(tc.adapter, w); got != router.Responses|router.Messages|router.CountTokens {
 					t.Fatalf("native API set = %b, expected all three routes", got)
 				}
 				w.Engine.Version += "-unverified"
-				if got := native.ForWorkload(tc.adapter, w); got != 0 {
+				if got := nativeAPIs(tc.adapter, w); got != 0 {
 					t.Fatalf("unverified release advertised %b", got)
 				}
 			})
@@ -80,14 +80,14 @@ func TestNativeAPIsRequireCompatibleWorkload(t *testing.T) {
 			Name: tc.name, Version: tc.version, Adapter: tc.adapter.Name(), AdapterVersion: 1,
 			Origin: adapters.OriginRegistry, Linkage: adapters.LinkageFullyStatic,
 		}}
-		if got := native.ForWorkload(tc.adapter, w); got != 0 {
+		if got := nativeAPIs(tc.adapter, w); got != 0 {
 			t.Errorf("%s/%s advertised %b", tc.name, tc.version, got)
 		}
 	}
 	base := adapters.Workload{Engine: adapters.EngineRef{
 		Name: "llama.cpp", Version: "b13449-r1", Adapter: ls.Name(), AdapterVersion: 1, Origin: adapters.OriginLocalBuild,
 	}}
-	if got := native.ForWorkload(ls, base); got != native.All {
+	if got := nativeAPIs(ls, base); got != router.AllNativeAPIs {
 		t.Fatalf("reviewed local build advertised %b", got)
 	}
 	for name, change := range map[string]func(*adapters.Workload){
@@ -101,7 +101,7 @@ func TestNativeAPIsRequireCompatibleWorkload(t *testing.T) {
 	} {
 		w := base
 		change(&w)
-		if got := native.ForWorkload(ls, w); got != 0 {
+		if got := nativeAPIs(ls, w); got != 0 {
 			t.Errorf("%s advertised %b", name, got)
 		}
 	}

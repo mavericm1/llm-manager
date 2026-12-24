@@ -161,6 +161,7 @@ func TestCLIReference(t *testing.T) {
 		{"tui"},
 		{"optimize"},
 		{"catalog", "add"},
+		{"catalog", "list"},
 		{"profile", "set"},
 		{"engine", "recipes"},
 		{"engine", "install"},

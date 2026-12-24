@@ -1,4 +1,4 @@
-// Package router implements the OpenAI-compatible model router (workstream
+// Package router implements the OpenAI and Anthropic model router (workstream
 // 1N, ARCHITECTURE.md §9; multi-model residency scheduler workstream 3E,
 // §11 Phase 3): the provisioned catalog with exact-ID lookup, bearer
 // authentication and the loopback bind policy, bounded request bodies, the
@@ -199,8 +199,8 @@ func (rt *Router) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 //     modalities; "image" is never duplicated in either modality list.
 func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 	caps := e.Capabilities
-	servesTextGeneration := caps.SupportsEndpoint(adapters.EndpointChatCompletions) ||
-		caps.SupportsEndpoint(adapters.EndpointCompletions)
+	paths := e.InferenceEndpoints()
+	servesTextGeneration := slices.Contains(paths, "/v1/chat/completions") || slices.Contains(paths, "/v1/completions")
 	vision := visionAdvertised(e)
 	imageGeneration := caps.SupportsImageGeneration
 
@@ -209,10 +209,13 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 		Object:    "model",
 		Created:   now,
 		Status:    rt.sched.statusFor(e),
-		Endpoints: e.InferenceEndpoints(),
+		Endpoints: paths,
 	}
 	if servesTextGeneration {
 		entry.Capabilities = append(entry.Capabilities, "completion")
+	}
+	if slices.Contains(paths, "/v1/embeddings") {
+		entry.Capabilities = append(entry.Capabilities, "embeddings")
 	}
 	if vision {
 		entry.Capabilities = append(entry.Capabilities, "multimodal")
@@ -237,7 +240,7 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 	// Output modalities: text only for text-generation engines; image
 	// for image-generation engines. A pure image-generation engine
 	// outputs image only (never "text").
-	var outputModalities []string
+	outputModalities := []string{}
 	if servesTextGeneration {
 		outputModalities = append(outputModalities, "text")
 	}
@@ -334,10 +337,9 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 
 	// 3. Unprovisioned configured entries: actionable 503.
 	if !entry.Provisioned {
-		detail := "the model is configured but not provisioned; provision the model and engine before serving"
-		if route.api == 0 && entry.ProvisionError != "" {
-			detail = entry.ProvisionError
-		}
+		// ProvisionError is for operators and may include private paths or
+		// process details. Only refer to the already-public catalog ID here.
+		detail := "Check the local engine and weights. For a matching Hub alias, use llmmgr pull " + entry.PublicID + ". For local weights, use llmmgr import."
 		route.writeError(rec, http.StatusServiceUnavailable, errTypeServer,
 			"model_unavailable", "model", detail)
 		return

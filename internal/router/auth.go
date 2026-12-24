@@ -67,25 +67,32 @@ func (rt *Router) authorized(route inferenceRoute, w http.ResponseWriter, r *htt
 		route.writeError(w, http.StatusUnauthorized, errTypeAuth, "invalid_api_key", "", "provide only one credential")
 		return false
 	}
-	if rt.apiKey != "" {
-		var token string
-		switch {
-		case len(auth) == 1 && strings.HasPrefix(auth[0], "Bearer "):
-			token = strings.TrimPrefix(auth[0], "Bearer ")
-		case route.anthropic() && len(keys) == 1:
-			token = keys[0]
-		default:
-			msg := "provide Authorization: Bearer <key>"
-			if route.anthropic() {
-				msg += " or x-api-key"
-			}
-			route.writeError(w, http.StatusUnauthorized, errTypeAuth, "missing_api_key", "", msg)
-			return false
+	if len(auth) == 0 && len(keys) == 0 {
+		if rt.apiKey == "" {
+			return true
 		}
-		if strings.ContainsAny(token, ", \t") || subtle.ConstantTimeCompare([]byte(token), []byte(rt.apiKey)) != 1 {
-			route.writeError(w, http.StatusUnauthorized, errTypeAuth, "invalid_api_key", "", "invalid router credential")
-			return false
+		msg := "provide Authorization: Bearer <key>"
+		if route.anthropic() {
+			msg += " or x-api-key"
 		}
+		route.writeError(w, http.StatusUnauthorized, errTypeAuth, "missing_api_key", "", msg)
+		return false
+	}
+	// Preserve unauthenticated legacy loopback endpoints. On native routes
+	// validate the syntax of supplied credentials even when the key is optional.
+	if rt.apiKey == "" && route.api == 0 {
+		return true
+	}
+	var token string
+	switch {
+	case len(auth) == 1 && strings.HasPrefix(auth[0], "Bearer "):
+		token = strings.TrimSpace(strings.TrimPrefix(auth[0], "Bearer "))
+	case route.anthropic() && len(keys) == 1:
+		token = keys[0]
+	}
+	if token == "" || strings.ContainsAny(token, ", \t") || (rt.apiKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(rt.apiKey)) != 1) {
+		route.writeError(w, http.StatusUnauthorized, errTypeAuth, "invalid_api_key", "", "invalid router credential")
+		return false
 	}
 	return true
 }

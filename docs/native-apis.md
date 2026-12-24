@@ -4,7 +4,7 @@
 
 ## Discover the model's routes
 
-[Provision and expose a model](operations.md) first. The examples use the public ID `mymodel`. Replace it throughout with your own ID. Set `LLMMGR_API_KEY` to the same private router key in both terminals before launching the router and clients. Use a dedicated local key. For an unauthenticated loopback router you can omit the authentication headers in curl.
+[Provision and expose a model](operations.md) first. The examples use the public ID `mymodel`. Replace it throughout with your own ID. Export `LLMMGR_API_KEY` with the same private router key in both terminals before launching the router and clients. Use a dedicated local key. For an unauthenticated loopback router you can omit the authentication headers in curl.
 
 ```sh
 # Router terminal
@@ -19,9 +19,23 @@ curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/v1/models"
 curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/v1/models/mymodel"
 ```
 
-Check the running router's `endpoints` array for each required POST path. It distinguishes Chat Completions, legacy Completions and Embeddings. Embedding paths require embedding mode. The `multimodal` capability and `architecture.input_modalities` describe vision. An unloaded model can be ready to use on demand. A missing model needs provisioning.
+Check the running router's `endpoints` array for each required POST path. It distinguishes Chat Completions, legacy Completions and Embeddings. For embeddings, use a separate catalog ID configured with `--embeddings`. That ID won't accept generation requests. The `multimodal` capability and `architecture.input_modalities` describe vision. An unloaded model can be ready to use on demand. A missing model needs provisioning.
 
-The TUI **Infer** model picker shows native paths for models discovered on the target. For scripts, `llmmgr catalog list --endpoints --json` maps exposed IDs to paths. The CLI resolves the local catalog and may differ from a running router until [reload](operations.md).
+For example, `llmmgr catalog list --endpoints --json` might show these paths for a local generation model.
+
+```json
+{
+  "mymodel": [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/responses",
+    "/v1/messages",
+    "/v1/messages/count_tokens"
+  ]
+}
+```
+
+The TUI **Infer** model picker shows native paths for models discovered on the target. The CLI lists only exposed IDs. An empty array indicates no provisioned routes. The CLI resolves the local catalog and may differ from a running router until [reload](operations.md).
 
 | POST path | Capability | Output |
 | --- | --- | --- |

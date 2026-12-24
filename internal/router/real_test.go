@@ -219,6 +219,7 @@ func testRealRouter(t *testing.T, variant, bin, family, version string, llamaAda
 		PublicID:     publicID,
 		Workload:     w,
 		Capabilities: llamaAdapter.Capabilities(w.Engine),
+		NativeAPIs:   AllNativeAPIs,
 		Provisioned:  true,
 		Adapter:      llamaAdapter,
 	}

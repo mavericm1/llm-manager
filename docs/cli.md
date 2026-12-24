@@ -13,7 +13,7 @@ Usage:
 Commands:
   version              Print version, commit and build date
   run                  Resolve a model reference, ensure an engine, run and supervise it
-  serve                Start the OpenAI-compatible router
+  serve                Start the local OpenAI and Anthropic router
   search               Search Hugging Face for model repositories: GGUF / safetensors (--format, --limit, --sort)
   quants               Inventory a repo's GGUF quants / safetensors snapshot with advisory host-fit hints
   pull                 Download a model without starting it
@@ -194,6 +194,9 @@ options:
 
 ```text
 usage: llmmgr serve [options]
+
+Use Bearer authentication for protected routes. Anthropic POST routes also
+accept the same key in x-api-key. See llmmgr catalog list --endpoints.
 
 options:
   -api-key string
@@ -444,6 +447,14 @@ options:
     	CPU thread count (0 = engine default)
   -vision
     	request a vision workload (requires an mmproj member)
+```
+
+### llmmgr catalog list
+
+```text
+usage: llmmgr catalog list [--endpoints] [--json]
+  --endpoints    list resolved inference paths for exposed catalog IDs (local only)
+  --json         print JSON (entries by default, ID-to-path map with --endpoints)
 ```
 
 ### llmmgr profile set

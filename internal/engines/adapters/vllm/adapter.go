@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 )
 
 const AdapterName = "vllm"
@@ -192,15 +191,4 @@ func (Adapter) ParseError(tail string) adapters.ClassifiedError {
 		class = adapters.ErrClassIncompatibleWeights
 	}
 	return adapters.ClassifiedError{Class: class, Summary: "vllm: " + string(class), Retryable: class == adapters.ErrClassAddressInUse, StderrTail: tail}
-}
-
-// NativeAPIs lists the POST routes verified for these exact recipe pins.
-func (Adapter) NativeAPIs(e adapters.EngineRef) native.Set {
-	if e.Name == "vllm" && e.Linkage == "managed-python" {
-		switch e.Version {
-		case "v0.34.0-r1", "v0.35.0-r1", "v0.35.0-r2":
-			return native.All
-		}
-	}
-	return 0
 }

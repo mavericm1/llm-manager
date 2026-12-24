@@ -5,7 +5,17 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
+)
+
+// NativeAPIs is the set of additional protocols verified for a build.
+// Each bit is independent, including token counting.
+type NativeAPIs uint8
+
+const (
+	Responses NativeAPIs = 1 << iota
+	Messages
+	CountTokens
+	AllNativeAPIs = Responses | Messages | CountTokens
 )
 
 // A single allowlist drives registration, admission, discovery and metric
@@ -13,7 +23,7 @@ import (
 type inferenceRoute struct {
 	path     string
 	endpoint adapters.Endpoint
-	api      native.Set
+	api      NativeAPIs
 	slug     string
 }
 
@@ -23,38 +33,42 @@ var inferenceRoutes = [...]inferenceRoute{
 	{path: "/v1/embeddings", endpoint: adapters.EndpointEmbeddings},
 	{path: "/v1/images/generations", endpoint: adapters.EndpointImagesGenerations},
 	{path: "/v1/images/edits", endpoint: adapters.EndpointImagesEdits},
-	{path: "/v1/responses", api: native.Responses, slug: "responses"},
-	{path: "/v1/messages", api: native.Messages, slug: "anthropic_messages"},
-	{path: "/v1/messages/count_tokens", api: native.CountTokens, slug: "anthropic_count_tokens"},
+	{path: "/v1/responses", api: Responses, slug: "responses"},
+	{path: "/v1/messages", api: Messages, slug: "anthropic_messages"},
+	{path: "/v1/messages/count_tokens", api: CountTokens, slug: "anthropic_count_tokens"},
 }
 
 func (route inferenceRoute) anthropic() bool {
-	return route.api == native.Messages || route.api == native.CountTokens
+	return route.api == Messages || route.api == CountTokens
 }
 
 func (route inferenceRoute) supported(e CatalogEntry) bool {
-	if route.api != 0 {
-		return native.ForWorkload(e.Adapter, e.Workload)&route.api != 0
+	if !e.Provisioned {
+		return false
 	}
-	return e.Capabilities.SupportsEndpoint(route.endpoint)
+	embeddings := e.EmbeddingMode || e.Workload.Options.Embeddings
+	if route.api != 0 {
+		return !embeddings && e.NativeAPIs&route.api != 0
+	}
+	if !e.Capabilities.SupportsEndpoint(route.endpoint) {
+		return false
+	}
+	switch route.endpoint {
+	case adapters.EndpointEmbeddings:
+		return embeddings
+	case adapters.EndpointChatCompletions, adapters.EndpointCompletions:
+		return !embeddings
+	default:
+		return true
+	}
 }
 
 // InferenceEndpoints lists resolved paths independently of operator tags.
 func (e CatalogEntry) InferenceEndpoints() []string {
 	paths := []string{}
-	if e.Provisioned {
-		for _, route := range inferenceRoutes {
-			// Embedding routes in the v1 record describe build support.
-			// Only advertise them for a configured embedding workload.
-			if route.endpoint == adapters.EndpointEmbeddings && !e.Workload.Options.Embeddings {
-				continue
-			}
-			if e.Workload.Options.Embeddings && (route.endpoint == adapters.EndpointChatCompletions || route.endpoint == adapters.EndpointCompletions) {
-				continue
-			}
-			if route.supported(e) {
-				paths = append(paths, route.path)
-			}
+	for _, route := range inferenceRoutes {
+		if route.supported(e) {
+			paths = append(paths, route.path)
 		}
 	}
 	return paths

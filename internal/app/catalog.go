@@ -207,11 +207,13 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
 	}
 	return router.CatalogEntry{
-		PublicID:     m.ID,
-		Workload:     w,
-		Capabilities: adapter.Capabilities(w.Engine),
-		Provisioned:  true,
-		Adapter:      adapter,
+		PublicID:      m.ID,
+		Workload:      w,
+		Capabilities:  adapter.Capabilities(w.Engine),
+		NativeAPIs:    nativeAPIs(adapter, w),
+		EmbeddingMode: embeddingMode(w),
+		Provisioned:   true,
+		Adapter:       adapter,
 	}
 }
 

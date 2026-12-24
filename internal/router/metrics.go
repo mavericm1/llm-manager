@@ -223,7 +223,8 @@ type statusRecorder struct {
 // WriteHeader records the status (first write wins) and forwards it.
 func (r *statusRecorder) WriteHeader(code int) {
 	if r.status == 0 && code >= 200 {
-		if r.metrics != nil && strings.HasPrefix(r.Header().Get("Content-Type"), "text/event-stream") {
+		mediaType, _, _ := strings.Cut(r.Header().Get("Content-Type"), ";")
+		if r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 			r.metrics.streams.Add(1)
 		}
 		r.status = code
