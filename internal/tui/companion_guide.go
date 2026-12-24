@@ -110,15 +110,43 @@ func (m *Model) openCompanionGuide(parent *formModal, state *catalogFormState) t
 	var local, shared []localDraft
 	var loras []string
 	if m.svc != nil {
+		var baseDir string
 		if report, err := m.svc.InspectModel(context.Background(), key); err == nil {
-			local, loras = localCompanions(report.BaseDir)
+			baseDir = filepath.Clean(report.BaseDir)
 		}
-		var otherAdapters []string
-		shared, otherAdapters = localCompanions(m.svc.Paths().ModelsDir())
-		for _, path := range otherAdapters {
-			if !slices.Contains(loras, path) {
-				loras = append(loras, path)
+		modelsDir := filepath.Clean(m.svc.Paths().ModelsDir())
+		allDrafts, allLoras := localCompanionsUnderModelsDir(modelsDir)
+		basePrefix := baseDir + string(filepath.Separator)
+		// Partition the single ModelsDir walk into local (same revision) vs
+		// shared (other repositories), falling back to a direct BaseDir walk
+		// only if BaseDir lives outside ModelsDir (e.g. symlink/external import).
+		if baseDir != "" && baseDir != modelsDir && !strings.HasPrefix(baseDir, modelsDir+string(filepath.Separator)) {
+			local, loras = localCompanions(baseDir)
+			shared = allDrafts
+			for _, p := range allLoras {
+				if !slices.Contains(loras, p) {
+					loras = append(loras, p)
+				}
 			}
+		} else {
+			for _, d := range allDrafts {
+				if baseDir != "" && strings.HasPrefix(d.path, basePrefix) {
+					if rel, err := filepath.Rel(baseDir, d.path); err == nil {
+						local = append(local, localDraft{d.path, rel, d.mode})
+						continue
+					}
+				}
+				shared = append(shared, d)
+			}
+			var otherLoras []string
+			for _, p := range allLoras {
+				if baseDir != "" && strings.HasPrefix(p, basePrefix) {
+					loras = append(loras, p)
+				} else {
+					otherLoras = append(otherLoras, p)
+				}
+			}
+			loras = append(loras, otherLoras...)
 		}
 	}
 	spec := parent.findField("spec-type")
@@ -205,24 +233,34 @@ func (m *Model) openCompanionGuide(parent *formModal, state *catalogFormState) t
 		}
 		return "←/→ choose · Ctrl+S review engine arguments · Esc back"
 	}
-	guide.onSubmit = func(m *Model, _ map[string]string, _ map[string]bool, choices map[string]int) tea.Cmd {
-		d := drafts[choices["Drafting"]]
-		policy := engine.options[choices["Engine"]]
-		if v := choices["DFlash version"]; v > 0 {
-			d.mode = []string{"", "draft-dflash", "draft-dflash2"}[v]
+	resolveGuideArgs := func(draftIdx, versionIdx, adapterIdx int) (draftChoice, []string, []string, error) {
+		d := drafts[draftIdx]
+		if versionIdx > 0 {
+			d.mode = []string{"", "draft-dflash", "draft-dflash2"}[versionIdx]
 			d.label = draftLabel(d.mode) + " · " + filepath.Base(d.path)
 		}
-		vi := choices["Vision"]
-		ai := choices["LoRA adapter"]
 		args := original
-		if editable && ai != adapter.idx {
+		if editable && adapterIdx != adapter.idx {
 			args = slices.Clone(rest)
-			if ai > 0 {
-				args = append(args, "--lora", loras[ai-1])
+			if adapterIdx > 0 {
+				args = append(args, "--lora", loras[adapterIdx-1])
 			}
 		}
-		// Validate through the same encoder used by the final catalog save.
 		encoded, err := profiles.SpecArgs(args, d.mode, d.path)
+		return d, args, encoded, err
+	}
+	guide.validate = func(_ map[string]string) map[string]string {
+		if _, _, _, err := resolveGuideArgs(guide.fields[0].idx, guide.fields[1].idx, guide.fields[3].idx); err != nil {
+			return map[string]string{"Drafting": err.Error()}
+		}
+		return nil
+	}
+	guide.onSubmit = func(m *Model, _ map[string]string, _ map[string]bool, choices map[string]int) tea.Cmd {
+		vi := choices["Vision"]
+		ai := choices["LoRA adapter"]
+		policy := engine.options[choices["Engine"]]
+		// Validate through the same encoder used by the final catalog save.
+		d, args, encoded, err := resolveGuideArgs(choices["Drafting"], choices["DFlash version"], ai)
 		if err != nil {
 			guide.fields[0].Error = err.Error()
 			return m.openModal(guide)

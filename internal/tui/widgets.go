@@ -618,6 +618,7 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 	default:
 		mmprojField = newTextField("mmproj", savedProjector, "projector disambiguator (leave blank to pick from list if multiple)")
 	}
+	companionsChecked := available != nil
 	f := &formModal{
 		title: "Pull model — every llmmgr pull flag",
 		fields: []formField{
@@ -642,23 +643,25 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 				Quant:          strings.TrimSpace(values["quant"]),
 				IncludeVision:  checks["include-vision"],
 				Refresh:        checks["refresh"],
+				offered:        companionsChecked,
 				// The tracker label lets the Downloads tab pause/resume
 				// the live member transfer of THIS pull by reference.
 				Label: ref,
 			}
 			if len(available) > 0 {
 				opts.Companions = selectedFiles
-				opts.offered = true
 			}
 			if opts.CompanionsOnly {
 				opts.GGUFFile = ""
+				opts.Quant = ""
+				opts.IncludeVision = false
+				opts.MMProj = ""
 				if parsed, err := aliases.ParseRef(ref); err == nil {
 					parsed.Quant = ""
 					ref = parsed.String()
 					opts.Label = ref
 				}
-			}
-			if multiProjector {
+			} else if multiProjector {
 				if opts.IncludeVision {
 					idx := choices["mmproj"]
 					if idx <= 0 || idx > len(projectors) {
@@ -666,7 +669,7 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 					}
 					opts.MMProj = projectors[idx-1].RelativePath
 				}
-			} else {
+			} else if opts.IncludeVision {
 				opts.MMProj = strings.TrimSpace(values["mmproj"])
 			}
 			return m.startPullJob(ref, opts)
@@ -710,7 +713,9 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 			return nil
 		}
 	} else {
-		cf := attachModelPicker(newTextField("companions", "", "Ctrl+L to list files, or enter kinds / exact paths"), pickPullCompanions)
+		cf := attachModelPicker(newTextField("companions", "", "Ctrl+L to list files, or enter kinds / exact paths"), func(m *Model, parent *formModal) tea.Cmd {
+			return pickPullCompanions(m, parent, func() { companionsChecked = true })
+		})
 		if available != nil {
 			f.note = func(*formModal) string { return "No optional companions found · Ctrl+L to check again" }
 		}
@@ -723,7 +728,7 @@ func (m *Model) companionPullForm(prefillRef string, projectors []aliases.Projec
 
 // pickPullCompanions looks up the current reference, including edits made
 // after the pull form opened. Ignore late results if the user moved on.
-func pickPullCompanions(m *Model, parent *formModal) tea.Cmd {
+func pickPullCompanions(m *Model, parent *formModal, onChecked func()) tea.Cmd {
 	field := parent.findField("companions")
 	model := parent.findField("model ref")
 	ref := model.text()
@@ -737,10 +742,10 @@ func pickPullCompanions(m *Model, parent *formModal) tea.Cmd {
 	return m.startJob("companions "+ref, func(ctx context.Context, _ jobEmitter) (any, error) {
 		return svc.repoFiles(ctx, ref)
 	}, func(value any, err error) tea.Cmd {
-		parent.note = nil
 		if m.modal != parent || model.text() != ref {
 			return nil
 		}
+		parent.note = nil
 		if err != nil {
 			field.Error = truncateLine(err.Error(), 66)
 			return parent.focusInput()
@@ -748,10 +753,16 @@ func pickPullCompanions(m *Model, parent *formModal) tea.Cmd {
 		field.Error = ""
 		files := value.(aliases.RepoQuantsReport).Companions
 		if len(files) == 0 {
+			if onChecked != nil {
+				onChecked()
+			}
 			parent.note = func(*formModal) string { return "No optional companions found for this reference" }
 			return parent.focusInput()
 		}
 		picker := companionChecklist(ref, files, strings.Fields(field.text()), func(m *Model, paths []string) tea.Cmd {
+			if onChecked != nil {
+				onChecked()
+			}
 			field.input.SetValue(strings.Join(paths, " "))
 			return m.openModal(parent)
 		})
@@ -887,7 +898,12 @@ func (m *Model) startPullJob(ref string, opts PullOpts) tea.Cmd {
 		opts.Label = ref
 	}
 	return m.startJob("pull "+ref, func(ctx context.Context, emit jobEmitter) (any, error) {
-		defer svc.DownloadTracker().SetLabelPaused(opts.Label, false)
+		defer func() {
+			tr := svc.DownloadTracker()
+			if _, active := tr.FindByLabel(opts.Label); !active {
+				tr.SetLabelPaused(opts.Label, false)
+			}
+		}()
 		if opts.update == nil && !opts.offered && len(opts.Companions) == 0 {
 			models, err := svc.ModelManager()
 			if err != nil {

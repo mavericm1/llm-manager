@@ -233,11 +233,18 @@ func (m *Model) updateHub(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setStatusErr("Could not list files: %v", err)
 				return nil
 			}
+			if m.tab != TabHub || m.modal != nil {
+				return nil
+			}
 			r := value.(aliases.RepoQuantsReport)
-			if aliases.IsCommitSHA(r.ResolvedCommit) && len(r.Companions) > 0 {
+			if aliases.IsCommitSHA(r.ResolvedCommit) {
 				ref = "hf:" + r.Org + "/" + r.Repo + "@" + r.ResolvedCommit
 			}
-			return m.companionPullForm(ref, r.Projectors, "", "", r.Companions, PullOpts{CompanionsOnly: len(r.Quants) == 0 && len(r.Companions) > 0})
+			companions := r.Companions
+			if companions == nil {
+				companions = []aliases.FileSummary{}
+			}
+			return m.companionPullForm(ref, r.Projectors, "", "", companions, PullOpts{CompanionsOnly: len(r.Quants) == 0 && len(r.Companions) > 0})
 		})
 	case "a": // save as a global alias (safe name; the ref is pre-filled)
 		return m, m.openAliasEditForm(safeAliasName(res.ID), "", config.AliasEntry{HFRef: res.CanonicalRef})
@@ -460,7 +467,7 @@ func (m *Model) viewHubQuants() string {
 		humanBytesOrUnknown(int64(l.GPUVRAMBytes)), humanBytesOrUnknown(int64(l.HostRAMBytes))), innerW) + "\n")
 	b.WriteString(truncateLine("j/k move · Enter/p pull · a alias · c catalog · q other ref · r reload · Esc back", innerW) + "\n")
 	if len(r.Companions) > 0 {
-		fmt.Fprintf(&b, "%d optional companions · Enter/p to choose files\n", len(r.Companions))
+		b.WriteString(truncateLine(fmt.Sprintf("%d optional companions · Enter/p to choose files", len(r.Companions)), innerW) + "\n")
 	}
 	if len(r.Notes) > 0 {
 		b.WriteString(mutedStyle.Render(truncateLine("notes: "+strings.Join(r.Notes, "; "), innerW)) + "\n")

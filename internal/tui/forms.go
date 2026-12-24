@@ -259,7 +259,7 @@ func (f *formModal) pickerFieldIndex() int {
 	found := -1
 	for i := range f.fields {
 		if f.fields[i].onPick != nil {
-			if f.fields[i].Label == "ref" || f.fields[i].Label == "model ref" {
+			if f.fields[i].Label == "ref" || f.fields[i].Label == "model ref" || f.fields[i].Label == "model" {
 				return i
 			}
 			if found >= 0 {

@@ -435,12 +435,17 @@ func (m *Model) updateInfer(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case tea.KeyEnter:
 			prompt := strings.TrimSpace(m.infer.promptInput.Value())
-			m.infer.promptInput.SetValue("")
 			if prompt == "" {
+				m.infer.promptInput.SetValue("")
 				m.infer.inPrompt = false
 				m.infer.promptInput.Blur()
 				return m, nil
 			}
+			if m.infer.unselected {
+				m.setStatusErr("infer: no model selected — press m to choose a model")
+				return m, nil
+			}
+			m.infer.promptInput.SetValue("")
 			m.infer.inPrompt = false
 			m.infer.promptInput.Blur()
 			return m, m.sendInferPrompt(prompt)
@@ -764,9 +769,7 @@ func (m *Model) openInferParamsForm() tea.Cmd {
 				m.applyInferTarget(inferTargetOption{Endpoint: ep, Label: ep, UseServerKey: router})
 			}
 			m.infer.model = model
-			if model != "" {
-				m.infer.unselected = false
-			}
+			m.infer.unselected = false
 			m.infer.systemPrompt = strings.TrimSpace(values["system-prompt"])
 			if tStr := strings.TrimSpace(values["temperature"]); tStr != "" {
 				v, err := strconv.ParseFloat(tStr, 64)

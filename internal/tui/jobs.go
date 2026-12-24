@@ -104,11 +104,21 @@ func (r *jobRunner) start(label string, fn func(ctx context.Context, emit jobEmi
 	r.jobs[id] = &jobProgress{ID: id, Label: label, StartedAt: time.Now(), Percent: -1}
 	r.cancels[id] = cancel
 	r.order = append(r.order, id)
-	// Keep the registry bounded: drop the oldest jobs beyond 32.
+	// Keep the registry bounded: drop the oldest finished jobs beyond 32,
+	// never evicting an active running job (e.g. a long model download).
 	for len(r.order) > 32 {
-		oldest := r.order[0]
-		r.order = r.order[1:]
-		delete(r.jobs, oldest)
+		evicted := false
+		for i, oid := range r.order {
+			if j, ok := r.jobs[oid]; !ok || j.Done {
+				r.order = append(r.order[:i], r.order[i+1:]...)
+				delete(r.jobs, oid)
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			break
+		}
 	}
 	r.mu.Unlock()
 
