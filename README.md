@@ -1,6 +1,6 @@
 # llm-manager (`llmmgr`)
 
-Run local models from a terminal or serve several models through one OpenAI-compatible endpoint. The CLI and terminal UI share model storage, engine selection and process supervision. Use `--explain` to see why an engine was selected.
+Run local models from a terminal or serve several models through one router with OpenAI and Anthropic APIs. The CLI and terminal UI share model storage, engine selection and process supervision. Use `--explain` to see why an engine was selected.
 
 ## Install
 
@@ -99,6 +99,8 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 ```
 
 These commands assume loopback defaults with no configured API key. The router only serves exposed catalog entries. Provision models and engines before serving. See [operations](docs/operations.md) for authentication, reloads and monitoring.
+
+For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the model's `endpoints` in `GET /v1/models`. Each route requires native support in the selected local engine. See [curl, Codex CLI, Claude Code and SDK examples](docs/native-apis.md) and the [engine compatibility matrix](docs/engine-native-matrix.md).
 
 ## Terminal UI
 

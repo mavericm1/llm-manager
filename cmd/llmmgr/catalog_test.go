@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -60,6 +61,18 @@ func TestCatalogAddListRm(t *testing.T) {
 		t.Fatalf("catalog list missing entry:\n%s", out)
 	}
 
+	// An unprovisioned model cannot gain routes from its operator tags.
+	app.Stdout = &safeBuffer{}
+	if code := dispatchCLI(app, "catalog", "list", "--endpoints", "--json"); code != 0 {
+		t.Fatalf("catalog endpoints exit %d", code)
+	}
+	var paths map[string][]string
+	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &paths); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := paths["qwen3:8b"]; !ok || got == nil || len(got) != 0 {
+		t.Fatalf("unexpected inferred endpoints %v", paths)
+	}
 	// rm
 	app.Stdout = &safeBuffer{}
 	code = dispatchCLI(app, "catalog", "rm", "qwen3:8b")

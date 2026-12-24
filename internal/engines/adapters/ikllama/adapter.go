@@ -61,6 +61,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 )
 
 const (
@@ -369,4 +370,12 @@ func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 		return filepath.Base(p)
 	}
 	return publicID
+}
+
+// NativeAPIs lists the POST routes verified for these exact recipe pins.
+func (*Adapter) NativeAPIs(e adapters.EngineRef) native.Set {
+	if e.Name == "ik_llama.cpp" && e.Version == "main-d3d432da-r1" {
+		return native.All
+	}
+	return 0
 }

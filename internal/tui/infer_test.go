@@ -40,7 +40,7 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 				`{"id":"not-downloaded","status":"missing","capabilities":["completion"]},` +
 				`{"id":"sd-image","status":"ready","capabilities":["image_generation"]},` +
 				`{"id":"llama-3.1-8b","status":"unloaded","capabilities":["completion"]},` +
-				`{"id":"qwen4-35b-a3b","status":"ready","capabilities":["completion","multimodal"]}` +
+				`{"id":"qwen4-35b-a3b","status":"ready","capabilities":["completion","multimodal","responses"],"endpoints":["/v1/chat/completions","/v1/responses"]}` +
 				`]}`))
 		case "/v1/chat/completions":
 			var body struct {
@@ -103,6 +103,9 @@ func TestInferTargetDiscoveryAndStreaming(t *testing.T) {
 	m = updated.(*Model)
 	if m.infer.model != "qwen4-35b-a3b" || len(m.infer.models) != 4 {
 		t.Fatalf("after /v1/models: model=%q models=%+v (want ready chat model qwen4-35b-a3b)", m.infer.model, m.infer.models)
+	}
+	if got := m.infer.models[0].Endpoints; len(got) != 2 || got[1] != "/v1/responses" {
+		t.Fatalf("native routes missing: %v", got)
 	}
 	if gotAuth != "Bearer "+secretKey {
 		t.Errorf("/v1/models Authorization = %q, want Bearer <key>", gotAuth)

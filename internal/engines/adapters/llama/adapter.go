@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/native"
 )
 
 const (
@@ -338,4 +339,35 @@ func (*Adapter) TranslateModelID(publicID string, w adapters.Workload) string {
 		return filepath.Base(p)
 	}
 	return publicID
+}
+
+// NativeAPIs lists the POST routes verified for these exact recipe pins.
+func (*Adapter) NativeAPIs(e adapters.EngineRef) native.Set {
+	switch e.Name {
+	case "llama.cpp":
+		switch e.Version {
+		case "b13449-r1", "b13494-r1", "b13665-r1", "b13673-r1", "b13675-r1",
+			"b13676-r1", "b13677-r1", "b13678-r1", "b13679-r1",
+			"b13680-r1", "b13681-r1", "b13682-r1", "b13683-r1":
+			return native.All
+		}
+	case "prism-llama.cpp":
+		switch e.Version {
+		case "prism-b10831-9d9efea-r1", "prism-b12128-d7b2896-r1",
+			"prism-b12178-03ec600-r1", "prism-b12220-41c86f7-r1",
+			"prism-b12232-f702476-r1", "prism-b12303-ba8becb-r1",
+			"prism-b12335-2a9effa-r1", "prism-b12368-cefef7c-r1",
+			"prism-b12387-38ae4ab-r1", "prism-b12389-d9963a7-r1":
+			return native.All
+		}
+	case "llamAmpere":
+		if e.Version == "v0.9.2.4-r1" || e.Version == "v0.9.3-r1" {
+			return native.All
+		}
+	case "llama-cpp-turboquant":
+		if e.Version == "tqp-v0.3.0-r1" || e.Version == "tqp-v0.4.0-r1" {
+			return native.All
+		}
+	}
+	return 0
 }

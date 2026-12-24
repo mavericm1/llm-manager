@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -56,16 +57,31 @@ func (b *releaseOnCloseBody) Close() error {
 // the ENTIRE lifetime of the stream — ServeHTTP only returns when the
 // response completed, errored or the connection broke — and a partially
 // generated stream is never replayed on a mid-stream engine failure.
-func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, body io.Reader, contentLength int64, releaseBody func()) {
+func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.Request, lease *Lease, body io.Reader, contentLength int64, releaseBody func()) {
 	target, err := url.Parse(lease.Endpoint())
 	if err != nil || target.Scheme == "" || target.Host == "" {
-		WriteOpenAIError(w, http.StatusBadGateway, errTypeServer, "upstream_error", "",
+		route.writeError(w, http.StatusBadGateway, errTypeServer, "upstream_error", "",
 			"resident engine endpoint is not reachable")
 		return
 	}
 
-	outReq := r.Clone(r.Context())
+	outReq := r.WithContext(r.Context())
 	outReq.RequestURI = ""
+	outReq.Trailer = nil
+	outReq.TransferEncoding = nil
+	outReq.URL = &url.URL{Path: route.path, RawQuery: r.URL.RawQuery}
+	// Remove client credentials, forwarding metadata, upgrade requests and
+	// hop-by-hop controls before ReverseProxy inspects the request.
+	outReq.Header = make(http.Header)
+	allowed := []string{"Accept", "Content-Type"}
+	if route.anthropic() {
+		allowed = append(allowed, "Anthropic-Version", "Anthropic-Beta")
+	}
+	for _, key := range allowed {
+		for _, v := range r.Header.Values(key) {
+			outReq.Header.Add(key, v)
+		}
+	}
 	outReq.Body = &releaseOnCloseBody{r: body, release: releaseBody}
 	outReq.ContentLength = contentLength
 
@@ -77,8 +93,12 @@ func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, 
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
-			// Never forward client auth to the engine.
-			pr.Out.Header.Del("Authorization")
+		},
+		ErrorLog: log.New(io.Discard, "", 0), // transport errors can contain private URLs
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Set-Cookie")
+			resp.Header.Del("Location")
+			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
 			// Client disconnected before response headers arrived: nothing
@@ -89,7 +109,7 @@ func (rt *Router) proxyTo(w http.ResponseWriter, r *http.Request, lease *Lease, 
 			// Reached only when the failure happened before any response
 			// byte was written (mid-stream failures terminate the stream
 			// without replay). Avoid leaking internal loopback addresses.
-			WriteOpenAIError(rw, http.StatusBadGateway, errTypeServer, "upstream_error", "",
+			route.writeError(rw, http.StatusBadGateway, errTypeServer, "upstream_error", "",
 				"resident engine request failed; consult the manager logs for details")
 		},
 	}

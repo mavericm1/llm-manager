@@ -13,10 +13,13 @@
 | `GET /metrics` | Bearer (if set) | Prometheus text format by default; pass `?format=json` or `Accept: application/json` for a JSON `MetricsSnapshot`. |
 | `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Lists exposed catalog IDs, live status (`missing`, `downloading`, `loading`, `ready`, `unloaded`, `failed`), and capabilities/modalities. Never exposes filesystem paths. |
 | `POST /v1/chat/completions`, `POST /v1/completions` | Bearer (if set) | Streaming SSE (`FlushInterval = -1`) and non-streaming text/vision inference. |
+| `POST /v1/responses` | Bearer (if set) | Native OpenAI Responses, JSON or SSE. |
+| `POST /v1/messages` | Bearer or `x-api-key` (if set) | Native Anthropic Messages, JSON or SSE. |
+| `POST /v1/messages/count_tokens` | Bearer or `x-api-key` (if set) | Independent capability. May cold-load the selected engine. |
 | `POST /v1/embeddings` | Bearer (if set) | Requires an embedding-capable workload. |
 | `POST /v1/images/generations`, `POST /v1/images/edits` | Bearer (if set) | OpenAI-compatible image generation (JSON) and editing (`multipart/form-data`) for `stable-diffusion.cpp` (`sd-server`) entries. |
 
-Errors return OpenAI-shaped JSON envelopes (`400` invalid/missing model or unsupported endpoint, `401` auth, `404` unknown model/endpoint, `413` body limit exceeded, `429` queue full, `502` upstream engine failure, `503` unprovisioned/capacity/startup failure, `504` cold-load wait timeout).
+Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSON on the other inference routes. Status codes include `400` for invalid input or unsupported capabilities, `401` for auth, `404` for unknown models or endpoints, `413` for body limits, `429` for a full queue, `502` for upstream connection failures, `503` for provisioning, capacity or startup failures and `504` for cold-load timeouts. Native engine errors retain their status and body. See [native API examples](native-apis.md).
 
 ## Authentication
 
@@ -26,7 +29,11 @@ Loopback is the default. A non-loopback bind requires a bearer key. The CLI chec
 curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" http://127.0.0.1:8080/v1/models
 ```
 
+On the Anthropic routes, send the same router key in exactly one of `Authorization: Bearer <key>` or `x-api-key: <key>`. Duplicate or mixed credentials are rejected. Use Bearer for discovery and metrics. The router strips client credentials and cookies before forwarding.
+
 ## Monitor and stop
+
+The `llmmgr_router_endpoint_*` series use fixed `endpoint` path labels. The JSON snapshot includes an `endpoints` array. Per-path attempts include authentication and body failures, while the aggregate request counters begin after the bounded body read. Cumulative duration includes queueing and the full response. Stream counts measure SSE responses started. In-band error events in a successful HTTP stream are opaque to the router.
 
 `llmmgr ps` lists engine instances and `llmmgr logs <instance>` reads a log. Use `llmmgr logs prune --dry-run` to review inactive logs. Check `/metrics` (`llmmgr_router_requests_*`, `llmmgr_router_active_residents`, `llmmgr_router_cold_loads_total`, `llmmgr_router_evictions_total`, and per-device `llmmgr_router_device_*_bytes`) for aggregate activity. Increase `--max-loaded` only when memory capacity permits. Use Ctrl+C or SIGTERM for graceful shutdown.
 

@@ -63,3 +63,25 @@ func WriteOpenAIError(w http.ResponseWriter, status int, errType, code, param, m
 	w.WriteHeader(status)
 	_, _ = w.Write(buf)
 }
+
+func (route inferenceRoute) writeError(w http.ResponseWriter, status int, kind, code, param, message string) {
+	if !route.anthropic() {
+		WriteOpenAIError(w, status, kind, code, param, message)
+		return
+	}
+	switch status {
+	case http.StatusNotFound:
+		kind = "not_found_error"
+	case http.StatusRequestEntityTooLarge:
+		kind = "request_too_large"
+	case http.StatusTooManyRequests:
+		kind = "rate_limit_error"
+	case http.StatusServiceUnavailable:
+		kind = "overloaded_error"
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
+		kind = "api_error"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}})
+}

@@ -1,5 +1,7 @@
 # Engines, formats & linkage classes
 
+For protocol support by engine version, see the [native API compatibility matrix](engine-native-matrix.md). Use the [request examples](native-apis.md) to check the selected catalog entry. A compatible model format alone cannot establish support for a protocol, tool calls or reasoning.
+
 | Engine / variant | Formats | Linkage class | Runtime requirement | Portability |
 | --- | --- | --- | --- | --- |
 | `llama.cpp/cpu-generic` | GGUF | `fully-static` (musl, Nix `pkgsStatic`) | none | any x86_64 Linux |

@@ -52,31 +52,40 @@ func ValidateBindPolicy(host, apiKey string) error {
 	return nil
 }
 
-// requireBearerAuth wraps a handler protecting the /v1/* routes with bearer
-// authentication when an API key is configured (ARCHITECTURE.md §9: "Support
-// an optional bearer API key ... require authentication for LAN binding.
-// Protect model and inference routes"). With no API key configured the
-// handler is passed through (loopback-only by bind policy). The comparison
-// is constant-time (crypto/subtle) and the key is never logged.
+// Only Anthropic routes permit x-api-key as an alternative to Bearer.
 func (rt *Router) requireBearerAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rt.apiKey == "" {
+		if rt.authorized(inferenceRoute{}, w, r) {
 			next.ServeHTTP(w, r)
-			return
 		}
-		header := r.Header.Get("Authorization")
-		const prefix = "Bearer "
-		if !strings.HasPrefix(header, prefix) {
-			WriteOpenAIError(w, http.StatusUnauthorized, errTypeAuth, "missing_api_key", "",
-				"missing bearer token: provide \"Authorization: Bearer <key>\"")
-			return
-		}
-		provided := strings.TrimSpace(strings.TrimPrefix(header, prefix))
-		if subtle.ConstantTimeCompare([]byte(provided), []byte(rt.apiKey)) != 1 {
-			WriteOpenAIError(w, http.StatusUnauthorized, errTypeAuth, "invalid_api_key", "",
-				"invalid bearer token")
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
+}
+
+func (rt *Router) authorized(route inferenceRoute, w http.ResponseWriter, r *http.Request) bool {
+	auth, keys := r.Header.Values("Authorization"), r.Header.Values("X-Api-Key")
+	if len(auth) > 1 || len(keys) > 1 || (len(auth) > 0 && len(keys) > 0) {
+		route.writeError(w, http.StatusUnauthorized, errTypeAuth, "invalid_api_key", "", "provide only one credential")
+		return false
+	}
+	if rt.apiKey != "" {
+		var token string
+		switch {
+		case len(auth) == 1 && strings.HasPrefix(auth[0], "Bearer "):
+			token = strings.TrimPrefix(auth[0], "Bearer ")
+		case route.anthropic() && len(keys) == 1:
+			token = keys[0]
+		default:
+			msg := "provide Authorization: Bearer <key>"
+			if route.anthropic() {
+				msg += " or x-api-key"
+			}
+			route.writeError(w, http.StatusUnauthorized, errTypeAuth, "missing_api_key", "", msg)
+			return false
+		}
+		if strings.ContainsAny(token, ", \t") || subtle.ConstantTimeCompare([]byte(token), []byte(rt.apiKey)) != 1 {
+			route.writeError(w, http.StatusUnauthorized, errTypeAuth, "invalid_api_key", "", "invalid router credential")
+			return false
+		}
+	}
+	return true
 }
