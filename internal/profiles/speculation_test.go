@@ -29,4 +29,23 @@ func TestOverrideSpeculation(t *testing.T) {
 	if got := strings.Join(MergeOptions(base, override).ExtraArgs, " "); got != "--temp 1 --spec-type draft-mtp" {
 		t.Fatal(got)
 	}
+	// Standalone --model-draft and custom --spec-type must also be stripped on override.
+	standalone := adapters.RuntimeOptions{ExtraArgs: []string{"--temp", "1", "--model-draft", "/old.gguf"}}
+	if got := strings.Join(MergeOptions(standalone, override).ExtraArgs, " "); got != "--temp 1 --spec-type draft-mtp" {
+		t.Fatal(got)
+	}
+	custom := adapters.RuntimeOptions{ExtraArgs: []string{"--spec-type", "custom-exp", "--spec-draft-model", "/old.gguf", "--ctx-size", "4096"}}
+	disable := adapters.RuntimeOptions{ExtraArgs: []string{"--spec-type", "none"}}
+	if got := strings.Join(MergeOptions(custom, disable).ExtraArgs, " "); got != "--ctx-size 4096 --spec-type none" {
+		t.Fatal(got)
+	}
+	// SpecArgs must not mutate caller backing array.
+	backing := []string{"--temp", "0.5", "SENTINEL"}
+	prefix := backing[:2]
+	if _, err := SpecArgs(prefix, "draft-mtp", ""); err != nil {
+		t.Fatal(err)
+	}
+	if backing[2] != "SENTINEL" {
+		t.Fatalf("SpecArgs mutated caller backing array: %v", backing)
+	}
 }

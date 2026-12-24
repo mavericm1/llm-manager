@@ -183,13 +183,16 @@ func registryProgress(a store.RegistryArtifact, report func(download.ProgressEve
 	for _, comp := range a.Companions {
 		total += comp.Size
 	}
+	totalFiles := 1 + len(a.Companions)
 	var completed int64
+	var filesDone int
 	return func(e download.ProgressEvent) {
 		e.BytesTransferred = completed + max(e.BytesTransferred, e.ResumedFrom)
 		e.TotalBytes = total
 		if e.Phase == download.PhaseComplete {
 			completed = e.BytesTransferred
-			if completed < total {
+			filesDone++
+			if filesDone < totalFiles {
 				e.Phase = download.PhaseDownloading
 			}
 		}

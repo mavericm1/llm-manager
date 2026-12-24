@@ -304,7 +304,27 @@ func localDrafts(root string) []localDraft {
 	return drafts
 }
 
+// companionRelFromModelsDir strips the "<org>/<repo>/<commit>/" (or
+// "local/<repo>/<rev>/") prefix from a path relative to ModelsDir so
+// repository/org directory names containing "dflash" or "mtp" do not
+// misclassify standalone weight files as speculative drafters.
+func companionRelFromModelsDir(rel string) string {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) >= 4 {
+		return strings.Join(parts[3:], "/")
+	}
+	return filepath.Base(rel)
+}
+
 func localCompanions(root string) ([]localDraft, []string) {
+	return walkLocalCompanions(root, false)
+}
+
+func localCompanionsUnderModelsDir(modelsDir string) ([]localDraft, []string) {
+	return walkLocalCompanions(modelsDir, true)
+}
+
+func walkLocalCompanions(root string, fromModelsDir bool) ([]localDraft, []string) {
 	if root == "" {
 		return nil, nil
 	}
@@ -324,7 +344,11 @@ func localCompanions(root string) ([]localDraft, []string) {
 		if err != nil {
 			return err
 		}
-		kind := aliases.CompanionKind(filepath.ToSlash(rel))
+		checkPath := filepath.ToSlash(rel)
+		if fromModelsDir {
+			checkPath = companionRelFromModelsDir(checkPath)
+		}
+		kind := aliases.CompanionKind(checkPath)
 		if kind == "lora" {
 			loras = append(loras, name)
 			return nil
@@ -333,7 +357,7 @@ func localCompanions(root string) ([]localDraft, []string) {
 			return nil
 		}
 		mode := "draft-" + kind
-		if lower := strings.ToLower(rel); kind == "dflash" && (strings.Contains(lower, "dflash2") || strings.Contains(lower, "dflash-2")) {
+		if lower := strings.ToLower(checkPath); kind == "dflash" && (strings.Contains(lower, "dflash2") || strings.Contains(lower, "dflash-2")) {
 			mode = "draft-dflash2"
 		}
 		files = append(files, localDraft{name, rel, mode})
@@ -420,7 +444,8 @@ func pickDraftModel(m *Model, fm *formModal) tea.Cmd {
 	}
 	root := m.svc.Paths().ModelsDir()
 	var actions []paletteAction
-	for _, file := range localDrafts(root) {
+	drafts, _ := localCompanionsUnderModelsDir(root)
+	for _, file := range drafts {
 		name, rel, mode := file.path, file.rel, file.mode
 		actions = append(actions, paletteAction{Title: filepath.Base(name), Hint: rel, Run: func(m *Model) tea.Cmd {
 			fm.findField("draft-model").input.SetValue(name)

@@ -128,12 +128,14 @@ func (s *Service) CheckModelUpdates(ctx context.Context) ([]ModelUpdateReport, e
 					break
 				}
 				if len(choices) > 1 && prior[set.Revision] == nil {
-					old, err := hub.ListTree(ctx, t.org, t.repo, set.Revision)
-					if err != nil {
-						rerr = err
-						break
+					if old, err := hub.ListTree(ctx, t.org, t.repo, set.Revision); err == nil {
+						prior[set.Revision] = treeHashes(old)
+					} else {
+						// Do not fail the entire repository when one historical
+						// local commit is unreachable; mark empty so other sets
+						// from this repo still get checked.
+						prior[set.Revision] = map[string]string{}
 					}
-					prior[set.Revision] = treeHashes(old)
 				}
 			}
 			mu.Lock()
@@ -566,6 +568,11 @@ func expiredActivity(rec download.ActivityRecord, cutoff time.Time) bool {
 	if rec.Status != download.ActivityComplete {
 		for _, dest := range rec.DestPaths {
 			if _, err := os.Lstat(dest + ".partial"); err == nil {
+				return false
+			}
+		}
+		if rec.DestPath != "" {
+			if _, err := os.Lstat(rec.DestPath + ".partial"); err == nil {
 				return false
 			}
 		}

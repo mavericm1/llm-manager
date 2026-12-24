@@ -294,7 +294,11 @@ func (m *Model) downloadsRows() []downloadRow {
 	// An interrupted pull can finalize as failed on exit. Keep its error
 	// in the resumable row instead of listing the same attempt twice.
 	interrupted := make(map[string]*downloadRow)
+	interruptedByRef := make(map[string]*downloadRow)
 	for i := range partials {
+		if partials[i].Ref != "" {
+			interruptedByRef[partials[i].Ref] = &partials[i]
+		}
 		for _, pt := range partials[i].Partials {
 			if pt.JournalPath != "" {
 				interrupted[pt.JournalPath] = &partials[i]
@@ -309,6 +313,14 @@ func (m *Model) downloadsRows() []downloadRow {
 	// time) or was dismissed with 'd' is skipped.
 	var recentRows []downloadRow
 	for _, h := range m.downloads.recent {
+		if h.Err != "" {
+			if row := interruptedByRef[h.Ref]; row != nil {
+				if row.Err == "" {
+					row.Err = h.Err
+				}
+				continue
+			}
+		}
 		row := downloadRow{
 			Kind:     downloadKindRecent,
 			Ref:      h.Ref,
@@ -408,7 +420,7 @@ func partialRows(modelsDir string, partials []PartialTransfer, activeDests, jobR
 			if aliases.IsCommitSHA(rev) {
 				ref = (aliases.Ref{Org: org, Repo: repo, Quant: pt.Quant, Rev: rev}).String()
 				if pt.JournalPath != "" || pt.Quant != "" {
-					key = ref + "\x00" + pt.GGUFFile
+					key = ref + "\x00" + pt.GGUFFile + "\x00" + pt.MMProj
 					if len(pt.Companions) > 0 {
 						key += "\x00" + pt.JournalPath
 					}
@@ -564,8 +576,10 @@ func (m *Model) updateDownloads(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if row.Kind == downloadKindPartial && aliases.IsPLETable(row.DestPath) {
 			m.setStatus(aliases.PLETableWarning)
 		}
-		if len(row.Partials) > 0 && row.Partials[0].UpdateFrom != "" {
-			return m, m.resumeModelUpdate(row)
+		for _, pt := range row.Partials {
+			if pt.UpdateFrom != "" {
+				return m, m.resumeModelUpdate(row)
+			}
 		}
 		return m, m.companionPullForm(row.Ref, nil, row.MMProj, row.GGUFFile, nil, PullOpts{Companions: row.Companions,
 			CompanionsOnly: row.CompanionsOnly})

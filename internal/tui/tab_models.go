@@ -76,8 +76,12 @@ func (m *Model) refreshModels() tea.Cmd {
 		}
 		catalogIDs := map[string][]string{}
 		if doc, derr := svc.Stores().DownloadableModels().Read(ctx); derr == nil && len(doc.Models) > 0 {
+			invDoc := store.ModelInventoryDoc{Sets: make(map[string]store.ModelSet, len(sets))}
+			for _, set := range sets {
+				invDoc.Sets[set.SetDigest] = set
+			}
 			for _, id := range sortedCatalogIDs(doc) {
-				set, lerr := models.Lookup(ctx, CatalogModelRef(doc.Models[id]))
+				set, lerr := modelstore.LookupInDoc(invDoc, CatalogModelRef(doc.Models[id]))
 				if lerr != nil {
 					continue // unresolved catalog entry: not linked
 				}

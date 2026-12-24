@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/safetensors"
@@ -72,6 +73,9 @@ func (r *Resolver) PreviewPull(ctx context.Context, input, quant string) (*PullP
 		}
 		tree.Companions = append(tree.Companions, fileSummary(entry))
 	}
+	sort.Slice(tree.Companions, func(i, j int) bool {
+		return tree.Companions[i].RelativePath < tree.Companions[j].RelativePath
+	})
 	if len(tree.Companions) > 0 {
 		sets, _, err := ggufSets(tree.entries)
 		if err != nil {
@@ -165,12 +169,13 @@ func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts Pla
 			}
 			raw, err := r.hub.FetchBoundedFile(ctx, mem.ResolveURL)
 			if err != nil {
-				return MemberPlan{}, err
+				return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
 			}
 			mem.ExpectedSHA256, err = verifiedSupportDigest(entry, raw)
 			if err != nil {
-				return MemberPlan{}, err
+				return MemberPlan{}, fmt.Errorf("resolve %q: %w", input, err)
 			}
+			mem.InlineBytes = raw
 			break
 		}
 	}

@@ -200,7 +200,7 @@ Linux, absent for fully-static/darwin), `cuda{toolkit_version,
 min_driver_version,sm_targets[],ptx_targets[]}` (iff backend=cuda),
 `vulkan{min_api_version,loader_discovery}` (iff backend=vulkan),
 `sycl{runtime_version,loader_discovery}` (iff backend=sycl),
-`rocm{runtime_version,gpu_targets[]}` (iff backend=rocm). Populated by
+`rocm{runtime_version,gfx_targets[]}` (iff backend=rocm). Populated by
 `engine recipes` / `engine install-prebuilt` syncs.
 
 ### 2. `downloadableModels.json` — router catalog
@@ -225,7 +225,9 @@ include the model weights and the vision `mmproj` projector.
 frozen history fields `last_snapshot`, `last_sha256`,
 `known_revoked_sha256[]`, plus `published_at`, `expires`,
 `snapshot_verified_at` and `artifacts[]` (full signed registry artifact
-records: identity, compatibility block, `sha256`/`executable_sha256`,
+records: identity, compatibility block, `archive_format` (including
+`"python-lock"` for `managed-python` vLLM entries published via
+`snapshot-managed.json`), `sha256`/`executable_sha256`,
 `urls[]`, optional `companions[]`, `provenance{recipe_sha256,
 flake_lock_sha256?, sbom_sha256?, attestation_url?}`).
 
@@ -244,7 +246,8 @@ flake_lock_sha256?, sbom_sha256?, attestation_url?}`).
       "install_dir": "...", "origin": "registry|local-build|prebuilt-upstream",
       "linkage": "...", "backend": "...", "installed_at": "...",
       "compatibility": { "...": "saved host requirements for offline checks" },
-      "python_runtime_sha256": "<optional, managed-python only>"
+      "python_runtime_sha256": "<optional, managed-python only>",
+      "python_input_sha256": ["<optional, managed-python revocation inputs>"]
     }
   },
   "pointers": {

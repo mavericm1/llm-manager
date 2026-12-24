@@ -15,10 +15,12 @@ description: >
 
 # llm-manager (`llmmgr`) agent skill
 
-`llmmgr` manages **engines** (llama.cpp, ik_llama.cpp, mistral.rs, …) and
+`llmmgr` manages **engines** (llama.cpp, ik_llama.cpp, mistral.rs, vllm, …) and
 **models** (GGUF, safetensors) as verified packages, then runs them:
 foreground via `llmmgr run`, or multi-model OpenAI-compatible HTTP via
-`llmmgr serve`. Engines are supervised subprocesses serving HTTP on ephemeral
+`llmmgr serve`. Note: `vllm` (`managed-python`) is **opt-in** — `--engine auto`
+skips it; select it explicitly with `--engine vllm` or `--engine-policy vllm`.
+Engines are supervised subprocesses serving HTTP on ephemeral
 loopback ports; the router proxies OpenAI-shaped requests to them. All local
 state is five JSON files under `~/.local/state/llm-manager/` (never an
 embedded DB); config is TOML under `~/.config/llm-manager/`.
@@ -130,7 +132,8 @@ Exact flags on `catalog add`: `--quant`, `--revision`, `--description`,
 plus the shared runtime flags `--ctx`, `--threads`, `--gpu-layers` (-1 = all,
 0 = CPU only), `--flash-attention[=true|false]`, `--slots`, `--batch`,
 `--kv-cache-type-k`, `--kv-cache-type-v` (f32|f16|bf16|q8_0|q5_1|q5_0|q4_1|
-q4_0|iq4_nl), `--embeddings`, `--vision`, `--extra-arg <arg>` (repeatable).
+q4_0|iq4_nl), `--embeddings`, `--vision`, `--spec-type`, `--draft-model`,
+`--extra-arg <arg>` (repeatable).
 There is no separate `--engine`/`--variant` pair on `catalog add` — engine
 and variant are both expressed through `--engine-policy "<family>/<variant>"`.
 

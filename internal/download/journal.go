@@ -189,23 +189,28 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 	if w.done {
 		return
 	}
-	changed := u.Phase != w.rec.Phase || u.Detail != w.rec.Detail || u.DestPath != w.rec.DestPath ||
+	changed := u.Phase != w.rec.Phase ||
 		u.MembersDone != w.rec.MembersDone || u.MembersTotal != w.rec.MembersTotal
 	if len(u.Companions) > 0 && len(w.rec.Companions) == 0 {
 		w.rec.Companions = append([]string(nil), u.Companions...)
 		w.rec.CompanionsOnly = u.CompanionsOnly
+		changed = true
 	}
-	if u.GGUFFile != "" {
+	if u.GGUFFile != "" && u.GGUFFile != w.rec.GGUFFile {
 		w.rec.GGUFFile = u.GGUFFile
+		changed = true
 	}
-	if u.UpdateFrom != "" {
+	if u.UpdateFrom != "" && u.UpdateFrom != w.rec.UpdateFrom {
 		w.rec.UpdateFrom = u.UpdateFrom
+		changed = true
 	}
-	if u.MMProj != "" {
+	if u.MMProj != "" && u.MMProj != w.rec.MMProj {
 		w.rec.MMProj = u.MMProj
+		changed = true
 	}
-	if u.CanonicalRef != "" {
+	if u.CanonicalRef != "" && u.CanonicalRef != w.rec.CanonicalRef {
 		w.rec.CanonicalRef = u.CanonicalRef
+		changed = true
 	}
 	if u.Phase != "" {
 		w.rec.Phase = u.Phase
@@ -222,6 +227,7 @@ func (w *ActivityWriter) Update(u ActivityUpdate) {
 		if !w.seen[u.DestPath] {
 			w.seen[u.DestPath] = true
 			w.rec.DestPaths = append(w.rec.DestPaths, u.DestPath)
+			changed = true
 		}
 	}
 	w.rec.BytesDone = u.BytesDone

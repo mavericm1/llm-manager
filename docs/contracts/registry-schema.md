@@ -156,12 +156,11 @@ asset. Exact key set (unknown keys rejected):
 | `executable_sha256` | string | REQUIRED. 64-character lowercase hex SHA-256 of the executable binary. **Required here even though recipe schema v1 `[prebuilt].executable_sha256` is optional**: the index is published only after 0C/0G staging, when the digest is always known (recipe schema v1 §5.5). |
 | `urls` | array of strings | REQUIRED, non-empty. Unique `https://` URLs without whitespace, serving **identical bytes** (mirrors allowed). `mode == "prebuilt"`: points directly at the verified **upstream release asset** URL(s) (optional mirror allowed) — no self-hosting. `mode == "build"`: **project-hosted** release archives/mirrors (ARCHITECTURE.md §6). |
 | `companions` | array of objects | OPTIONAL, **only valid when `mode == "prebuilt"`** (owner-approved Option 1 amendment; default: absent). Split upstream runtime archives — e.g. `llama.cpp`'s `cudart-*.tar.gz` bundles — that `llmmgr` extracts into the **same immutable install directory** as the main asset. Each entry requires exactly `{ urls, sha256, size, archive_format }` (unknown keys rejected): `urls` non-empty array of unique `https://` URLs without whitespace serving identical bytes (optional mirror allowed); `sha256` 64-character lowercase hex digest; `size` integer `>= 1` (bytes); `archive_format` `"tar.gz"` \| `"tar.zst"` \| `"tar.xz"` \| `"tar"` \| `"zip"` (a companion is never `"raw"`). |
+| `provenance` | object | REQUIRED. See §5. |
 
 **Signed Python versions.** The `python-lock` format and `managed-python` linkage require each other. Only prebuilt `vllm` adapter version 1 with safetensors is eligible. The primary asset is a hash-locked requirements file of at most 4 MiB at an immutable manager Git revision. Its SHA-256 identifies the installation. The first line is `# llmmgr vllm <upstream_version> <variant> r<recipe_revision> <uv_sha256> <python_sha256> [<rocm_sdk_sha256>]`. Companions are distinct tar.gz archives in that order. Executable metadata identifies uv in the first companion. Inventory records the actual private interpreter, verified entry point and input digests. Reject offline imports without the wheel payload.
 
 The project registry publishes `snapshot-managed.json` with all selected engines and `snapshot.json` for native readers. Each has a detached `.minisig`. Mixed releases reserve two increasing numbers with the full snapshot last. Managed-only releases retain the previous native snapshot. Default clients request the full snapshot first and retry the native path only on HTTP 404 for the document. A signature or validation failure is terminal. Custom registries keep the standard `snapshot.json` path.
-
-| `provenance` | object | REQUIRED. See §5. |
 
 ## 5. `provenance` object
 
@@ -243,11 +242,11 @@ step failing aborts with its error code.
    accepted snapshot (same number, same bytes) is accepted (idempotent).
 7. **Revocations.** Union the persisted `known_revoked_sha256` for the
    channel with the snapshot's `revoked_sha256`. Filter **any** artifact
-   whose `sha256` **or** `executable_sha256** is revoked, before selection,
-   installation, rollback and launch — **including pinned installs**
-   (ARCHITECTURE.md §6 step 3). Known revocations are preserved across
-   refresh failures: a failed refresh never drops them, and they keep
-   applying to later snapshots and to already-listed artifacts.
+   whose `sha256`, `executable_sha256`, **or** any `companions[].sha256` is
+   revoked, before selection, installation, rollback and launch — **including
+   pinned installs** (ARCHITECTURE.md §6 step 3). Known revocations are
+   preserved across refresh failures: a failed refresh never drops them, and
+   they keep applying to later snapshots and to already-listed artifacts.
 8. **Bootstrap.** An embedded signed index inside `llmmgr` is for **first
    bootstrap only**, subject to the same checks; it must **never** bypass
    expiry or downgrade a known registry (§10).

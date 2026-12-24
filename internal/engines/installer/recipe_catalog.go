@@ -436,7 +436,7 @@ func SyncKnownRecipes(ctx context.Context, stores *store.Manager, entries []Reci
 // recipes fit this machine.
 func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (compatible bool, reason string) {
 	c := entry.Compatibility
-	if c.Linkage == store.LinkageManagedPython && vllmLock(entry.Variant, entry.RecipeSHA256) == nil {
+	if c.Linkage == store.LinkageManagedPython && !hasVLLMLock(entry.Variant, entry.RecipeSHA256) {
 		return false, errNoPythonAdapter.Error()
 	}
 	if c.OS != "" && c.OS != host.OS {

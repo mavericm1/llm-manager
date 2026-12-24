@@ -73,7 +73,7 @@ type Workload struct {
 | `Name`, `Variant`, `Version` | string | Engine family, variant slug, upstream+recipe version (e.g. `b13449-r1`). No control characters. |
 | `Adapter`, `AdapterVersion` | string, int | Adapter identifier (e.g. `llama-server`) and contract version (`>= 1`; `1` in v1). |
 | `Backend` | string | `cpu` \| `cuda` \| `vulkan` \| `metal` \| `sycl` \| `rocm` for `registry`/`local-build`/`prebuilt-upstream` origins; may be empty for `external` binaries with unknown backend. |
-| `Linkage` | string | `fully-static` \| `driver-dependent` \| `external` \| `prebuilt-upstream` (ARCHITECTURE.md §5; `prebuilt-upstream` added by the owner-approved 2026-12-18 Option 1 amendment). `external` never appears on a registry artifact; `prebuilt-upstream` only on engines installed directly from verified official upstream releases (`llmmgr engine install-prebuilt`). |
+| `Linkage` | string | `fully-static` \| `driver-dependent` \| `external` \| `prebuilt-upstream` \| `managed-python` (ARCHITECTURE.md §5; `prebuilt-upstream` added by the 2026-12-18 Option 1 amendment; `managed-python` added for signed private-Python `vllm` installs). `external` never appears on a registry artifact; `prebuilt-upstream` only on engines installed directly from verified official upstream releases (`llmmgr engine install-prebuilt`). |
 | `Origin` | string | `registry` \| `local-build` \| `external` \| `prebuilt-upstream` (same amendment: the install origin recorded by `engine install-prebuilt`). |
 | `Features` | []string | Engine-advertised capability feature slugs (registry-schema.md §4.3). |
 | `SupportedArchitectures` | []string \| nil | **Frozen 0B/1A distinction: `nil` = compatibility UNKNOWN** (no tested model architectures reported — never assume compatibility), **empty non-nil slice = tested, no model architectures verified as supported** (negative evidence). The two must never be conflated. |
@@ -236,7 +236,7 @@ than a general plugin framework"). Adapters are compiled in and resolved by
 `(Name, Version)` through `Registry` (`Register`, `Lookup`, `Latest`);
 duplicate `(name, version)` registrations are rejected. One implementation
 exists per engine family (`llama-server`, `ik-llama-server`, `mistralrs`,
-`sd-server`, and `seppia`).
+`sd-server`, `seppia`, and `vllm`).
 
 - `BuildCmd` validates the workload and host/port, then produces a
   `CmdSpec`: the executable path, an argument vector of individual

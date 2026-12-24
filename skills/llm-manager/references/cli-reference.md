@@ -59,15 +59,20 @@ Accepts `hf:<org>/<repo>[:<quant>][@<rev>]` or an `aliases.toml` name; an
 explicit `:<quant>` still lists EVERY quant (with a note). `--json` prints
 host evidence (`gpu_vram_bytes`, `host_ram_bytes`), per-quant advisory
 `host_fit` (`vram`/`ram`/`tight`/`no`/`unknown`) and the full repo report
-(quants, shards, sizes, pull refs, mmproj projectors, pinned commit).
+(quants, shards, sizes, pull refs, mmproj projectors, optional `companions`
+such as DFlash/MTP drafters, LoRA, imatrix, and support files, pinned commit).
 
 ### `llmmgr pull <model-ref>`
 
 | Flag | Meaning |
 | --- | --- |
 | `--quant` | Quantization override (merged with the reference quant) |
+| `--gguf-file` | Exact repository GGUF path when multiple variants share a quant |
 | `--include-vision` | Include the vision projector (mmproj) member |
 | `--mmproj` | Projector disambiguator when the repo has several |
+| `--companion` | Optional companion kind (`dflash`, `mtp`, `lora`, `imatrix`, `config`, `params`, `template`), exact repo path, or `all` (repeatable) |
+| `--companions-only` | Download only selected companion files (for separate drafter/adapter repos) |
+| `--no-companions` | Skip the interactive optional-companion prompt |
 | `--refresh` | Force the full pipeline even when a pinned set is on disk |
 
 Gated repos need `HF_TOKEN`. Resumable, SHA-verified transfer; commit
@@ -135,8 +140,8 @@ Subcommands: `list`, `recipes`, `install`, `install-prebuilt`, `update`,
 | `engine rollback <name> <variant>` | Promote the family's last-known-good digest back to active |
 | `engine prune` | Remove installs no pointer, pin or live lease references; reconciles stale leases |
 | `engine build [<recipe.toml>]` | `--staged-dir <dir>` (ingest a pre-staged build), `--repo-root` (default `$LLMMGR_REPO_ROOT` or `.`), `--source-dir` (local git checkout as pinned source), `--prebuilt-file`, `--activate`, `--force`, `--json` |
-| `engine export --output <bundle.tar.zst>` | `--engine`, `--variant`, `--digest`, `--archive` (repeatable local verified archives), `--snapshot`, `--sig`, `--json`, plus registry flags (`--registry-url`, `--channel`, `--pubkey`) — signed offline bundle (includes companions) |
-| `engine import <bundle.tar.zst>` | `--activate`, `--force`, `--engine`, `--variant`, `--digest`, `--json`, plus `--registry-url`, `--pubkey` — zero network I/O |
+| `engine export --output <bundle.tar.zst>` | `--engine`, `--variant`, `--digest`, `--archive` (repeatable local verified archives), `--snapshot`, `--sig`, `--json`, plus registry flags (`--registry-url`, `--channel`, `--pubkey`) — signed offline bundle (includes companions; excludes `managed-python` / `vllm` artifacts) |
+| `engine import <bundle.tar.zst>` | `--activate`, `--force`, `--engine`, `--variant`, `--digest`, `--json`, plus `--registry-url`, `--pubkey` — zero network I/O (rejects `managed-python` artifacts without wheel payload) |
 
 ## Router catalog — `llmmgr catalog <sub>`
 
@@ -156,7 +161,7 @@ canonical source ref; `--quant` then defaults to the set's quant).
 | `--capabilities` | Comma-separated capability slugs, e.g. `chat,completions,embeddings,vision,multimodal,image_generation` (informational; the router's actual capabilities come from the resolved engine adapter) |
 | `--no-router` | Register without exposing on the router |
 | `--profile` | Named runtime profile from `profiles.toml` persisted with the entry (explicit flags override it) |
-| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--extra-arg` (repeatable) |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` (repeatable) |
 
 Passing `--profile` or ANY runtime flag persists a normalized
 `runtime_options` map (+ `profile_fingerprint` metadata key) with the entry;
@@ -178,7 +183,7 @@ router_exposed, updated_at). `rm` deletes one entry.
   Flags: `--description` + the shared runtime flags (`--ctx`, `--threads`,
   `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`,
   `--kv-cache-type-k`, `--kv-cache-type-v`, `--embeddings`, `--vision`,
-  `--extra-arg`).
+  `--spec-type`, `--draft-model`, `--extra-arg`).
 - `profile rm <name>` — remove a profile.
 
 Names must match `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
@@ -203,7 +208,7 @@ foreground. Ctrl-C / SIGINT / SIGTERM shut the engine down cleanly.
 | `--alias` | Router-facing public model ID (default derived from the ref; no commas/control chars) |
 | `--profile` | Named runtime profile (explicit flags override it) |
 | `--startup-timeout` | Engine readiness bound (default 5m) |
-| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--extra-arg` |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` |
 | registry flags | `--registry-url`, `--channel`, `--pubkey` |
 
 Cold-start auto-install gates: only `run`/`bench` acquire; a signed registry
@@ -263,7 +268,7 @@ persisted to the local benchmark cache):
 | --- | --- |
 | `--engine` / `--variant` / `--backend` / `--engine-bin` | Engine selection (same semantics as `run`; supports `cpu`, `cuda`, `vulkan`, `sycl`, `rocm`/`hip`, `metal`) |
 | `--profile` | Named runtime profile |
-| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--extra-arg` |
+| runtime flags | `--ctx`, `--threads`, `--gpu-layers`, `--flash-attention`, `--slots`, `--batch`, `--kv-cache-type-k/v`, `--embeddings`, `--vision`, `--spec-type`, `--draft-model`, `--extra-arg` |
 | `--prompt-tokens` / `--gen-tokens` | Synthetic prompt / completion size (defaults `64` / `32`) |
 | `--runs` / `--warmup` | Measured iterations (median) / unrecorded warmups (defaults `3` / `1`) |
 | `--llama-bench <path>` | Measure kernel throughput via llama-bench JSON instead |

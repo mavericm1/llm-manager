@@ -229,7 +229,14 @@ options:
 		return fail(app, err)
 	}
 	if entry.Compatibility.Linkage == store.LinkageManagedPython {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr: first install downloads uv, private Python and locked CUDA wheels. Allow about 9 GiB plus download cache. Verification can take several minutes.")
+		space := "several GiB"
+		switch entry.Compatibility.Backend {
+		case "cuda":
+			space = "about 9 GiB"
+		case "rocm":
+			space = "about 20+ GiB"
+		}
+		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: first install downloads uv, private Python and locked %s wheels. Allow %s plus download cache. Verification can take several minutes.\n", entry.Compatibility.Backend, space)
 	}
 	pr := NewProgressRenderer(app.Stderr)
 	install, err := inst.InstallFromPrebuiltRecipeFS(ctx, fsys, entry, installer.PrebuiltRecipeOptions{

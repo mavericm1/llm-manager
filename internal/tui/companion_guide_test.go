@@ -118,3 +118,92 @@ func TestCompanionGuideVersionOverride(t *testing.T) {
 		t.Fatal("cancel should return to unchanged editor")
 	}
 }
+
+func TestCompanionGuideValidationStaysOpen(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	seedSingleMMProj(t, m)
+	m.openCatalogForm(catalogPrefill{ID: "guide", Ref: "hf:vlmorg/vlmrepo", Quant: "q4_k_m"})
+	editor := m.modal.(*formModal)
+	editor.findField("extra-arg").input.SetValue("--model-draft /conflict.gguf")
+	setFormCursor(t, editor, "companions")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	guide, ok := m.modal.(*formModal)
+	if !ok || guide == editor {
+		t.Fatalf("expected guide modal, got %T", m.modal)
+	}
+	// Pick embedded MTP so SpecArgs conflicts with --model-draft in extra-arg.
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if m.modal != guide {
+		t.Fatalf("validation error closed guide modal: got %T", m.modal)
+	}
+	if guide.fields[0].Error == "" {
+		t.Fatal("expected inline validation error on Drafting field")
+	}
+	// Pressing Esc still returns cleanly to the parent Catalog editor.
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != editor {
+		t.Fatalf("Esc did not return to parent editor: got %T", m.modal)
+	}
+}
+
+func TestLocalCompanionsIgnoresRepoName(t *testing.T) {
+	modelsDir := t.TempDir()
+	rev := strings.Repeat("a", 40)
+	weight := filepath.Join(modelsDir, "org", "Qwen3-DFlash-GGUF", rev, "Qwen3-8B-Q4_K_M.gguf")
+	draft := filepath.Join(modelsDir, "org", "Qwen3-DFlash-GGUF", rev, "dflash", "head-Q4_K_M.gguf")
+	for _, p := range []string{weight, draft} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drafts, _ := localCompanionsUnderModelsDir(modelsDir)
+	if len(drafts) != 1 || drafts[0].path != draft {
+		t.Fatalf("localCompanionsUnderModelsDir = %+v, want only %s", drafts, draft)
+	}
+}
+
+func TestJobRunnerKeepsActiveJobsBeyond32(t *testing.T) {
+	r := newJobRunner()
+	block := make(chan struct{})
+	defer close(block)
+	activeID, _ := r.start("pull hf:org/repo", func(_ context.Context, _ jobEmitter) (any, error) {
+		<-block
+		return nil, nil
+	})
+	for i := 0; i < 40; i++ {
+		_, cmd := r.start("short", func(_ context.Context, _ jobEmitter) (any, error) {
+			return nil, nil
+		})
+		_ = cmd()
+	}
+	found := false
+	for _, j := range r.snapshot() {
+		if j.ID == activeID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("active job %d was evicted after starting 40 short jobs", activeID)
+	}
+}
+
+func TestBenchmarkFormModelPickerIndex(t *testing.T) {
+	noop := func(*Model, *formModal) tea.Cmd { return nil }
+	f := &formModal{
+		fields: []formField{
+			attachModelPicker(newTextField("model", "", ""), noop),
+			newTextField("threads", "", ""),
+			attachModelPicker(newTextField("draft-model", "", ""), noop),
+		},
+		cursor: 1,
+	}
+	if got := f.pickerFieldIndex(); got != 0 {
+		t.Fatalf("pickerFieldIndex() = %d, want 0 (model field)", got)
+	}
+}

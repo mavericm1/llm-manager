@@ -319,7 +319,7 @@ func ggufUpdates(r ModelUpdateReport, tree []aliases.TreeEntry, previous map[str
 			}
 		}
 	}
-	if len(updates) == 0 && len(projectorOnly) > 0 && !r.Installed {
+	if len(updates) == 0 && len(projectorOnly) > 0 && (!r.Installed || len(r.Catalog) > 0) {
 		return projectorOnly
 	}
 	if len(updates) == 0 {

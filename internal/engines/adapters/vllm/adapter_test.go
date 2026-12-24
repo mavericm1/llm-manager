@@ -45,6 +45,17 @@ func TestLocalServe(t *testing.T) {
 	if _, err := a.BuildCmd(w, "127.0.0.1", 8123); err == nil {
 		t.Fatal("accepted GGUF")
 	}
+	// Sharded safetensors without GGUF's 5-digit shard naming must succeed.
+	w = snapshot()
+	w.Members = []adapters.ResolvedMember{
+		{Role: adapters.RoleWeightsShard, RelativePath: "consolidated.00.safetensors", AbsPath: "/my model/consolidated.00.safetensors", SHA256: w.ModelSet.SetDigest},
+		{Role: adapters.RoleWeightsShard, RelativePath: "consolidated.01.safetensors", AbsPath: "/my model/consolidated.01.safetensors", SHA256: w.ModelSet.SetDigest},
+		{Role: adapters.RoleConfig, RelativePath: "config.json", AbsPath: "/my model/config.json", SHA256: w.ModelSet.SetDigest},
+		{Role: adapters.RoleTokenizer, RelativePath: "tokenizer.json", AbsPath: "/my model/tokenizer.json", SHA256: w.ModelSet.SetDigest},
+	}
+	if _, err := a.BuildCmd(w, "127.0.0.1", 8123); err != nil {
+		t.Fatalf("non-5-digit sharded safetensors rejected: %v", err)
+	}
 }
 
 func TestGenerationHealth(t *testing.T) {

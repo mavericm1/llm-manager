@@ -168,6 +168,14 @@ jobs:
           grep -q "vllm/prebuilt-metal" /tmp/llmmgr-recipes.txt
           grep -q "vllm/prebuilt-cpu-macos" /tmp/llmmgr-recipes.txt
 
+      - name: Cache uv wheel downloads for vLLM Metal
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/uv
+          key: uv-vllm-metal-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('internal/engines/installer/vllm-metal-requirements.txt') }}
+          restore-keys: |
+            uv-vllm-metal-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Install and verify the Apple Silicon vLLM runtime
         timeout-minutes: 15
         run: /tmp/llmmgr-darwin-arm64 engine install-prebuilt vllm/prebuilt-metal

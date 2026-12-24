@@ -4,6 +4,7 @@ package vllm
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +18,11 @@ import (
 )
 
 const AdapterName = "vllm"
+
+var healthHTTPClient = &http.Client{
+	Timeout:       5 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 type Adapter struct{}
 
@@ -56,6 +62,7 @@ func (a Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 		return empty, fmt.Errorf("invalid vllm model ID")
 	}
 	var dir string
+	hasWeights := false
 	tokenizer := false
 	for _, m := range w.Members {
 		if m.Role == adapters.RoleConfig && m.RelativePath == "config.json" {
@@ -64,9 +71,12 @@ func (a Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters.
 		if m.Role == adapters.RoleTokenizer {
 			tokenizer = true
 		}
+		if (m.Role == adapters.RoleWeights || m.Role == adapters.RoleWeightsShard) && m.AbsPath != "" {
+			hasWeights = true
+		}
 	}
-	if _, err := w.PrimaryWeightsPath(); err != nil {
-		return empty, err
+	if !hasWeights {
+		return empty, fmt.Errorf("vllm requires local safetensors weights")
 	}
 	if dir == "" || !tokenizer {
 		return empty, fmt.Errorf("vllm requires a local safetensors snapshot with config.json and tokenizer")
@@ -140,8 +150,7 @@ func (Adapter) HealthCheck(ctx context.Context, endpoint string) adapters.Health
 	if err != nil {
 		return adapters.HealthResult{State: adapters.HealthFailed, Err: err, Message: err.Error()}
 	}
-	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	resp, err := healthHTTPClient.Do(req)
 	if err != nil {
 		state := adapters.HealthLoading
 		if ctx.Err() != nil {
@@ -149,7 +158,10 @@ func (Adapter) HealthCheck(ctx context.Context, endpoint string) adapters.Health
 		}
 		return adapters.HealthResult{State: state, Err: err, Message: err.Error()}
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	result := adapters.HealthResult{State: adapters.HealthFailed, StatusCode: resp.StatusCode, Message: resp.Status}
 	switch resp.StatusCode {
 	case http.StatusOK:

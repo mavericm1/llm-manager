@@ -6,8 +6,8 @@ Start with `llmmgr engine recipes --no-sync` to check compatibility without upda
 | --- | --- |
 | Linux CPU | Match the host architecture, instruction set and glibc minimum. Use `--backend cpu --gpu-layers 0` for a CPU run. |
 | NVIDIA CUDA | Check driver version, GPU compute capability and available VRAM. A recipe for one SM may exclude another. |
-| Intel SYCL | Linux x86_64 requires a Level Zero GPU visible in `sycl-ls` and matching oneAPI libraries. Prism uses 2025.3.3 and llama.cpp uses 2026.2. |
-| AMD ROCm/HIP | Linux x86_64 requires `/dev/kfd`, a supported `gfx` device reported by `rocminfo` and the matching HIP and BLAS libraries. Use `--backend rocm` or its alias `--backend hip`. |
+| Intel SYCL | Linux x86_64 requires a Level Zero GPU visible in `sycl-ls`. Native builds require host oneAPI libraries (Prism uses 2025.3.3 and llama.cpp uses 2026.2); `vllm/prebuilt-xpu` bundles pinned oneAPI wheels inside its private Python runtime. |
+| AMD ROCm/HIP | Linux x86_64 requires `/dev/kfd` and a supported `gfx` device reported by `rocminfo`. Native builds also require matching host HIP and BLAS libraries; `vllm/prebuilt-rocm` bundles pinned ROCm SDK wheels inside its private Python runtime. Use `--backend rocm` or its alias `--backend hip`. |
 | Vulkan | Confirm that the loader and vendor driver are installed. Containers also need device access. |
 | Apple Silicon | Select a native ARM64 Metal variant and leave unified memory available for macOS. |
 
