@@ -73,9 +73,9 @@ Both optional files live beside `config.toml` under `$XDG_CONFIG_HOME/llm-manage
 # aliases.toml — short names expanded before HF ref parsing
 schema = 1
 
-[aliases."qwen3:8b"]
+[alias."qwen3:8b"]
 hf_ref = "hf:Qwen/Qwen3-8B-GGUF"
-quant = "Q4_K_M"
+quant = "q4_k_m"
 description = "Qwen3 8B Q4_K_M"
 ```
 
@@ -84,6 +84,9 @@ description = "Qwen3 8B Q4_K_M"
 schema = 1
 
 [profiles.gpu-8k]
+description = "GPU 8k context"
+
+[profiles.gpu-8k.options]
 context_size = 8192
 gpu_layers = -1        # -1 = all layers, 0 = CPU only, N > 0 = N layers
 flash_attention = true

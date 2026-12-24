@@ -340,11 +340,15 @@ registry-schema.md §9 and MUST keep their exact names/semantics:
       "adapter": "llama-server",
       "adapter_version": 1,
       "executable": "llama-server",
+      "executable_path": "<optional, relative path inside install_dir>",
       "install_dir": "<data>/engines/llama.cpp/cpu-generic/b13449-r1/<digest>",
       "origin": "registry",
       "linkage": "fully-static",
       "backend": "cpu",
-      "installed_at": "<RFC3339>"
+      "installed_at": "<RFC3339>",
+      "compatibility": { "...": "optional saved host compatibility requirements" },
+      "python_runtime_sha256": "<optional, managed-python verified runtime digest>",
+      "python_input_sha256": ["<optional, managed-python uv/python/sdk/lock digests>"]
     }
   },
   "pointers": {

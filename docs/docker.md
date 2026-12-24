@@ -40,8 +40,10 @@ image, `llmmgr-<version>-linux-arm64` in the arm64 image), built by
 > For native Metal inference on Apple Silicon, use the `darwin-arm64`
 > binary instead: the one-line `install.sh` installer or
 > `nix run github:mavericm1/llm-manager -- ...` (the macOS `prebuilt-metal`
-> engine recipes for `llama.cpp`, `mistral.rs`, `prism-llama.cpp` and
-> `stable-diffusion.cpp` require the native macOS binary).
+> and `vllm/prebuilt-cpu-macos` engine recipes for `llama.cpp`, `mistral.rs`,
+> `prism-llama.cpp`, `stable-diffusion.cpp` and `vllm` require the native
+> macOS binary). Note also that the minimal production runtime container
+> excludes a host C compiler (`gcc`), which vLLM CUDA Triton needs at runtime.
 
 ## Quick start
 
