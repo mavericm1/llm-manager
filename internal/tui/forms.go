@@ -83,7 +83,7 @@ func newRequiredTextField(label, value, hint string) formField {
 func newPasswordField(label, value, hint string) formField {
 	ti := textinput.New()
 	ti.Prompt = ""
-	ti.CharLimit = 512
+	ti.CharLimit = max(512, len(value))
 	ti.Width = 48
 	ti.EchoMode = textinput.EchoPassword
 	ti.EchoCharacter = '•'

@@ -22,7 +22,12 @@ llmmgr serve [--host H] [--port P] [--api-key K] [--max-loaded N]
   **rejected without a bearer API key** — validated before binding.
 - API key resolution: `--api-key` → `LLMMGR_API_KEY` → env named by
   `router.api_key_env` (default `LLMGR_ROUTER_API_KEY`) → `LLMMGR_ROUTER_API_KEY`
-  fallback alias. Never printed.
+  fallback alias → `router_api_key` in private `credentials.toml`.
+- Use `--cluster-master` to aggregate live worker catalogs, `--join URL`
+  to register a worker and `--standalone` to disable saved cluster settings.
+  Use an encrypted private network. Non-loopback clusters require a
+  separate shared `LLMMGR_CLUSTER_TOKEN` or `cluster_token` in
+  `credentials.toml`. Monitor with `llmmgr cluster status [--json]`.
 - SIGHUP hot-reloads the catalog (`kill -HUP <pid>`): atomic swap, strictly
   no-download, active streams and residents untouched; a failed/invalid
   reload logs a warning and keeps the previous catalog.

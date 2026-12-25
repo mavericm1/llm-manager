@@ -48,7 +48,7 @@ non-absolute variables fall back to the documented defaults
 (ARCHITECTURE.md §3):
 
 ```text
-~/.config/llm-manager/       config.toml, aliases.toml
+~/.config/llm-manager/       config.toml, aliases.toml, credentials.toml (optional, 0600)
 ~/.local/share/llm-manager/
   models/<org>/<repo>/<rev>/<files...>
   engines/<name>/<variant>/<version>/<sha>/
@@ -70,6 +70,7 @@ Path accessors (all on `config.Paths`):
 | --- | --- |
 | `ConfigFile()` | `<config>/config.toml` |
 | `AliasesFile()` | `<config>/aliases.toml` |
+| `CredentialsFile()` | `<config>/credentials.toml` (optional, mode `0600`) |
 | `ModelsDir()` | `<data>/models` |
 | `ModelDir(org, repo, rev)` | `<data>/models/<org>/<repo>/<rev>` (validated) |
 | `EnginesDir()` | `<data>/engines` |
@@ -105,13 +106,12 @@ installed packages, models or trust history (ARCHITECTURE.md §3).
   `hf_ref` (+ optional lowercase `quant`). Authoritative for user-defined
   names; `modelInventory.json` stores resolved alias mappings as a
   convenience (ARCHITECTURE.md §3).
-- **Secrets are never configuration.** `HF_TOKEN` and the router bearer
-  API key are referenced by *environment variable name* only
-  (`download.token_env`, `router.api_key_env`) and resolved at runtime via
-  `config.ResolveSecrets`. `config.Secrets` is never serialized into JSON
-  state, config documents or logs; `Secrets.String()`/`Redacted()` expose
-  presence only. Signed URLs and credentials are redacted from logs
-  (ARCHITECTURE.md §3, §6).
+- `config.toml` references credentials by environment variable name only.
+  The optional private [credentials.toml](../configuration.md#credentialstoml)
+  supplies router and cluster defaults when launch options and environment
+  variables are empty. Hugging Face tokens remain environment-only.
+  JSON state and logs omit credentials. `Secrets.String()` and `Redacted()`
+  expose presence only (ARCHITECTURE.md §3, §6).
 
 ## 3. Document schemas (v1)
 

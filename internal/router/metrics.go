@@ -95,6 +95,7 @@ type DeviceMetrics struct {
 // counts and per-device ledger gauges. It NEVER carries credentials or
 // filesystem paths.
 type MetricsSnapshot struct {
+	Cluster   *ClusterStatus    `json:"cluster,omitempty"`
 	Endpoints []EndpointMetrics `json:"endpoints"`
 	// RequestsTotal is the total admitted inference requests.
 	RequestsTotal uint64 `json:"requests_total"`
@@ -339,6 +340,9 @@ func (rt *Router) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	snap := rt.MetricsSnapshot()
 	if r.URL.Query().Get("format") == "json" ||
 		strings.Contains(r.Header.Get("Accept"), "application/json") {
+		if r.URL.Query().Get("cluster") == "1" && localMetricsRequest(r) {
+			snap.Cluster = rt.ClusterStatus()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(snap)

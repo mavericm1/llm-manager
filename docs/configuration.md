@@ -9,7 +9,7 @@
 | `~/.local/state/llm-manager/modelInventory.json` | local model file sets, hashes, GGUF metadata |
 | `~/.local/state/llm-manager/engineList.json` | verified engines from signed registry snapshots |
 | `~/.local/state/llm-manager/engineInventory.json` | installed/built engines, active & last-known-good pointers, leases |
-| `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` |
+| `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` |
 | `~/.local/share/llm-manager/` | `models/`, `engines/` |
 | `~/.cache/llm-manager/` | `downloads/`, `indexes/` |
 
@@ -23,6 +23,10 @@ Create `$XDG_CONFIG_HOME/llm-manager/config.toml` (normally `~/.config/llm-manag
 
 ```toml
 schema = 1
+
+[cluster]
+role = "standalone"
+# For role = "worker", also set join = "http://10.0.0.10:8080"
 
 [router]
 bind = "127.0.0.1:8080"
@@ -63,9 +67,22 @@ The timeout and capacity overrides below use zero to select defaults.
 
 OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.
 
-Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. Both remote URLs require HTTPS. The token and API key fields name environment variables (note that the historical default `router.api_key_env` is `LLMGR_ROUTER_API_KEY` with one `M`, while the direct CLI fallback is `LLMMGR_API_KEY` with two `M`s; `LLMMGR_ROUTER_API_KEY` is also accepted when `api_key_env` is left at its default). Keep secret values outside TOML.
+Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. Both remote URLs require HTTPS. The token and API key fields name environment variables (note that the historical default `router.api_key_env` is `LLMGR_ROUTER_API_KEY` with one `M`, while the direct CLI fallback is `LLMMGR_API_KEY` with two `M`s; `LLMMGR_ROUTER_API_KEY` is also accepted when `api_key_env` is left at its default). Keep secret values outside `config.toml`.
 
 Optional absolute directory overrides are `data_dir`, `models_dir`, `engines_dir`, `cache_dir`, `state_dir` and `logs_dir`. Changing a path does not migrate files. Stop the manager and move the corresponding data before switching paths.
+
+## credentials.toml
+
+Both router credentials default to empty. To save them, use **Config → C** in the TUI or create `credentials.toml` beside `config.toml`. The file contains plaintext. Keep it private (mode `0600`), exclude it from shared backups and replace the example values before starting a router.
+
+```toml
+router_api_key = "replace-with-this-routers-client-key"
+cluster_token = "replace-with-the-shared-cluster-secret"
+```
+
+Each setting is optional. A one-time launch value takes priority, followed by the environment and then the saved value. The router key uses the environment variables above. The cluster token uses `LLMMGR_CLUSTER_TOKEN`. Clearing a masked field in **Config → C** removes the saved value. It leaves any environment override in effect. Restart the router after changes.
+
+A loopback-only [cluster](cluster.md) can run without either credential. Any local process can then register as a worker, so use a token on shared hosts. For non-loopback listeners, including wildcard addresses, the router warns and refuses startup without a client API key. A master or worker on such a listener also needs a distinct shared token. Workers joining a non-loopback master always require the token.
 
 ## aliases.toml & profiles.toml
 
@@ -114,7 +131,8 @@ Validate changes with `llmmgr engine external validate` and inspect dry-run comm
 | --- | --- |
 | `HF_TOKEN` | Hugging Face bearer token for gated repos (variable name configurable via `download.token_env`) |
 | `HF_ENDPOINT` | Override Hugging Face Hub base URL when `download.hf_endpoint` is not set explicitly |
-| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → `router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY`) |
+| `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → `router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY` → `credentials.toml`) |
+| `LLMMGR_CLUSTER_TOKEN` | Shared registration secret, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key path or inline key (same as `--pubkey`) |
 | `LLMMGR_REPO_ROOT` | Default repository checkout root for `llmmgr engine build` (`scripts/build-engine.sh`) |
 | `NIX_LD`, `NIX_GLIBC_LIB`, `NIX_GCC_LIB`, `NIX_VULKAN_LIB` | Optional NixOS runtime-library hints used by the automatic `prebuilt-upstream` compatibility patch |

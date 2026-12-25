@@ -47,7 +47,7 @@ func ValidateBindPolicy(host, apiKey string) error {
 		return nil
 	}
 	if strings.TrimSpace(apiKey) == "" {
-		return fmt.Errorf("%w: refusing to bind %q: non-loopback binds require a bearer API key (set --api-key or the router APIKey config)", ErrBindPolicyRejected, host)
+		return fmt.Errorf("warning: %w: refusing to bind %q: non-loopback binds require a bearer API key (set LLMMGR_API_KEY or credentials.toml)", ErrBindPolicyRejected, host)
 	}
 	return nil
 }

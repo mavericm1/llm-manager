@@ -32,6 +32,7 @@ import (
 
 // Router serves the public catalog, inference routes, health and metrics.
 type Router struct {
+	cluster   *cluster
 	shutdown  context.Context
 	cancel    context.CancelFunc
 	catalog   *Catalog
@@ -63,13 +64,21 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	if err != nil {
 		return nil, err
 	}
+	c, err := newCluster(cfg.Cluster, cfg.Host, cfg.APIKey)
+	if err != nil {
+		return nil, err
+	}
 	metrics := &routerMetrics{}
 	sched, err := newScheduler(cfg, loader, metrics)
 	if err != nil {
 		return nil, err
 	}
+	if c != nil {
+		sched.changed = c.changed
+	}
 	shutdown, cancel := context.WithCancel(context.Background())
 	rt := &Router{
+		cluster:  c,
 		shutdown: shutdown, cancel: cancel,
 		catalog:   catalog,
 		sched:     sched,
@@ -91,6 +100,7 @@ func NewRouter(cfg Config, catalog *Catalog, loader adapters.WorkloadLoader) (*R
 	// multi-segment wildcard keeps slash-bearing public IDs such as
 	// "unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl" addressable.
 	rt.mux.Handle("GET /v1/models/{id...}", rt.requireBearerAuth(http.HandlerFunc(rt.handleModel)))
+	rt.registerCluster()
 	for i, route := range inferenceRoutes {
 		rt.registerInference(i, route)
 	}
@@ -128,6 +138,7 @@ func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
 		return err
 	}
 	rt.metrics.catalogReloads.Add(1)
+	rt.sched.notifyChange()
 	return nil
 }
 
@@ -289,9 +300,13 @@ func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
 		Object: "list",
 		Data:   make([]modelEntryJSON, 0, len(entries)),
 	}
-	now := time.Now().Unix()
-	for _, e := range entries {
-		resp.Data = append(resp.Data, rt.modelEntryJSONFor(e, now))
+	if rt.cluster != nil && rt.cluster.cfg.Master {
+		resp.Data = rt.clusterModels(entries)
+	} else {
+		now := time.Now().Unix()
+		for _, e := range entries {
+			resp.Data = append(resp.Data, rt.modelEntryJSONFor(e, now))
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -305,6 +320,17 @@ func unknownModelMessage(id string) string {
 // handleModel returns the single GET /v1/models/{id} entry, or an OpenAI-shaped 404.
 func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if rt.cluster != nil && rt.cluster.cfg.Master {
+		for _, m := range rt.clusterModels(rt.catalog.List()) {
+			if m.ID == id {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(m)
+				return
+			}
+		}
+		WriteOpenAIError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
+		return
+	}
 	entry, ok := rt.catalog.Get(id)
 	if !ok {
 		WriteOpenAIError(w, http.StatusNotFound, errTypeInvalidRequest,
@@ -364,12 +390,42 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			"missing_model", "model", `request body must carry a top-level string "model" field`)
 		return
 	}
-	entry, ok := rt.catalog.Get(m.id)
-	if !ok {
-		route.writeError(rec, http.StatusNotFound, errTypeInvalidRequest,
-			"model_not_found", "model",
-			unknownModelMessage(m.id))
-		return
+	var entry CatalogEntry
+	var retryDigest string
+	for {
+		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, retryDigest)
+		if !ok {
+			return
+		}
+		if remote == nil {
+			if done != nil {
+				defer done()
+			}
+			entry = selected
+			break
+		}
+		if retryDigest == "" {
+			if _, _, err := validateNativeRoute(route, r, body); err != nil {
+				done()
+				route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
+				return
+			}
+		}
+		dest := remote.target(m.id)
+		// Release this assignment before resolving a fallback, including
+		// when ReverseProxy aborts a stream with http.ErrAbortHandler.
+		dialFailed := func() bool {
+			defer done()
+			return rt.proxyTo(route, rec, r, dest, bytes.NewReader(body), int64(len(body)), release, nil)
+		}()
+		if !dialFailed {
+			return
+		}
+		if retryDigest != "" {
+			route.writeError(rec, 503, errTypeServer, "model_unavailable", "model", "Unable to reach the serving nodes.")
+			return
+		}
+		retryDigest = dest.digest
 	}
 
 	// 3. Unprovisioned configured entries: actionable 503.
@@ -394,18 +450,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		return
 	}
 
-	autoload := true
-	var rank *rankRequest
-	switch route.api {
-	case Rerank:
-		rank, err = parseRankRequest(r, body)
-	case Speech:
-		err = validateSpeech(r, body)
-	case LlamaCompletion, LlamaInfill:
-		autoload, err = validateLlamaCompletion(r, body, route.api == LlamaInfill)
-	case Txt2Img, Img2Img:
-		err = validateSDRequest(r, body, route.api == Img2Img)
-	}
+	autoload, rank, err := validateNativeRoute(route, r, body)
 	if err != nil {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
 		return
@@ -446,10 +491,25 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    has been transmitted upstream (and guarded by defer release()).
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
-		rt.proxyTo(route, rec, r, lease, outBody, outLen, nil, rank.attachDocuments)
+		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, nil, rank.attachDocuments)
 	} else {
-		rt.proxyTo(route, rec, r, lease, outBody, outLen, release, nil)
+		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, release, nil)
 	}
+}
+
+func validateNativeRoute(route inferenceRoute, r *http.Request, body []byte) (autoload bool, rank *rankRequest, err error) {
+	autoload = true
+	switch route.api {
+	case Rerank:
+		rank, err = parseRankRequest(r, body)
+	case Speech:
+		err = validateSpeech(r, body)
+	case LlamaCompletion, LlamaInfill:
+		autoload, err = validateLlamaCompletion(r, body, route.api == LlamaInfill)
+	case Txt2Img, Img2Img:
+		err = validateSDRequest(r, body, route.api == Img2Img)
+	}
+	return autoload, rank, err
 }
 
 // writeAcquireError maps scheduler acquisition errors to protocol-specific

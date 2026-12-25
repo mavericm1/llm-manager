@@ -14,6 +14,7 @@ Commands:
   version              Print version, commit and build date
   run                  Resolve a model reference, ensure an engine, run and supervise it
   serve                Start the local OpenAI and Anthropic router
+  cluster status       Show local cluster membership and model placement
   search               Search Hugging Face for model repositories: GGUF / safetensors (--format, --limit, --sort)
   quants               Inventory a repo's GGUF quants / safetensors snapshot with advisory host-fit hints
   pull                 Download a model without starting it
@@ -219,13 +220,17 @@ paths and llmmgr catalog list --operations for WebSocket discovery.
 
 options:
   -api-key string
-    bearer API key (else LLMMGR_API_KEY, else the configured key env)
+    bearer API key (else environment, then credentials.toml)
   -channel string
     registry channel: stable (default) or experimental
+  -cluster-master
+    aggregate workers (cluster token from environment or credentials.toml)
   -host string
     bind host (default: config router.bind host)
   -idle-ttl duration
     unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)
+  -join string
+    register with a cluster master URL
   -load-timeout duration
     bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
   -max-body-mb int
@@ -246,8 +251,20 @@ options:
     trusted Minisign public key file or inline key (repeatable)
   -registry-url string
     registry base URL (overrides config engine.registry_url)
+  -standalone
+    disable saved cluster settings for this launch
   -startup-timeout duration
     bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))
+```
+
+### llmmgr cluster status
+
+```text
+Usage of cluster status:
+  -address string
+    local router IP:port (default router.bind) (default "127.0.0.1:8080")
+  -json
+    print the cluster snapshot as JSON
 ```
 
 ### llmmgr pull

@@ -1,14 +1,17 @@
 # Configuration & state reference (verified against source)
 
-All paths verified against `internal/config/` and `internal/store/`. Secrets
-(`HF_TOKEN`, router API key) are **never** part of any config or state
-document — only environment-variable *names* are stored in `config.toml`.
+All paths verified against `internal/config/` and `internal/store/`. `config.toml`
+and the JSON state documents **never** store secrets — `config.toml` only stores
+environment-variable *names* (`HF_TOKEN`, router API key env). Optional router
+API key and cluster token defaults may live in a separate private
+`credentials.toml` (mode `0600`) beside `config.toml`; Hugging Face tokens stay
+environment-only.
 
 ## XDG layout
 
 | Base (default) | Directory | Contents |
 | --- | --- | --- |
-| `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml` |
+| `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`0600`) |
 | `$XDG_DATA_HOME` → `~/.local/share/llm-manager/` | data home | `models/`, `engines/` |
 | `$XDG_STATE_HOME` → `~/.local/state/llm-manager/` | state home | the five JSON files, `locks/`, `logs/` |
 | `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/` |
@@ -28,6 +31,10 @@ document carries `schema = 1` (the only supported version).
 
 ```toml
 schema = 1
+
+[cluster]
+role = "standalone"            # "standalone" (default) | "master" | "worker"
+# join = "http://10.0.0.10:8080"  # required when role = "worker"; forbidden otherwise
 
 [router]
 bind = "127.0.0.1:8080"        # host:port; default "127.0.0.1:8080"
@@ -61,8 +68,27 @@ state_dir = ""
 logs_dir = ""
 ```
 
-Precedence for `serve`: CLI flags > `config.toml [router]` > documented
-defaults (`127.0.0.1:8080`, `max_loaded 1`, `idle_ttl 300s`).
+Precedence for `serve`: CLI flags > `config.toml [router]` / `[cluster]` > documented
+defaults (`127.0.0.1:8080`, `max_loaded 1`, `idle_ttl 300s`, `cluster.role = "standalone"`).
+
+## `credentials.toml` (`<config>/credentials.toml`)
+
+Optional private credential store (mode `0600`, written atomically by the TUI
+**Config → C** editor or created manually). Strict TOML with no `schema` field;
+unknown keys or malformed TOML fail safely without echoing secret values.
+
+```toml
+router_api_key = ""   # optional router bearer key default
+cluster_token = ""    # optional shared cluster secret default (must differ from router_api_key)
+```
+
+Precedence: one-time launch flag/override > environment (`LLMMGR_API_KEY` →
+`router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY`;
+`LLMMGR_CLUSTER_TOKEN` for cluster token) > `credentials.toml` > empty.
+Loopback-only standalone and cluster routers allow empty credentials;
+non-loopback binds require a router API key, and non-loopback cluster
+listeners or workers joining a non-loopback master also require a distinct
+cluster token.
 
 ## `aliases.toml` (`<config>/aliases.toml`)
 
