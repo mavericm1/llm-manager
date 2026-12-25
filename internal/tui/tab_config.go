@@ -146,11 +146,23 @@ func (m *Model) savedCredentialNote(cfg config.Config) string {
 	return credentialNote(cfg, saved, nil)
 }
 
-func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
-	cfg := m.svc.GetConfig()
-	saved, err := m.svc.Paths().LoadCredentials()
+// Dashboard shortcuts can open either form without visiting the Config tab.
+func (m *Model) routerFormSettings() (config.Config, config.RouterCredentials, bool) {
+	if err := m.svc.ReloadConfig(); err != nil {
+		m.setStatusErr("config: %v", err)
+		return config.Config{}, config.RouterCredentials{}, false
+	}
+	saved, err := m.svc.savedCredentials()
 	if err != nil {
-		m.setStatusErr("%v", err)
+		m.setStatusErr("credentials: %v", err)
+		return config.Config{}, config.RouterCredentials{}, false
+	}
+	return m.svc.GetConfig(), saved, true
+}
+
+func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
+	cfg, saved, ok := m.routerFormSettings()
+	if !ok {
 		return nil
 	}
 	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}

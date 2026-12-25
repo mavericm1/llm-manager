@@ -51,13 +51,14 @@ type cluster struct {
 	peers      map[string]*peer
 	verifying  map[string]*heartbeat
 	pending    map[assignment]int
+	affinity   affinityCache
 }
 
 type peer struct {
-	address, session string
-	prefix           string
-	expires          time.Time
-	state            nodeState
+	address, session  string
+	prefix            string
+	observed, expires time.Time
+	state             nodeState
 }
 
 func (p *peer) localID(id string) string { return strings.TrimPrefix(id, p.prefix) }
@@ -359,6 +360,7 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if c.origin != "" {
 		req.Header.Set(originHeader, c.origin)
 	}
+	observed := time.Now()
 	resp, err := rt.transport.RoundTrip(req)
 	if err != nil {
 		http.Error(w, "worker unreachable", http.StatusBadGateway)
@@ -401,7 +403,7 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	c.peers[address] = &peer{prefix: prefix, address: address, session: h.Session, expires: time.Now().Add(peerLifetime), state: state}
+	c.peers[address] = &peer{prefix: prefix, address: address, session: h.Session, observed: observed, expires: time.Now().Add(peerLifetime), state: state}
 	c.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }

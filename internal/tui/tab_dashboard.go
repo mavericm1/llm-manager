@@ -149,10 +149,8 @@ func (m *Model) openServeForm() tea.Cmd {
 	if m.server.Running {
 		return m.routerConfigForm(true)
 	}
-	cfg := m.svc.GetConfig()
-	saved, err := m.svc.Paths().LoadCredentials()
-	if err != nil {
-		m.setStatusErr("%v", err)
+	cfg, saved, ok := m.routerFormSettings()
+	if !ok {
 		return nil
 	}
 	host, _ := splitBind(cfg.Router.Bind)
