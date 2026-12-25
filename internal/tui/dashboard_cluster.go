@@ -32,7 +32,7 @@ func clusterSummary(c *router.ClusterStatus) string {
 		}
 		return fmt.Sprintf("%d %s", n, label)
 	}
-	return string(c.Role) + " · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "model")
+	return string(c.Role) + " · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "cluster model")
 }
 
 func (m *Model) clusterRowCount() int {
