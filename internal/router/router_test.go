@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -343,6 +344,72 @@ func TestHTTP429QueueFull(t *testing.T) {
 	gate.open()
 	<-done
 	<-done
+}
+
+func TestHTTPBusyParallelSlotQueue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		status  int
+		code    string
+	}{
+		{"full and canceled", 30 * time.Second, http.StatusTooManyRequests, "queue_full"},
+		{"expired", 250 * time.Millisecond, http.StatusGatewayTimeout, "load_timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := nativeEntry(t, "busy", 0)
+			entry.Workload.Options.ParallelSlots = 1
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			rt, srv := testRouter(t, Config{MaxQueueDepth: 1, LoadTimeout: tc.timeout}, loader, entry)
+			active := awaitLease(t, acquireAsync(t, rt, entry, true))
+			defer active.Release()
+
+			const path = "/v1/chat/completions"
+			body := chatBody(entry.PublicID, false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			if tc.status == http.StatusTooManyRequests {
+				// Hold the only queue position with a cancelable HTTP request.
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				go func() {
+					defer close(done)
+					rt.Handler().ServeHTTP(httptest.NewRecorder(), req)
+				}()
+				waitMetrics(t, rt, "full ready-model queue", func(s MetricsSnapshot) bool {
+					return s.QueuedWaiters == 1 && s.InFlightRequests == 1
+				})
+			}
+			resp := postJSON(t, srv, path, body)
+			data, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != tc.status {
+				t.Fatalf("got %d (%v), want %d: %s", resp.StatusCode, err, tc.status, data)
+			}
+			if code := decodeError(t, data).Error.Code; code == nil || *code != tc.code {
+				t.Fatalf("want %s: %s", tc.code, data)
+			}
+			if tc.status == http.StatusTooManyRequests {
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("canceled request stayed blocked")
+				}
+			}
+			if s := rt.MetricsSnapshot(); s.QueuedWaiters != 0 || s.InFlightRequests != 1 {
+				t.Fatalf("after cleanup: queued=%d active=%d", s.QueuedWaiters, s.InFlightRequests)
+			}
+			active.Release()
+			resp = postJSON(t, srv, path, body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || loader.startCount() != 1 {
+				t.Fatalf("ready engine reuse: status=%d starts=%d", resp.StatusCode, loader.startCount())
+			}
+		})
+	}
 }
 
 func TestMalformedModelFieldIs400(t *testing.T) {
