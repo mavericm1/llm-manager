@@ -470,3 +470,50 @@ func extractMultipartModel(contentType string, body []byte) (string, error) {
 		_ = part.Close()
 	}
 }
+
+// stripMultipartPrefix locates the model by part, never by searching upload
+// bytes for a selector that could also appear in a prompt or file. NextRawPart
+// gives us each payload length without decoding or buffering the upload.
+func stripMultipartPrefix(r *http.Request, body []byte, id, prefix string) (io.Reader, int64, error) {
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, 0, ErrModelMissing
+	}
+	boundary := params["boundary"]
+	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	rest := body
+	delimiter := []byte("--" + boundary)
+	for {
+		p, err := mr.NextRawPart()
+		if err != nil {
+			return nil, 0, ErrModelMissing
+		}
+		// Track the offset separately because multipart.Reader buffers ahead.
+		var inHeaders bool
+		for {
+			line, tail, ok := bytes.Cut(rest, []byte("\n"))
+			if !ok {
+				return nil, 0, ErrModelMissing
+			}
+			rest = tail
+			if !inHeaders {
+				inHeaders = bytes.Equal(bytes.TrimRight(line, " \t\r"), delimiter)
+			} else if len(bytes.TrimSuffix(line, []byte("\r"))) == 0 {
+				break
+			}
+		}
+		n, err := io.Copy(io.Discard, p)
+		if err != nil || n > int64(len(rest)) {
+			return nil, 0, ErrModelMissing
+		}
+		if p.FormName() == "model" {
+			raw := rest[:n]
+			if n > maxMultipartModelValueBytes || strings.TrimSpace(string(raw)) != id {
+				return nil, 0, ErrModelMissing
+			}
+			start := len(body) - len(rest) + bytes.Index(raw, []byte(id))
+			return io.MultiReader(bytes.NewReader(body[:start]), bytes.NewReader(body[start+len(prefix):])), int64(len(body) - len(prefix)), nil
+		}
+		rest = rest[n:]
+	}
+}

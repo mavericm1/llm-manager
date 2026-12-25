@@ -28,6 +28,8 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 		switch field.Label {
 		case "cluster.role":
 			role = field
+		case "cluster.prefix_worker_models":
+			field.value = true
 		case "cluster.join":
 			join = field
 		case "router.bind":
@@ -52,7 +54,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := m.svc.GetConfig()
-	if cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
+	if !cfg.Cluster.PrefixWorkerModels || cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
 		t.Fatal(cfg)
 	}
 	data, err := os.ReadFile(m.svc.Paths().ConfigFile())
@@ -66,7 +68,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	}
 	m.Update(key('S'))
 	f = m.modal.(*formModal)
-	if !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
+	if !f.findField("cluster.prefix_worker_models").value || !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
 		t.Fatal("launch form did not preserve safe defaults")
 	}
 }

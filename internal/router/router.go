@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -412,11 +413,26 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			}
 		}
 		dest := remote.target(m.id)
+		var forwarded io.Reader = bytes.NewReader(body)
+		size := int64(len(body))
+		if remote.prefix != "" {
+			original := strings.TrimPrefix(m.id, remote.prefix)
+			if m.json {
+				forwarded, size = rewriteModelReader(body, m, original)
+			} else {
+				forwarded, size, err = stripMultipartPrefix(r, body, m.id, remote.prefix)
+				if err != nil {
+					done()
+					route.writeError(rec, 400, errTypeInvalidRequest, "invalid_body", "model", "Unable to translate multipart model.")
+					return
+				}
+			}
+		}
 		// Release this assignment before resolving a fallback, including
 		// when ReverseProxy aborts a stream with http.ErrAbortHandler.
 		dialFailed := func() bool {
 			defer done()
-			return rt.proxyTo(route, rec, r, dest, bytes.NewReader(body), int64(len(body)), release, nil)
+			return rt.proxyTo(route, rec, r, dest, forwarded, size, release, nil)
 		}()
 		if !dialFailed {
 			return

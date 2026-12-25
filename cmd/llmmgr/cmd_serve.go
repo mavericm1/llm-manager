@@ -42,6 +42,7 @@ func serveCommand(app *App, args []string) int {
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
 	master := fs.Bool("cluster-master", false, "aggregate workers (cluster token from environment or credentials.toml)")
+	prefix := fs.Bool("prefix-worker-models", app.Config.Cluster.PrefixWorkerModels, "prefix worker model IDs with hostname and address tag on the master")
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
@@ -112,11 +113,13 @@ func serveCommand(app *App, args []string) int {
 	case *standalone:
 		override = &config.ClusterConfig{Role: config.ClusterRoleStandalone}
 	case *master:
-		override = &config.ClusterConfig{Role: config.ClusterRoleMaster}
+		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: *prefix}
 	case *join != "":
 		override = &config.ClusterConfig{Role: config.ClusterRoleWorker, Join: *join}
 	}
-	cluster, err := internalapp.ResolveCluster(app.Config.Cluster, override, bindHost, credentials)
+	savedCluster := app.Config.Cluster
+	savedCluster.PrefixWorkerModels = *prefix
+	cluster, err := internalapp.ResolveCluster(savedCluster, override, bindHost, credentials)
 	if err != nil {
 		return fail(app, err)
 	}

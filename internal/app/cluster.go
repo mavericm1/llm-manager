@@ -28,7 +28,7 @@ func ResolveCluster(saved config.ClusterConfig, override *config.ClusterConfig, 
 	if !saved.Role.IsClustered() {
 		return router.ClusterConfig{}, bindErr
 	}
-	c := router.ClusterConfig{Master: saved.Role == config.ClusterRoleMaster, Join: saved.Join, Token: credentials.ClusterToken}
+	c := router.ClusterConfig{Master: saved.Role == config.ClusterRoleMaster, PrefixWorkerModels: saved.PrefixWorkerModels, Join: saved.Join, Token: credentials.ClusterToken}
 	return c, errors.Join(bindErr, c.Validate(host, credentials.APIKey))
 }
 

@@ -1,12 +1,16 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -300,6 +304,10 @@ func TestClusterConcurrentColdRequests(t *testing.T) {
 }
 
 func TestClusterRealtime(t *testing.T) {
+	t.Run("grouped", func(t *testing.T) { testClusterRealtime(t, false) })
+	t.Run("prefixed", func(t *testing.T) { testClusterRealtime(t, true) })
+}
+func testClusterRealtime(t *testing.T, prefix bool) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get(digestHeader) != "" || r.URL.Path != "/v1/realtime" {
 			t.Error("internal metadata leaked")
@@ -318,12 +326,20 @@ func TestClusterRealtime(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	cfg := masterConfig()
 	cfg.APIKey = "test"
+	cfg.Cluster.PrefixWorkerModels = prefix
 	_, front := testRouter(t, cfg, loader)
 	worker, back := testRouter(t, workerConfig(front), nativeLoader{loader, up.URL}, nativeEntry(t, "org/voice", Realtime))
 	joinWorker(t, worker, back)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	resp, err := front.Client().Do(realtimeRequest(front.URL).WithContext(ctx))
+	req := realtimeRequest(front.URL).WithContext(ctx)
+	if prefix {
+		host, _ := os.Hostname()
+		q := req.URL.Query()
+		q.Set("model", workerPrefix(host, back.URL)+"org/voice")
+		req.URL.RawQuery = q.Encode()
+	}
+	resp, err := front.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,5 +953,69 @@ func TestClusterMalformedNativeQueryRejectedBeforeForwarding(t *testing.T) {
 	}
 	if localLoader.startCount() != 0 || remoteLoader.startCount() != 0 {
 		t.Fatalf("malformed query triggered load: local=%d remote=%d", localLoader.startCount(), remoteLoader.startCount())
+	}
+}
+
+func TestClusterPrefixWorkerModels(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "home"}})
+	model := nativeEntry(t, "org/model", 0)
+	master, front := testRouter(t, cfg, local, model)
+	expected := map[string]string{"org/model": "home"}
+	for _, reply := range []string{"first-worker", "second-worker"} {
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: reply}})
+		worker, back := testRouter(t, workerConfig(front), loader, model)
+		joinWorker(t, worker, back)
+		host, _ := os.Hostname()
+		expected[workerPrefix(host, back.URL)+model.PublicID] = reply
+	}
+	list := clusterList(t, front)
+	status := master.ClusterStatus()
+	if len(list) != 3 || len(status.Models) != 3 {
+		t.Fatal(list, status)
+	}
+	for i, m := range list {
+		if status.Models[i].ID != m.ID || len(status.Models[i].Providers) != 1 {
+			t.Fatal(status.Models[i])
+		}
+		if want := expected[m.ID]; want == "" || !strings.Contains(clusterChat(t, front, m.ID, 200), want) {
+			t.Fatalf("wrong provider for %q, want %q", m.ID, want)
+		}
+	}
+}
+
+func TestWorkerPrefix(t *testing.T) {
+	addr := "http://127.0.0.1:8080"
+	prefix := workerPrefix("GPU_1.example.com", addr)
+	if !regexp.MustCompile(`^gpu-1-[a-f0-9]{8}/$`).MatchString(prefix) || prefix != workerPrefix("gpu-1", addr) || prefix == workerPrefix("gpu-1", addr+"1") || !strings.HasPrefix(workerPrefix("", addr), "worker-") {
+		t.Fatal(prefix)
+	}
+}
+
+func TestClusterMultipartPrefix(t *testing.T) {
+	const prefix = "gpu-12345678/"
+	const id = prefix + "org/model"
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	if err := mw.WriteField("prompt", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.WriteField("model", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	reader, n, err := stripMultipartPrefix(req, b.Bytes(), id, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	pos := strings.LastIndex(b.String(), id)
+	if err != nil || int64(len(got)) != n || string(got) != b.String()[:pos]+b.String()[pos+len(prefix):] {
+		t.Fatal(err, string(got))
 	}
 }
