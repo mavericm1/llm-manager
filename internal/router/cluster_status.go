@@ -57,7 +57,9 @@ func (rt *Router) ClusterStatus() *ClusterStatus {
 	registered := c.registered
 	c.mu.Unlock()
 	snap := &ClusterStatus{Role: config.ClusterRoleMaster, Models: []ClusterModel{}}
-	if !c.cfg.Master {
+	if c.cfg.MeshPeers != "" {
+		snap.Role = config.ClusterRoleMesh
+	} else if !c.cfg.Master {
 		snap.Role = config.ClusterRoleWorker
 		snap.Master = c.cfg.Join
 		snap.Registered = registered

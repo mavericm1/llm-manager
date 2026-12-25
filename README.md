@@ -106,6 +106,8 @@ For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the 
 
 ### Serve across machines
 
+For [mesh mode](docs/cluster.md#mesh-mode), run `llmmgr serve --mesh http://PEER:8080,http://OTHER:8080` on each host, listing the other hosts. Clients can use any node.
+
 Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. For LAN use, configure a shared cluster token, separate router API keys and reachable bind addresses in **Config → C**. You can also use [credentials.toml](docs/configuration.md#credentialstoml) or environment variables. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
 
 ## Terminal UI

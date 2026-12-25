@@ -41,9 +41,10 @@ func serveCommand(app *App, args []string) int {
 	host := fs.String("host", "", "bind host (default: config router.bind host)")
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
+	mesh := fs.String("mesh", "", "advertise local models to comma-separated peer URLs and route across live peers")
 	master := fs.Bool("cluster-master", false, "aggregate workers (cluster token from environment or credentials.toml)")
-	prefix := fs.Bool("prefix-worker-models", app.Config.Cluster.PrefixWorkerModels, "prefix worker model IDs with hostname and address tag on the master")
-	replicate := fs.Bool("replicate-on-busy", app.Config.Cluster.ReplicateOnBusy, "load another replica on a free host when model slots are busy (master only)")
+	prefix := fs.Bool("prefix-worker-models", app.Config.Cluster.PrefixWorkerModels, "prefix worker model IDs with hostname and address tag on a master or mesh node")
+	replicate := fs.Bool("replicate-on-busy", app.Config.Cluster.ReplicateOnBusy, "load another replica on a free host when model slots are busy (master or mesh)")
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
@@ -107,15 +108,24 @@ func serveCommand(app *App, args []string) int {
 	credentials := saved.Resolve(app.Config.Router, *apiKey, "")
 	key := credentials.APIKey
 	var override *config.ClusterConfig
-	if *standalone && (*master || *join != "") || *master && *join != "" {
-		return fail(app, errors.New("choose only one of --standalone, --cluster-master or --join"))
+	roles := 0
+	meshSet, joinSet := flagExplicitlySet(fs, "mesh"), flagExplicitlySet(fs, "join")
+	for _, selected := range []bool{*standalone, *master, meshSet, joinSet} {
+		if selected {
+			roles++
+		}
+	}
+	if roles > 1 {
+		return fail(app, errors.New("choose only one of --standalone, --cluster-master, --mesh or --join"))
 	}
 	switch {
 	case *standalone:
 		override = &config.ClusterConfig{Role: config.ClusterRoleStandalone}
 	case *master:
 		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: *prefix, ReplicateOnBusy: *replicate}
-	case *join != "":
+	case meshSet:
+		override = &config.ClusterConfig{Role: config.ClusterRoleMesh, MeshPeers: *mesh, PrefixWorkerModels: *prefix, ReplicateOnBusy: *replicate}
+	case joinSet:
 		override = &config.ClusterConfig{Role: config.ClusterRoleWorker, Join: *join}
 	}
 	savedCluster := app.Config.Cluster
@@ -298,9 +308,11 @@ func serveCommand(app *App, args []string) int {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	if cluster.Join != "" {
+	if cluster.Join != "" || cluster.MeshPeers != "" {
 		stopWorker := rt.StartWorker(ctx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
-			if online {
+			if online && cluster.MeshPeers != "" {
+				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with all mesh peers")
+			} else if online {
 				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
 			} else {
 				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")

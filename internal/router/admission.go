@@ -30,7 +30,7 @@ type admissionOptions struct {
 
 func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, opts admissionOptions) (*Lease, error) {
 	key := entry.Workload.ResidencyKey()
-	directWorker := s.cfg.Cluster.Join != "" && !opts.forwarded
+	directWorker := (s.cfg.Cluster.Join != "" || s.cfg.Cluster.MeshPeers != "") && !opts.forwarded
 
 	s.mu.Lock()
 	if s.closed {

@@ -1,6 +1,45 @@
 # Serve models across machines
 
-One master accepts client requests and also runs local models. Workers run the same router and continue to accept their own clients. Each request runs on one machine. A model must fit on that machine.
+Choose mesh mode for routing from any host or use a master to route requests to workers. A master can also run local models. Workers run the same router and continue to accept their own clients. Each request runs on one machine. A model must fit on that machine.
+
+## Mesh mode
+
+Each node accepts client requests, serves its own models and advertises its
+local catalog to the other nodes. Use the same private network and credentials
+setup described [below](#start-a-cluster). On each host, list every other
+host, excluding itself. For example, run one command per machine.
+
+```sh
+llmmgr serve --host 10.0.0.10 --port 8080 --mesh http://10.0.0.11:8080,http://10.0.0.12:8080
+llmmgr serve --host 10.0.0.11 --port 8080 --mesh http://10.0.0.10:8080,http://10.0.0.12:8080
+llmmgr serve --host 10.0.0.12 --port 8080 --mesh http://10.0.0.10:8080,http://10.0.0.11:8080
+```
+
+To save the first node's settings, use **Config → C** or edit `config.toml`.
+
+```toml
+[cluster]
+role = "mesh"
+mesh_peers = "http://10.0.0.11:8080,http://10.0.0.12:8080"
+replicate_on_busy = true
+prefix_worker_models = false
+```
+
+Send requests to any node using its own API key. Check `llmmgr cluster status`
+locally on each host. The peer list controls outgoing advertisements. Any
+trusted node with the cluster token can register. A node only routes to
+providers that registered directly with it. Handoffs stop after one hop.
+A clean departure removes offers immediately. Missed heartbeats expire
+after 15 seconds. Clients connected to a failed node must reconnect to a
+surviving node.
+
+Use `--replicate-on-busy` with matching IDs, weights and explicit catalog
+`--slots` to load another copy when a model fills up. Each node makes its
+own placement decisions using recent peer reports, so simultaneous requests
+at different nodes can still queue. Use `--prefix-worker-models` to select
+a specific peer instead. Local IDs stay unchanged and prefixed IDs stay
+pinned even with replication enabled. Set these options on each client-facing
+node and check its own `/v1/models` listing.
 
 ## Start a cluster
 
@@ -35,7 +74,7 @@ Send requests to the same base URL using an exact ID from the list. Client crede
 ## Configure and monitor
 
 In `llmmgr tui`, open **Config** with `0` and press `C` for **Router & Cluster**.
-Choose `standalone`, `master` or `worker`. For a worker, enter the master's
+Choose `standalone`, `master`, `worker` or `mesh`. For a worker, enter the master's
 URL in `cluster.join`. Set `router.bind` to the reachable private address.
 Enter the masked `router_api_key` and `cluster_token` fields and press Ctrl+S.
 The TUI saves them in a separate private `credentials.toml`. Clear a field to remove its saved value. Leave both empty for local testing on loopback with no environment overrides. For example, start `llmmgr serve --cluster-master --port 8080` and `llmmgr serve --join http://127.0.0.1:8080 --port 8081` on one machine with the default bind host. The TUI warns when a non-loopback address needs credentials. Startup fails until you supply them.
@@ -50,7 +89,7 @@ join = "http://10.0.0.10:8080"
 ```
 
 Use `role = "master"` or `role = "standalone"` without `join` for other roles.
-For one launch, override the saved role with `--standalone`, `--cluster-master`
+For one launch, override the saved role with `--standalone`, `--cluster-master`, `--mesh URL,URL`
 or `--join URL`. A running router keeps its current settings until restart.
 SIGHUP reloads the local catalog and `external-engines.toml`. Reload each
 changed provider. Restart for changes to roles, binding or credentials.

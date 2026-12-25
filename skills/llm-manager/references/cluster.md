@@ -4,6 +4,13 @@ In llmmgr 0.6.0 each node runs `serve`. The master routes a request to one
 provider. Workers can also serve their own clients. Every model must fit on
 one node. Provision weights, engines and external definitions on each provider.
 
+For routing from every host, use `llmmgr serve --mesh http://PEER:8080,http://OTHER:8080`
+on each host with its own reachable bind address. List all other hosts and
+use the credentials below. Save `role = "mesh"` and `mesh_peers` as a
+comma-separated string in `[cluster]`. Check each node like a master.
+Only local offers are advertised. Handoffs stop after one hop.
+Apply `--prefix-worker-models` or `--replicate-on-busy` at each entry point.
+
 ## Check the running cluster
 
 Run these commands on the router host. Override the address when the actual

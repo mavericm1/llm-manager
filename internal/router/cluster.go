@@ -32,6 +32,7 @@ const (
 // ClusterConfig is opt-in. Workers connect directly to the master over a
 // trusted network. The master derives the callback IP from the TCP peer.
 type ClusterConfig struct {
+	MeshPeers          string
 	Master             bool
 	ReplicateOnBusy    bool
 	PrefixWorkerModels bool
@@ -67,6 +68,18 @@ type heartbeat struct {
 
 // NeedsToken reports whether registration or the listener crosses loopback.
 func (cfg ClusterConfig) NeedsToken(host string) bool {
+	if cfg.MeshPeers != "" {
+		peers, err := config.ParseMeshPeers(cfg.MeshPeers)
+		if err != nil || !IsLoopbackHost(host) {
+			return true
+		}
+		for _, origin := range peers {
+			u, _ := url.Parse(origin)
+			if !IsLoopbackHost(u.Hostname()) {
+				return true
+			}
+		}
+	}
 	if cfg.Join != "" {
 		u, err := url.Parse(cfg.Join)
 		if err != nil || !IsLoopbackHost(u.Hostname()) {
@@ -92,6 +105,14 @@ func ValidateClusterToken(token, apiKey string) error {
 }
 
 func (cfg ClusterConfig) Validate(host, apiKey string) error {
+	if cfg.MeshPeers != "" {
+		if cfg.Master || cfg.Join != "" {
+			return errors.New("--mesh cannot be combined with --cluster-master or --join")
+		}
+		if _, err := config.ParseMeshPeers(cfg.MeshPeers); err != nil {
+			return err
+		}
+	}
 	if cfg.Master && cfg.Join != "" {
 		return errors.New("choose either --cluster-master or --join")
 	}
@@ -106,18 +127,27 @@ func (cfg ClusterConfig) Validate(host, apiKey string) error {
 	return ValidateClusterToken(cfg.Token, apiKey)
 }
 
+func (cfg ClusterConfig) aggregates() bool { return cfg.Master || cfg.MeshPeers != "" }
+
 func newCluster(cfg ClusterConfig, host, apiKey string) (*cluster, error) {
-	if !cfg.Master && cfg.Join == "" {
+	if !cfg.aggregates() && cfg.Join == "" {
 		return nil, nil
 	}
 	if err := cfg.Validate(host, apiKey); err != nil {
 		return nil, err
 	}
-	if cfg.Master {
-		return &cluster{cfg: cfg, peers: make(map[string]*peer), verifying: make(map[string]*heartbeat), pending: make(map[assignment]int)}, nil
-	}
 	cfg.Join = strings.TrimSuffix(cfg.Join, "/")
-	return &cluster{cfg: cfg, session: rand.Text(), changed: make(chan struct{}, 1)}, nil
+	c := &cluster{cfg: cfg}
+	if cfg.aggregates() {
+		c.peers = make(map[string]*peer)
+		c.verifying = make(map[string]*heartbeat)
+		c.pending = make(map[assignment]int)
+	}
+	if !cfg.Master {
+		c.session = rand.Text()
+		c.changed = make(chan struct{}, 1)
+	}
+	return c, nil
 }
 
 func clusterAuth(secret string, next http.HandlerFunc) http.HandlerFunc {
@@ -139,10 +169,12 @@ func (rt *Router) registerCluster() {
 	if c == nil {
 		return
 	}
-	if c.cfg.Master {
+	if c.cfg.aggregates() {
 		for _, method := range []string{"POST", "DELETE"} {
 			rt.mux.HandleFunc(method+" "+clusterPath+"/heartbeat", clusterAuth(c.cfg.Token, rt.acceptHeartbeat))
 		}
+	}
+	if c.cfg.Master {
 		return
 	}
 	rt.mux.HandleFunc("GET "+clusterPath+"/state", clusterAuth(c.session, func(w http.ResponseWriter, r *http.Request) {
@@ -161,11 +193,11 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 	}
 	hostname, _ := os.Hostname()
 	hostname, _, _ = strings.Cut(hostname, ".")
-	send := func(ctx context.Context, method string) bool {
+	sendTo := func(ctx context.Context, method, origin string) bool {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		data, _ := json.Marshal(heartbeat{Hostname: hostname, Port: port, Session: c.session})
-		req, err := http.NewRequestWithContext(ctx, method, c.cfg.Join+clusterPath+"/heartbeat", bytes.NewReader(data))
+		req, err := http.NewRequestWithContext(ctx, method, origin+clusterPath+"/heartbeat", bytes.NewReader(data))
 		if err != nil {
 			return false
 		}
@@ -179,6 +211,27 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 		}
 		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode == http.StatusNoContent
+	}
+	var peers []string
+	if c.cfg.MeshPeers != "" {
+		peers, _ = config.ParseMeshPeers(c.cfg.MeshPeers) // validated by newCluster
+	}
+	send := func(ctx context.Context, method string) bool {
+		if c.cfg.MeshPeers == "" {
+			return sendTo(ctx, method, c.cfg.Join)
+		}
+		// Bound each round by the slowest peer, even during graceful leave.
+		results := make(chan bool, len(peers))
+		for _, origin := range peers {
+			go func() { results <- sendTo(ctx, method, origin) }()
+		}
+		all := true
+		for range peers {
+			if !<-results {
+				all = false
+			}
+		}
+		return all
 	}
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -232,6 +285,10 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	address := "http://" + net.JoinHostPort(host, strconv.Itoa(h.Port))
 	c := rt.cluster
+	if h.Session == c.session {
+		http.Error(w, "cannot register self", http.StatusConflict)
+		return
+	}
 	c.mu.Lock()
 	if r.Method == http.MethodDelete {
 		if pending := c.verifying[address]; pending != nil && pending.Session == h.Session {

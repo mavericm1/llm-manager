@@ -122,7 +122,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	for _, g := range s.groups {
 		state.DirectBusy += g.directWaiters()
 	}
-	if rt.cluster != nil && rt.cluster.cfg.Master {
+	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		state.resident = make(map[assignment]bool, len(s.slots))
 	}
 	for _, slot := range s.slots {
@@ -313,6 +313,12 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 			occupied++
 		}
 	}
+	// On the local mesh node pending assignments overlap direct clients.
+	// Add only inbound handoffs to those assignments.
+	if p.node.address == "" && c.cfg.MeshPeers != "" {
+		n.DirectBusy = n.Busy - n.DirectBusy
+		p.offer.DirectRequests = p.offer.Requests - p.offer.DirectRequests
+	}
 	load = max(sent+n.DirectBusy, n.Busy)
 	// Only forwarded requests overlap the master's pending assignments.
 	// Older workers omit DirectRequests, preserving the original estimate.
@@ -353,12 +359,14 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id, retryDigest string) (entry CatalogEntry, remote *peer, release func(), ok bool) {
 	entry, exists := rt.catalog.Get(id)
 	c := rt.cluster
-	if c == nil || !c.cfg.Master {
+	// Internal requests terminate here, even when this peer also routes clients.
+	forwarded := r.Pattern == route.method()+" "+clusterPath+route.path
+	if c == nil || !c.cfg.aggregates() || forwarded {
 		if !exists {
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 			return
 		}
-		if c != nil && r.Pattern == route.method()+" "+clusterPath+route.path && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
+		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
 			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
 			return
 		}

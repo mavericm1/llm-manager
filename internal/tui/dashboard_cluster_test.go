@@ -423,3 +423,29 @@ func TestClusterFormsPreserveIndependentMasterSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestMeshSettingsForm(t *testing.T) {
+	const peers = "http://127.0.0.1:9010,http://127.0.0.1:9011"
+	m := newTestModel(t, TabConfig)
+	m.Update(key('C'))
+	f := m.modal.(*formModal)
+	role := f.findField("cluster.role")
+	role.idx = 3
+	f.findField("cluster.prefix_worker_models").value = true
+	f.findField("cluster.replicate_on_busy").value = true
+	field := f.findField("cluster.mesh_peers")
+	field.input.SetValue(peers + ",")
+	if _, closed := f.submitForm(m); closed {
+		t.Fatal("invalid mesh peer saved")
+	}
+	field.input.SetValue(peers)
+	if _, closed := f.submitForm(m); !closed {
+		t.Fatal("valid mesh rejected")
+	}
+	if err := m.svc.ReloadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.svc.GetConfig().Cluster; got.Role != config.ClusterRoleMesh || got.MeshPeers != peers || !got.PrefixWorkerModels || !got.ReplicateOnBusy {
+		t.Fatal(got)
+	}
+}

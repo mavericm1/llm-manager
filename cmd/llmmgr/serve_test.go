@@ -435,6 +435,8 @@ func TestServePrefixWorkerModelsOverride(t *testing.T) {
 	}{
 		{"enable", false, true, []string{"--prefix-worker-models"}},
 		{"inherit", true, true, []string{"--cluster-master"}},
+		{"mesh inherit", true, true, []string{"--mesh", worker.URL}},
+		{"mesh disable", true, false, []string{"--mesh", worker.URL, "--prefix-worker-models=false"}},
 		{"disable", true, false, []string{"--cluster-master", "--prefix-worker-models=false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

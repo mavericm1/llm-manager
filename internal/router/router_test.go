@@ -445,8 +445,14 @@ func TestSharedAliasesUseResidentModelID(t *testing.T) {
 	_, srv := testRouter(t, Config{}, loader, entry("first"), entry("second"))
 	for _, id := range []string{"first", "second"} {
 		resp := postJSON(t, srv, "/v1/chat/completions", chatBody(id, false))
-		_, _ = io.Copy(io.Discard, resp.Body)
+		var result struct {
+			Model string `json:"model"`
+		}
+		err := json.NewDecoder(resp.Body).Decode(&result)
 		_ = resp.Body.Close()
+		if err != nil || result.Model != id {
+			t.Fatalf("response model = %q, want %q (%v)", result.Model, id, err)
+		}
 		if resp.StatusCode != 200 || loader.startCount() != 1 || loader.handle(0).Server().LastModel() != "first" {
 			t.Fatalf("wrong resident for %s: status %d, starts %d", id, resp.StatusCode, loader.startCount())
 		}

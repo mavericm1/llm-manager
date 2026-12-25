@@ -1637,3 +1637,109 @@ func TestClusterDirectTrafficBreaksReadyReplicaTie(t *testing.T) {
 		t.Fatalf("rank=%d load=%d, want ready with two direct and one pending request", rank, load)
 	}
 }
+
+func TestMeshHandoffs(t *testing.T) {
+	for _, prefixed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "shared", true: "prefixed"}[prefixed], func(t *testing.T) {
+			var nodes [3]*Router
+			var servers [3]*httptest.Server
+			var origins []string
+			for i := range servers {
+				s := httptest.NewUnstartedServer(nil)
+				servers[i] = s
+				origins = append(origins, "http://"+s.Listener.Addr().String())
+				t.Cleanup(s.Close)
+			}
+			ids := []string{"one", "two", "three"}
+			shared := nativeEntry(t, "shared", 0)
+			shared.Workload.Options.ParallelSlots = 1
+			for i, s := range servers {
+				targets := []string{origins[(i+1)%3], origins[(i+2)%3]}
+				cfg := Config{MaxLoaded: 2, LoadTimeout: time.Second, Host: "127.0.0.1", Cluster: ClusterConfig{MeshPeers: strings.Join(targets, ","), Token: joinSecret, PrefixWorkerModels: prefixed, ReplicateOnBusy: true}}
+				loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: ids[i]}})
+				catalog, err := NewCatalog(nativeEntry(t, ids[i], 0), shared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt, err := NewRouter(cfg, catalog, loader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nodes[i] = rt
+				t.Cleanup(func() { _ = rt.Close(context.Background()) })
+				s.Config.Handler = rt.Handler()
+				s.Start()
+			}
+			var leave func()
+			for i, s := range servers {
+				leave = joinWorker(t, nodes[i], s)
+			}
+			host, _ := os.Hostname()
+			for i, s := range servers {
+				status := nodes[i].ClusterStatus()
+				if status.Role != "mesh" || status.Master != "" || len(status.Nodes) != 3 {
+					t.Fatal(status)
+				}
+				want := 4
+				if prefixed {
+					want = 6
+				}
+				if list := clusterList(t, s); len(list) != want {
+					t.Fatal(list)
+				}
+				for j, id := range ids {
+					if i == j {
+						continue
+					}
+					if prefixed {
+						id = workerPrefix(host, origins[j]) + id
+					}
+					if reply := clusterChat(t, s, id, 200); !strings.Contains(reply, ids[j]) {
+						t.Fatal(reply)
+					}
+					// Even a valid internal session cannot request a second handoff.
+					req, err := http.NewRequest("POST", s.URL+clusterPath+"/v1/chat/completions", strings.NewReader(chatBody(id, false)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Authorization", "Bearer "+nodes[i].cluster.session)
+					req.Header.Set("Content-Type", "application/json")
+					resp, err := s.Client().Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = resp.Body.Close()
+					if resp.StatusCode != 404 {
+						t.Fatalf("internal hop returned %d", resp.StatusCode)
+					}
+				}
+			}
+			if !prefixed {
+				active := awaitLease(t, acquireAsync(t, nodes[0], shared, true))
+				defer active.Release()
+				if reply := clusterChat(t, servers[0], "shared", 200); strings.Contains(reply, `"content":"one"`) {
+					t.Fatal(reply)
+				}
+			}
+			leave()
+			if got := nodes[0].ClusterStatus(); len(got.Nodes) != 2 {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestMeshValidation(t *testing.T) {
+	for _, cfg := range []ClusterConfig{
+		{MeshPeers: "http://localhost:1,http://10.0.0.1"},
+		{MeshPeers: "http://localhost:1/", Master: true},
+		{MeshPeers: "http://localhost:1", Join: "http://localhost:2"},
+		{MeshPeers: "http://localhost:1,http://localhost:1/"},
+		{MeshPeers: "http://localhost:1,https://user@localhost"},
+		{MeshPeers: "http://localhost:1,"},
+	} {
+		if cfg.Validate("127.0.0.1", "") == nil {
+			t.Fatalf("accepted invalid config %+v", cfg)
+		}
+	}
+}

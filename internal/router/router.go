@@ -300,7 +300,7 @@ func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
 		Object: "list",
 		Data:   make([]modelEntryJSON, 0, len(entries)),
 	}
-	if rt.cluster != nil && rt.cluster.cfg.Master {
+	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		resp.Data = rt.clusterModels(entries)
 	} else {
 		now := time.Now().Unix()
@@ -320,7 +320,7 @@ func unknownModelMessage(id string) string {
 // handleModel returns the single GET /v1/models/{id} entry, or an OpenAI-shaped 404.
 func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if rt.cluster != nil && rt.cluster.cfg.Master {
+	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		for _, m := range rt.clusterModels(rt.catalog.List()) {
 			if m.ID == id {
 				w.Header().Set("Content-Type", "application/json")
@@ -503,11 +503,16 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// 7. Unbuffered reverse proxy with client-cancellation
 	//    propagation. release is called as soon as the request body
 	//    has been transmitted upstream (and guarded by defer release()).
+	dest := proxyTarget{address: lease.Endpoint()}
+	// An engine shared by aliases may echo the ID used to start it.
+	if lease.workload.PublicModelID != entry.PublicID {
+		dest.publicID = entry.PublicID
+	}
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
-		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, nil, rank.attachDocuments)
+		rt.proxyTo(route, rec, r, dest, outBody, outLen, nil, rank.attachDocuments)
 	} else {
-		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, release, nil)
+		rt.proxyTo(route, rec, r, dest, outBody, outLen, release, nil)
 	}
 }
 

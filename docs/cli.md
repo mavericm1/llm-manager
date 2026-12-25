@@ -239,6 +239,8 @@ options:
     number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)
   -max-queue int
     maximum queued waiters; 429 beyond (default: config router.max_queue, else 32)
+  -mesh string
+    advertise local models to comma-separated peer URLs and route across live peers
   -min-residency duration
     minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)
   -orphan-load-grace duration
@@ -248,13 +250,13 @@ options:
   -port int
     bind port; 0 selects an ephemeral port (default: config router.bind port) (default -1)
   -prefix-worker-models
-    prefix worker model IDs with hostname and address tag on the master
+    prefix worker model IDs with hostname and address tag on a master or mesh node
   -pubkey value
     trusted Minisign public key file or inline key (repeatable)
   -registry-url string
     registry base URL (overrides config engine.registry_url)
   -replicate-on-busy
-    load another replica on a free host when model slots are busy (master only)
+    load another replica on a free host when model slots are busy (master or mesh)
   -standalone
     disable saved cluster settings for this launch
   -startup-timeout duration
