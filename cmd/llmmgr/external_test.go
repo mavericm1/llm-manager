@@ -1044,6 +1044,64 @@ func TestBenchExternalRejectsInvalidModesAndRunsEndToEnd(t *testing.T) {
 	}
 }
 
+func TestOptimizeExternalReusesBenchWithDefaults(t *testing.T) {
+	app := newTestApp(t)
+	set := importBenchModel(t, app)
+	logPath := filepath.Join(t.TempDir(), "requests.log")
+	def := helperExternalEngineConfig(t, logPath, "upstream", []config.ExternalOptionalArgGroup{
+		{When: "context_size", Args: []string{"--ctx", "${CONTEXT_SIZE}"}},
+		{When: "threads", Args: []string{"--threads", "${THREADS}"}},
+		{When: "batch_size", Args: []string{"--batch", "${BATCH_SIZE}"}},
+	})
+	def.Defaults = config.ExternalEngineDefaults{ContextSize: 512, Threads: 4, BatchSize: 32}
+	saveExternalConfig(t, app, config.ExternalEnginesConfig{
+		Schema:  config.ExternalEnginesSchemaVersion,
+		Engines: map[string]config.ExternalEngineConfig{"cpu": def},
+	})
+	if code := dispatchCLI(app, "profile", "set", "small", "--threads", "2"); code != 0 {
+		t.Fatalf("profile set: %s", app.Stderr.(*safeBuffer).String())
+	}
+	run := func(result any, args ...string) {
+		t.Helper()
+		app.Stdout = &safeBuffer{}
+		app.Stderr = &safeBuffer{}
+		args = append(args, "--engine", "external:cpu", "--prompt-tokens", "16",
+			"--gen-tokens", "8", "--runs", "1", "--warmup", "0", "--json", set.SetDigest)
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("%s: %s", args[0], app.Stderr.(*safeBuffer).String())
+		}
+		if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), result); err != nil {
+			t.Fatalf("%s: %v", args[0], err)
+		}
+	}
+	var measured bench.Record
+	run(&measured, "bench", "--profile", "small")
+	if measured.Options.ContextSize != 512 || measured.Options.Threads != 2 || measured.Key.BatchSize != 32 {
+		t.Fatalf("unexpected bench defaults or override: %+v", measured)
+	}
+	checkOptimize := func(wantLaunches int, args ...string) {
+		t.Helper()
+		var report bench.OptimizeReport
+		run(&report, append([]string{"optimize", "--profiles", "small"}, args...)...)
+		if report.Recommended == nil {
+			t.Fatalf("no recommendation: %+v", report.Failures)
+		}
+		rec := report.Recommended.Record
+		if rec.KeyHash != measured.KeyHash || rec.Options.ContextSize != 512 || rec.Options.Threads != 2 || rec.Options.BatchSize != 32 {
+			t.Errorf("optimize options %+v, key %s, want bench options %+v, key %s", rec.Options, rec.KeyHash, measured.Options, measured.KeyHash)
+		}
+		log, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(log), "ARGV:"); got != wantLaunches {
+			t.Errorf("got %d engine launches, want %d", got, wantLaunches)
+		}
+	}
+	checkOptimize(1)
+	checkOptimize(2, "--force")
+}
+
 // TestOptimizeExternalAutoExcludesAndFiltersOptions verifies:
 //   - `--engine auto` NEVER selects external engines
 //   - explicit `--engine external:<name>` filters unsupported options

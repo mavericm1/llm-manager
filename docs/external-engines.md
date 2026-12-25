@@ -6,7 +6,16 @@ External engines are **explicitly opt-in** under the `external:<name>` namespace
 
 ## Quickstart
 
-1. Create `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` (default: `~/.config/llm-manager/external-engines.toml`):
+1. Pick a local GGUF reference from `llmmgr list --json`. The examples call it
+   `mymodel`. If needed, import a local file with
+   `llmmgr import ./model.gguf --alias mymodel`.
+
+2. Add the following definition to `$XDG_CONFIG_HOME/llm-manager/external-engines.toml`
+   (default `~/.config/llm-manager/external-engines.toml`). Keep one top-level
+   `schema = 1` and preserve any existing engines. Substitute your trusted
+   CUDA server's absolute path. For a CPU build use `backend = "cpu"` and
+   remove the GPU defaults and GPU argument groups. Adjust the example
+   context lengths to fit your model and hardware.
 
 ```toml
 schema = 1
@@ -51,7 +60,10 @@ chat_completions = true
 completions = true
 ```
 
-2. Validate the file and dry-run command expansion without executing the binary:
+3. Validate the file and preview the workload. These commands inspect the
+   executable without running it. Validation checks availability for enabled
+   entries. A missing config counts as an empty file, so confirm that
+   `my-llama` appears as `available`.
 
 ```sh
 llmmgr engine external validate
@@ -59,7 +71,10 @@ llmmgr engine external list
 llmmgr engine external explain my-llama mymodel --ctx 4096
 ```
 
-3. Run directly or register in the router catalog:
+4. Choose a foreground run or a router deployment. `run --explain` launches
+   the server after printing the selection report and can pull a missing
+   model. Stop it with Ctrl-C before switching to the router. Check that
+   `mychat` is unused because `catalog add` replaces an existing entry.
 
 ```sh
 # Direct foreground run
@@ -67,7 +82,22 @@ llmmgr run mymodel --engine external:my-llama --explain
 
 # Expose through llmmgr serve
 llmmgr catalog add mychat mymodel --engine-policy external:my-llama --ctx 8192
+llmmgr catalog list --endpoints --json
 llmmgr serve --host 127.0.0.1 --port 8080
+```
+
+An unavailable definition can still produce a saved catalog entry and a
+warning. Verify `mychat` lists `/v1/chat/completions` locally, then check
+`GET /v1/models` on the running router. In another terminal, send a chat
+request using the public ID `mychat` to verify the binary actually serves
+that route. These examples assume keyless loopback. See [authentication](operations.md)
+if a key is configured.
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/models
+curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mychat","messages":[{"role":"user","content":"Hello"}],"max_tokens":32}'
 ```
 
 ## File location and namespace rules
@@ -97,14 +127,14 @@ llmmgr serve --host 127.0.0.1 --port 8080
 
 | Field | Required | Type | Default | Constraints & notes |
 | --- | --- | --- | --- | --- |
-| `description` | No | string | `""` | Human-readable note (max 512 chars, no control characters). |
+| `description` | No | string | `""` | Human-readable note (max 512 bytes, no control characters). |
 | `enabled` | No | bool | `true` | Disabled engines stay visible in inspection with status `disabled` and cannot be launched. |
 | `executable` | Yes | string | — | Clean canonical absolute path (no `..` or redundant separators). Must be a regular executable file when inspected or launched. |
 | `working_directory` | No | string | inherit | Clean canonical absolute path. Must exist and be a directory when inspected or launched. |
 | `formats` | Yes | `[]string` | — | Non-empty, deduplicated list of supported model formats: `"gguf"`, `"safetensors"`. |
 | `backend` | Yes | string | — | Target compute backend: `"cpu"`, `"cuda"`, `"vulkan"`, `"sycl"`, `"rocm"`, or `"metal"`. |
-| `upstream_model_id` | No | string | `""` | Fixed engine-facing model ID (max 256 chars, no control chars). Overrides `${MODEL_ID}` and rewrites the top-level `"model"` field in proxied/bench requests. |
-| `args` | Yes | `[]string` | — | Base argv passed to `executable` (max 256 items, max 4096 bytes each, no NUL bytes). Together with `environment`, must reference `${HOST}`, `${PORT}`, and `${MODEL_PATH}` or `${MODEL_DIR}`. |
+| `upstream_model_id` | No | string | `""` | Fixed engine-facing model ID (max 256 bytes, no control chars). Overrides `${MODEL_ID}` and rewrites the top-level `"model"` field in proxied/bench requests. |
+| `args` | No | `[]string` | — | Base argv passed to `executable` (max 256 items, max 4096 bytes each, no NUL bytes). Together with `environment`, must reference `${HOST}`, `${PORT}`, and `${MODEL_PATH}` or `${MODEL_DIR}`. |
 
 ### `[[engines.<name>.optional_args]]`
 
@@ -133,7 +163,7 @@ Native HTTP readiness polling against the supervisor-assigned loopback endpoint.
 
 | Field | Type | Default | Constraints & notes |
 | --- | --- | --- | --- |
-| `path` | string | `"/health"` | Relative HTTP path starting with `/` (max 512 chars; no `//`, `://`, `..` segments, whitespace, `#`, `\`, or control chars). |
+| `path` | string | `"/health"` | Relative HTTP path starting with `/` (max 512 bytes; no `//`, `://`, `..` segments, whitespace, `#`, `\`, or control chars). |
 | `ready_status` | `[]int` | `[200]` | HTTP status codes (100–599, excluding `3xx` redirects) indicating the server is ready. |
 | `loading_status` | `[]int` | `[503]` | HTTP status codes (100–599, excluding `3xx` redirects) indicating the server is still loading. Must not overlap `ready_status`. |
 | `startup_timeout` | string | `"180s"` | Go duration string (e.g. `"90s"`, `"5m"`). Bounded between `1s` and `30m`. |
@@ -166,7 +196,7 @@ Optional explicit scheduler resource budgets and GPU placement constraints.
 | --- | --- | --- | --- |
 | `ram_mib` | int64 | `0` (unset) | `>= 0`. Host RAM budget in MiB (or host RAM overhead alongside a GPU workload). |
 | `vram_mib` | int64 | `0` (unset) | `>= 0`. Device VRAM budget in MiB (`> 0` conflicts with `backend = "cpu"`). |
-| `gpu_index` | int | unset | `>= 0`. Pins router placement to one GPU index (conflicts with `backend = "cpu"` and with conflicting hardcoded `CUDA_VISIBLE_DEVICES`/`HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`/`ZE_AFFINITY_MASK`). For enforceable single-GPU placement on `cuda`, also wire `${MAIN_GPU}` into `args`/`optional_args`/`environment` (or set a matching single-index `CUDA_VISIBLE_DEVICES`), otherwise scheduling falls back to `exclusive-all`. |
+| `gpu_index` | int | unset | `>= 0`. Pins router placement to one GPU index (conflicts with `backend = "cpu"` and with conflicting hardcoded `CUDA_VISIBLE_DEVICES`/`HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`/`ZE_AFFINITY_MASK`). For fixed CUDA placement also bind `${MAIN_GPU}` as described under [scheduling](#resource-scheduling-and-multi-gpu-placement). |
 | `exclusive` | bool | unset | Overrides default exclusivity (`true` forces exclusive residency; `false` allows shared CUDA GPU ledger placement when `vram_mib` and enforceable GPU placement are configured). |
 
 ## Placeholders and `optional_args`
@@ -235,7 +265,8 @@ Runtime options resolve in this order (highest precedence first):
 
 `llmmgr` **never silently drops** an explicit runtime option that an external engine cannot represent:
 
-- Requesting `--ctx`, `--gpu-layers`, `--threads`, `--batch-size`, `--parallel`, `--flash-attention`, or `--draft-model` fails before spawn unless the external engine defines the matching placeholder or `optional_args` `when` condition.
+- Use `llmmgr` flags `--ctx`, `--threads`, `--batch`, `--slots` and GPU offload `--gpu-layers`. Each requested value (except zero GPU layers on CPU) needs its placeholder in base `args`, `environment`, or an optional group with the matching `when`. For example, `--slots 2` supplies `${PARALLEL_SLOTS}` to the `parallel_slots` group, which can emit the upstream flag `--parallel 2`.
+- `--flash-attention` needs a `flash_attention` group. A draft requires both `--spec-type` and `--draft-model` and a scoped `${DRAFT_MODEL_PATH}` placeholder. The template must supply any server-specific decoding mode.
 - Requesting explicit `--flash-attention=false` is rejected as unrepresentable (the `flash_attention` `optional_args` condition only represents `true`; omit `--flash-attention` to use the external server's built-in default).
 - Requesting `--embeddings` or `--vision` fails before spawn unless the matching capability is `true` under `[engines.<name>.capabilities]`.
 - Requesting `--gpu-layers` with a non-zero value on `backend = "cpu"` fails before spawn.
@@ -251,7 +282,7 @@ To prevent loader injection, shell hooks, proxy hijacking, and accidental secret
 
 - **Forbidden prefixes (case-insensitive):** `LD_*`, `DYLD_*`, `LLMMGR_*`, `LLMGR_*`.
 - **Forbidden exact names (case-insensitive):** `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `BASH_ENV`, `ENV`, `IFS`, `SHELLOPTS`, `BASHOPTS`, `CDPATH`, `GLOBIGNORE`, `GCONV_PATH`, `GETCONF_DIR`, `HOSTALIASES`, `LOCALDOMAIN`, `LOCPATH`, `MALLOC_TRACE`, `NIS_PATH`, `NLSPATH`, `RESOLV_HOST_CONF`, `RES_OPTIONS`, `PYTHONSTARTUP`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `FTP_PROXY`.
-- **Forbidden secret-looking keys (case-insensitive substring match):** any key containing `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `API_KEY`, `APIKEY`, `PRIVATE_KEY`, `BEARER`, `CREDENTIAL`, or `AUTH` is **rejected at validation time** so credentials are never persisted in `external-engines.toml`. As defense in depth, in-memory inspection and display helpers also redact values matching these key patterns as `<redacted>`.
+- **Forbidden secret-looking keys (case-insensitive substring match):** any key containing `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `API_KEY`, `APIKEY`, `PRIVATE_KEY`, `BEARER`, `CREDENTIAL`, or `AUTH` is **rejected at validation time** based on the key name. Keep credentials out of arguments and environment values, which can appear in inspection output. As defense in depth, in-memory inspection and display helpers also redact values matching these key patterns as `<redacted>`.
 
 When `llmmgr tui` saves or toggles `external-engines.toml`, the file is written atomically with `0600` (owner read/write only) permissions.
 
@@ -278,38 +309,49 @@ The supervisor polls the external server for readiness using HTTP **`GET`** agai
   - Status code in `health.ready_status` (default `[200]`) → `ready`.
   - Status code in `health.loading_status` (default `[503]`) → `loading`.
   - Any other HTTP status code (including `3xx`, `4xx`, or unlisted `5xx`) → `failed`.
-- **Startup timeout:** `health.startup_timeout` (default `180s`, range `1s`–`30m`) sets the supervisor's readiness deadline for that external engine (and is propagated to detached TUI `run` readiness waits). Increase it (for example `"5m"` or `"10m"`) for large safetensors models or slow Python cold starts. Passing an explicit `--startup-timeout` on the CLI or TUI overrides `health.startup_timeout`.
+- **Startup timeout** — `health.startup_timeout` (default `180s`, range `1s`–`30m`) sets the engine readiness deadline. Increase it for large models or slow Python cold starts.
 
-## Operator-declared capabilities and honesty boundary
+A positive CLI `--startup-timeout` or TUI Run `startup-timeout` overrides
+the engine deadline, including for detached runs. The TUI Bench and
+Optimize forms use the engine deadline.
+When launching the router from Dashboard (`S`), the TUI treats a positive
+`startup-timeout` or, if omitted, a positive `router.startup_timeout_seconds`
+as an override in both detached and in-process mode. See [router timeouts](configuration.md#configtoml).
 
-The router's endpoint discovery (`GET /v1/models`, `llmmgr catalog list --endpoints`) and pre-residency route checks rely strictly on what you declare in `[engines.<name>.capabilities]`:
+## How the router uses declared capabilities
 
-- `chat_completions`, `completions`, `embeddings`, `image_generations`, and `image_edits` enable the matching OpenAI-compatible routes.
+The router combines the declared capabilities with the resolved workload.
+Check `llmmgr catalog list --endpoints --json` locally and `GET /v1/models`
+on a running router. Schema v1 has no switches for reranking, audio, Realtime,
+raw completion, infill or SD WebUI routes.
+
+- `chat_completions`, `completions`, `image_generations` and `image_edits` declare the matching OpenAI-compatible routes.
+- If a definition supports both text generation and embeddings, use a separate catalog ID with `--embeddings` to serve `/v1/embeddings`. That workload excludes chat, completions and native generation routes. A definition with embeddings and no text generation selects embedding mode automatically.
 - `responses`, `anthropic_messages`, and `anthropic_count_tokens` enable native `POST /v1/responses`, `POST /v1/messages`, and `POST /v1/messages/count_tokens` forwarding (unless the workload is embeddings-only, in which case native generation routes are disabled).
 - `vision = true` advertises multimodal input on `/v1/models` for provisioned `safetensors` models and for GGUF models with a non-audio-only `mmproj` projector.
 - Streaming (`stream: true`) is enabled whenever any generation endpoint (`chat_completions`, `completions`, `responses`, or `anthropic_messages`) is declared.
 - Tool definitions, tool calls, reasoning fields, and structured output parameters on declared generation routes are forwarded unchanged by the router, but whether they work depends entirely on the upstream server, flags, and model chat template.
 - `upstream_model_id` decouples the public router model ID from the engine's internal model identifier: when set, `llmmgr` passes it as `${MODEL_ID}` at launch and rewrites the top-level `"model"` field in proxied HTTP requests and `llmmgr bench` requests.
 
-> **Important honesty boundary:** Capabilities in `external-engines.toml` are **operator assertions**, not probed or verified facts. `llmmgr` does not probe upstream routes, verify tool-calling support, or guarantee model architecture compatibility (architecture compatibility is always reported as unverified). Declaring a route your external binary does not implement will forward traffic to that route and return the upstream server's error.
+> **Check each route with the selected model.** The operator declares capabilities in `external-engines.toml`. `llmmgr` does not probe upstream routes, verify tool-calling support, or guarantee model architecture compatibility (architecture compatibility is always reported as unverified). Declaring a route your external binary does not implement will forward traffic to that route and return the upstream server's error.
 
 ## Resource scheduling and multi-GPU placement
 
 When running `llmmgr serve --max-loaded N` (`N > 1`), `llmmgr` derives a conservative scheduling policy for each external engine so managed-engine memory ledger accounting remains sound:
 
-- **Explicit budgets (`resources.ram_mib`, `resources.vram_mib`):** Recorded as estimated memory requirements (`CertaintyEstimated`) for the router ledger. For GPU workloads, `ram_mib` overrides the default 256 MiB host RAM overhead.
-- **Tensor splitting:** Disabled (`DisableTensorSplit = true`) unless the engine wires `${TENSOR_SPLIT}` or `optional_args` `when = "tensor_split"`. When enabled and router placement spans multiple GPUs, the adapter exposes the primary index via `${MAIN_GPU}` and proportional ratios via `${TENSOR_SPLIT}`.
-- **GPU pinning (`AllowedGPUs`):** Derived from `resources.gpu_index` or from a single numeric GPU index in `environment` (`CUDA_VISIBLE_DEVICES` for `cuda`, `HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES` for `rocm`, `ZE_AFFINITY_MASK` for `sycl`), intersected with any router-level allowed-GPU filter.
+- **Explicit budgets (`resources.ram_mib`, `resources.vram_mib`):** Recorded as estimated memory requirements (`CertaintyEstimated`) for the router ledger. For ledger-tracked CUDA workloads, `ram_mib` overrides the default 256 MiB host RAM overhead. These budgets do not cap the process’s actual usage.
+- **Tensor splitting:** Requires `${TENSOR_SPLIT}` in base arguments, the environment or a `when = "tensor_split"` group. When enabled and router placement spans multiple GPUs, the adapter exposes the primary index via `${MAIN_GPU}` and proportional ratios via `${TENSOR_SPLIT}`.
+- **GPU pinning (`AllowedGPUs`):** Set `resources.gpu_index` **and** wire `${MAIN_GPU}` into base arguments, the environment or a `when = "main_gpu"` group. A fixed device visibility variable alone can affect the child process but does not pin the router ledger.
 - **Per-backend scheduling policy:**
   - **`cpu`:** Ledger-tracked against host RAM using `resources.ram_mib` (or automatic workload estimate when unset). Set `resources.exclusive = true` to require full host exclusivity (`exclusive-all`).
   - **`metal`:** Ledger-tracked against Apple Silicon unified memory (`host-ram`) using `max(vram_mib, ram_mib)` (or automatic estimate). Set `resources.exclusive = true` for `exclusive-all`.
   - **`cuda`:**
-    - Single-GPU placement is **enforceable** only when `${MAIN_GPU}` is wired into `args`, `optional_args` (`when = "main_gpu"`), or `environment` (such as `CUDA_VISIBLE_DEVICES = "${MAIN_GPU}"` or `llama-server` `--split-mode none --main-gpu ${MAIN_GPU}`), **or** a single numeric `CUDA_VISIBLE_DEVICES` index is set in `environment`. Setting `resources.gpu_index` alone without wiring `${MAIN_GPU}` or `CUDA_VISIBLE_DEVICES` does not constrain the child process and therefore falls back to **`exclusive-all`**.
+    - `exclusive = true` reserves the entire router for this workload (`exclusive-all`). Omit the key for automatic placement. With no enforceable `${MAIN_GPU}` or `${TENSOR_SPLIT}` binding, the router also falls back to `exclusive-all`. A configured `gpu_index` specifically requires a `${MAIN_GPU}` binding, for example `CUDA_VISIBLE_DEVICES = "${MAIN_GPU}"`.
     - If GPU placement **is** enforceable and `resources.vram_mib > 0`, the router reserves the GPU using `vram_mib`. By default it uses **`exclusive-gpu`** (reserving one idle GPU exclusively); set `resources.exclusive = false` only if you want shared-GPU ledger-tracked co-residency with that VRAM budget.
     - If GPU placement **is** enforceable without `vram_mib`, GGUF workloads with complete header metadata (`LayerCount`, `KVHeads`, `HeadDim`) use **`exclusive-gpu`** with the automatic GGUF memory estimate; workloads lacking complete GGUF metadata (such as `safetensors` without `vram_mib`) fall back to **`exclusive-all`**.
   - **`vulkan`, `rocm`, `sycl`:** Always **`exclusive-all`** because per-device VRAM is untracked by the router ledger; isolating the external slot keeps managed-engine ledger accounting active for other models.
 
-Use `llmmgr engine external explain <name> <model-ref>` to inspect the exact derived `scheduling policy` before deploying.
+Use `llmmgr engine external explain <name> <model-ref>` to inspect the derived policy. Without a resource ledger, the router promotes `exclusive-gpu` to `exclusive-all`. A preview can show placeholders such as `<router-assigned-gpu>`. Direct `run`, `bench` and `optimize` have no router allocation, so give required placement fields fixed values or move placement arguments into optional groups.
 
 ## Deterministic workload identity and shared executables
 
@@ -322,7 +364,7 @@ Each resolved external engine gets a deterministic 64-character SHA-256 identity
 Because this identity digest is part of the workload's residency key:
 
 - Two external engines that share the same interpreter binary (for example `/usr/bin/python3` or the same venv `python` with different modules or flags for `vllm` and `sglang`) produce distinct digests and **never** collide or share a resident process.
-- Updating `external-engines.toml` or recompiling the binary in place produces a new digest cleanly.
+- Changing a hashed setting or replacing the executable with different contents changes the digest. Editing a description or updating a Python package behind an unchanged interpreter can leave it unchanged. After upgrading a virtual environment, restart affected workloads and use `optimize --force` for fresh measurements.
 
 ## Security and trust boundaries
 
@@ -330,13 +372,14 @@ Because this identity digest is part of the workload's residency key:
 - **Local loopback only:** The external adapter refuses non-loopback bind hosts and refuses non-loopback health check targets.
 - **No shell execution:** Arguments and environment values expand directly without invoking `/bin/sh`.
 - **Process-group and worker cleanup:** External servers are spawned in their own process group (`Setpgid: true`) with the supervisor's worker-group watchdog enabled (and `Pdeathsig: SIGKILL` on Linux). Stopping a workload, crashing, or shutting down `llmmgr` sends `SIGTERM` to the entire process group, waits for the shutdown grace period, and escalates to `SIGKILL` — preventing orphaned vLLM/SGLang worker subprocesses.
-- **No secret persistence & restrictive config permissions:** Secret-looking environment variable keys (`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `API_KEY`, `APIKEY`, `PRIVATE_KEY`, `BEARER`, `CREDENTIAL`, `AUTH`) and forbidden overrides are rejected at validation time, inherited shell secrets are stripped by the sanitized environment, and TUI-saved `external-engines.toml` files are written with `0600` permissions.
+- **Secret filtering and file permissions:** Secret-looking environment variable keys (`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `API_KEY`, `APIKEY`, `PRIVATE_KEY`, `BEARER`, `CREDENTIAL`, `AUTH`) and forbidden overrides are rejected at validation time, inherited shell secrets are stripped by the sanitized environment, and TUI-saved `external-engines.toml` files are written with `0600` permissions.
 
 ## Reload semantics and limitations
 
-- **`SIGHUP` hot reload:** Sending `SIGHUP` to a running `llmmgr serve` process (or pressing `R` in `llmmgr tui`) re-reads `downloadableModels.json` and `external-engines.toml` from a single atomic snapshot, validates everything before swapping, updates the catalog and adapter registry, and prunes stale digest-pinned adapters no longer referenced by the catalog.
+- **`SIGHUP` hot reload:** Sending `SIGHUP` to a running `llmmgr serve` process (or pressing `R` in `llmmgr tui`) re-reads `downloadableModels.json` and `external-engines.toml` using one external configuration snapshot for all catalog entries, updates the catalog and adapter registry, and prunes stale digest-pinned adapters no longer referenced by the catalog.
 - **Last-known-good preservation:** If `external-engines.toml` contains a syntax or validation error on reload, `llmmgr serve` logs a non-fatal warning and keeps the previously working catalog and adapters active.
-- **Existing running slots:** Active HTTP/SSE streams are never interrupted during reload. Running slots keep their digest-pinned immutable adapter until evicted or stopped. Because editing an external engine's definition changes its identity digest, new requests for the updated catalog entry start a fresh instance with the new configuration (evicting or draining the old slot according to scheduling rules).
+- **Unavailable definitions:** An absent file counts as an empty configuration. A removed, disabled or missing executable can leave a catalog ID unprovisioned after a successful reload. On initial startup, invalid external configuration causes a warning and leaves external entries unprovisioned. Check `GET /v1/models` after changes.
+- **Existing running slots:** Active HTTP/SSE streams are never interrupted during reload. Running slots keep their digest-pinned immutable adapter until evicted or stopped. When the identity digest changes, new requests for the updated catalog entry start a fresh instance with the new configuration (evicting or draining the old slot according to scheduling rules).
 - **v1 limitations (explicit non-goals):**
   - Local foreground HTTP servers only — no remote URLs, no daemonizing wrapper scripts.
   - No plugin ABI, no shell hooks, and no custom stop/reload commands.
@@ -352,10 +395,10 @@ Because this identity digest is part of the workload's residency key:
 | Configuration | Signed registry, embedded recipes, or `engine build` | `$XDG_CONFIG_HOME/llm-manager/external-engines.toml` | Ad-hoc CLI flag on a single command |
 | Verification | SHA-256 + Minisign (registry) / pinned recipe hashes + `verify-elf` | Operator-managed (no signature/linkage verification) | Operator-managed (no signature/linkage verification) |
 | Selection | Automatic (`--engine auto`, except `vllm`) or explicit | Explicit only (`external:<name>`) | Explicit single-command bypass |
-| Server types | Compiled-in Go adapters (`llama.cpp`, `ik_llama.cpp`, `mistral.rs`, `vllm`, `seppia`, `sd-server`, etc.) | Any local foreground HTTP server via declarative args/env/health | Assumes `llama-server`-compatible CLI flags and health contract |
+| Server types | Compiled-in Go adapters (`llama.cpp`, `ik_llama.cpp`, `mistral.rs`, `vllm`, `seppia`, `sd-server`, etc.) | Any local foreground HTTP server via declarative args/env/health | Uses the `sd-server` or `seppia` adapter for those binary names, otherwise `llama-server` |
 | Router catalog & `serve` | Full support | Full support (`--engine-policy external:<name>`, `SIGHUP` reload) | Not persisted in catalog |
-| `bench` / `optimize` / TUI | Full support | Full support (server-API `bench`, `optimize`, TUI Engines/Run/Catalog) | Single-run CLI / bench only |
-| Capabilities | Reviewed per adapter/version | Operator-declared assertions | Assumed `llama-server` capabilities |
+| `bench` / `optimize` / TUI | Full support | Full support (server-API `bench`, `optimize`, TUI Engines/Run/Catalog) | `run`, `bench` and `optimize` accept a binary path |
+| Capabilities | Reviewed per adapter/version | Operator-declared assertions | Determined by the selected built-in adapter |
 
 ## CLI and TUI workflow
 
@@ -377,13 +420,45 @@ llmmgr engine external show my-llama --json
 llmmgr engine external explain my-llama mymodel --ctx 8192
 llmmgr engine external explain my-llama mymodel --ctx 8192 --json
 
-# Run, serve, benchmark, and optimize with an external engine
+# Choose a foreground run or a router deployment. Stop it before benchmarking.
 llmmgr run mymodel --engine external:my-llama --ctx 8192 --explain
 llmmgr catalog add mychat mymodel --engine-policy external:my-llama --ctx 8192
+llmmgr catalog list --endpoints --json
 llmmgr serve --host 127.0.0.1 --port 8080
-llmmgr bench mymodel --engine external:my-llama --ctx 8192
-llmmgr optimize mymodel --engine external:my-llama --goal throughput
 ```
+
+### Benchmark and tune an external engine
+
+Use a local model and a server that declares `chat_completions = true` and
+supports streaming `POST /v1/chat/completions`. External engines support the
+server benchmark only. Omit `--llama-bench`, `--engine-bin` and `--variant`.
+Use a positive `--startup-timeout` to override the engine's readiness deadline.
+
+```sh
+llmmgr bench mymodel --engine external:my-llama --ctx 8192 --json
+llmmgr optimize mymodel --engine external:my-llama --goal throughput --force --json
+```
+
+Check workload warnings before parsing benchmark JSON. For example, a
+context size above the trained length can produce a warning line on stdout
+before the record. Preview the same settings with `engine external explain`
+and correct any unintended overrides.
+
+The optimizer tests one external definition at a time. By default it tries
+engine defaults and a flash-attention candidate. The quickstart definition
+has no flash-attention group, so only defaults qualify. Use `--profiles a,b`
+to replace the built-ins with existing profiles. The optimizer filters
+unsupported combinations before measuring and reports skipped named profiles
+on stderr. Inspect `ranked`, `failures` and `recommended` in the JSON report.
+A saved profile holds runtime options. Keep selecting `--engine external:my-llama`
+when reusing it.
+
+Both `bench` and `optimize` fill unset profile options from
+`[engines.<name>.defaults]` before computing the cache key. Explicit profile
+values take precedence. With the same model, engine, hardware and token counts,
+`optimize` can reuse a matching server benchmark. Use `--force` to remeasure.
+Saved winning profiles include the inherited values, so later edits to the
+engine defaults will not change those settings.
 
 ### TUI integration
 
@@ -714,4 +789,4 @@ exclusive = true
 | Python venv fails to find `gcc`, `ninja`, or helper scripts | `SanitizedEnv` does not inherit `PATH`. Explicitly set `VIRTUAL_ENV` and `PATH = "/path/to/venv/bin:/usr/bin:/bin"` under `[engines.<name>.environment]`. |
 | Health check times out or fails with `redirected (HTTP 3xx)` | Verify the server binds `${HOST}:${PORT}` and serves `health.path` with a status in `ready_status` (default `200`, never `3xx`) without redirecting. Raise `health.startup_timeout` (e.g. `"5m"`) for slow cold starts, and check `llmmgr logs <instance>`. |
 | `SIGHUP` reload prints a warning and keeps old config | Fix the TOML or schema error reported by `llmmgr engine external validate`, then send `SIGHUP` again. Invalid reloads never crash `llmmgr serve` or replace the last-known-good catalog. |
-| Router evicts all other models before starting an external GPU engine | The engine is running under `exclusive-all` scheduling (for example `vulkan`/`rocm`/`sycl`, or `cuda` without `${MAIN_GPU}` wired into args/environment or a single-index `CUDA_VISIBLE_DEVICES`, or without `vram_mib` on safetensors). Inspect with `llmmgr engine external explain <name> <model-ref>`, and for CUDA wire `${MAIN_GPU}` (for example `CUDA_VISIBLE_DEVICES = "${MAIN_GPU}"` or `--split-mode none --main-gpu ${MAIN_GPU}`) and configure `resources.vram_mib`. |
+| Router evicts all other models before starting an external GPU engine | The engine is running under `exclusive-all` scheduling (for example `vulkan`/`rocm`/`sycl`, explicit `exclusive = true`, or CUDA without enforceable placement or a safetensors VRAM budget). Inspect with `llmmgr engine external explain <name> <model-ref>`, and for CUDA wire `${MAIN_GPU}` (for example `CUDA_VISIBLE_DEVICES = "${MAIN_GPU}"` or `--split-mode none --main-gpu ${MAIN_GPU}`) and configure `resources.vram_mib`. |

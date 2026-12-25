@@ -39,7 +39,7 @@ For example, `llmmgr catalog list --endpoints --json` might show these paths for
 }
 ```
 
-The TUI **Infer** model picker shows native paths for models discovered on the target. The CLI lists only exposed IDs. An empty array indicates no provisioned routes. The CLI resolves the local catalog and may differ from a running router until [reload](operations.md).
+The TUI **Infer** model picker shows native paths for models discovered on the target. The CLI lists only exposed IDs. An empty array indicates no provisioned routes. The CLI resolves the local catalog and may differ from a running router until [reload](operations.md). A [cluster master](cluster.md#verify-placement) also includes eligible worker routes. Its advertised modalities combine all providers, so verify image support on every replica of a shared chat endpoint.
 
 | POST path | Capability | Output |
 | --- | --- | --- |
@@ -47,9 +47,9 @@ The TUI **Infer** model picker shows native paths for models discovered on the t
 | `/v1/messages` | `anthropic_messages` | Anthropic message JSON or SSE |
 | `/v1/messages/count_tokens` | `anthropic_count_tokens` | Native token count JSON |
 
-The [version matrix](engine-native-matrix.md) distinguishes real inference from source evidence. Adding a capability tag to the catalog cannot enable a route. Unknown builds and embedding-only workloads should be treated as unavailable for these APIs.
+The [version matrix](engine-native-matrix.md) distinguishes real inference from source evidence. Adding a capability tag to the catalog cannot enable a route. Unreviewed managed builds and embedding workloads do not expose these APIs.
 
-For user-managed [external engines](external-engines.md) (`external:<name>`), native routes (`responses`, `anthropic_messages`, and `anthropic_count_tokens`) are enabled solely by operator declarations under `[engines.<name>.capabilities]` in `external-engines.toml` (disabled for embeddings-only engines). `llmmgr` does not probe or verify external routes — declare only the endpoints your server actually implements. When `upstream_model_id` is configured, the router rewrites the top-level `"model"` field to that ID before forwarding.
+For user-managed [external engines](external-engines.md) (`external:<name>`), native routes (`responses`, `anthropic_messages`, and `anthropic_count_tokens`) are enabled solely by operator declarations under `[engines.<name>.capabilities]` in `external-engines.toml` (disabled for embeddings-only engines and entries using `--embeddings`). `llmmgr` does not probe or verify external routes — declare only the endpoints your server actually implements. When `upstream_model_id` is configured, the router rewrites the top-level `"model"` field to that ID before forwarding.
 
 ## Try the endpoints
 

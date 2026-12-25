@@ -37,7 +37,7 @@ func optimizeCommand(app *App, args []string) int {
 	profilesFlag := fs.String("profiles", "", "comma-separated named profiles from profiles.toml to evaluate (default: conservative built-in candidates)")
 	engine := fs.String("engine", "auto", "engine family: auto (all installed managed engines), an explicit name (e.g. llama.cpp), or external:<name>")
 	engineBin := fs.String("engine-bin", "", "external engine binary (absolute path); bypasses registry selection")
-	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default 5m)")
+	startupTimeout := fs.Duration("startup-timeout", 0, "override startup readiness timeout (default 5m for managed engines, health.startup_timeout for external:<name>)")
 	promptTokens := fs.Int("prompt-tokens", 32, "synthetic prompt size in tokens")
 	genTokens := fs.Int("gen-tokens", 32, "generated tokens per completion")
 	runs := fs.Int("runs", 2, "measured iterations (median aggregation)")
@@ -285,7 +285,9 @@ func optimizeEngines(ctx context.Context, app *App, family, engineBin string, se
 func filterExternalOptimizeProfiles(app *App, ext *external.Adapter, base adapters.Workload, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
 	kept := make([]optimizeProfileSet, 0, len(sets))
 	var skippedReasons []string
+	defaults := ext.ExternalConfig().Defaults
 	for _, ps := range sets {
+		ps.opts = workloads.EffectiveExternalOptions(defaults, ps.opts)
 		cand := base
 		cand.Options = ps.opts
 		if err := ext.ValidateWorkloadStatic(cand); err == nil {

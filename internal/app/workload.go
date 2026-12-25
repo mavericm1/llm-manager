@@ -260,7 +260,7 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 	if external.IsExternalAdapter(engineRef.Adapter) {
 		if adapter, lerr := a.LookupAdapter(adapters.Workload{Engine: engineRef}); lerr == nil {
 			if extAdapter, ok := adapter.(*external.Adapter); ok {
-				opts = effectiveExternalOptions(extAdapter.ExternalConfig().Defaults, opts)
+				opts = EffectiveExternalOptions(extAdapter.ExternalConfig().Defaults, opts)
 			}
 		}
 	}

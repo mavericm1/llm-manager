@@ -758,7 +758,9 @@ func (s *Service) optimizeEngines(
 func (s *Service) filterExternalOptimizeProfiles(ext *external.Adapter, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
 	kept := make([]optimizeProfileSet, 0, len(sets))
 	var skippedReasons []string
+	defaults := ext.ExternalConfig().Defaults
 	for _, ps := range sets {
+		ps.opts = workloads.EffectiveExternalOptions(defaults, ps.opts)
 		if ok, reason := externalAdapterSupportsOptions(ext, ps.opts); ok {
 			kept = append(kept, ps)
 		} else {

@@ -1243,6 +1243,7 @@ func TestExternalEngineBenchOptimizeParityAndEngineBinConflict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fake.NewLoader: %v", err)
 	}
+	t.Cleanup(func() { _ = loader.Close() })
 	svc, err := NewService(ServiceConfig{
 		Paths:               paths,
 		Version:             "test",
@@ -1266,6 +1267,15 @@ formats = ["gguf"]
 backend = "cpu"
 upstream_model_id = "upstream-custom-id"
 args = ["--host", "${HOST}", "--port", "${PORT}", "--model", "${MODEL_PATH}"]
+
+[engines.chat-ext.defaults]
+context_size = 512
+parallel_slots = 2
+gpu_layers = 0
+
+[[engines.chat-ext.optional_args]]
+when = "parallel_slots"
+args = ["--parallel", "${PARALLEL_SLOTS}"]
 
 [[engines.chat-ext.optional_args]]
 when = "context_size"
@@ -1381,6 +1391,28 @@ chat_completions = true
 		t.Errorf("bench record GenTokensPerSec = %v, want > 0", rec.Metrics.GenTokensPerSec)
 	}
 
+	// Compare independent measurements so a cache hit cannot hide missing defaults.
+	builtin, err := svc.RunOptimize(ctx, OptimizeOpts{
+		Query: "local:bench-gguf", Engine: "external:chat-ext", Goal: bench.GoalBalanced,
+		PromptTokens: 16, GenTokens: 8, Runs: 1, Force: true, SaveProfileName: "winner",
+	})
+	if err != nil {
+		t.Fatalf("RunOptimize(defaults): %v", err)
+	}
+	if builtin.Recommended == nil {
+		t.Fatalf("no default recommendation: %+v", builtin.Failures)
+	}
+	if got := builtin.Recommended.Record.KeyHash; got != rec.KeyHash {
+		t.Errorf("default candidate key = %s, want benchmark key %s", got, rec.KeyHash)
+	}
+	saved, err := svc.ResolveProfileOptions("winner", adapters.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ContextSize != 512 || saved.ParallelSlots != 2 || saved.GPULayers == nil || *saved.GPULayers != 0 {
+		t.Errorf("saved profile missing external defaults: %+v", saved)
+	}
+
 	// M10: RunOptimize under "" (auto) MUST NOT include external engines.
 	if _, err := svc.RunOptimize(ctx, OptimizeOpts{
 		Query:        "local:bench-gguf",
@@ -1440,6 +1472,9 @@ chat_completions = true
 	}
 	if report.Recommended == nil || report.Recommended.Record.ProfileName != "supported-ctx" {
 		t.Fatalf("RunOptimize recommended = %+v, want profile supported-ctx", report.Recommended)
+	}
+	if o := report.Recommended.Record.Options; o.ContextSize != 2048 || o.ParallelSlots != 2 {
+		t.Errorf("expected named context override and inherited parallel slots, got %+v", o)
 	}
 	if len(report.Ranked) != 1 {
 		t.Fatalf("RunOptimize ranked len = %d, want 1 (unsupported-fa should be filtered out)", len(report.Ranked))

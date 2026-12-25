@@ -228,9 +228,10 @@ with `external:<name>` (for example `--engine external:my-llama` or
   and `linkage = "external"`. They are never signed, checksum-pinned against the
   registry, or checked by `verify-elf`, and they are **never auto-selected**
   under `--engine auto`.
-- **Distinct from `--engine-bin`:** `--engine-bin <path>` is an ad-hoc single-run
-  CLI override that assumes `llama-server`-compatible flags and cannot be
-  persisted as a reusable catalog policy. `external-engines.toml` provides
+- `--engine-bin <path>` selects a binary for one invocation. It uses the
+  `sd-server` or `seppia` adapter for executables with those names and
+  otherwise assumes `llama-server` flags. A catalog policy cannot store this
+  override. `external-engines.toml` provides
   declarative `args`, `optional_args`, sanitized `environment`, `health` checks,
   operator-declared `capabilities`, and `resources` across `run`, `catalog`,
   `serve`, `bench`, `optimize`, and the TUI.

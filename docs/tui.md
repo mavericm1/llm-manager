@@ -180,9 +180,14 @@ The serve form includes cluster role, join URL, host, **tri-state port**
 (`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key and cluster token,
 idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
 max queue, max body MB (the global concurrent body budget follows the
-CLI's 4× rule), max loaded and placement policy. The run form covers every
-`run` flag including `--startup-timeout` and the tri-state `--gpu-layers` /
-`--flash-attention` (unset = engine default).
+CLI's 4× rule), max loaded and placement policy. The Run form includes
+`startup-timeout` and the tri-state `gpu-layers` and `flash-attention` fields
+(unset = engine default).
+
+For external engines, a positive `startup-timeout` in either form overrides
+the [engine readiness deadline](external-engines.md#health-checks). Leaving
+it blank in Run uses the engine deadline. Leaving it blank in Serve inherits
+a positive `router.startup_timeout_seconds` first.
 
 The **Instances (ps)** table unifies three sources: TUI-run engines, the
 router server itself and **external leased processes**. Stopping an
@@ -442,8 +447,10 @@ under `auto`, and cannot be combined with `--engine-bin`). See
 
 ### 6. Catalog — the router-allowed model catalog
 
-Saving a model or changing an engine refreshes the catalog and requests a
-hot reload of the managed router. Existing streams continue uninterrupted.
+Saving a catalog entry or activating a managed engine refreshes the catalog
+and requests a hot reload of the managed router. Editing or toggling an
+external definition refreshes the External view. Press `R` on Dashboard or
+Catalog to apply that change to a running router. Existing streams continue.
 Check **engine ver** in the table or open a model for its resolved engine
 and version.
 
@@ -579,10 +586,16 @@ them automatically on launch.
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by model |
-| `b` | run a benchmark: server-API or `llama-bench` kernel mode, every bench flag (backend, engine/variant/bin, profile, runtime options, prompt/gen tokens, runs, warmup, `--no-save`) |
+| `b` | run a benchmark: server-API or `llama-bench` kernel mode, with engine, profile, runtime settings, prompt/gen tokens, runs, warmup and `--no-save` |
 | `o` | run optimize: goal (`balanced`/`throughput`/`latency`/`memory`), candidate profiles, tokens/runs/warmup, `--save-profile`, `--force` → ranked comparison report |
 | `c` | import a signed community benchmark bundle (bundle + optional Minisign signature) |
 | `Enter` | record detail viewer |
+
+For an external server, enter `external:<name>` in **engine** and leave
+**engine-bin**, **variant** and **llama-bench** empty where shown. Use
+**(any)** or a matching backend. Bench and Optimize require streaming chat
+support and `chat_completions = true`. To override the external startup
+timeout for one measurement, use the CLI's `--startup-timeout`.
 
 ### 10. Config & About
 
@@ -598,8 +611,9 @@ them automatically on launch.
 Use `C` on Config or Dashboard to edit the masked router API key and cluster
 token. Ctrl+S writes them to [credentials.toml](configuration.md#credentialstoml)
 with owner-only permissions. Clear a field to remove that saved value.
-Environment variables take priority. Dashboard `S` overrides apply to one
-launch and leave the file unchanged. The editor warns when credentials
+Environment variables take priority over saved credentials. When stopped,
+Dashboard `S` configures one launch. While running, `S` opens the same
+saved defaults as `C` for the next start. The editor warns when credentials
 are missing for a non-loopback listener or remote master.
 
 The tab shows version/commit/build date, the XDG path layout and the
@@ -657,8 +671,9 @@ Every CLI subcommand is reachable from the TUI:
 - **Same state**: the five schema-1 JSON state files (`knownRecipes.json`,
   `downloadableModels.json`, `modelInventory.json`, `engineList.json`,
   `engineInventory.json`) plus atomic, validated TOML writes for
-  `config.toml`, `aliases.toml` and `profiles.toml`. A TUI session and the
-  CLI are fully interchangeable on the same state home.
+  `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`
+  and optional private `credentials.toml`. For reattachment, provide the
+  running router's API key through the environment or saved credentials.
 - **Strict no-download router**: the TUI's serve catalog resolves with
   `AllowAcquire=false` — exactly like `llmmgr serve`, it never downloads.
 - Non-loopback binds require a bearer API key. Network clusters require

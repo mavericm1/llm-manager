@@ -387,7 +387,7 @@ func (s *Service) ExplainExternalWorkload(
 	expl.Backend = def.Backend
 	expl.Formats = slices.Clone(def.Formats)
 	expl.DeclaredCapabilities = def.Capabilities.DeclaredList()
-	expl.EffectiveOptions = effectiveExternalOptions(def.Defaults, opts)
+	expl.EffectiveOptions = EffectiveExternalOptions(def.Defaults, opts)
 	expl.HealthPath = def.Health.EffectivePath()
 	expl.HealthReadyStatus = def.Health.EffectiveReadyStatus()
 	expl.HealthLoadingStatus = def.Health.EffectiveLoadingStatus()
@@ -533,7 +533,9 @@ func (e ExternalExplanation) FormatText() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func effectiveExternalOptions(def config.ExternalEngineDefaults, opts adapters.RuntimeOptions) adapters.RuntimeOptions {
+// EffectiveExternalOptions fills unset runtime options from an external engine's
+// defaults so workload validation, benchmark keys and saved options agree.
+func EffectiveExternalOptions(def config.ExternalEngineDefaults, opts adapters.RuntimeOptions) adapters.RuntimeOptions {
 	eff := opts
 	if eff.ContextSize == 0 {
 		eff.ContextSize = def.ContextSize

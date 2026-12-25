@@ -19,7 +19,7 @@ generation workloads with the reviewed recipe revisions. Versions use
 | vLLM | v0.34.0, v0.35.0 (r1 and r2) | Source | Source | Source | Source | Unverified |
 | stable-diffusion.cpp | master builds 1288, 1290–1295, 1297–1300 | No | No | No | N/A | N/A |
 | Router test doubles | Synthetic requests | Simulated | Simulated | Simulated | Simulated | Simulated |
-| Other builds or external executables | Any unreviewed version | Unknown | Unknown | Unknown | Unknown | Unknown |
+| Other managed builds or `--engine-bin` executables | Any unreviewed version | Unknown | Unknown | Unknown | Unknown | Unknown |
 
 - **Real** means CPU AVX2 inference or counting through the production router
   and supervisor with `testdata/models/stories260K-f32.gguf`. The
@@ -32,6 +32,11 @@ generation workloads with the reviewed recipe revisions. Versions use
 - **Simulated** covers HTTP forwarding and event framing only. **No** means
   unsupported. **Unknown** builds receive no native route declarations.
   **Unverified** tool behavior carries no promise of a valid tool call.
+
+For [configured external engines](external-engines.md), the operator
+declares Responses, Messages and token counting independently. These
+declarations determine route discovery for generation workloads. Verify
+each route against the actual server before relying on it.
 
 ## Client and tool checks
 

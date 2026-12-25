@@ -52,7 +52,8 @@ join = "http://10.0.0.10:8080"
 Use `role = "master"` or `role = "standalone"` without `join` for other roles.
 For one launch, override the saved role with `--standalone`, `--cluster-master`
 or `--join URL`. A running router keeps its current settings until restart.
-Catalog reload only refreshes the model catalog.
+SIGHUP reloads the local catalog and `external-engines.toml`. Reload each
+changed provider. Restart for changes to roles, binding or credentials.
 
 On **Dashboard** (`1`), press `s` to start with defaults or `S` to configure one
 launch. While running, `S` edits defaults for the next start. Press `c` from Dashboard or Config to open the live monitor. Use `v`
@@ -69,6 +70,10 @@ llmmgr cluster status
 llmmgr cluster status --address 10.0.0.10:8080 --json
 ```
 
+A one-time launch key is unavailable to a later `cluster status` command or
+a reattached TUI. Supply the running router's API key in the environment or
+private file. The cluster token is for membership only.
+
 The monitor requests `GET /metrics?format=json&cluster=1` on the same host.
 Remote metrics requests and ordinary API discovery omit node addresses.
 Updates reflect the most recent worker report.
@@ -76,11 +81,36 @@ Updates reflect the most recent worker report.
 ## What to expect
 
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.
-- Replicas share an exact public ID and normalized content digest (computed from member roles, sizes, and SHA-256 hashes without host-local symlink targets, using GGUF basenames when unique and preserving relative paths for safetensors or colliding GGUF names). Local store and residency digests remain unchanged. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID from clients. The CLI and TUI mark it as `conflict`. Select it in the TUI model list to see which workers disagree.
-- The master filters by endpoint, favors ready replicas, then pending loads, then empty nodes, then nodes with spare capacity. It uses reported load and outstanding requests to break ties. Each node retains its own queue, memory limits, idle timeout and eviction policy. Reports are snapshots, so a node may still queue or reject a request. Keep context sizes and input capabilities consistent for replicas serving the same endpoint.
-- Both the master and worker enforce their own body limits and concurrent body budgets. For remote inference and Realtime upgrades, the master bounds the wait for worker response headers using its load timeout (plus up to 10 seconds) without capping active stream duration. Allow enough time on the master for worker cold starts.
+- Replicas share an exact public ID and normalized content digest (computed from member roles, sizes, and SHA-256 hashes without host-local symlink targets, using GGUF basenames when unique within each role and preserving relative paths for safetensors or colliding GGUF names). Local store and residency digests remain unchanged. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID from clients. The CLI and TUI mark it as `conflict`. Select it in the TUI model list to see which workers disagree.
+- The master filters by endpoint, favors ready replicas, then pending loads, then empty nodes, then nodes with spare capacity. It uses reported load and outstanding requests to break ties. Each node retains its own queue, memory limits, idle timeout and eviction policy. Reports are snapshots, so a node may still queue or reject a request. Discovery combines capabilities across providers. A chat endpoint on a text-only replica can receive image requests if another replica advertises vision. Keep input capabilities and context limits consistent or assign separate IDs.
+- Both the master and worker enforce their own body limits and concurrent body budgets.
+- For a forwarded POST, the master waits for worker response headers for the load timeout plus up to 10 seconds. Allow time for cold starts and prompt processing. If the wait expires, the master drops the worker and returns `504 upstream_timeout` without retrying. The worker may already have processed the request.
+- A remote Realtime upgrade has a header deadline of the load timeout plus 10 seconds. A handshake timeout returns `502 upstream_error`. Neither header deadline limits an active stream.
 - Workers renew every five seconds and signal catalog and residency changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
 - A failed TCP dial for an inference POST removes the stale worker and permits one more attempt with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
 - The master is a single point of access. If it goes down, direct worker APIs remain available. Start the master again at the same address to restore the combined endpoint.
 
-To check placement, load model A on the master before joining an empty worker. Give both machines model B, then request B from the master. Check each router's own `/v1/models` and `/metrics` for residency and local engine activity. A should stay loaded on the master while B starts on the worker. Stop the worker and confirm that any worker-only IDs disappear.
+## Verify placement
+
+Run `llmmgr cluster status --json` on the master. Its `/v1/models` response
+reports the best available status across the cluster. A model shown as
+`ready` may be running entirely on a worker.
+
+| Field | Interpretation |
+| --- | --- |
+| `models[].providers` | Eligible nodes, including unloaded copies. `local` means the master. |
+| `models[].ready` | Nodes with a ready copy at the last update. An empty list means no ready copy. |
+| `models[].conflicts` | Workers with incompatible offers when no local offer resolves the conflict. |
+| `registered` | On a worker, `true` confirms membership. The field is absent when false. |
+
+For a placement test, give both nodes model B and load model A on the
+master before joining an empty worker. Request B through the master.
+Check that A still lists `local` under `ready` and B lists the worker's
+address. After a clean worker shutdown, worker-only IDs should disappear
+and B should still list `local` under `providers`.
+
+For a conflict, compare member roles, paths, sizes and hashes from
+`llmmgr inspect REF --json` on each provider. Different local set digests
+alone do not prove the weights differ. A worker that changes weights
+between selection and admission can return `409 model_changed`. Refresh
+discovery and verify the intended weights before sending another request.
