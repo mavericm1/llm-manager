@@ -305,9 +305,10 @@ func (m *Model) viewConfig() string {
 	p := m.svc.Paths()
 	cfg := m.svc.GetConfig()
 	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role.Normalized(), cfg.Router.Bind, cfg.Router.MaxLoaded)
-	if cfg.Cluster.Role == config.ClusterRoleMaster {
+	switch cfg.Cluster.Role {
+	case config.ClusterRoleMaster:
 		fmt.Fprintf(&b, "  cluster.replicate_on_busy: %t\n", cfg.Cluster.ReplicateOnBusy)
-	} else if cfg.Cluster.Role == config.ClusterRoleWorker {
+	case config.ClusterRoleWorker:
 		fmt.Fprintf(&b, "  cluster.join: %s\n", cfg.Cluster.Join)
 	}
 	fmt.Fprintf(&b, "  %s\n\n", m.savedCredentialNote(cfg))
