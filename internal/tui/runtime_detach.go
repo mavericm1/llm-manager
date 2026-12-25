@@ -51,7 +51,7 @@ func (s ReattachSummary) Empty() bool {
 func (s ReattachSummary) Summary() string {
 	var parts []string
 	if s.Server != nil {
-		parts = append(parts, fmt.Sprintf("server http://%s (pid %d)", s.Server.Address, s.Server.PID))
+		parts = append(parts, fmt.Sprintf("server · Bind: %s (pid %d)", s.Server.Address, s.Server.PID))
 	}
 	if len(s.Runs) > 0 {
 		parts = append(parts, fmt.Sprintf("%d model run(s)", len(s.Runs)))
@@ -104,7 +104,7 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 			}
 			r.mu.Unlock()
 			if summary.Server != nil {
-				r.emit(EventServer, fmt.Sprintf("reattached to router server http://%s (pid %d)", sess.Address, sess.PID), "")
+				r.emit(EventServer, fmt.Sprintf("reattached to router server · Bind: %s (pid %d)", sess.Address, sess.PID), "")
 			}
 
 		case SessionKindRun:
@@ -231,9 +231,9 @@ func (r *RuntimeManager) ActiveSummary() string {
 	if r.serverRunning {
 		switch {
 		case r.detachedServer != nil:
-			parts = append(parts, fmt.Sprintf("router server http://%s (pid %d)", r.detachedServer.Address, r.detachedServer.PID))
+			parts = append(parts, fmt.Sprintf("router server · Bind: %s (pid %d)", r.detachedServer.Address, r.detachedServer.PID))
 		case r.ln != nil:
-			parts = append(parts, fmt.Sprintf("router server http://%s", r.ln.Addr().String()))
+			parts = append(parts, fmt.Sprintf("router server · Bind: %s", r.ln.Addr().String()))
 		default:
 			parts = append(parts, "router server")
 		}
@@ -427,8 +427,11 @@ func (r *RuntimeManager) startDetachedServer(
 		}
 	}()
 
-	r.emit(EventServer, fmt.Sprintf("server started on http://%s (pid %d; %d catalog model(s), %d provisioned)",
-		boundAddr, pid, total, prov), "")
+	counts := "metrics unavailable"
+	if metrics.MaxLoaded != 0 {
+		counts = fmt.Sprintf("%d local catalog model(s), %d provisioned", total, prov)
+	}
+	r.emit(EventServer, fmt.Sprintf("server started · Bind: %s (pid %d; %s)", boundAddr, pid, counts), "")
 	return nil
 }
 
