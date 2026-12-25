@@ -356,6 +356,7 @@ func (m *Model) probeServer() tea.Cmd {
 		return nil
 	}
 	rt := m.rt
+	listener := m.server
 	return m.startJob("probe", func(ctx context.Context, _ jobEmitter) (any, error) {
 		health, herr := rt.ProbeServer(ctx, "/healthz")
 		models, merr := rt.ProbeServer(ctx, "/v1/models")
@@ -370,7 +371,12 @@ func (m *Model) probeServer() tea.Cmd {
 		}
 		return strings.Join(parts, "\n"), nil
 	}, func(value any, err error) tea.Cmd {
+		m.refreshServerStatus()
+		if !listener.sameListener(m.server) {
+			return nil
+		}
 		if err != nil {
+			m.dash.probe = ""
 			m.setStatusErr("probe: %v", err)
 			return nil
 		}

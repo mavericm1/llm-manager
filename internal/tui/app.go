@@ -256,8 +256,16 @@ func (m *Model) NotifyReattached(summary ReattachSummary) {
 	m.setStatus("%s", msg)
 }
 
+func (s ServerStatus) sameListener(other ServerStatus) bool {
+	return s.Running && other.Running && s.Address == other.Address && s.StartedAt.Equal(other.StartedAt)
+}
+
 func (m *Model) refreshServerStatus() {
-	m.server = m.rt.ServerStatus()
+	current := m.rt.ServerStatus()
+	if !current.sameListener(m.server) {
+		m.dash.probe = ""
+	}
+	m.server = current
 	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
 }
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/router"
 )
@@ -151,5 +152,34 @@ func TestRouterInterfacePriority(t *testing.T) {
 	want := []clientURL{{"Local", "http://127.0.0.1:12345"}, {"LAN", "http://192.168.1.2:12345"}, {"Tailscale", "http://100.80.1.2:12345"}, {"LAN", "http://203.0.113.1:12345"}}
 	if got := routerURLs("0.0.0.0:12345", ips); !slices.Equal(got, want) {
 		t.Fatal(got)
+	}
+}
+
+func TestProbeBelongsToListener(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.rt.serverRunning = true
+	m.rt.ln = displayListener{}
+	m.refreshServerStatus()
+	m.dash.probe = "healthz: HTTP 200"
+	m.refreshServerStatus()
+	if m.dash.probe == "" {
+		t.Fatal("ordinary refresh lost probe")
+	}
+	// Simulate a restart at the same address before the probe completes.
+	_ = m.probeServer()
+	defer m.jobs.CancelAll()
+	m.rt.startedAt = time.Now()
+	m.refreshServerStatus()
+	if m.dash.probe != "" {
+		t.Fatal("restart retained previous probe")
+	}
+	if len(m.pending) != 1 {
+		t.Fatal("expected one pending probe")
+	}
+	for _, complete := range m.pending {
+		complete("stale", nil)
+	}
+	if m.dash.probe != "" {
+		t.Fatal("late probe reached replacement listener")
 	}
 }
