@@ -4,9 +4,34 @@ import (
 	"encoding/hex"
 	"maps"
 	"net/http"
+	"path"
+	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+// clusterDigest returns a portable content digest for cross-node replica
+// matching so identical weights imported via symlinks from different local
+// paths (or pulled from Hub vs imported locally) match across machines.
+func clusterDigest(w adapters.Workload) string {
+	if len(w.ModelSet.Members) > 0 {
+		members := make([]store.FileMember, len(w.ModelSet.Members))
+		for i, m := range w.ModelSet.Members {
+			m.SymlinkTarget = ""
+			if w.ModelSet.Format == "gguf" {
+				m.RelativePath = path.Base(filepath.ToSlash(m.RelativePath))
+			}
+			members[i] = m
+		}
+		if d, err := store.ComputeSetDigest(members); err == nil {
+			return d
+		}
+	}
+	return w.ModelSet.SetDigest
+}
 
 // Only public discovery metadata, identity and scheduling hints cross
 // the wire. CatalogEntry itself contains sensitive local paths and options.
@@ -60,7 +85,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 		if len(model.Endpoints)+len(model.Operations) == 0 {
 			continue
 		}
-		o := offer{Model: model, Digest: e.Workload.ModelSet.SetDigest}
+		o := offer{Model: model, Digest: clusterDigest(e.Workload)}
 		if s.placementHint(e, &o) {
 			state.Models[e.PublicID] = o
 		}
@@ -75,7 +100,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	}
 	for _, slot := range s.slots {
 		if state.resident != nil {
-			state.resident[assignment{id: slot.workload.PublicModelID, digest: slot.workload.ModelSet.SetDigest}] = true
+			state.resident[assignment{id: slot.workload.PublicModelID, digest: clusterDigest(slot.workload)}] = true
 		}
 		state.Busy += slot.inFlight
 	}
@@ -256,7 +281,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 			return
 		}
-		if c != nil && r.Pattern == route.method()+" "+clusterPath+route.path && (!entry.Provisioned || r.Header.Get(digestHeader) != entry.Workload.ModelSet.SetDigest) {
+		if c != nil && r.Pattern == route.method()+" "+clusterPath+route.path && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
 			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
 			return
 		}

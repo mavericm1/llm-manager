@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 const joinSecret = "test-group-key"
@@ -629,5 +630,55 @@ func TestClusterDrainNotification(t *testing.T) {
 	p := provider{node: &peer{state: state}, offer: state.Models["a"]}
 	if priority, _ := worker.cluster.score(p); priority != 6 {
 		t.Fatal("draining replica still preferred")
+	}
+}
+
+func TestClusterDigestMatchesAcrossSymlinkPaths(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	sha := strings.Repeat("c", 64)
+	makeSymlinkEntry := func(publicID, relPath, symlinkTarget string) CatalogEntry {
+		e := nativeEntry(t, publicID, 0)
+		members := []store.FileMember{{
+			Role:          "model",
+			RelativePath:  relPath,
+			Size:          12345,
+			SHA256:        sha,
+			SymlinkTarget: symlinkTarget,
+		}}
+		d, err := store.ComputeSetDigest(members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Workload.ModelSet.Format = "gguf"
+		e.Workload.ModelSet.Members = members
+		e.Workload.ModelSet.SetDigest = d
+		return e
+	}
+	masterEntry := makeSymlinkEntry("shared", "model.gguf", "/mnt/storage/models/model.gguf")
+	workerEntry := makeSymlinkEntry("shared", "Q4_K_M/model.gguf", "/home/user/models/model.gguf")
+	if masterEntry.Workload.ModelSet.SetDigest == workerEntry.Workload.ModelSet.SetDigest {
+		t.Fatal("expected distinct local store SetDigests for different symlink targets")
+	}
+	master, front := testRouter(t, masterConfig(), loader, masterEntry, nativeEntry(t, "busy", 0))
+	worker, back := testRouter(t, workerConfig(front), loader, workerEntry)
+	joinWorker(t, worker, back)
+	st := master.ClusterStatus()
+	foundTwo := false
+	for _, m := range st.Models {
+		if m.ID == "shared" && len(m.Providers) == 2 {
+			foundTwo = true
+		}
+	}
+	if !foundTwo {
+		t.Fatalf("expected 2 providers for shared symlink replica, got %+v", st.Models)
+	}
+	// Occupy master so "shared" must route to the idle worker and pass digest check.
+	clusterChat(t, front, "busy", http.StatusOK)
+	clusterChat(t, front, "shared", http.StatusOK)
+	if worker.sched.statusFor(workerEntry) != StatusReady {
+		t.Fatal("expected shared request to load on the idle worker")
+	}
+	if master.sched.statusFor(masterEntry) == StatusReady {
+		t.Fatal("master unexpectedly evicted busy model for shared")
 	}
 }
