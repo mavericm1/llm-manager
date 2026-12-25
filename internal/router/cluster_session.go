@@ -72,7 +72,7 @@ func bodySessionHint(model string, body []byte) affinityHint {
 	h := sha256.New()
 	h.Write([]byte(affinitySalt + "chat\x00" + model + "\x00"))
 	for _, system := range []jsontext.Value{f["system"], f["instructions"]} {
-		if system != nil && !hashText(h, system) {
+		if system != nil && system.Kind() != 'n' && !hashText(h, system) {
 			return affinityHint{}
 		}
 	}

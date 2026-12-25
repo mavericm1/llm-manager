@@ -122,6 +122,8 @@ func TestSessionHint(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":"` + large + `"}]}`,
+		`{"instructions":null,"input":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
+		`{"system":null,"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]},{"role":"assistant","content":"hi"}]}`,
 	} {
 		if sessionHint(req, "a", []byte(body)) != next {
