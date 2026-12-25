@@ -26,6 +26,7 @@ const (
 	clusterPath       = "/internal/cluster/v1"
 	heartbeatInterval = 5 * time.Second
 	peerLifetime      = 3 * heartbeatInterval
+	originHeader      = "X-Llmmgr-Router-ID"
 	digestHeader      = "X-Llmmgr-Model-Digest"
 )
 
@@ -41,6 +42,7 @@ type ClusterConfig struct {
 }
 
 type cluster struct {
+	origin     string // public identifier for matching pending work, never a credential
 	registered bool
 	cfg        ClusterConfig
 	session    string
@@ -139,6 +141,7 @@ func newCluster(cfg ClusterConfig, host, apiKey string) (*cluster, error) {
 	cfg.Join = strings.TrimSuffix(cfg.Join, "/")
 	c := &cluster{cfg: cfg}
 	if cfg.aggregates() {
+		c.origin = rand.Text()
 		c.peers = make(map[string]*peer)
 		c.verifying = make(map[string]*heartbeat)
 		c.pending = make(map[assignment]int)
@@ -179,7 +182,7 @@ func (rt *Router) registerCluster() {
 	}
 	rt.mux.HandleFunc("GET "+clusterPath+"/state", clusterAuth(c.session, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(rt.localState(rt.catalog.List()))
+		_ = json.NewEncoder(w).Encode(rt.stateFor(rt.catalog.List(), r.Header.Get(originHeader)))
 	}))
 }
 
@@ -212,49 +215,80 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode == http.StatusNoContent
 	}
-	var peers []string
+	targets := []string{c.cfg.Join}
 	if c.cfg.MeshPeers != "" {
-		peers, _ = config.ParseMeshPeers(c.cfg.MeshPeers) // validated by newCluster
+		targets, _ = config.ParseMeshPeers(c.cfg.MeshPeers)
 	}
-	send := func(ctx context.Context, method string) bool {
-		if c.cfg.MeshPeers == "" {
-			return sendTo(ctx, method, c.cfg.Join)
-		}
-		// Bound each round by the slowest peer, even during graceful leave.
-		results := make(chan bool, len(peers))
-		for _, origin := range peers {
-			go func() { results <- sendTo(ctx, method, origin) }()
-		}
-		all := true
-		for range peers {
-			if !<-results {
-				all = false
+	// Serialize renewals per destination, independently of other peers.
+	// A buffered signal preserves one update while a callback is in flight.
+	type result struct {
+		index  int
+		online bool
+	}
+	results := make(chan result)
+	changes := make([]chan struct{}, len(targets))
+	var wg sync.WaitGroup
+	for i, origin := range targets {
+		changed := make(chan struct{}, 1)
+		changes[i] = changed
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				leave, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				sendTo(leave, http.MethodDelete, origin)
+			}()
+			for ctx.Err() == nil {
+				ok := sendTo(ctx, http.MethodPost, origin)
+				select {
+				case results <- result{i, ok}:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					return
+				}
 			}
-		}
-		return all
+		}()
 	}
+	defer wg.Wait()
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
-	var online, reported bool
+	online := make(map[int]bool)
+	var reported, last bool
 	for {
-		ok := send(ctx, http.MethodPost)
-		c.mu.Lock()
-		c.registered = ok
-		c.mu.Unlock()
-		if ctx.Err() == nil && (!reported || ok != online) && report != nil {
-			report(ok)
-		}
-		online, reported = ok, true
 		select {
 		case <-ctx.Done():
-			leave, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			send(leave, http.MethodDelete)
 			return
+		case res := <-results:
+			online[res.index] = res.online
+			all := len(online) == len(targets)
+			if !all && res.online {
+				continue
+			}
+			for _, ok := range online {
+				all = all && ok
+			}
+			c.mu.Lock()
+			c.registered = all
+			c.mu.Unlock()
+			if ctx.Err() == nil && (!reported || all != last) && report != nil {
+				report(all)
+			}
+			reported, last = true, all
+			continue
 		case <-ticker.C:
 		case <-c.changed:
-			// Batch bursts of residency and request updates.
 			time.Sleep(50 * time.Millisecond)
+		}
+		for _, changed := range changes {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -322,6 +356,9 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Session)
+	if c.origin != "" {
+		req.Header.Set(originHeader, c.origin)
+	}
 	resp, err := rt.transport.RoundTrip(req)
 	if err != nil {
 		http.Error(w, "worker unreachable", http.StatusBadGateway)

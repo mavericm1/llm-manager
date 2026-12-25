@@ -55,19 +55,22 @@ func clusterDigest(w adapters.Workload) string {
 type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
-	resident   map[assignment]bool
-	MaxLoaded  int              `json:"max_loaded"`
-	Queued     int              `json:"queued"`
-	Models     map[string]offer `json:"models"`
-	Occupied   int              `json:"occupied"`
-	Busy       int              `json:"busy"`
-	DirectBusy int              `json:"direct_busy,omitempty"`
+	resident    map[assignment]bool
+	MaxLoaded   int              `json:"max_loaded"`
+	Queued      int              `json:"queued"`
+	Models      map[string]offer `json:"models"`
+	Occupied    int              `json:"occupied"`
+	Busy        int              `json:"busy"`
+	OriginAware bool             `json:"origin_aware,omitempty"`
+	OriginBusy  int              `json:"origin_busy,omitempty"`
+	DirectBusy  int              `json:"direct_busy,omitempty"`
 }
 
 type offer struct {
 	// Older workers omit these hints. Zero slots means engine-managed concurrency.
 	ParallelSlots  int            `json:"parallel_slots,omitempty"`
 	Requests       int            `json:"requests,omitempty"`
+	OriginRequests int            `json:"origin_requests,omitempty"`
 	DirectRequests int            `json:"direct_requests,omitempty"`
 	Model          modelEntryJSON `json:"model"`
 	Digest         string         `json:"digest"`
@@ -77,11 +80,11 @@ type offer struct {
 }
 
 func (n nodeState) valid() bool {
-	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.DirectBusy < 0 || n.DirectBusy > n.Busy || n.MaxLoaded < 0 {
+	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.DirectBusy < 0 || n.DirectBusy > n.Busy || n.OriginBusy < 0 || n.OriginBusy > n.Busy-n.DirectBusy || n.MaxLoaded < 0 {
 		return false
 	}
 	for id, o := range n.Models {
-		if o.ParallelSlots < 0 || o.DirectRequests < 0 || o.DirectRequests > o.Requests || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
+		if o.ParallelSlots < 0 || o.DirectRequests < 0 || o.DirectRequests > o.Requests || o.OriginRequests < 0 || o.OriginRequests > o.Requests-o.DirectRequests || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
 			return false
 		}
 		if _, err := hex.DecodeString(o.Digest); err != nil {
@@ -97,8 +100,13 @@ func (n nodeState) valid() bool {
 }
 
 func (rt *Router) localState(entries []CatalogEntry) nodeState {
+	return rt.stateFor(entries, "")
+}
+
+// Only report the requesting router's share of the current load.
+func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 	s := rt.sched
-	state := nodeState{Models: make(map[string]offer)}
+	state := nodeState{OriginAware: origin != "" && rt.cluster != nil && rt.cluster.cfg.MeshPeers != "", Models: make(map[string]offer)}
 	now := time.Now().Unix()
 	for _, e := range entries {
 		if !e.Provisioned || e.Downloading {
@@ -109,7 +117,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 			continue
 		}
 		o := offer{Model: model, Digest: clusterDigest(e.Workload)}
-		if s.placementHint(e, &o) {
+		if s.placementHint(e, &o, origin) {
 			state.Models[e.PublicID] = o
 		}
 	}
@@ -121,6 +129,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	// Count at the scheduler level, since multiple aliases can share a slot.
 	for _, g := range s.groups {
 		state.DirectBusy += g.directWaiters()
+		state.OriginBusy += g.originWaiters(origin)
 	}
 	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		state.resident = make(map[assignment]bool, len(s.slots))
@@ -131,6 +140,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 		}
 		state.Busy += slot.inFlight
 		state.DirectBusy += slot.directInFlight
+		state.OriginBusy += slot.byOrigin[origin]
 	}
 	s.mu.Unlock()
 	return state
@@ -147,9 +157,22 @@ func (g *waitGroup) directWaiters() int {
 	return count
 }
 
+func (g *waitGroup) originWaiters(origin string) int {
+	if origin == "" {
+		return 0
+	}
+	count := 0
+	for _, w := range g.waiters {
+		if w.origin == origin {
+			count++
+		}
+	}
+	return count
+}
+
 // A hint is advisory. Admission always rechecks capacity on the serving
 // node under the scheduler lock, including exclusive external engines.
-func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
+func (s *scheduler) placementHint(e CatalogEntry, o *offer, origin string) bool {
 	key := e.Workload.ResidencyKey()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -157,10 +180,12 @@ func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
 	if g := s.groupByKey[key]; g != nil {
 		o.Requests = len(g.waiters)
 		o.DirectRequests = g.directWaiters()
+		o.OriginRequests = g.originWaiters(origin)
 	}
 	if slot := s.slots[key]; slot != nil {
 		o.Requests += slot.inFlight
 		o.DirectRequests += slot.directInFlight
+		o.OriginRequests += slot.byOrigin[origin]
 		o.Draining = slot.draining || slot.state == slotStopping
 		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
 		return true
@@ -313,17 +338,19 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 			occupied++
 		}
 	}
-	// On the local mesh node pending assignments overlap direct clients.
-	// Add only inbound handoffs to those assignments.
+	// Add pending work only to demand outside this router. On a local
+	// mesh node our assignments overlap direct clients. On another mesh
+	// node they overlap only handoffs from us, never a third router.
+	// Legacy workers report direct demand or omit it (zero).
+	otherBusy, otherRequests := n.DirectBusy, p.offer.DirectRequests
 	if p.node.address == "" && c.cfg.MeshPeers != "" {
-		n.DirectBusy = n.Busy - n.DirectBusy
-		p.offer.DirectRequests = p.offer.Requests - p.offer.DirectRequests
+		otherBusy, otherRequests = n.Busy-n.DirectBusy, p.offer.Requests-p.offer.DirectRequests
+	} else if n.OriginAware {
+		otherBusy, otherRequests = n.Busy-n.OriginBusy, p.offer.Requests-p.offer.OriginRequests
 	}
-	load = max(sent+n.DirectBusy, n.Busy)
-	// Only forwarded requests overlap the master's pending assignments.
-	// Older workers omit DirectRequests, preserving the original estimate.
+	load = max(sent+otherBusy, n.Busy)
 	pending := c.pending[p.key()]
-	demand := max(pending+p.offer.DirectRequests, p.offer.Requests)
+	demand := max(pending+otherRequests, p.offer.Requests)
 	full := c.cfg.ReplicateOnBusy && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:

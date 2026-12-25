@@ -102,17 +102,30 @@ func (c RouterConfig) APIKey(override string) string {
 // ParseMeshPeers validates all destinations before sending any credential.
 func ParseMeshPeers(raw string) ([]string, error) {
 	peers := strings.Split(raw, ",")
-	seen := map[string]bool{}
+	type destination struct {
+		scheme, host string
+		port         int
+	}
+	seen := map[destination]bool{}
 	for i, v := range peers {
 		origin := strings.TrimSpace(v)
 		if err := ValidateClusterJoinURL("cluster.mesh_peers", origin); err != nil {
 			return nil, err
 		}
 		origin = strings.TrimSuffix(origin, "/")
-		if seen[origin] {
+		u, _ := url.Parse(origin) // validated above
+		port, _ := strconv.Atoi(u.Port())
+		if port == 0 {
+			port = 80
+			if u.Scheme == "https" {
+				port = 443
+			}
+		}
+		key := destination{u.Scheme, strings.ToLower(u.Hostname()), port}
+		if seen[key] {
 			return nil, errors.New("duplicate mesh peer")
 		}
-		seen[origin] = true
+		seen[key] = true
 		peers[i] = origin
 	}
 	return peers, nil

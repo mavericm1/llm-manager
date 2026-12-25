@@ -81,10 +81,13 @@ func (p *peer) target(id string) proxyTarget {
 	}
 }
 
-func (t proxyTarget) authorize(h http.Header) {
+func (t proxyTarget) authorize(h http.Header, c *cluster) {
 	if t.session != "" {
 		h.Set("Authorization", "Bearer "+t.session)
 		h.Set(digestHeader, t.digest)
+		if c.origin != "" {
+			h.Set(originHeader, c.origin)
+		}
 	}
 }
 
@@ -173,7 +176,7 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 			outReq.Header.Add(key, v)
 		}
 	}
-	dest.authorize(outReq.Header)
+	dest.authorize(outReq.Header, rt.cluster)
 	// Hold a remote request's body budget across TCP dial so a dial failure can
 	// reuse the same bounded bytes on a fallback node; WroteRequest releases it
 	// immediately once transmitted.

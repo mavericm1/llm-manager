@@ -112,7 +112,8 @@ func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formMo
 	if router.ValidateBindPolicy(host, c.APIKey) != nil {
 		missing = append(missing, "router API key")
 	}
-	if cluster.NeedsToken(host) && c.ClusterToken == "" {
+	networkRole := cfg.Cluster.Role.IsClustered() && !router.IsLoopbackHost(host)
+	if (networkRole || cluster.NeedsToken(host)) && c.ClusterToken == "" {
 		missing = append(missing, "cluster token")
 	}
 	if len(missing) > 0 {

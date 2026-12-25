@@ -1735,11 +1735,104 @@ func TestMeshValidation(t *testing.T) {
 		{MeshPeers: "http://localhost:1/", Master: true},
 		{MeshPeers: "http://localhost:1", Join: "http://localhost:2"},
 		{MeshPeers: "http://localhost:1,http://localhost:1/"},
+		{MeshPeers: "http://LOCALHOST:8080,http://localhost:8080"},
+		{MeshPeers: "http://localhost:80,http://localhost"},
+		{MeshPeers: "https://localhost,HTTPS://localhost:443/"},
 		{MeshPeers: "http://localhost:1,https://user@localhost"},
 		{MeshPeers: "http://localhost:1,"},
 	} {
 		if cfg.Validate("127.0.0.1", "") == nil {
 			t.Fatalf("accepted invalid config %+v", cfg)
 		}
+	}
+}
+
+func TestMeshDemandByOrigin(t *testing.T) {
+	entry := nativeEntry(t, "shared", 0)
+	entry.Workload.Options.ParallelSlots = 3
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: "http://localhost:9000", ReplicateOnBusy: true}}, loader, entry)
+	for _, opts := range []admissionOptions{{forwarded: true, origin: "a"}, {forwarded: true, origin: "c"}} {
+		lease, err := rt.sched.acquire(t.Context(), entry, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+	}
+	c := rt.cluster
+	for _, tc := range []struct {
+		origin, address string
+		pending, rank   int
+	}{
+		{"a", "peer", 1, preferReady}, // A's assignment was already reported.
+		{"a", "peer", 2, preferQueue}, // C's handoff plus two assignments from A.
+		{"b", "peer", 1, preferQueue}, // Both reported handoffs came from other routers.
+		{"", "", 1, preferQueue},      // Both handoffs are inbound to this node.
+	} {
+		state := rt.stateFor([]CatalogEntry{entry}, tc.origin)
+		p := provider{node: &peer{address: tc.address, state: state}, offer: state.Models["shared"]}
+		c.pending[p.key()] = tc.pending
+		if rank, load := c.score(p, false, true); rank != tc.rank || rank == preferQueue && load != 0 {
+			t.Fatalf("%+v: rank=%d load=%d", tc, rank, load)
+		}
+	}
+	// A local client now occupies the last slot. Its pending assignment
+	// must not count again on top of the two inbound handoffs.
+	direct := awaitLease(t, acquireAsync(t, rt, entry, true))
+	defer direct.Release()
+	state := rt.localState([]CatalogEntry{entry})
+	local := provider{node: &peer{state: state}, offer: state.Models["shared"]}
+	if rank, depth := c.score(local, false, true); rank != preferQueue || depth != 0 {
+		t.Fatalf("mixed local and forwarded requests: rank=%d depth=%d", rank, depth)
+	}
+}
+
+func TestMeshSlowPeerDoesNotDelayUpdates(t *testing.T) {
+	blocked := make(chan struct{})
+	started := make(chan struct{}, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			started <- struct{}{}
+			<-blocked
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer slow.Close()
+	updates := make(chan struct{}, 2)
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			updates <- struct{}{}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer fast.Close()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, srv := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: slow.URL + "," + fast.URL}}, loader)
+	stop := rt.StartWorker(t.Context(), srv.Listener.Addr().(*net.TCPAddr).Port, nil)
+	defer stop()
+	defer close(blocked)
+	for i, ch := range []chan struct{}{started, updates, updates} {
+		if i == 2 {
+			rt.sched.notifyChange()
+		}
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing heartbeat %d", i)
+		}
+	}
+}
+
+func TestMeshRejectsSelfRegistration(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, srv := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: "http://localhost:9000"}}, loader)
+	payload, _ := json.Marshal(heartbeat{Session: rt.cluster.session, Port: srv.Listener.Addr().(*net.TCPAddr).Port})
+	resp, err := srv.Client().Post(srv.URL+clusterPath+"/heartbeat", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 409 || len(rt.ClusterStatus().Nodes) != 1 {
+		t.Fatal(resp.Status)
 	}
 }

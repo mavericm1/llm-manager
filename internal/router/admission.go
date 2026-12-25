@@ -24,12 +24,16 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 var errNotLoaded = errors.New("model not loaded")
 
 type admissionOptions struct {
+	origin     string
 	noAutoload bool
 	forwarded  bool // authenticated internal route, never a client-supplied header
 }
 
 func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, opts admissionOptions) (*Lease, error) {
 	key := entry.Workload.ResidencyKey()
+	if !opts.forwarded || s.cfg.Cluster.MeshPeers == "" || len(opts.origin) > 64 {
+		opts.origin = ""
+	}
 	directWorker := (s.cfg.Cluster.Join != "" || s.cfg.Cluster.MeshPeers != "") && !opts.forwarded
 
 	s.mu.Lock()
@@ -43,7 +47,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, opts admiss
 	slot := s.slots[key]
 	ready := slot.isReady()
 	if ready && slot.hasCapacity() {
-		lease := s.leaseLocked(slot, directWorker)
+		lease := s.leaseLocked(slot, directWorker, opts.origin)
 		s.notifySlotChange(slot.workload.Options.ParallelSlots)
 		s.mu.Unlock()
 		return lease, nil
@@ -69,7 +73,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, opts admiss
 		g.orphanTimer.Stop()
 		g.orphanTimer = nil
 	}
-	w := &waiter{group: g, noAutoload: opts.noAutoload, directWorker: directWorker, resultCh: make(chan waiterResult, 1)}
+	w := &waiter{group: g, noAutoload: opts.noAutoload, directWorker: directWorker, origin: opts.origin, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
 	s.notifySlotChange(g.workload.Options.ParallelSlots)
 	s.pumpLocked()
@@ -112,14 +116,20 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, opts admiss
 }
 
 // leaseLocked accounts for both immediate and queued admissions under s.mu.
-func (s *scheduler) leaseLocked(slot *residentSlot, directWorker bool) *Lease {
+func (s *scheduler) leaseLocked(slot *residentSlot, directWorker bool, origin string) *Lease {
 	slot.inFlight++
+	if origin != "" {
+		if slot.byOrigin == nil {
+			slot.byOrigin = make(map[string]int)
+		}
+		slot.byOrigin[origin]++
+	}
 	if directWorker {
 		slot.directInFlight++
 	}
 	slot.lastUsedAt = time.Now()
 	slot.idleSince = time.Time{}
-	return &Lease{workload: slot.workload, s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint(), directWorker: directWorker}
+	return &Lease{workload: slot.workload, s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint(), directWorker: directWorker, origin: origin}
 }
 
 func (s *scheduler) newGroup(entry CatalogEntry, key string) *waitGroup {

@@ -474,7 +474,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
-	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded})
+	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded, origin: r.Header.Get(originHeader)})
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return

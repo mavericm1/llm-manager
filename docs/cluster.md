@@ -31,15 +31,20 @@ Send requests to any node using its own API key. Check `llmmgr cluster status`
 locally on each host. The peer list controls outgoing advertisements. Any
 trusted node with the cluster token can register. A node only routes to
 providers that registered directly with it. Handoffs stop after one hop.
-A clean departure removes offers immediately. Missed heartbeats expire
+If B cannot see A, check A's launch settings and registration logs. Status
+shows inbound peers and omits outbound registration results. Each peer
+receives updates independently, so a slow registration does not delay
+updates to other peers.
+A clean departure requests immediate removal. Missed heartbeats expire
 after 15 seconds. Clients connected to a failed node must reconnect to a
 surviving node.
 
 Use `--replicate-on-busy` with matching IDs, weights and explicit catalog
 `--slots` to load another copy when a model fills up. Each node makes its
-own placement decisions using recent peer reports, so simultaneous requests
+own placement decisions. Reports distinguish the receiving router’s handoffs
+from other routers’ requests to avoid counting them twice. Simultaneous requests
 at different nodes can still queue. Use `--prefix-worker-models` to select
-a specific peer instead. Local IDs stay unchanged and prefixed IDs stay
+a specific peer instead. Bare IDs select only local models and prefixed IDs stay
 pinned even with replication enabled. Set these options on each client-facing
 node and check its own `/v1/models` listing.
 
@@ -139,7 +144,7 @@ its entries disappear. Master-local models and direct worker requests keep
 their original IDs. Avoid assigning a local model the same full ID as a
 prefixed entry because the local offer takes precedence.
 
-The master restores the public ID in model fields of successful, uncompressed
+The master or mesh node restores the public ID in model fields of successful, uncompressed
 JSON inference responses up to 4 MiB and streaming SSE events up to 2 MiB.
 Larger payloads pass through unchanged and can show the worker's local ID.
 Generated text and tool arguments keep their original contents.

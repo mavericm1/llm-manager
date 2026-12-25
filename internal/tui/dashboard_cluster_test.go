@@ -182,6 +182,11 @@ func TestClusterCredentialEditorAndWarnings(t *testing.T) {
 	if note := f.note(f); !strings.Contains(note, "Warning") || !strings.Contains(note, "API key and cluster token") {
 		t.Fatal(note)
 	}
+	f.findField("cluster.role").idx = 3
+	if note := f.note(f); !strings.Contains(note, "API key and cluster token") {
+		t.Fatal(note)
+	}
+	f.findField("cluster.role").idx = 1
 	f.findField("router_api_key").input.SetValue("private-key")
 	f.findField("cluster_token").input.SetValue("private-token")
 	if strings.Contains(f.note(f), "Warning") || strings.Contains(f.view(120, 40), "private-") {
@@ -445,7 +450,11 @@ func TestMeshSettingsForm(t *testing.T) {
 	if err := m.svc.ReloadConfig(); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.svc.GetConfig().Cluster; got.Role != config.ClusterRoleMesh || got.MeshPeers != peers || !got.PrefixWorkerModels || !got.ReplicateOnBusy {
+	got := m.svc.GetConfig().Cluster
+	if args := strings.Join(detachedClusterArgs(&got), " "); args != "--mesh "+peers+" --prefix-worker-models=true --replicate-on-busy=true" {
+		t.Fatal(args)
+	}
+	if got.Role != config.ClusterRoleMesh || got.MeshPeers != peers || !got.PrefixWorkerModels || !got.ReplicateOnBusy {
 		t.Fatal(got)
 	}
 }

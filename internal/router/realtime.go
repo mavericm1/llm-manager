@@ -80,7 +80,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		}
 		// The scheduler owns shutdown for queued waiters. A canceled client
 		// context would otherwise hide the router_closing response.
-		lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{forwarded: forwarded})
+		lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{forwarded: forwarded, origin: r.Header.Get(originHeader)})
 		if err != nil {
 			if forwarded && errors.Is(err, ErrQueueTimeout) {
 				w.Header().Set(queueTimeoutHeader, "1")
@@ -113,7 +113,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	}
 	key := r.Header.Get("Sec-WebSocket-Key")
 	req.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key}}
-	target.authorize(req.Header)
+	target.authorize(req.Header, rt.cluster)
 	transport := rt.transport.Clone()
 	transport.ResponseHeaderTimeout = 10 * time.Second
 	if remote != nil {

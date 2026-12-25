@@ -133,7 +133,7 @@ func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
 			continue
 		}
 		w.done = true
-		lease := s.leaseLocked(slot, w.directWorker)
+		lease := s.leaseLocked(slot, w.directWorker, w.origin)
 		w.resultCh <- waiterResult{lease: lease} // buffered(1): never blocks
 	}
 	s.removeGroupLocked(g)

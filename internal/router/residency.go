@@ -159,6 +159,7 @@ type Lease struct {
 	key          string
 	handle       adapters.ProcessHandle
 	endpoint     string
+	origin       string
 	directWorker bool
 	releaseOnce  sync.Once
 }
@@ -170,7 +171,7 @@ func (l *Lease) Endpoint() string { return l.endpoint }
 // from any goroutine, including after the request has completed.
 func (l *Lease) Release() {
 	l.releaseOnce.Do(func() {
-		l.s.releaseInFlight(l.key, l.handle, l.directWorker)
+		l.s.releaseInFlight(l.key, l.handle, l.directWorker, l.origin)
 	})
 }
 
@@ -220,6 +221,7 @@ type residentSlot struct {
 	// (the per-slot idle-TTL window start).
 	idleSince           time.Time
 	inFlight            int
+	byOrigin            map[string]int
 	directInFlight      int // subset from clients connecting directly to a worker
 	draining            bool
 	exited              chan struct{}
@@ -244,6 +246,7 @@ func (sl *residentSlot) hasCapacity() bool {
 
 // waiter is one queued acquisition request.
 type waiter struct {
+	origin       string
 	directWorker bool
 	noAutoload   bool // may wait for capacity only while the engine stays loaded
 	group        *waitGroup

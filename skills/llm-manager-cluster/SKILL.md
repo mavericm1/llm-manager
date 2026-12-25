@@ -37,7 +37,7 @@ For example, on 10.0.0.10 with credentials already configured, run
 
 ```sh
 llmmgr serve --host 10.0.0.10 --port 8080 \
-  --mesh http://10.0.0.11:8080,http://10.0.0.12:8080 --replicate-on-busy
+  --mesh http://10.0.0.11:8080,http://10.0.0.12:8080 --prefix-worker-models=false --replicate-on-busy
 ```
 
 For persistent settings use **Config → C** or edit the existing `[cluster]`
@@ -50,7 +50,10 @@ changes. SIGHUP reloads local catalogs and external definitions.
 
 1. On every entry node compare `nodes`, `models[].providers` and
    `models[].ready` with expectations. `local` means the reporting node.
-   Only workers report registration with a master. Expect renewals every
+   Mesh status shows incoming registrations. It omits outbound destinations
+   and registration results. If B cannot see A, check A's effective peer list
+   for B and inspect A's service logs, stderr or TUI events for failed
+   registration. Verify the return path from B to A. Expect renewals every
    five seconds and expiry after 15 seconds without a successful renewal.
 2. Compare the client's authenticated `GET /v1/models` with local
    `llmmgr catalog list --endpoints --json` on each provider. For a missing
@@ -60,10 +63,11 @@ changes. SIGHUP reloads local catalogs and external definitions.
    `llmmgr inspect REF --json`. Give different quants or incompatible
    profiles separate IDs.
 3. To **pin a peer**, enable `--prefix-worker-models` on the entry node
-   and copy the exact ID from its discovery response. Local IDs stay bare.
+   and copy the exact ID from its discovery response. Bare IDs now select only the local node.
    Check the returned model field in JSON and streaming responses where
    supported. Prefixed requests stay pinned even with replication enabled.
-4. To **load another copy**, disable prefixes for grouped routing, enable
+4. To **load another copy**, override saved prefixes with
+   `--prefix-worker-models=false` for grouped routing, enable
    `--replicate-on-busy` on each entry node and configure explicit catalog
    `--slots` on compatible replicas with the same ID and weights. Zero
    leaves concurrency to the engine. Check spare residency capacity and
