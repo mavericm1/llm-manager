@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -121,7 +122,11 @@ func ParseMeshPeers(raw string) ([]string, error) {
 				port = 443
 			}
 		}
-		key := destination{u.Scheme, strings.ToLower(u.Hostname()), port}
+		host := strings.ToLower(u.Hostname())
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
+			host = ip.String()
+		}
+		key := destination{u.Scheme, host, port}
 		if seen[key] {
 			return nil, errors.New("duplicate mesh peer")
 		}

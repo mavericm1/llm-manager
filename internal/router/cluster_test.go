@@ -1735,6 +1735,7 @@ func TestMeshValidation(t *testing.T) {
 		{MeshPeers: "http://localhost:1/", Master: true},
 		{MeshPeers: "http://localhost:1", Join: "http://localhost:2"},
 		{MeshPeers: "http://localhost:1,http://localhost:1/"},
+		{MeshPeers: "http://[::1]:8080,http://[0:0:0:0:0:0:0:1]:8080"},
 		{MeshPeers: "http://LOCALHOST:8080,http://localhost:8080"},
 		{MeshPeers: "http://localhost:80,http://localhost"},
 		{MeshPeers: "https://localhost,HTTPS://localhost:443/"},
@@ -1834,5 +1835,59 @@ func TestMeshRejectsSelfRegistration(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != 409 || len(rt.ClusterStatus().Nodes) != 1 {
 		t.Fatal(resp.Status)
+	}
+}
+
+func TestClusterAliasPendingPlacement(t *testing.T) {
+	for _, mode := range []string{"master", "mesh"} {
+		for _, scenario := range []string{"local spare", "remote busy", "distinct profiles"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				cfg := masterConfig()
+				if mode == "mesh" {
+					cfg.Cluster = ClusterConfig{MeshPeers: "http://localhost:9000", Token: joinSecret}
+				}
+				cfg.Cluster.ReplicateOnBusy = true
+				cfg.MaxLoaded = 2
+				first := nativeEntry(t, "first", 0)
+				first.Workload.Options.ParallelSlots = 1
+				alias := first
+				alias.PublicID, alias.Workload.PublicModelID = "alias", "alias"
+				if scenario == "distinct profiles" {
+					alias.Workload.Options.ContextSize = 8192
+				}
+				other := nativeEntry(t, "other", 0)
+				other.Workload.Options.ParallelSlots = 1
+				local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+				remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+				rt, front := testRouter(t, cfg, local, first, alias, other)
+				workerCfg := workerConfig(front)
+				workerCfg.MaxLoaded = 2
+				worker, back := testRouter(t, workerCfg, remote, first, alias, other)
+				firstID, secondID := "first", "alias"
+				if scenario == "local spare" {
+					awaitLease(t, acquireAsync(t, rt, first, true)).Release()
+					defer awaitLease(t, acquireAsync(t, worker, other, true)).Release()
+					firstID, secondID = "alias", "other"
+				} else {
+					awaitLease(t, acquireAsync(t, worker, first, true)).Release()
+					if scenario == "distinct profiles" {
+						awaitLease(t, acquireAsync(t, worker, alias, true)).Release()
+					}
+				}
+				joinWorker(t, worker, back)
+				check := func(id string, wantRemote bool) {
+					_, dest, release, ok := rt.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), id, "")
+					if !ok {
+						t.Fatal("resolve", id)
+					}
+					t.Cleanup(release)
+					if (dest != nil) != wantRemote {
+						t.Fatalf("model %s remote=%v, want %v", id, dest != nil, wantRemote)
+					}
+				}
+				check(firstID, scenario != "local spare")
+				check(secondID, scenario == "distinct profiles")
+			})
+		}
 	}
 }

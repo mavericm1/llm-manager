@@ -182,7 +182,7 @@ func (rt *Router) registerCluster() {
 	}
 	rt.mux.HandleFunc("GET "+clusterPath+"/state", clusterAuth(c.session, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(rt.stateFor(rt.catalog.List(), r.Header.Get(originHeader)))
+		_ = json.NewEncoder(w).Encode(rt.advertisedState(r.Header.Get(originHeader)))
 	}))
 }
 
@@ -378,6 +378,9 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		models := make(map[string]offer, len(state.Models))
 		for id, o := range state.Models {
 			o.Model.ID = prefix + id
+			if o.AliasOf != "" {
+				o.AliasOf = prefix + o.AliasOf
+			}
 			models[o.Model.ID] = o
 		}
 		state.Models = models

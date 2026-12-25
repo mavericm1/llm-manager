@@ -436,6 +436,9 @@ func TestMeshSettingsForm(t *testing.T) {
 	f := m.modal.(*formModal)
 	role := f.findField("cluster.role")
 	role.idx = 3
+	if view := f.view(120, 40); !strings.Contains(view, "comma-separated URLs in cluster.mesh_peers") {
+		t.Fatal(view)
+	}
 	f.findField("cluster.prefix_worker_models").value = true
 	f.findField("cluster.replicate_on_busy").value = true
 	field := f.findField("cluster.mesh_peers")

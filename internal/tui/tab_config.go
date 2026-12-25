@@ -49,16 +49,23 @@ func (m *Model) openConfigForm() tea.Cmd { return m.routerConfigForm(false) }
 
 func clusterRoleField(c config.ClusterConfig) formField {
 	roles := []string{string(config.ClusterRoleStandalone), string(config.ClusterRoleMaster), string(config.ClusterRoleWorker), string(config.ClusterRoleMesh)}
-	return newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
+	role := newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
+	role.optionLabels = []string{"standalone", "master", "worker · master URL in cluster.join", "mesh · comma-separated URLs in cluster.mesh_peers"}
+	return role
 }
 
 func clusterFormFields(c config.ClusterConfig, joinHint string) []formField {
+	join := newTextField("cluster.join", c.Join, joinHint)
+	join.input.Placeholder = "Worker only · master URL"
+	peers := newTextField("cluster.mesh_peers", "", "Other nodes only, e.g. http://a:8080,http://b:8080")
+	peers.input.Placeholder = "Mesh only · comma-separated peer URLs"
+	peers.input.CharLimit = 0
+	peers.input.SetValue(c.MeshPeers)
 	return []formField{
 		clusterRoleField(c),
 		newBoolField("cluster.prefix_worker_models", c.PrefixWorkerModels),
 		newBoolField("cluster.replicate_on_busy", c.ReplicateOnBusy),
-		newTextField("cluster.join", c.Join, joinHint),
-		newTextField("cluster.mesh_peers", c.MeshPeers, "http://host:8080,http://other:8080"),
+		join, peers,
 	}
 }
 

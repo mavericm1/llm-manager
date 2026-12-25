@@ -17,7 +17,12 @@ llmmgr serve --host 10.0.0.11 --port 8080 --mesh http://10.0.0.10:8080,http://10
 llmmgr serve --host 10.0.0.12 --port 8080 --mesh http://10.0.0.10:8080,http://10.0.0.11:8080
 ```
 
-To save the first node's settings, use **Config → C** or edit `config.toml`.
+In **Config → C** (saved defaults) or **Dashboard → Shift+S** (one launch),
+select `mesh` for `cluster.role`. Enter the other nodes’ URLs in
+`cluster.mesh_peers`, separated by commas. Leave `cluster.join` blank.
+Press **Ctrl+S** to submit.
+
+The first node’s equivalent `config.toml` settings with busy replication enabled are below.
 
 ```toml
 [cluster]
@@ -175,6 +180,11 @@ For one launch use `llmmgr serve --cluster-master --replicate-on-busy` or
 `--replicate-on-busy=false`. The same switch appears in Config and the
 Dashboard launch form. Turning it off leaves existing copies running until
 normal eviction or idle timeout.
+
+Aliases sharing one resident engine also share its parallel slots. The
+router counts pending requests across those aliases when choosing where
+to send the next request. Different runtime settings can require separate
+engines even with identical weights.
 
 Give each replica the same public ID and weights, and set an explicit
 `--slots` value in its catalog entry. With `--slots 1` on two hosts, a second

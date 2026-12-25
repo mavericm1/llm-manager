@@ -55,7 +55,7 @@ func clusterDigest(w adapters.Workload) string {
 type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
-	resident    map[assignment]bool
+	resident    map[string]bool
 	MaxLoaded   int              `json:"max_loaded"`
 	Queued      int              `json:"queued"`
 	Models      map[string]offer `json:"models"`
@@ -67,6 +67,10 @@ type nodeState struct {
 }
 
 type offer struct {
+	// Local placement can use the scheduler key directly. On the wire
+	// identify shared capacity by one of the exposed aliases instead.
+	residency string
+	AliasOf   string `json:"alias_of,omitempty"`
 	// Older workers omit these hints. Zero slots means engine-managed concurrency.
 	ParallelSlots  int            `json:"parallel_slots,omitempty"`
 	Requests       int            `json:"requests,omitempty"`
@@ -86,6 +90,12 @@ func (n nodeState) valid() bool {
 	for id, o := range n.Models {
 		if o.ParallelSlots < 0 || o.DirectRequests < 0 || o.DirectRequests > o.Requests || o.OriginRequests < 0 || o.OriginRequests > o.Requests-o.DirectRequests || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
 			return false
+		}
+		if o.AliasOf != "" {
+			primary, ok := n.Models[o.AliasOf]
+			if !ok || primary.AliasOf != "" || primary.Digest != o.Digest {
+				return false
+			}
 		}
 		if _, err := hex.DecodeString(o.Digest); err != nil {
 			return false
@@ -132,17 +142,36 @@ func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 		state.OriginBusy += g.originWaiters(origin)
 	}
 	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
-		state.resident = make(map[assignment]bool, len(s.slots))
+		state.resident = make(map[string]bool, len(s.slots))
 	}
-	for _, slot := range s.slots {
+	for key, slot := range s.slots {
 		if state.resident != nil {
-			state.resident[assignment{id: slot.workload.PublicModelID, digest: clusterDigest(slot.workload)}] = true
+			state.resident[key] = true
 		}
 		state.Busy += slot.inFlight
 		state.DirectBusy += slot.directInFlight
 		state.OriginBusy += slot.byOrigin[origin]
 	}
 	s.mu.Unlock()
+	return state
+}
+
+// advertisedState groups aliases only within this provider. Equal weights
+// with different runtime options can still occupy independent slots.
+func (rt *Router) advertisedState(origin string) nodeState {
+	state := rt.stateFor(rt.catalog.List(), origin)
+	first := make(map[string]string, len(state.Models))
+	for id, o := range state.Models {
+		if name := first[o.residency]; name == "" || id < name {
+			first[o.residency] = id
+		}
+	}
+	for id, o := range state.Models {
+		if name := first[o.residency]; name != id {
+			o.AliasOf = name
+			state.Models[id] = o
+		}
+	}
 	return state
 }
 
@@ -174,6 +203,7 @@ func (g *waitGroup) originWaiters(origin string) int {
 // node under the scheduler lock, including exclusive external engines.
 func (s *scheduler) placementHint(e CatalogEntry, o *offer, origin string) bool {
 	key := e.Workload.ResidencyKey()
+	o.residency = key
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o.ParallelSlots = e.Workload.Options.ParallelSlots
@@ -213,10 +243,18 @@ type provider struct {
 
 type assignment struct {
 	address, id, digest string
+	residency           string
 }
 
 func (p provider) key() assignment {
-	return assignment{p.node.address, p.offer.Model.ID, p.offer.Digest}
+	if p.node.address == "" && p.offer.residency != "" {
+		return assignment{residency: p.offer.residency}
+	}
+	id := p.offer.Model.ID
+	if p.offer.AliasOf != "" {
+		id = p.offer.AliasOf
+	}
+	return assignment{address: p.node.address, id: id, digest: p.offer.Digest}
 }
 
 // Local definitions take precedence over incompatible replicas. With no
@@ -334,7 +372,11 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 			continue
 		}
 		sent += count
-		if !n.resident[k] && statusRank(n.Models[k.id].Model.Status) >= 2 {
+		resident := n.resident[k.residency]
+		if k.address != "" {
+			resident = statusRank(n.Models[k.id].Model.Status) < 2
+		}
+		if !resident {
 			occupied++
 		}
 	}

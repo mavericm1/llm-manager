@@ -40,6 +40,8 @@ llmmgr serve --host 10.0.0.10 --port 8080 \
   --mesh http://10.0.0.11:8080,http://10.0.0.12:8080 --prefix-worker-models=false --replicate-on-busy
 ```
 
+In **Config → C** or **Dashboard → Shift+S**, put comma-separated URLs in
+`cluster.mesh_peers` for mesh mode. Leave `cluster.join` blank.
 For persistent settings use **Config → C** or edit the existing `[cluster]`
 table in `config.toml`. Set `role = "mesh"` and `mesh_peers` to the same URL
 list as a single string. Use `join` only for a worker. Check flag availability
@@ -70,7 +72,8 @@ changes. SIGHUP reloads local catalogs and external definitions.
    `--prefix-worker-models=false` for grouped routing, enable
    `--replicate-on-busy` on each entry node and configure explicit catalog
    `--slots` on compatible replicas with the same ID and weights. Zero
-   leaves concurrency to the engine. Check spare residency capacity and
+   leaves concurrency to the engine. Aliases sharing an engine draw from the
+   same parallel slots. Check spare residency capacity and
    memory. With permission to generate load, hold one stream on a one-slot
    copy, overlap a second request and inspect active, queued and ready
    counts on each node. Confirm both requests finish and queues drain.
