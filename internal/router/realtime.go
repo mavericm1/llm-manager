@@ -62,7 +62,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		return
 	}
 	if finish != nil {
-		defer finish()
+		defer finish(affinityNeutral)
 	}
 	var target proxyTarget
 	backendID := id

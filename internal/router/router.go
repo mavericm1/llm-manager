@@ -395,6 +395,16 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	if !forwarded && rt.cluster != nil && rt.cluster.cfg.aggregates() && m.json {
 		hint = sessionHint(r, m.id, body)
 	}
+	// A 2xx header alone does not establish that the proxy reached EOF.
+	// Keep the failure outcome during a panic without intercepting ErrAbortHandler.
+	var outcome affinityOutcome
+	finish := func(done func(affinityOutcome)) {
+		if r.Context().Err() != nil {
+			done(affinityNeutral)
+			return
+		}
+		done(outcome)
+	}
 	var failed *peer
 	for {
 		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed, hint)
@@ -403,14 +413,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		}
 		if remote == nil {
 			if done != nil {
-				defer done()
+				defer finish(done)
 			}
 			entry = selected
 			break
 		}
 		if failed == nil {
 			if _, _, err := validateNativeRoute(route, r, body); err != nil {
-				done()
+				done(affinityNeutral)
 				route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
 				return
 			}
@@ -424,7 +434,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			} else {
 				forwarded, size, err = stripMultipartPrefix(r, body, m.id, original)
 				if err != nil {
-					done()
+					done(affinityNeutral)
 					route.writeError(rec, 400, errTypeInvalidRequest, "invalid_body", "model", "Unable to translate multipart model.")
 					return
 				}
@@ -433,8 +443,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		// Release this assignment before resolving a fallback, including
 		// when ReverseProxy aborts a stream with http.ErrAbortHandler.
 		dialFailed := func() bool {
-			defer done()
-			return rt.proxyTo(route, rec, r, dest, forwarded, size, release, nil)
+			defer finish(done)
+			outcome = affinityFailed
+			dialFailed := rt.proxyTo(route, rec, r, dest, forwarded, size, release, nil)
+			if !dialFailed {
+				outcome = responseOutcome(rec.status)
+			}
+			return dialFailed
 		}()
 		if !dialFailed {
 			return
@@ -443,6 +458,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			route.writeError(rec, 503, errTypeServer, "model_unavailable", "model", "Unable to reach the serving nodes.")
 			return
 		}
+		outcome = affinityNeutral
 		failed = remote
 	}
 
@@ -512,12 +528,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	if lease.workload.PublicModelID != entry.PublicID {
 		dest.publicID = entry.PublicID
 	}
+	outcome = affinityFailed
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
 		rt.proxyTo(route, rec, r, dest, outBody, outLen, nil, rank.attachDocuments)
 	} else {
 		rt.proxyTo(route, rec, r, dest, outBody, outLen, release, nil)
 	}
+	outcome = responseOutcome(rec.status)
 }
 
 func validateNativeRoute(route inferenceRoute, r *http.Request, body []byte) (autoload bool, rank *rankRequest, err error) {

@@ -531,11 +531,11 @@ func TestClusterLocalSpareSlotDuringActiveRequest(t *testing.T) {
 	}
 	lease.Release()
 	joinWorker(t, worker, back)
-	_, remote, done, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
+	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
 	if !ok || remote != nil {
 		t.Fatal("expected local assignment")
 	}
-	defer done()
+	defer done(affinityNeutral)
 	active, err := master.sched.Acquire(t.Context(), a)
 	if err != nil {
 		t.Fatal(err)
@@ -1272,9 +1272,9 @@ func TestClusterReplicateOnBusy(t *testing.T) {
 				defer active.Release()
 			}
 			joinWorker(t, worker, back)
-			choose := func() (bool, func()) {
+			choose := func() (bool, func(affinityOutcome)) {
 				t.Helper()
-				_, remote, release, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
+				_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
 				if !ok {
 					t.Fatal("no placement")
 				}
@@ -1282,13 +1282,13 @@ func TestClusterReplicateOnBusy(t *testing.T) {
 			}
 			if tc.cold {
 				remote, release := choose()
-				defer release()
+				defer release(affinityNeutral)
 				if remote {
 					t.Fatal("expected local first assignment")
 				}
 			}
 			remote, release := choose()
-			defer release()
+			defer release(affinityNeutral)
 			if remote != tc.wantRemote {
 				t.Fatalf("remote=%v, want %v", remote, tc.wantRemote)
 			}
@@ -1341,11 +1341,11 @@ func TestClusterWorkerParallelSlotUpdates(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
 		if !ok {
 			t.Fatal("no placement")
 		}
-		defer release()
+		defer release(affinityNeutral)
 		if (remote != nil) != wantRemote {
 			t.Fatalf("expected remote=%v", wantRemote)
 		}
@@ -1445,14 +1445,23 @@ func TestClusterBusyPrefixedWorkerStaysPinned(t *testing.T) {
 	other, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "pinned reply"}})
 	master, front := testRouter(t, cfg, local, a)
 	worker, back := testRouter(t, workerConfig(front), other, a)
-	active := awaitLease(t, acquireAsync(t, worker, a, true))
-	defer active.Release()
 	joinWorker(t, worker, back)
-
 	host, _ := os.Hostname()
 	id := workerPrefix(host, back.URL) + a.PublicID
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(chatBody(id, false)))
-	req.Header.Set("Content-Type", "application/json")
+	request := func(model string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(chatBody(model, false)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Session-ID", "same-session")
+		return req
+	}
+	first := httptest.NewRecorder()
+	master.Handler().ServeHTTP(first, request(id))
+	if first.Code != 200 || !strings.Contains(first.Body.String(), "pinned reply") {
+		t.Fatal("failed to bind prefixed session")
+	}
+	active := awaitLease(t, acquireAsync(t, worker, a, true))
+	defer active.Release()
+	req := request(id)
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()
@@ -1470,6 +1479,11 @@ func TestClusterBusyPrefixedWorkerStaysPinned(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("pinned worker did not resume queued request")
+	}
+	bare := httptest.NewRecorder()
+	master.Handler().ServeHTTP(bare, request(a.PublicID))
+	if bare.Code != 200 || local.startCount() != 1 {
+		t.Fatal("prefixed session overrode local targeting")
 	}
 }
 
@@ -1515,11 +1529,11 @@ func TestClusterResidentOnlyPrefersAvailableReplica(t *testing.T) {
 			}
 			joinWorker(t, worker, back)
 			req := httptest.NewRequest(http.MethodPost, tc.route.path+tc.query, nil)
-			_, remote, release, ok := master.resolve(tc.route, &statusRecorder{ResponseWriter: httptest.NewRecorder()}, req, a.PublicID, nil, affinityHint{})
+			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, nil, affinityHint{})
 			if !ok {
 				t.Fatal("no placement")
 			}
-			defer release()
+			defer release(affinityNeutral)
 			if remote == nil {
 				t.Error("selected the busier local replica")
 			}
@@ -1559,11 +1573,11 @@ func TestClusterMixedWorkerAndMasterDemand(t *testing.T) {
 	// Reserve both requests before either reaches the worker. Only the
 	// first one fits beside the direct client in the last worker snapshot.
 	for i := range 2 {
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), a.PublicID, nil, affinityHint{})
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), a.PublicID, nil, affinityHint{})
 		if !ok {
 			t.Fatal("no placement")
 		}
-		defer release()
+		defer release(affinityNeutral)
 		if (remote != nil) != (i == 0) {
 			t.Fatalf("request %d went to worker=%v, want first on worker and second on idle master", i+1, remote != nil)
 		}
@@ -1921,11 +1935,11 @@ func TestClusterAliasPendingPlacement(t *testing.T) {
 				}
 				joinWorker(t, worker, back)
 				check := func(id string, wantRemote bool) {
-					_, dest, release, ok := rt.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), id, nil, affinityHint{})
+					_, dest, release, ok := rt.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), id, nil, affinityHint{})
 					if !ok {
 						t.Fatal("resolve", id)
 					}
-					t.Cleanup(release)
+					t.Cleanup(func() { release(affinityNeutral) })
 					if (dest != nil) != wantRemote {
 						t.Fatalf("model %s remote=%v, want %v", id, dest != nil, wantRemote)
 					}

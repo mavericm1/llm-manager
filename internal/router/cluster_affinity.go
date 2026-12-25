@@ -1,11 +1,9 @@
 package router
 
 import (
-	"bytes"
 	"container/list"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -20,91 +18,38 @@ const (
 // belong in the placement table, logs, or worker advertisements.
 var affinitySalt = rand.Text()
 
+type affinityKey [sha256.Size]byte
+type affinityTarget [sha256.Size]byte
+
 type affinityHint struct {
-	key     [32]byte
+	key     affinityKey
 	opening bool
 }
 
 func sessionHint(r *http.Request, model string, body []byte) affinityHint {
-	key := func(kind, value string) affinityHint {
-		return affinityHint{key: sha256.Sum256([]byte(affinitySalt + kind + "\x00" + model + "\x00" + value))}
-	}
 	for _, name := range []string{"X-Session-ID", "X-Conversation-ID", "Session-ID", "Session_id"} {
 		if value := strings.TrimSpace(r.Header.Get(name)); value != "" {
-			return key("id", value)
+			return explicitHint(model, value)
 		}
 	}
-	// Keep optional parsing independent of admission and avoid copying large
-	// multimodal payloads. Explicit headers work at every body size.
-	if len(body) > 128<<10 {
-		return affinityHint{}
-	}
-	fields, err := requestFields(body)
-	if err != nil {
-		return affinityHint{}
-	}
-	for _, name := range []string{"session_id", "conversation_id", "prompt_cache_key"} {
-		var value string
-		if json.Unmarshal(fields[name], &value) == nil && strings.TrimSpace(value) != "" {
-			return key("id", strings.TrimSpace(value))
-		}
-	}
-	if metadata, ok := fields["metadata"]; ok {
-		var ids struct {
-			Session      string `json:"session_id"`
-			Conversation string `json:"conversation_id"`
-		}
-		if json.Unmarshal(metadata, &ids) == nil {
-			for _, id := range []string{ids.Session, ids.Conversation} {
-				if value := strings.TrimSpace(id); value != "" {
-					return key("id", value)
-				}
-			}
-		}
-	}
-	// Decode only through the opening user turn, regardless of history length.
-	d := json.NewDecoder(bytes.NewReader(fields["messages"]))
-	if token, err := d.Token(); err != nil || token != json.Delim('[') {
-		return affinityHint{}
-	}
-	for d.More() {
-		var msg struct {
-			Role    string
-			Content json.RawMessage
-		}
-		if d.Decode(&msg) != nil {
-			break
-		}
-		if msg.Role != "user" {
-			continue
-		}
-		var content string
-		if json.Unmarshal(msg.Content, &content) != nil || strings.TrimSpace(content) == "" {
-			break
-		}
-		h := key("chat", content)
-		// Learn on a new conversation, but never steer independent
-		// openings to the same host just because they say "hello".
-		h.opening = !d.More()
-		return h
-	}
-	return affinityHint{}
+	return bodySessionHint(model, body)
 }
 
 // Protected by cluster.mu alongside pending assignments.
 type affinityCache struct {
-	entries map[[32]byte]*list.Element
+	entries map[affinityKey]*list.Element
 	lru     list.List
 }
 
 type binding struct {
-	key, target [32]byte
-	last        time.Time
-	active      int
-	confirmed   bool
+	key       affinityKey
+	target    affinityTarget
+	last      time.Time
+	active    int
+	confirmed bool
 }
 
-func (p provider) affinityTarget() [32]byte {
+func (p provider) affinityTarget() affinityTarget {
 	return sha256.Sum256([]byte(p.node.address + "\x00" + p.node.session + "\x00" + p.offer.Digest + "\x00" + p.offer.residency))
 }
 
@@ -126,7 +71,7 @@ func (a *affinityCache) lookup(h affinityHint, now time.Time) *binding {
 	return b
 }
 
-func (b *binding) prefers(p provider, rank int, autoload bool) bool {
+func (p provider) matchesBinding(b *binding, rank int, autoload bool) bool {
 	if b == nil || rank >= preferDraining || p.offer.Model.Status == StatusFailed || b.target != p.affinityTarget() {
 		return false
 	}
@@ -140,7 +85,7 @@ func (b *binding) prefers(p provider, rank int, autoload bool) bool {
 }
 
 func (a *affinityCache) start(h affinityHint, p provider, now time.Time) *binding {
-	if h.key == [32]byte{} {
+	if h.key == (affinityKey{}) {
 		return nil
 	}
 	target := p.affinityTarget()
@@ -154,7 +99,7 @@ func (a *affinityCache) start(h affinityHint, p provider, now time.Time) *bindin
 		a.remove(e)
 	}
 	if a.entries == nil {
-		a.entries = make(map[[32]byte]*list.Element)
+		a.entries = make(map[affinityKey]*list.Element)
 	}
 	if len(a.entries) >= maxBindings {
 		a.remove(a.lru.Back())
@@ -164,7 +109,26 @@ func (a *affinityCache) start(h affinityHint, p provider, now time.Time) *bindin
 	return b
 }
 
-func (a *affinityCache) finish(b *binding, status int) {
+type affinityOutcome uint8
+
+const (
+	affinityNeutral affinityOutcome = iota // Rejection, queue timeout or cancellation.
+	affinitySuccess
+	affinityFailed
+)
+
+func responseOutcome(status int) affinityOutcome {
+	switch status {
+	case http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusServiceUnavailable:
+		return affinityFailed
+	}
+	if status >= 200 && status < 300 {
+		return affinitySuccess
+	}
+	return affinityNeutral
+}
+
+func (a *affinityCache) finish(b *binding, outcome affinityOutcome) {
 	if b == nil {
 		return
 	}
@@ -173,11 +137,11 @@ func (a *affinityCache) finish(b *binding, status int) {
 		return // Evicted or rebound while this response was streaming.
 	}
 	b.active--
-	if status >= 200 && status < 300 {
+	if outcome == affinitySuccess {
 		b.confirmed = true
 		b.last = time.Now()
 		a.lru.MoveToFront(e)
-	} else if b.active == 0 && (!b.confirmed || status == http.StatusConflict || status == http.StatusBadGateway || status == http.StatusServiceUnavailable) {
+	} else if outcome == affinityFailed || b.active == 0 && !b.confirmed {
 		a.remove(e)
 	}
 }

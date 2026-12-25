@@ -2,8 +2,11 @@ package router
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,11 +110,33 @@ func TestSessionHint(t *testing.T) {
 		t.Fatal("metadata session")
 	}
 	first := sessionHint(req, "a", []byte(chatBody("a", false)))
-	next := sessionHint(req, "a", []byte(`{"messages":[{"role":"system","content":"common"},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"again"}]}`))
+	next := sessionHint(req, "a", []byte(`{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"again"}]}`))
 	if !first.opening || next.opening || next.key != first.key || next == (affinityHint{}) {
 		t.Fatal("history did not match first user message")
 	}
-	for _, body := range []string{`{"user":"shared"}`, `{"messages":[{"role":"system","content":"common"}]}`, strings.Repeat(" ", 128<<10) + chatBody("a", false)} {
+	large := strings.Repeat("a", 256<<10)
+	for _, field := range []string{`"session_id":"one"`, `"conversation":"one"`, `"conversation":{"id":"one"}`, `"metadata":{"conversation_id":"one"}`} {
+		if got := sessionHint(req, "a", []byte(`{"tools":["`+large+`"],`+field+`}`)); got != explicit {
+			t.Fatal("missing late session field", field)
+		}
+	}
+	for _, body := range []string{
+		`{"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":"` + large + `"}]}`,
+		`{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]},{"role":"assistant","content":"hi"}]}`,
+	} {
+		if sessionHint(req, "a", []byte(body)) != next {
+			t.Fatal("structured history mismatch")
+		}
+	}
+	if sessionHint(req, "a", []byte(`{"input":"hello"}`)) != first {
+		t.Fatal("Responses opening")
+	}
+	system := sessionHint(req, "a", []byte(`{"system":"special","messages":[{"role":"user","content":"hello"}]}`))
+	withHistory := sessionHint(req, "a", []byte(`{"messages":[{"role":"system","content":"special"},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`))
+	if system.key == first.key || system.key != withHistory.key || !system.opening || withHistory.opening {
+		t.Fatal("system scope")
+	}
+	for _, body := range []string{`{"user":"shared"}`, `{"messages":[{"role":"system","content":"common"}]}`, `{"messages":[{"role":"user","content":[{"type":"image_url"}]}]}`} {
 		if sessionHint(req, "a", []byte(body)) != (affinityHint{}) {
 			t.Fatal("unexpected fallback")
 		}
@@ -125,29 +150,29 @@ func TestAffinityLifecycle(t *testing.T) {
 	p.offer.Model.Status = StatusReady
 	h := affinityHint{key: [32]byte{1}}
 	b := c.start(h, p, now)
-	if !c.lookup(h, now).prefers(p, preferQueue, true) {
+	if !p.matchesBinding(c.lookup(h, now), preferQueue, true) {
 		t.Fatal("missing in-flight binding")
 	}
-	c.finish(b, 200)
-	if b.prefers(p, preferDraining, true) || b.prefers(p, preferAliasConflict, true) {
+	c.finish(b, affinitySuccess)
+	if p.matchesBinding(b, preferDraining, true) || p.matchesBinding(b, preferAliasConflict, true) {
 		t.Fatal("ineligible host")
 	}
 	p.node.session = "restarted"
-	if b.prefers(p, preferReady, true) {
+	if p.matchesBinding(b, preferReady, true) {
 		t.Fatal("reused worker address")
 	}
 	p.node.session = "original"
 	p.offer.Digest = "b"
-	if b.prefers(p, preferReady, true) {
+	if p.matchesBinding(b, preferReady, true) {
 		t.Fatal("changed digest")
 	}
 	p.offer.Digest = "a"
 	p.offer.Model.Status = StatusUnloaded
-	if !b.prefers(p, preferEmpty, true) || b.prefers(p, preferEmpty, false) {
+	if !p.matchesBinding(b, preferEmpty, true) || p.matchesBinding(b, preferEmpty, false) {
 		t.Fatal("stale pre-load snapshot")
 	}
 	p.node.observed = b.last.Add(time.Second)
-	if b.prefers(p, preferEmpty, true) {
+	if p.matchesBinding(b, preferEmpty, true) {
 		t.Fatal("evicted model")
 	}
 	if c.lookup(h, b.last.Add(bindingTTL)) != nil {
@@ -156,24 +181,109 @@ func TestAffinityLifecycle(t *testing.T) {
 	old := c.start(h, p, now)
 	p.node.session = "new"
 	fresh := c.start(h, p, now)
-	c.finish(fresh, 200)
-	c.finish(old, 503)
+	c.finish(fresh, affinitySuccess)
+	c.finish(old, affinityFailed)
 	if c.lookup(h, now) != fresh {
 		t.Fatal("late failure removed replacement")
 	}
-	c.finish(c.start(h, p, now), 503)
+	c.finish(c.start(h, p, now), affinityFailed)
 	if c.lookup(h, now) != nil {
 		t.Fatal("failed host still bound")
 	}
-	c.finish(c.start(h, p, now), 0)
+	c.finish(c.start(h, p, now), affinityFailed)
 	if c.lookup(h, now) != nil {
 		t.Fatal("failed dial established binding")
 	}
 	for i := range maxBindings + 1 {
 		h.key = [32]byte{byte(i >> 8), byte(i), 1}
-		c.finish(c.start(h, p, now), 200)
+		c.finish(c.start(h, p, now), affinitySuccess)
 	}
 	if len(c.entries) != maxBindings || c.lru.Len() != maxBindings || c.entries[[32]byte{0, 0, 1}] != nil {
 		t.Fatal("LRU bound")
+	}
+}
+
+func TestClusterAffinityWorkerFailure(t *testing.T) {
+	for _, scenario := range []string{"abort", "missing", "dial", "eviction"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := nativeEntry(t, "a", 0)
+			local, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "home"}})
+			master, front := testRouter(t, masterConfig(), local, a)
+			var calls atomic.Int32
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					_, _ = io.WriteString(w, "worker")
+					return
+				}
+				if scenario == "abort" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: partial\n\n")
+					w.(http.Flusher).Flush()
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(404)
+			}))
+			defer worker.Close()
+			c := master.cluster
+			publish := func(status ModelStatus) {
+				state := master.localState([]CatalogEntry{a})
+				o := state.Models["a"]
+				o.Model.Status = status
+				o.residency = ""
+				state.Models["a"] = o
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				c.peers[worker.URL] = &peer{address: worker.URL, session: "worker", state: state, observed: time.Now(), expires: time.Now().Add(peerLifetime)}
+			}
+			publish(StatusReady)
+			chat := func(want int, text string, aborted bool) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(t.Context(), "POST", front.URL+"/v1/chat/completions", strings.NewReader(chatBody("a", aborted)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("X-Session-ID", "one")
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := front.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if (err != nil) != aborted || resp.StatusCode != want || !strings.Contains(string(body), text) {
+					t.Fatalf("status %d, body %q, error %v", resp.StatusCode, body, err)
+				}
+			}
+			chat(200, "worker", false)
+			waitMetrics(t, master, "first turn", func(s MetricsSnapshot) bool { return s.RequestsSucceeded == 1 })
+			// With both hosts warm, ordinary placement favors local. Only
+			// a confirmed binding should send a follow-up back to the worker.
+			awaitLease(t, acquireAsync(t, master, a, true)).Release()
+			switch scenario {
+			case "dial":
+				worker.Close()
+			case "eviction":
+				publish(StatusUnloaded)
+			case "missing", "abort":
+				if scenario == "abort" {
+					chat(200, "partial", true)
+				} else {
+					chat(404, "", false)
+				}
+				waitMetrics(t, master, "worker failure", func(s MetricsSnapshot) bool { return s.RequestsFailed == 1 })
+				if calls.Load() != 2 {
+					t.Fatal("unexpected worker replay")
+				}
+			}
+			chat(200, "home", false)
+			waitMetrics(t, master, "local completion", func(s MetricsSnapshot) bool { return s.RequestsSucceeded == 2 })
+			want := (provider{node: &peer{}, offer: master.localState([]CatalogEntry{a}).Models["a"]}).affinityTarget()
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			b := c.affinity.lookup(explicitHint("a", "one"), time.Now())
+			if b == nil || !b.confirmed || b.target != want || len(c.pending) != 0 {
+				t.Fatal("failed to rebind or release pending work")
+			}
+		})
 	}
 }

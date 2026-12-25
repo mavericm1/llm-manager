@@ -178,18 +178,24 @@ Explicit worker prefixes and endpoint requirements always apply. If a
 provider leaves, drains, fails, changes identity or reports the model
 unloaded after the last turn, normal placement can select another host.
 Only a failed connection before delivery allows the usual single retry.
-The router never replays a partial stream.
+The router never replays a partial stream. A successful response must
+finish before it confirms or refreshes the binding. An interrupted upstream
+stream or a missing model (404) clears the preference.
 
 The router checks `X-Session-ID`, `X-Conversation-ID`, `Session-ID` and
-`Session_id` in order. For JSON bodies up to 128 KiB it also checks string
-fields `session_id`, `conversation_id`, `prompt_cache_key`, then
-`metadata.session_id` and `metadata.conversation_id`. Body fields still go
-to the engine, so use a header if the API rejects extra fields.
+`Session_id` in order. It then checks JSON fields `session_id`,
+`conversation_id`, `conversation` (a string or an object with `id`),
+`prompt_cache_key`, `metadata.session_id` and `metadata.conversation_id`.
+The router scans the full admitted body, even for long histories. Each JSON
+identifier can use up to 16 KiB of encoded text. Body fields still go to
+the engine, so use a header if the API rejects extra fields.
 
-Without an explicit key the router can match a chat history by its first
-plain-text user message. New openings use normal placement. Identical
-openings can overwrite each other’s preference, and truncated histories
-or large requests can miss it. Use an explicit header for reliable matching.
+Without an explicit key the router matches the first user text and leading
+system or developer instructions in `messages` or Responses `input`. It
+recognizes strings and arrays of `text` or `input_text` blocks. New openings
+use normal placement. Identical openings can overwrite each other’s
+preference. Changing instructions, truncating history or including media in
+the opening can prevent a match. Use an explicit header for reliable matching.
 
 Each entry router keeps up to 4,096 bindings in memory, with a 30-minute
 idle expiry and least-recently-used eviction. The table stores hashes of
