@@ -70,6 +70,10 @@ func (route inferenceRoute) anthropic() bool {
 	return route.api == Messages || route.api == CountTokens
 }
 
+func (route inferenceRoute) aliasSensitive() bool {
+	return route.api == LlamaCompletion || route.api == LlamaInfill || route.api == Realtime
+}
+
 func (route inferenceRoute) supported(e CatalogEntry) bool {
 	if !e.Provisioned {
 		return false
@@ -122,7 +126,7 @@ func (e CatalogEntry) paths(operations bool) []string {
 
 func (rt *Router) registerInference(i int, route inferenceRoute) {
 	m := &rt.metrics.routes[i]
-	rt.mux.HandleFunc(route.method()+" "+route.path, func(w http.ResponseWriter, r *http.Request) {
+	handler := func(w http.ResponseWriter, r *http.Request, forwarded bool) {
 		start := time.Now()
 		m.total.Add(1)
 		m.active.Add(1)
@@ -147,7 +151,7 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 				}
 			}
 		}()
-		if rt.authorized(route, rec, r) {
+		if forwarded || rt.authorized(route, rec, r) {
 			if route.get {
 				rt.handleRealtime(route, rec, r)
 			} else {
@@ -155,5 +159,11 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 			}
 		}
 		completed = true
+	}
+	rt.mux.HandleFunc(route.method()+" "+route.path, func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r, false)
 	})
+	if c := rt.cluster; c != nil && !c.cfg.Master {
+		rt.mux.HandleFunc(route.method()+" "+clusterPath+route.path, clusterAuth(c.session, func(w http.ResponseWriter, r *http.Request) { handler(w, r, true) }))
+	}
 }

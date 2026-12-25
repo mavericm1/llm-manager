@@ -38,9 +38,9 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.8  [GPU: …]  ○ SERVE stopped  ● 0 running
+llmmgr 0.6.0  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
-[s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
+[s Start] [S Configure] [c Cluster] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
 ██████░░░░░░░░░░ 42% pull org/model [download] 18s · 420 MiB/1 GiB
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
@@ -158,7 +158,9 @@ stderr (the alternate screen owns it).
 | Key | Action |
 | --- | --- |
 | `s` | start the router server with the configured bind |
-| `S` | configure & start (every `llmmgr serve` flag) |
+| `S` | configure one launch when stopped, or edit saved defaults while running |
+| `C` | edit saved router and cluster defaults |
+| `c` | open the live cluster monitor |
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
@@ -168,8 +170,14 @@ stderr (the alternate screen owns it).
 | `l` | open the logs tab for the selected instance |
 | `j`/`k` | move the instance selection |
 
-The serve form covers every `serve` flag: host, **tri-state port**
-(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key,
+In the cluster monitor, press `v` to switch between nodes and models. Select
+a row with the mouse or `j` and `k`. Press Enter for details and Esc to go back.
+The master shows heartbeat age, occupied slots, requests, queues and model
+placement. A worker shows its own state and whether registration succeeded.
+See [cluster setup](cluster.md) for network and credential requirements.
+
+The serve form includes cluster role, join URL, host, **tri-state port**
+(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key and cluster token,
 idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
 max queue, max body MB (the global concurrent body budget follows the
 CLI's 4× rule), max loaded and placement policy. The run form covers every
@@ -588,10 +596,19 @@ timeout for one measurement, use the CLI's `--startup-timeout`.
 
 | Key | Action |
 | --- | --- |
+| `C` | save router and cluster defaults for the next start |
+| `c` | open the Dashboard cluster monitor |
 | `e` | edit `config.toml` (every field, validated, atomic save) |
 | `p` | edit storage path overrides (`config.toml [paths]`) |
 | `R` | session registry overrides (`--registry-url` / `--channel` / `--pubkey` equivalents) |
 | `r` | refresh |
+
+Use `C` on Config or Dashboard to edit the masked router API key and cluster
+token. Ctrl+S writes them to [credentials.toml](configuration.md#credentialstoml)
+with owner-only permissions. Clear a field to remove that saved value.
+Environment variables take priority. Dashboard `S` overrides apply to one
+launch and leave the file unchanged. The editor warns when credentials
+are missing for a non-loopback listener or remote master.
 
 The tab shows version/commit/build date, the XDG path layout and the
 **redacted** secrets status (`<set>`/`<unset>` — values are never displayed,
@@ -605,7 +622,8 @@ Every CLI subcommand is reachable from the TUI:
 | --- | --- | --- |
 | `llmmgr version` | Config | view |
 | `llmmgr run <ref>` | Models / Dashboard / Catalog / Aliases | `r` / `n` / `r` (full run form) / `r` |
-| `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
+| `llmmgr serve` | Dashboard / Config | `s` start, `S` launch options, `C` saved defaults |
+| `llmmgr cluster status` | Dashboard / Config | `c` monitor, `v` nodes or models |
 | interactive chat (`/v1/chat/completions`) | Infer | `i`/`Enter` prompt, `t` target, `m` model, `p` params, `x` abort |
 | `llmmgr search <query>` | Hub | `s` / `/` |
 | `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
@@ -651,11 +669,10 @@ Every CLI subcommand is reachable from the TUI:
   CLI are fully interchangeable on the same state home.
 - **Strict no-download router**: the TUI's serve catalog resolves with
   `AllowAcquire=false` — exactly like `llmmgr serve`, it never downloads.
-- **Bind policy & auth**: non-loopback binds require a bearer API key; the
-  key is carried in memory and request headers only.
-- **Secret hygiene**: API-key fields are masked (`•`); secrets resolve from
-  the configured env vars but are only ever displayed as `<set>`/`<unset>`
-  — never logged, rendered or persisted.
+- Non-loopback binds require a bearer API key. Network clusters require
+  a separate shared token.
+- Credential fields are masked (`•`). The TUI keeps credentials out of logs,
+  command arguments, session metadata and `config.toml`.
 - **Lease safety**: external processes are only signalled after PID **and**
   process-start-time verification (recycled PIDs are refused).
 - **Static binary**: `CGO_ENABLED=0`, fully static ELF (zero `DT_NEEDED`),

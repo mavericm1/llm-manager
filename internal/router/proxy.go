@@ -7,8 +7,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +32,17 @@ func newProxyTransport() *http.Transport {
 	}
 }
 
+// clusterHeaderTimeout bounds how long the master waits for a worker to return
+// response headers (including cold load and prompt processing) without capping
+// subsequent SSE streaming duration.
+func (rt *Router) clusterHeaderTimeout() time.Duration {
+	load := rt.sched.cfg.LoadTimeout
+	if load <= 0 {
+		load = DefaultLoadTimeout
+	}
+	return load + min(load, 10*time.Second)
+}
+
 // releaseOnCloseBody wraps an upstream request body reader and invokes release
 // as soon as http.Transport closes the request body (immediately after the
 // request payload has been transmitted to the local engine), so large vision
@@ -47,6 +61,22 @@ func (b *releaseOnCloseBody) Close() error {
 	return nil
 }
 
+type proxyTarget struct {
+	address, session, digest string
+	worker                   *peer
+}
+
+func (p *peer) target(id string) proxyTarget {
+	return proxyTarget{worker: p, address: p.address + clusterPath, session: p.session, digest: p.state.Models[id].Digest}
+}
+
+func (t proxyTarget) authorize(h http.Header) {
+	if t.session != "" {
+		h.Set("Authorization", "Bearer "+t.session)
+		h.Set(digestHeader, t.digest)
+	}
+}
+
 // proxyTo forwards one bounded request body to the resident engine through
 // an unbuffered reverse proxy (ARCHITECTURE.md §9 step 4: "Stream SSE
 // without response buffering (FlushInterval = -1); propagate client
@@ -57,22 +87,67 @@ func (b *releaseOnCloseBody) Close() error {
 // the ENTIRE lifetime of the stream — ServeHTTP only returns when the
 // response completed, errored or the connection broke — and a partially
 // generated stream is never replayed on a mid-stream engine failure.
-func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.Request, lease *Lease, body io.Reader, contentLength int64, releaseBody func(), modify func(*http.Response) error) {
-	target, err := url.Parse(lease.Endpoint())
+func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.Request, dest proxyTarget, body io.Reader, contentLength int64, releaseBody func(), modify func(*http.Response) error) (dialFailed bool) {
+	target, err := url.Parse(dest.address)
 	if err != nil || target.Scheme == "" || target.Host == "" {
 		route.writeError(w, http.StatusBadGateway, errTypeServer, "upstream_error", "",
 			"resident engine endpoint is not reachable")
 		return
 	}
 
-	outReq := r.WithContext(r.Context())
+	reqCtx := r.Context()
+	var headerTimedOut atomic.Bool
+	var timerMu sync.Mutex
+	var timerStopped bool
+	var headerTimer *time.Timer
+	stopHeaderTimer := func() {
+		timerMu.Lock()
+		timerStopped = true
+		if headerTimer != nil {
+			headerTimer.Stop()
+		}
+		timerMu.Unlock()
+	}
+	if dest.session != "" {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithCancel(reqCtx)
+		defer cancel()
+		if timeout := rt.clusterHeaderTimeout(); timeout > 0 {
+			headerTimer = time.AfterFunc(timeout, func() {
+				timerMu.Lock()
+				stopped := timerStopped
+				if !stopped {
+					headerTimedOut.Store(true)
+				}
+				timerMu.Unlock()
+				if !stopped {
+					cancel()
+				}
+			})
+			defer stopHeaderTimer()
+		}
+		// Release the master's body budget as soon as the request payload is
+		// written to the worker (post-dial, so retries can no longer happen),
+		// and disarm the pre-header timer once the worker begins responding so
+		// multi-minute SSE streams are never interrupted.
+		reqCtx = httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) {
+				if releaseBody != nil {
+					releaseBody()
+				}
+			},
+			GotFirstResponseByte: stopHeaderTimer,
+		})
+	}
+
+	outReq := r.WithContext(reqCtx)
 	outReq.RequestURI = ""
 	outReq.Trailer = nil
 	outReq.TransferEncoding = nil
 	outReq.URL = &url.URL{Path: route.path}
 	// Only the original protocols forward query parameters. Autoload is
 	// consumed by the scheduler, never by the resident engine.
-	if route.endpoint != "" || route.api&AllNativeAPIs != 0 {
+	if dest.session != "" || route.endpoint != "" || route.api&AllNativeAPIs != 0 {
 		outReq.URL.RawQuery = r.URL.RawQuery
 	}
 	// Remove client credentials, forwarding metadata, upgrade requests and
@@ -87,7 +162,15 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 			outReq.Header.Add(key, v)
 		}
 	}
-	outReq.Body = &releaseOnCloseBody{r: body, release: releaseBody}
+	dest.authorize(outReq.Header)
+	// Hold a remote request's body budget across TCP dial so a dial failure can
+	// reuse the same bounded bytes on a fallback node; WroteRequest releases it
+	// immediately once transmitted.
+	if dest.session != "" {
+		outReq.Body = io.NopCloser(body)
+	} else {
+		outReq.Body = &releaseOnCloseBody{r: body, release: releaseBody}
+	}
 	outReq.ContentLength = contentLength
 
 	proxy := &httputil.ReverseProxy{
@@ -101,9 +184,13 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		},
 		ErrorLog: log.New(io.Discard, "", 0), // transport errors can contain private URLs
 		ModifyResponse: func(resp *http.Response) error {
+			stopHeaderTimer()
+			if dest.session != "" && releaseBody != nil {
+				releaseBody()
+			}
 			resp.Header.Del("Set-Cookie")
 			resp.Header.Del("Location")
-			if route.api == Txt2Img || route.api == Img2Img {
+			if dest.session == "" && (route.api == Txt2Img || route.api == Img2Img) {
 				return scrubSDResponse(resp)
 			}
 			if modify != nil && resp.StatusCode == http.StatusOK {
@@ -112,10 +199,34 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			stopHeaderTimer()
 			// Client disconnected before response headers arrived: nothing
 			// left to write (avoid a misleading 502 error response).
-			if errors.Is(err, context.Canceled) || req.Context().Err() != nil {
+			if r.Context().Err() != nil {
 				return
+			}
+			// Bounded wait for worker response headers expired. Delivery is
+			// uncertain, so drop the unresponsive peer and never replay.
+			if headerTimedOut.Load() {
+				if dest.worker != nil {
+					rt.cluster.drop(dest.worker)
+				}
+				route.writeError(rw, http.StatusGatewayTimeout, errTypeServer, "upstream_timeout", "",
+					"serving node timed out before responding")
+				return
+			}
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			// A failed TCP dial is the only unambiguous pre-delivery error.
+			// Never retry timeouts or disconnects after a request was sent.
+			var op *net.OpError
+			if dest.worker != nil {
+				rt.cluster.drop(dest.worker)
+				if errors.As(err, &op) && op.Op == "dial" {
+					dialFailed = true
+					return
+				}
 			}
 			// Reached only when the failure happened before any response
 			// byte was written (mid-stream failures terminate the stream
@@ -125,4 +236,5 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		},
 	}
 	proxy.ServeHTTP(w, outReq)
+	return dialFailed
 }

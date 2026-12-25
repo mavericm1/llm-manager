@@ -25,6 +25,7 @@ func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Res
 		exited:       make(chan struct{}),
 	}
 	s.slots[g.key] = slot
+	s.notifyChange()
 	go s.runLoad(slot, g)
 }
 
@@ -103,6 +104,7 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	slot.lastUsedAt = slot.readyAt
 	slot.idleSince = slot.readyAt
 	slot.state = slotReady
+	s.notifyChange()
 	s.admitGroupLocked(slot, g)
 	if slot.inFlight == 0 {
 		select {

@@ -59,7 +59,7 @@ and release checks remain supported on `x86_64-linux` only.
 docker compose run --rm dev go test ./...
 docker compose run --rm dev golangci-lint run
 docker compose run --rm dev nix flake check
-docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.5.8
+docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.6.0
 docker compose run --rm dev python3 -m unittest discover -s build/tests -v
 docker compose run --rm dev nix build .#llmmgr
 docker compose run --rm dev nix run .#llmmgr -- --version

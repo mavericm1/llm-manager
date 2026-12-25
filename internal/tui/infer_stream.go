@@ -72,12 +72,13 @@ func (m *Model) sendInferPrompt(prompt string) tea.Cmd {
 
 	endpoint := m.infer.endpoint
 	apiKey := m.inferAuthKey()
+	direct := m.infer.useServerKey
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan inferStreamEvent, 64)
 	m.infer.cancel = cancel
 	m.infer.streamCh = ch
 
-	go streamChatCompletion(ctx, endpoint, apiKey, reqBody, ch)
+	go streamChatCompletion(ctx, endpoint, apiKey, direct, reqBody, ch)
 	return waitInferStream(ch)
 }
 
@@ -158,7 +159,7 @@ func (m *Model) handleInferStreamMsg(msg inferStreamMsg) tea.Cmd {
 
 // streamChatCompletion performs POST <endpoint>/v1/chat/completions and
 // streams SSE token deltas (or a fallback non-streaming JSON response) to ch.
-func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload map[string]any, ch chan<- inferStreamEvent) {
+func streamChatCompletion(ctx context.Context, endpoint, apiKey string, direct bool, payload map[string]any, ch chan<- inferStreamEvent) {
 	defer close(ch)
 	send := func(ev inferStreamEvent) bool {
 		select {
@@ -186,7 +187,11 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, payload 
 	}
 
 	started := time.Now()
-	resp, err := (&http.Client{}).Do(req)
+	client := &http.Client{}
+	if direct {
+		client = localRouterHTTPClient(0)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		send(inferStreamEvent{err: err, done: true})
 		return

@@ -68,6 +68,7 @@ func TestServeRejectsNonLoopbackWithoutKey(t *testing.T) {
 	// Ensure no API key is resolvable from the environment.
 	t.Setenv("LLMMGR_API_KEY", "")
 	t.Setenv("LLMGR_ROUTER_API_KEY", "")
+	t.Setenv("LLMMGR_ROUTER_API_KEY", "")
 
 	code := dispatchCLI(app, "serve", "--host", "0.0.0.0", "--port", "0")
 	if code == 0 {
@@ -354,5 +355,63 @@ func TestServeSIGHUPBadReloadKeepsPreviousCatalog(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz after failed reload = %d, want 200: %s", resp.StatusCode, respBody)
+	}
+}
+
+func TestServeClusterMembership(t *testing.T) {
+	t.Setenv("LLMMGR_CLUSTER_TOKEN", "cluster-credential")
+	master, worker := newTestApp(t), newTestApp(t)
+	url, _ := startServe(t, master, "--host", "127.0.0.1", "--port", "0", "--cluster-master")
+	startServe(t, worker, "--host", "127.0.0.1", "--port", "0", "--join", url)
+	until := time.Now().Add(4 * time.Second)
+	for time.Now().Before(until) {
+		output := worker.Stderr.(*safeBuffer).String()
+		if strings.Contains(output, "cluster-credential") {
+			t.Fatal("cluster token in logs")
+		}
+		if strings.Contains(output, "registered with cluster master") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("worker did not register: %s", worker.Stderr.(*safeBuffer).String())
+}
+
+func TestClusterStatusSavedRoleAndOverride(t *testing.T) {
+	t.Setenv("LLMMGR_CLUSTER_TOKEN", "operator-cluster-secret")
+	t.Setenv("LLMMGR_API_KEY", "operator-client-secret")
+	app := newTestApp(t)
+	app.Config.Cluster.Role = "master"
+	url, _ := startServe(t, app, "--port", "0")
+	client := newTestApp(t)
+	addr := strings.TrimPrefix(url, "http://")
+	if code := dispatchCLI(client, "cluster", "status", "--address", addr, "--json"); code != 0 {
+		t.Fatal(client.Stderr)
+	}
+	data := client.Stdout.(*safeBuffer).String()
+	if !strings.Contains(data, `"role":"master"`) || !strings.Contains(data, `"address":"local"`) || strings.Contains(data, "secret") {
+		t.Fatal(data)
+	}
+	other := newTestApp(t)
+	other.Config.Cluster.Role = "master"
+	standalone, _ := startServe(t, other, "--port", "0", "--standalone")
+	if code := dispatchCLI(client, "cluster", "status", "--address", strings.TrimPrefix(standalone, "http://")); code == 0 {
+		t.Fatal("saved master role overrode standalone")
+	}
+}
+
+func TestClusterMissingCredentialWarnings(t *testing.T) {
+	for _, env := range []string{"LLMMGR_API_KEY", "LLMGR_ROUTER_API_KEY", "LLMMGR_ROUTER_API_KEY", "LLMMGR_CLUSTER_TOKEN"} {
+		t.Setenv(env, "")
+	}
+	app := newTestApp(t)
+	if code := dispatchCLI(app, "serve", "--host", "0.0.0.0", "--port", "0", "--cluster-master"); code == 0 {
+		t.Fatal("missing LAN credentials accepted")
+	}
+	out := app.Stderr.(*safeBuffer).String()
+	for _, want := range []string{"warning", "API key", "cluster token"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s: %s", want, out)
+		}
 	}
 }

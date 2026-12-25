@@ -1,0 +1,373 @@
+package router
+
+import (
+	"encoding/hex"
+	"maps"
+	"net/http"
+	"path"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// clusterDigest returns a portable content digest for cross-node replica
+// matching so identical weights imported via symlinks from different local
+// paths (or pulled from Hub vs imported locally) match across machines.
+func clusterDigest(w adapters.Workload) string {
+	if len(w.ModelSet.Members) > 0 {
+		members := make([]store.FileMember, len(w.ModelSet.Members))
+		for i, m := range w.ModelSet.Members {
+			m.SymlinkTarget = ""
+			members[i] = m
+		}
+		if w.ModelSet.Format == "gguf" {
+			ggufMembers := make([]store.FileMember, len(members))
+			seen := make(map[[2]string]bool, len(members))
+			collision := false
+			for i, m := range members {
+				m.RelativePath = path.Base(filepath.ToSlash(m.RelativePath))
+				key := [2]string{m.Role, m.RelativePath}
+				if seen[key] {
+					collision = true
+					break
+				}
+				seen[key] = true
+				ggufMembers[i] = m
+			}
+			if !collision {
+				if d, err := store.ComputeSetDigest(ggufMembers); err == nil {
+					return d
+				}
+			}
+		}
+		if d, err := store.ComputeSetDigest(members); err == nil {
+			return d
+		}
+	}
+	return w.ModelSet.SetDigest
+}
+
+// Only public discovery metadata, identity and scheduling hints cross
+// the wire. CatalogEntry itself contains sensitive local paths and options.
+type nodeState struct {
+	// A local routing lookup only builds the requested offer. Keep the
+	// occupied slots separately to avoid counting active requests twice.
+	resident  map[assignment]bool
+	MaxLoaded int              `json:"max_loaded"`
+	Queued    int              `json:"queued"`
+	Models    map[string]offer `json:"models"`
+	Occupied  int              `json:"occupied"`
+	Busy      int              `json:"busy"`
+}
+
+type offer struct {
+	Model         modelEntryJSON `json:"model"`
+	Digest        string         `json:"digest"`
+	Fits          bool           `json:"fits_without_eviction"`
+	Draining      bool           `json:"draining"`
+	AliasConflict bool           `json:"alias_conflict,omitempty"`
+}
+
+func (n nodeState) valid() bool {
+	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.MaxLoaded < 0 {
+		return false
+	}
+	for id, o := range n.Models {
+		if id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
+			return false
+		}
+		if _, err := hex.DecodeString(o.Digest); err != nil {
+			return false
+		}
+		switch o.Model.Status {
+		case StatusReady, StatusLoading, StatusUnloaded, StatusFailed:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (rt *Router) localState(entries []CatalogEntry) nodeState {
+	s := rt.sched
+	state := nodeState{Models: make(map[string]offer)}
+	now := time.Now().Unix()
+	for _, e := range entries {
+		if !e.Provisioned || e.Downloading {
+			continue
+		}
+		model := rt.modelEntryJSONFor(e, now)
+		if len(model.Endpoints)+len(model.Operations) == 0 {
+			continue
+		}
+		o := offer{Model: model, Digest: clusterDigest(e.Workload)}
+		if s.placementHint(e, &o) {
+			state.Models[e.PublicID] = o
+		}
+	}
+	s.mu.Lock()
+	state.Occupied = len(s.slots)
+	state.MaxLoaded = s.cfg.MaxLoaded
+	state.Queued = s.queuedCountLocked()
+	state.Busy = state.Queued
+	if rt.cluster != nil && rt.cluster.cfg.Master {
+		state.resident = make(map[assignment]bool, len(s.slots))
+	}
+	for _, slot := range s.slots {
+		if state.resident != nil {
+			state.resident[assignment{id: slot.workload.PublicModelID, digest: clusterDigest(slot.workload)}] = true
+		}
+		state.Busy += slot.inFlight
+	}
+	s.mu.Unlock()
+	return state
+}
+
+// A hint is advisory. Admission always rechecks capacity on the serving
+// node under the scheduler lock, including exclusive external engines.
+func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
+	key := e.Workload.ResidencyKey()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slot := s.slots[key]; slot != nil {
+		o.Draining = slot.draining || slot.state == slotStopping
+		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
+		return true
+	}
+	g := s.newGroup(e, key)
+	exclusive := s.effectiveExclusiveAll(g)
+	o.Fits = len(s.slots) < s.cfg.MaxLoaded && !s.hasExclusiveSlotLocked() && (!exclusive || len(s.slots) == 0)
+	if s.ledger != nil && (!exclusive || s.ledgerTracksBackend(g.workload.Engine.Backend)) {
+		req := g.placementRequest(s.cfg)
+		if _, err := PlanPlacementForCapacity(s.ledger, req); err != nil {
+			return false
+		}
+		if o.Fits {
+			_, err := PlanPlacement(s.ledger, req)
+			o.Fits = err == nil
+		}
+	}
+	return true
+}
+
+type provider struct {
+	node  *peer
+	offer offer
+}
+
+type assignment struct {
+	address, id, digest string
+}
+
+func (p provider) key() assignment {
+	return assignment{p.node.address, p.offer.Model.ID, p.offer.Digest}
+}
+
+// Local definitions take precedence over incompatible replicas. With no
+// local definition, conflicting digests make the ID ambiguous and hidden.
+func providers(peers map[string]*peer, local nodeState, id string) []provider {
+	var out []provider
+	home, defined := local.Models[id]
+	if defined {
+		out = append(out, provider{&peer{state: local}, home})
+	}
+	for _, addr := range slices.Sorted(maps.Keys(peers)) {
+		p := peers[addr]
+		o, ok := p.state.Models[id]
+		if !ok {
+			continue
+		}
+		if len(out) > 0 && o.Digest != out[0].offer.Digest {
+			if defined {
+				continue
+			}
+			return nil
+		}
+		out = append(out, provider{p, o})
+	}
+	return out
+}
+
+func mergeStrings(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, v := range b {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
+	local := rt.localState(entries)
+	c := rt.cluster
+	c.mu.Lock()
+	c.expireLocked(time.Now())
+	peers := maps.Clone(c.peers)
+	c.mu.Unlock()
+	ids := map[string]bool{}
+	for id := range local.Models {
+		ids[id] = true
+	}
+	for _, p := range peers {
+		for id := range p.state.Models {
+			ids[id] = true
+		}
+	}
+	out := make([]modelEntryJSON, 0, len(ids))
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		providers := providers(peers, local, id)
+		if len(providers) == 0 {
+			continue
+		}
+		m := providers[0].offer.Model
+		for _, p := range providers[1:] {
+			other := p.offer.Model
+			if statusRank(other.Status) < statusRank(m.Status) {
+				m.Status = other.Status
+			}
+			m.Capabilities = mergeStrings(m.Capabilities, other.Capabilities)
+			m.Endpoints = mergeStrings(m.Endpoints, other.Endpoints)
+			m.Operations = mergeStrings(m.Operations, other.Operations)
+			m.Architecture = &modelArchitectureJSON{
+				InputModalities:  mergeStrings(m.Architecture.InputModalities, other.Architecture.InputModalities),
+				OutputModalities: mergeStrings(m.Architecture.OutputModalities, other.Architecture.OutputModalities),
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func statusRank(st ModelStatus) int {
+	switch st {
+	case StatusReady:
+		return 0
+	case StatusLoading:
+		return 1
+	case StatusUnloaded:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func (c *cluster) score(p provider, aliasSensitive bool) (priority, load int) {
+	n := p.node.state
+	occupied := n.Occupied
+	sent := 0
+	for k, count := range c.pending {
+		if k.address != p.node.address {
+			continue
+		}
+		sent += count
+		if !n.resident[k] && statusRank(n.Models[k.id].Model.Status) >= 2 {
+			occupied++
+		}
+	}
+	load = max(sent, n.Busy)
+	switch {
+	case aliasSensitive && p.offer.AliasConflict:
+		return 8, load
+	case p.offer.Draining:
+		return 6, load
+	case p.offer.Model.Status == StatusReady:
+		return 0, load
+	case p.offer.Model.Status == StatusLoading || c.pending[p.key()] > 0:
+		return 1, load
+	case p.offer.Model.Status == StatusFailed:
+		return 7, load
+	case occupied == 0:
+		return 2, load
+	case p.offer.Fits && occupied == n.Occupied:
+		return 3, load
+	case load == 0:
+		return 4, load
+	default:
+		return 5, load
+	}
+}
+
+// resolve selects and accounts for a destination atomically. Tracking
+// outstanding requests bridges the gap before the next worker heartbeat.
+// A nil node means local admission. The caller holds release through EOF.
+func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id, retryDigest string) (entry CatalogEntry, remote *peer, release func(), ok bool) {
+	entry, exists := rt.catalog.Get(id)
+	c := rt.cluster
+	if c == nil || !c.cfg.Master {
+		if !exists {
+			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
+			return
+		}
+		if c != nil && r.Pattern == route.method()+" "+clusterPath+route.path && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
+			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
+			return
+		}
+		return entry, nil, nil, true
+	}
+	var entries []CatalogEntry
+	if exists {
+		entries = []CatalogEntry{entry}
+	}
+	local := rt.localState(entries)
+	c.mu.Lock()
+	c.expireLocked(time.Now())
+	choices := providers(c.peers, local, id)
+	if retryDigest != "" && (len(choices) == 0 || choices[0].offer.Digest != retryDigest) {
+		c.mu.Unlock()
+		route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
+		return
+	}
+	if len(choices) == 0 {
+		c.mu.Unlock()
+		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
+		return
+	}
+	var best provider
+	var priority, load int
+	for _, p := range choices {
+		m := p.offer.Model
+		supported := slices.Contains(m.Endpoints, route.path)
+		if route.get {
+			supported = slices.Contains(m.Operations, route.method()+" "+route.path)
+		}
+		if !supported {
+			continue
+		}
+		rank, busy := c.score(p, route.aliasSensitive())
+		if best.node == nil || rank < priority || rank == priority && busy < load {
+			best, priority, load = p, rank, busy
+		}
+	}
+	if best.node == nil {
+		c.mu.Unlock()
+		if retryDigest != "" {
+			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
+			return
+		}
+		code := "unsupported_endpoint"
+		if route.api == 0 {
+			code = "endpoint_unsupported"
+		}
+		route.writeError(w, 400, errTypeInvalidRequest, code, "model", "Model does not support this operation.")
+		return
+	}
+	key := best.key()
+	c.pending[key]++
+	c.mu.Unlock()
+	release = func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.pending[key]--
+		if c.pending[key] == 0 {
+			delete(c.pending, key)
+		}
+	}
+	if key.address != "" {
+		remote = best.node
+	}
+	return entry, remote, release, true
+}

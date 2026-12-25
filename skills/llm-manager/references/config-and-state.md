@@ -1,16 +1,15 @@
 # Configuration & state reference (verified against source)
 
-Keep secrets out of shared configuration and state files. Store only
-environment-variable names in `config.toml`. Use the installed CLI's help to
-check version-specific options before editing strict TOML. See
-[cluster operations](cluster.md) for builds that also support saved router
-credentials and cluster roles.
+Keep secrets out of `config.toml` and the JSON state files. Use environment
+variables for Hugging Face tokens. Router keys and cluster tokens may also
+come from private `credentials.toml`. See [cluster operations](cluster.md)
+for setup and diagnostics.
 
 ## XDG layout
 
 | Base (default) | Directory | Contents |
 | --- | --- | --- |
-| `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` |
+| `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`0600`) |
 | `$XDG_DATA_HOME` → `~/.local/share/llm-manager/` | data home | `models/`, `engines/` |
 | `$XDG_STATE_HOME` → `~/.local/state/llm-manager/` | state home | the five JSON files, `locks/`, `logs/` |
 | `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/`, `benchmarks/` |
@@ -30,11 +29,14 @@ persistent `/data` volume (`/data/config`, `/data/share`, `/data/state`,
 
 ## `config.toml` (`<config>/config.toml`)
 
-Strict TOML: **unknown keys and invalid values are rejected loudly**. Every
-document carries `schema = 1` (the only supported version).
+Use `schema = 1` in `config.toml`. Unknown keys and invalid values are rejected.
 
 ```toml
 schema = 1
+
+[cluster]
+role = "standalone"            # "standalone" (default) | "master" | "worker"
+# join = "http://10.0.0.10:8080"  # required when role = "worker"; forbidden otherwise
 
 [router]
 bind = "127.0.0.1:8080"        # host:port; default "127.0.0.1:8080"
@@ -68,8 +70,27 @@ state_dir = ""
 logs_dir = ""
 ```
 
-Precedence for `serve`: CLI flags > `config.toml [router]` > documented
-defaults (`127.0.0.1:8080`, `max_loaded 1`, `idle_ttl 300s`).
+Precedence for `serve`: CLI flags > `config.toml [router]` / `[cluster]` > documented
+defaults (`127.0.0.1:8080`, `max_loaded 1`, `idle_ttl 300s`, `cluster.role = "standalone"`).
+
+## `credentials.toml` (`<config>/credentials.toml`)
+
+Optional private credential store (mode `0600`, written atomically by the TUI
+**Config → C** editor or created manually). Strict TOML with no `schema` field;
+unknown keys or malformed TOML fail safely without echoing secret values.
+
+```toml
+router_api_key = ""   # optional router bearer key default
+cluster_token = ""    # optional shared cluster secret default (must differ from router_api_key)
+```
+
+Precedence: one-time launch flag/override > environment (`LLMMGR_API_KEY` →
+`router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY`;
+`LLMMGR_CLUSTER_TOKEN` for cluster token) > `credentials.toml` > empty.
+Loopback-only standalone and cluster routers allow empty credentials;
+non-loopback binds require a router API key, and non-loopback cluster
+listeners or workers joining a non-loopback master also require a distinct
+cluster token.
 
 ## `external-engines.toml` (`<config>/external-engines.toml`)
 
