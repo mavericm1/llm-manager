@@ -4,7 +4,7 @@ name = "prism-llama.cpp"
 
 [source]
 repo = "https://github.com/PrismML-Eng/llama.cpp.git"
-commit = "d9963a723f05424ff5608f6484d07d3b9f70c1c1"
-upstream_version = "prism-b12389-d9963a7"
+commit = "30256a29ac568755d53fc5ee2eea3facd0a780a9"
+upstream_version = "prism-b12397-30256a2"
 submodules = []
 dep = []

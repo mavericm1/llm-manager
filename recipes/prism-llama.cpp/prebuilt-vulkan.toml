@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12389-d9963a7/llama-prism-b12389-d9963a7-bin-ubuntu-vulkan-x64.tar.gz",
+  "https://github.com/PrismML-Eng/llama.cpp/releases/download/prism-b12397-30256a2/llama-prism-b12397-30256a2-bin-ubuntu-vulkan-x64.tar.gz",
 ]
-sha256 = "2255a47e2aeacb746ff40e9c3f166d79fc116c5046018239546447dbfff4ddbc"
+sha256 = "0a133ff9f8b84d3e86a8a6cdfa057d90fd3dfb11603ed16add04e4a1f3a35bdd"
 archive_format = "tar.gz"
-executable_path = "llama-prism-b12389-d9963a7/llama-server"
-executable_sha256 = "2aee245a071d67cafea207ab26036cadaa6e53e7d2bbcbe35645eedd73dd4485"
+executable_path = "llama-prism-b12397-30256a2/llama-server"
+executable_sha256 = "8bd86bca2a2570d280d3fa82c2b61a4909d64153b99e91a42d1d344a4c7b5849"
 
 [compatibility]
 os = "linux"
@@ -31,5 +31,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-prism-b12389-d9963a7/LICENSE",
+  "llama-prism-b12397-30256a2/LICENSE",
 ]
