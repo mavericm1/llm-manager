@@ -3,7 +3,8 @@
 ## v0.6.2
 
 - Cluster routers now [keep conversations on the same eligible host](docs/cluster.md#keep-a-conversation-on-one-host) for KV cache reuse. Follow-ups wait in the host’s bounded queue while independent conversations can still use other replicas. Send the same `X-Session-ID` on each turn.
-- Opening the cluster configuration editor reloads saved settings, including changes made outside the TUI. Invalid settings produce an error instead of opening a stale form.
+- The cluster configuration editor and stopped-server launch form reload saved settings when opened. Invalid settings produce an error instead of opening a stale form.
+- The TUI dashboard separates router bind addresses from client URLs and distinguishes direct model runs, local catalog entries, resident slots and cluster totals. Press `m` for all suggested addresses and metrics.
 
 ## v0.6.1
 
