@@ -10,12 +10,13 @@ A path must be supported by the selected build **and** workload.
 llmmgr catalog list --json
 llmmgr catalog list --endpoints --json
 llmmgr catalog list --operations --json
-llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1
+llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1
 ```
 
 The last two catalog commands return local ID-to-list maps. Use them separately.
-An empty list means no matching routes. For cluster-capable builds see
-[cluster operations](cluster.md) before interpreting the master's catalog.
+An empty list means no matching routes. On a master, discovery combines
+eligible offers across nodes. Use [cluster operations](cluster.md) for
+per-node readiness, registration and conflicts.
 
 - Bind default: `127.0.0.1:8080` (config `router.bind`). `--port 0` picks an
   ephemeral port.
@@ -54,7 +55,7 @@ curl -fsS "${auth[@]}" "$base/metrics?format=json"
 
 - `GET /healthz` always returns `{"status":"ok"}` independently of model readiness.
 - `GET /v1/models` and its list alias `GET /models` return exposed entries
-  under `data`, including missing entries in standalone mode. `GET /v1/models/{id}` returns one
+  under `data`, including missing entries on standalone routers and workers. `GET /v1/models/{id}` returns one
   entry. IDs may contain slashes. A local import alias alone is insufficient.
 - For each entry, match a POST path against `endpoints` or a non-POST method
   and path against `operations`, e.g. `["GET /v1/realtime"]`. Treat omitted
@@ -198,6 +199,7 @@ errors can carry their own payloads. SD WebUI errors are sanitized.
 | 400 | `endpoint_unsupported` or `unsupported_endpoint` | Check live `endpoints` or `operations` and choose a compatible build and workload. |
 | 401 | `missing_api_key`, `invalid_api_key` | Supply one valid credential for this route. |
 | 404 | `not_found`, `model_not_found` | Check method, path and exact ID in the running router. Reload if the local catalog differs. |
+| 409 | `model_changed` | A worker no longer has the expected weights. Refresh discovery and verify the deployed model before resubmitting. |
 | 409 | `model_alias_conflict` | For Realtime, raw completion or infill, use the resident's public alias or wait for eviction. |
 | 413 | `request_too_large` | Reduce the body or review `--max-body-mb`. |
 | 429 | `queue_full` | Back off and check queued waiters. |

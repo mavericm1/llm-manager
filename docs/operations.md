@@ -1,9 +1,13 @@
 # Operating the router
 
 1. Install a compatible managed engine or [configure an external engine](#external-engines). Use `llmmgr import --catalog` for automatic managed selection or `llmmgr catalog add <id> <ref> --engine-policy <policy>` to choose the engine explicitly. Check `llmmgr catalog list --endpoints`.
-2. Start `llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1`. Keep the process supervised for persistent operation. Standalone CLI `llmmgr serve` sessions are automatically recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to them automatically. The [production Compose example](docker.md) provides a restart policy and persistent volume.
+2. Start `llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1`. Keep the process supervised for persistent operation. Standalone CLI `llmmgr serve` sessions are automatically recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to them automatically. The [production Compose example](docker.md) provides a restart policy and persistent volume.
 3. Check `curl -fsS http://127.0.0.1:8080/healthz` for router health and `curl -fsS http://127.0.0.1:8080/v1/models` for model availability. A healthy router may have no provisioned models.
-4. After editing the catalog or `external-engines.toml`, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Validation runs before the atomic swap, so an invalid reload logs a warning and keeps the last-known-good catalog active. Existing streams can finish. Restart to apply changes to bind addresses and server limits.
+4. After editing the catalog or `external-engines.toml`, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Validation runs before the atomic swap, so an invalid reload logs a warning and keeps the last-known-good catalog active. Existing streams can finish. Restart to apply changes to bind addresses, server limits, roles and credentials.
+
+For [multi-server routing](cluster.md), choose `--cluster-master` or
+`--join URL` instead of `--standalone`. Use `llmmgr cluster status --json`
+on the master to see which providers have ready copies.
 
 ## External engines
 
@@ -43,7 +47,7 @@ See [External Inference Engines](external-engines.md) for schema details, reload
 | --- | --- | --- |
 | `GET /healthz` | None | Always returns `200 {"status":"ok"}` independent of cold model state. |
 | `GET /metrics` | Bearer (if set) | Prometheus text format by default; pass `?format=json` or `Accept: application/json` for a JSON `MetricsSnapshot`. |
-| `GET /models`, `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Lists exposed catalog IDs, live status (`missing`, `downloading`, `loading`, `ready`, `unloaded`, `failed`), and capabilities/modalities. Never exposes filesystem paths. |
+| `GET /models`, `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Standalone routers and workers show exposed IDs, including missing models. A master combines eligible offers and hides ambiguous IDs. Discovery includes status, routes and modalities. |
 | `POST /v1/chat/completions`, `POST /v1/completions` | Bearer (if set) | Streaming SSE (`FlushInterval = -1`) and non-streaming text/vision inference. |
 | `POST /v1/responses` | Bearer (if set) | Native OpenAI Responses, JSON or SSE. |
 | `POST /v1/messages` | Bearer or `x-api-key` (if set) | Native Anthropic Messages, JSON or SSE. |

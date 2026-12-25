@@ -77,16 +77,20 @@ defaults (`127.0.0.1:8080`, `max_loaded 1`, `idle_ttl 300s`, `cluster.role = "st
 
 Optional private credential store (mode `0600`, written atomically by the TUI
 **Config → C** editor or created manually). Strict TOML with no `schema` field;
-unknown keys or malformed TOML fail safely without echoing secret values.
+unknown keys or malformed TOML block `serve`, `cluster status` and the TUI
+credential editor even if environment overrides exist. Repair the file
+privately. Do not print its contents.
 
 ```toml
 router_api_key = ""   # optional router bearer key default
 cluster_token = ""    # optional shared cluster secret default (must differ from router_api_key)
 ```
 
-Precedence: one-time launch flag/override > environment (`LLMMGR_API_KEY` →
-`router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY`;
-`LLMMGR_CLUSTER_TOKEN` for cluster token) > `credentials.toml` > empty.
+Launch overrides take precedence over the environment, then saved defaults.
+For the API key check `LLMMGR_API_KEY`, then the variable named by
+`router.api_key_env`. Only the default name `LLMGR_ROUTER_API_KEY` permits
+the fallback `LLMMGR_ROUTER_API_KEY`. Use `LLMMGR_CLUSTER_TOKEN` for the
+shared token. There is no CLI `--cluster-token` flag.
 Loopback-only standalone and cluster routers allow empty credentials;
 non-loopback binds require a router API key, and non-loopback cluster
 listeners or workers joining a non-loopback master also require a distinct

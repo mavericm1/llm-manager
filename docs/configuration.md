@@ -72,9 +72,18 @@ The timeout and capacity overrides below use zero to select defaults.
 
 OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.
 
-Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. Both remote URLs require HTTPS. The token and API key fields name environment variables (note that the historical default `router.api_key_env` is `LLMGR_ROUTER_API_KEY` with one `M`, while the direct CLI fallback is `LLMMGR_API_KEY` with two `M`s; `LLMMGR_ROUTER_API_KEY` is also accepted when `api_key_env` is left at its default). Keep secret values outside `config.toml`.
+Choose `single-first`, `tensor-split` or `cpu-only` for placement. Engine channels are `stable` and `experimental`. `engine.registry_url` and `download.hf_endpoint` require HTTPS. The token and API key fields name environment variables (note that the historical default `router.api_key_env` is `LLMGR_ROUTER_API_KEY` with one `M`, while the direct CLI fallback is `LLMMGR_API_KEY` with two `M`s; `LLMMGR_ROUTER_API_KEY` is also accepted when `api_key_env` is left at its default). Keep secret values outside `config.toml`.
 
 Optional absolute directory overrides are `data_dir`, `models_dir`, `engines_dir`, `cache_dir`, `state_dir` and `logs_dir`. Changing a path does not migrate files. Stop the manager and move the corresponding data before switching paths.
+
+## Cluster settings
+
+The default role is `standalone`. Use `master` to combine offers or `worker`
+to register with a master. Set `cluster.join` only for a worker. Use an HTTP
+or HTTPS origin, such as `http://10.0.0.10:8080`, without credentials, a
+path, query or fragment. An explicit port must be 1–65535. A secure join
+URL alone cannot protect callbacks and forwarded requests, which use HTTP.
+See [cluster network requirements](cluster.md#start-a-cluster).
 
 ## credentials.toml
 
@@ -85,7 +94,11 @@ router_api_key = "replace-with-this-routers-client-key"
 cluster_token = "replace-with-the-shared-cluster-secret"
 ```
 
-Each setting is optional. A one-time launch value takes priority, followed by the environment and then the saved value. The router key uses the environment variables above. The cluster token uses `LLMMGR_CLUSTER_TOKEN`. Clearing a masked field in **Config → C** removes the saved value. It leaves any environment override in effect. Restart the router after changes.
+Each setting is optional. This file has no `schema` field. Unknown keys or
+invalid TOML prevent startup and monitoring even with environment overrides.
+Repair the file privately before reopening the editor.
+
+A one-time launch value takes priority, followed by the environment and then the saved value. The router key uses the environment variables above. The cluster token uses `LLMMGR_CLUSTER_TOKEN`. Clearing a masked field in **Config → C** removes the saved value. It leaves any environment override in effect. Restart the router after changes.
 
 A loopback-only [cluster](cluster.md) can run without either credential. Any local process can then register as a worker, so use a token on shared hosts. For non-loopback listeners, including wildcard addresses, the router warns and refuses startup without a client API key. A master or worker on such a listener also needs a distinct shared token. Workers joining a non-loopback master always require the token.
 

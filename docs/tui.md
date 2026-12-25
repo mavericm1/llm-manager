@@ -606,8 +606,9 @@ timeout for one measurement, use the CLI's `--startup-timeout`.
 Use `C` on Config or Dashboard to edit the masked router API key and cluster
 token. Ctrl+S writes them to [credentials.toml](configuration.md#credentialstoml)
 with owner-only permissions. Clear a field to remove that saved value.
-Environment variables take priority. Dashboard `S` overrides apply to one
-launch and leave the file unchanged. The editor warns when credentials
+Environment variables take priority over saved credentials. When stopped,
+Dashboard `S` configures one launch. While running, `S` opens the same
+saved defaults as `C` for the next start. The editor warns when credentials
 are missing for a non-loopback listener or remote master.
 
 The tab shows version/commit/build date, the XDG path layout and the
@@ -665,8 +666,9 @@ Every CLI subcommand is reachable from the TUI:
 - **Same state**: the five schema-1 JSON state files (`knownRecipes.json`,
   `downloadableModels.json`, `modelInventory.json`, `engineList.json`,
   `engineInventory.json`) plus atomic, validated TOML writes for
-  `config.toml`, `aliases.toml` and `profiles.toml`. A TUI session and the
-  CLI are fully interchangeable on the same state home.
+  `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`
+  and optional private `credentials.toml`. For reattachment, provide the
+  running router's API key through the environment or saved credentials.
 - **Strict no-download router**: the TUI's serve catalog resolves with
   `AllowAcquire=false` — exactly like `llmmgr serve`, it never downloads.
 - Non-loopback binds require a bearer API key. Network clusters require

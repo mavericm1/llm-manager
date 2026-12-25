@@ -6,8 +6,14 @@
 | [llm-manager-external](llm-manager-external/SKILL.md) | Connect a custom local HTTP server, check its launch arguments without starting it and verify its catalog routes. Includes a [CPU llama-server example](llm-manager-external/assets/local-cpu.toml). |
 | [llm-manager-tune](llm-manager-tune/SKILL.md) | Compare engines and runtime settings for a model on this host. Verify output quality, latency and memory before recommending a command. Includes an optional Python 3 chat probe. |
 
-The operating guide also covers [cluster operations](llm-manager/references/cluster.md)
-for builds that advertise cluster flags in `llmmgr serve --help`.
+## Diagnose a cluster
+
+> Use $llm-manager to check why my worker shows a model that the master
+> does not list. Inspect registration, model conflicts and placement before
+> changing anything.
+
+See [cluster operations](llm-manager/references/cluster.md) and the
+[setup guide](../docs/cluster.md) for llmmgr 0.6.0 and later.
 
 ## Try an external engine
 

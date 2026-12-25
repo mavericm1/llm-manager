@@ -115,3 +115,9 @@ the live `GET /v1/models` and repeat the request against the router using
 the public ID and configured authentication. Discovery reflects declared
 capabilities. Report separately what was validated, launched and tested.
 If a reload fails, inspect the logs and correct the definition before retrying.
+
+For a cluster, validate the definition and test its endpoint on each intended
+provider. Reload each changed node. The master aggregates capabilities and
+can select any replica supporting the endpoint. Keep input modalities and
+context limits consistent or use different IDs. Check `llmmgr cluster status
+--json` on the master for providers and ready copies.

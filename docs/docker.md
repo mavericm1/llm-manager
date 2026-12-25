@@ -92,7 +92,7 @@ whole XDG tree owned by `llmmgr:llmmgr` (`10001:10001`):
 | `/data/share/llm-manager/models` | models pulled/imported into the store (`XDG_DATA_HOME`) |
 | `/data/state/llm-manager` | the five JSON state files, `locks/`, `logs/` (`XDG_STATE_HOME=/data/state`) |
 | `/data/cache/llm-manager` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` (`XDG_CACHE_HOME=/data/cache`) |
-| `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml` (`XDG_CONFIG_HOME=/data/config`) |
+| `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`XDG_CONFIG_HOME=/data/config`) |
 | `/models` | conventional mount point for a host model library (read-only) |
 
 For [external engines](external-engines.md), the executable, working directory
@@ -292,7 +292,7 @@ $C llmmgr pull hf:<org>/<repo>:<quant>     # HF_TOKEN env unlocks gated repos
 # 4. Expose models through the OpenAI-compatible router (with optional engine/context overrides):
 $C llmmgr catalog add <catalog-id> <model-ref> --engine-policy llama.cpp --ctx 8192
 
-# 5. Hot-reload the catalog/state without restarting:
+# 5. Reload the catalog and external engine definitions:
 docker compose -f docker-compose.serve.yml kill -s HUP llmmgr
 ```
 

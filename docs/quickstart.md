@@ -318,25 +318,26 @@ alias/digest of an already imported local model):
 ./result/bin/llmmgr catalog list
 ```
 
-Start the router (default bind is `127.0.0.1:8080`):
+Start a standalone router for this example, overriding any saved cluster role.
 
 ```sh
-./result/bin/llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 2
+./result/bin/llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 2
 ```
 
 `--max-loaded 2` enables reservation-backed multi-model residency (the
 hardware is probed once at startup; default `1` keeps single-resident
-scheduling). The router **never downloads**: catalog entries whose model or
-engine is not provisioned stay visible on `GET /v1/models` and answer
-inference with an actionable `503`.
+scheduling). The router never downloads missing models or engines. On
+standalone routers and workers, unprovisioned entries stay visible on
+`GET /v1/models` and return `503` on inference. A [cluster master](cluster.md)
+lists eligible local and worker offers. Check `llmmgr cluster status --json`
+on the master for placement and conflicts.
 
 LAN binding **requires** a bearer API key (bind policy is validated before
 binding; the key is never printed or logged):
 
 ```sh
-export LLMMGR_API_KEY='a-long-random-key'
-./result/bin/llmmgr serve --host 0.0.0.0 --port 8080 --api-key "$LLMMGR_API_KEY"
-# (or just export LLMMGR_API_KEY and omit --api-key)
+# Supply a private LLMMGR_API_KEY in the environment before launch.
+./result/bin/llmmgr serve --standalone --host 0.0.0.0 --port 8080
 ```
 
 Talk to it with any OpenAI client:

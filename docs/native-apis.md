@@ -39,7 +39,7 @@ For example, `llmmgr catalog list --endpoints --json` might show these paths for
 }
 ```
 
-The TUI **Infer** model picker shows native paths for models discovered on the target. The CLI lists only exposed IDs. An empty array indicates no provisioned routes. The CLI resolves the local catalog and may differ from a running router until [reload](operations.md).
+The TUI **Infer** model picker shows native paths for models discovered on the target. The CLI lists only exposed IDs. An empty array indicates no provisioned routes. The CLI resolves the local catalog and may differ from a running router until [reload](operations.md). A [cluster master](cluster.md#verify-placement) also includes eligible worker routes. Its advertised modalities combine all providers, so verify image support on every replica of a shared chat endpoint.
 
 | POST path | Capability | Output |
 | --- | --- | --- |

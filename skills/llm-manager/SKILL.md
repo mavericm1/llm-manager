@@ -5,7 +5,7 @@ description: >
   installation, external engine selection, model downloads and imports, runtime profiles, catalog
   management, local inference and router API discovery, including OpenAI
   Responses, Anthropic Messages, reranking, audio, Realtime, image routes
-  and cluster troubleshooting on supported builds.
+  and multi-server cluster setup, placement and troubleshooting.
 ---
 
 # llm-manager (`llmmgr`) agent skill
@@ -46,9 +46,10 @@ Goal?
 ├─ Expose models on the router  ← the core workflow, see below
 │   ├─ One-shot: `llmmgr import --scan <dir> --catalog`
 │   └─ Fine-grained: `llmmgr catalog add <id> <ref> [--engine-policy … --ctx …]`
+├─ Route across hosts → `llmmgr cluster status --json` on each running node
 ├─ Run / serve
 │   ├─ Single model, foreground: `llmmgr run <ref> [--profile p] [--explain]`
-│   └─ Multi-model HTTP: `llmmgr serve --host 127.0.0.1 --port 8080`
+│   └─ Multi-model HTTP: `llmmgr serve --standalone --host 127.0.0.1 --port 8080`
 └─ Something is wrong → `llmmgr ps --json`, `llmmgr logs`, `llmmgr inspect
     <ref> --json`, router 503/404 bodies (see references/router-api.md)
 ```
@@ -58,8 +59,10 @@ Goal?
 In standalone mode only entries with `router_exposed = true` appear on the router.
 Provision the local model and a compatible engine first (`llmmgr list --json`,
 `llmmgr engine list --json`). The router never downloads missing components.
-Unprovisioned entries remain visible as `missing` and return HTTP 503. Check
-the local `serve` logs for the detailed reason.
+Standalone routers and workers show unprovisioned entries as `missing`
+and return HTTP 503. Masters combine eligible offers and hide ambiguous
+remote IDs. Check [cluster operations](references/cluster.md) for a missing
+ID on a master.
 
 For a user-managed foreground server check `llmmgr engine external validate`
 and inspect its definition with `llmmgr engine external show NAME --json`.
@@ -171,7 +174,7 @@ flags and reload the router to apply the change.
 ```sh
 llmmgr catalog list --endpoints --json   # local POST paths per exposed ID
 llmmgr catalog list --operations --json  # non-POST, e.g. GET /v1/realtime
-llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1
+llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1
 ```
 
 In another terminal check the running router. This example assumes a
@@ -223,16 +226,19 @@ See `references/router-api.md` for examples, errors and troubleshooting.
    `references/config-and-state.md` before editing.
 6. Review the executable and arguments of any external definition before
    starting it. Validation alone does not verify provenance.
-7. Non-loopback `serve` binds require an API key.
+7. Non-loopback binds require an API key. Network clusters also need a
+   separate shared token and an encrypted private network.
 8. For repository work follow `AGENTGUIDE.md`. Verify with `nix flake check`
    and `nix develop --command go test ./...`.
 
-## Check for cluster support
+## Serve across machines
 
-If the task involves multiple routers, check `llmmgr serve --help` on
-each host before using [cluster operations](references/cluster.md).
-Only follow that guide on builds advertising `--cluster-master` and
-`--join`. The local catalog and the serving master's view can differ.
+Use [cluster operations](references/cluster.md) for role selection, credentials
+and diagnostics. The master uses `--cluster-master` and workers use
+`--join URL`. Check `llmmgr cluster status --json` locally on each host.
+Use the master's `models[].ready` for residency. A shared ID requires matching
+model content and compatible settings. For older builds check `serve --help`
+before using cluster flags or adding `[cluster]` to strict TOML.
 
 ## Common change workflows
 

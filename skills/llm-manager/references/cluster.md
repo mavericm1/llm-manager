@@ -1,38 +1,48 @@
-# Cluster operations on cluster-capable builds
+# Cluster operations
 
-Check `llmmgr serve --help` for `--cluster-master`, `--join` and
-`--standalone` on each host first. Older builds reject these flags and
-the `[cluster]` config section. Keep them in standalone mode.
+In llmmgr 0.6.0 each node runs `serve`. The master routes a request to one
+provider. Workers can also serve their own clients. Every model must fit on
+one node. Provision weights, engines and external definitions on each provider.
 
-## Identify the serving node
+## Check the running cluster
 
-- Run `llmmgr cluster status --json` on the router host. If needed, use
-  `--address 127.0.0.1:8080` with the actual local listening IP and port.
-  This command reads a local snapshot. On the master inspect providers,
-  `models[].ready` for local or worker residency and `models[].conflicts`
-  for conflicting offers. On a worker check registration.
-- Inspect `GET /v1/models` on the master with its client key. That view
-  combines eligible local and remote offers. `llmmgr catalog list` describes
-  only the machine where it runs. The master can have no local models.
-  Discovery combines modalities across providers. Keep vision support
-  consistent across replicas of a chat endpoint or use separate IDs.
-- Each request runs on one machine. Provision the model, engine and any
-  external definition separately on each provider. Benchmark locally on
-  each host. A warm replica may receive every request sent to the master.
+Run these commands on the router host. Override the address when the actual
+listener differs from `router.bind`, using a local IP or `localhost` and the
+actual nonzero port. A standalone router has no cluster snapshot.
 
-## Start or troubleshoot membership
+```sh
+llmmgr cluster status
+llmmgr cluster status --address 127.0.0.1:8080 --json
+```
 
-Use only mutually trusted hosts on an encrypted private network. Registration,
-callbacks and inference use HTTP. The master must reach the worker's source
-IP and listening port. Avoid NAT and port remapping. For network operation
-set a distinct client API key on each router and a separate shared cluster
-token. Keep values out of logs and `config.toml`. On supported builds,
-`LLMMGR_API_KEY` and `LLMMGR_CLUSTER_TOKEN` override the optional private
-`credentials.toml` file (plaintext, mode 0600). A tokenless loopback master
-can accept registrations from other local processes.
+- On the master, inspect `nodes`, `models[].providers` and `models[].ready`.
+  The value `local` means the master. A worker appears as `host:port`.
+  Providers can serve a model even if no copies are currently loaded.
+- On a worker, require `registered: true` to confirm membership. The field
+  is omitted when false. Check its `master` address and registration logs.
+- `GET /v1/models` on the master combines eligible offers, their best status,
+  endpoints and modalities. It cannot identify the node that handled a request.
+  `llmmgr catalog list --endpoints --json` describes the local catalog only.
+  Check each provider directly when diagnosing endpoint differences.
+- Use the local **router API key** for status. A one-time key supplied at
+  launch is unavailable to a later CLI or reattached TUI. Supply the matching
+  key through the environment or private credentials file. `cluster status`
+  has no `--api-key` option. Never send the membership token as a client key.
 
-For an authorized launch with credentials already provided, substitute each
-machine's reachable private address. Use separate terminals on the two hosts.
+## Start or change membership
+
+Use mutually trusted hosts on an encrypted private network. Worker callbacks
+and forwarded requests use plain HTTP. The master must reach each worker's
+source IP and listening port. Avoid NAT, port remapping and proxies.
+
+For network operation use a separate client API key per router and one
+shared cluster token distinct from those keys. Keep the token free of
+whitespace and commas. Set `LLMMGR_API_KEY` and `LLMMGR_CLUSTER_TOKEN` or
+use [private credentials](config-and-state.md).
+Tokenless loopback allows registration by other local processes.
+
+With credentials supplied, use reachable private interface addresses.
+Run each command on its respective host.
 
 ```sh
 # Master
@@ -42,20 +52,35 @@ llmmgr serve --host 10.0.0.11 --port 8080 --join http://10.0.0.10:8080
 ```
 
 Use one role override per launch. `--standalone` bypasses a saved role.
-Restart to apply changed roles or credentials. SIGHUP reloads the local
-catalog and external definitions. Verify membership again after changes.
+For persistent defaults use `[cluster]` in `config.toml` or TUI **Config → C**.
+Only workers set `join`. Supply an HTTP(S) origin without credentials, path,
+query or fragment. Restart for role, bind or credential changes. SIGHUP
+reloads the local catalog and external definitions. Verify membership and
+discovery again after changes.
 
-## Investigate missing IDs and placement
+## Diagnose missing IDs and unexpected placement
 
-Replicas must share the public ID and model-set digest. Compare each host's
-`llmmgr inspect REF --json`. Use distinct IDs for different quants or
-incompatible profiles. A qualifying local offer wins a digest conflict.
-When only remote offers disagree, the master hides the ID and reports
-the conflict in cluster status. Check provisioning, memory limits and
-endpoint support on the individual providers.
+1. Check registration, exposure, provisioning and memory fit. The master
+   excludes downloading, missing and unschedulable offers. With no eligible
+   offer, an ID can return 404 even if a standalone router shows it as missing.
+2. Look for `status: "conflict"` and `conflicts` on the master. An eligible
+   local offer takes precedence over incompatible remote weights. If only
+   remote offers exist and disagree, the master hides the ID from clients.
+3. Compare `llmmgr inspect REF --json` on each provider. Replica matching
+   uses the public ID and normalized member identity. Compare roles, sizes,
+   SHA-256 hashes and filenames. Symlink targets are ignored. GGUF uses
+   basenames when unique within each role. Safetensors and colliding GGUF
+   names retain relative paths. Local `set.set_digest` values can differ
+   for valid replicas. Use separate public IDs for different quants.
+4. Keep context, vision and other input requirements consistent for a shared
+   endpoint. Placement checks the route, so a text-only chat replica can
+   receive an image request even if another replica advertises vision.
+   Use separate IDs for incompatible profiles.
+5. Expect ready replicas first, followed by pending loads, empty nodes and
+   spare capacity. Realtime, raw completion and infill prefer providers
+   without a resident alias conflict. Each node enforces its own limits.
 
-The master prefers a ready replica, then a pending load, then an empty node
-before other spare capacity. Each router still applies its own limits.
 Workers renew every five seconds and expire after 15 seconds without renewal.
-Streams and WebSockets stay on one node. Do not replay a partially delivered
-request automatically.
+A clean shutdown requests immediate removal. A failed POST dial permits one
+retry with matching weights. Refresh discovery after `409 model_changed`.
+Do not replay an uncertain delivery, partial stream or WebSocket session.

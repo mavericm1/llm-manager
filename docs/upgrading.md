@@ -5,9 +5,21 @@
 3. Install the desired manager release using the [installation instructions](../README.md#install). Verify the binary version and compare model and engine inventories before restarting.
 4. Check `llmmgr engine recipes --no-sync` and test a known workload. Engine updates are separate from manager upgrades. Review `llmmgr engine update --help` before changing installed variants.
 
+## Clusters in 0.6.0
+
+Check each node's version and `llmmgr cluster status --json` before and
+after upgrading. Verify registration on workers and the expected providers
+on the master. Protect plaintext `credentials.toml` separately from shared
+backups. Keep it owner-only when restoring it.
+
 ## Rollback
 
 For an engine change, inspect the family's active and last-known-good pointers before using `llmmgr engine rollback <name> <variant>`. For a manager rollback, stop the new version and restore the prior executable. If it cannot read the state schema, restore the matching backup as a unit. Do not manually lower schema numbers.
+
+Before starting a pre-cluster build, restore a compatible `config.toml` or
+remove its `[cluster]` section. Older builds reject unknown keys. Supply
+the router key via the supported environment variables if the old version
+does not read `credentials.toml`.
 
 ## Existing model libraries
 

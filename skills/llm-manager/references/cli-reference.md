@@ -287,6 +287,15 @@ SIGHUP reloads `downloadableModels.json` and `external-engines.toml` together
 without downloads. An invalid reload preserves the previous configuration.
 SIGINT/SIGTERM shut down HTTP, the router and its supervised engines.
 
+### `llmmgr cluster status [--address host:port] [--json]`
+
+Inspect the router on **this host**. Default to `router.bind`. For a dynamic
+port or custom hostname pass the listening IP and actual port. Supply the
+local router key via the environment or `credentials.toml`. The JSON object
+contains `role`, `nodes` and `models`. On a worker check `master` and
+`registered`. See [cluster operations](cluster.md) to diagnose conflicts
+and distinguish providers from loaded replicas.
+
 ### `llmmgr ps [--json]`
 
 Managed instances from persisted process leases (PID + process start

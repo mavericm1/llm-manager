@@ -46,6 +46,18 @@ llmmgr bench list --model "$digest" --json
    Use `bench` or `run` only where acquisition is ruled out. Verify that any
    user-managed executable and its dependencies can also run offline.
 
+## Compare cluster providers
+
+On a cluster, inspect `llmmgr cluster status --json` on the master. Use
+`models[].providers` for eligible hosts and `models[].ready` for residency.
+Run local benchmarks on each target host with its own model reference.
+Identical replicas imported under different symlink targets can have
+different local set digests. Verify member hashes and settings before
+comparing results. Keep each host's ranking separate. Measure latency
+through the master separately to include forwarding and queueing. A warm
+replica can receive repeated requests, so master timings alone cannot
+rank individual engines.
+
 ## Screen engines
 
 The built-in server benchmark sends serial synthetic streaming chat requests.

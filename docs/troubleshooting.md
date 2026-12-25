@@ -17,6 +17,16 @@
 | Router returns 429 or 504 | Check queue pressure and cold-load duration. Retry after current streams finish. Review [timeouts](configuration.md#configtoml) before increasing concurrency. |
 | Removal refused | Stop the active workload. Check `llmmgr ps` for remaining leases. |
 
+## Cluster routing
+
+| Symptom | Checks and next steps |
+| --- | --- |
+| Worker missing | Run `llmmgr cluster status --json` on the worker. Check `registered`, its master URL, matching membership tokens and direct connectivity in both directions. |
+| Status fails or returns 401 | Use the local listening IP and port with `--address`. Supply the running router's API key in the environment or private file, including after a one-time launch override. A standalone router has no cluster snapshot. |
+| Worker lists an ID but the master returns 404 | Check provisioning, capacity and `models[].conflicts` on the master. See [replica checks](cluster.md#verify-placement). |
+| Image chat fails intermittently | Verify that every provider of that ID's chat endpoint accepts images. Separate text-only and vision replicas under different IDs. |
+| Credential editor will not open | Check that `credentials.toml` is readable, private and contains only the two supported [credential fields](configuration.md#credentialstoml). Avoid displaying secret values. |
+
 ## External engines (`external:<name>`)
 
 - **Validation or placeholder errors:** Run `llmmgr engine external validate` and `llmmgr engine external explain <name> <model-ref>` to check `external-engines.toml` without launching the binary. Move optional runtime flags (`--ctx-size`, `--n-gpu-layers`, `--mmproj`, etc.) into `[[engines.<name>.optional_args]]` or set `[defaults]`.
