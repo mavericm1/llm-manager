@@ -72,7 +72,7 @@ func bodySessionHint(model string, body []byte) affinityHint {
 	h := sha256.New()
 	h.Write([]byte(affinitySalt + "chat\x00" + model + "\x00"))
 	for _, system := range []jsontext.Value{f["system"], f["instructions"]} {
-		if system != nil && system.Kind() != 'n' && !hashText(h, system) {
+		if system != nil && system.Kind() != 'n' && !hashSystemText(h, system) {
 			return affinityHint{}
 		}
 	}
@@ -96,7 +96,7 @@ func bodySessionHint(model string, body []byte) affinityHint {
 		msg := hintFields(raw, "role", "content")
 		switch hintString(msg["role"]) {
 		case "system", "developer":
-			if !hashText(h, msg["content"]) {
+			if !hashSystemText(h, msg["content"]) {
 				return affinityHint{}
 			}
 		case "user":
@@ -115,6 +115,18 @@ func openingHint(h hash.Hash, content jsontext.Value, opening bool) affinityHint
 	}
 	// Learn on an opening, but don't steer independent identical openings.
 	return affinityHint{key: affinityKey(h.Sum(nil)), opening: opening}
+}
+
+// Clients may encode absent instructions as an empty string or block list.
+// Only system text is optional. An empty user turn cannot identify a session.
+func hashSystemText(h hash.Hash, content jsontext.Value) bool {
+	if content.Kind() == '"' && len(content) == 2 {
+		return true
+	}
+	if content.Kind() == '[' && len(bytes.TrimSpace(content[1:len(content)-1])) == 0 {
+		return true
+	}
+	return hashText(h, content)
 }
 
 // Hash fixed-size digests to preserve block boundaries. For exceptionally

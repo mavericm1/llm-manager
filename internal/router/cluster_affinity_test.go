@@ -122,12 +122,26 @@ func TestSessionHint(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":"` + large + `"}]}`,
+		`{"instructions":"","input":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
+		`{"system":"","messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
+		`{"system":[ ],"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
+		`{"messages":[{"role":"system","content":""},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"instructions":null,"input":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"system":null,"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]},{"role":"assistant","content":"hi"}]}`,
 	} {
 		if sessionHint(req, "a", []byte(body)) != next {
 			t.Fatal("structured history mismatch")
+		}
+	}
+	for _, body := range []string{
+		`{"input":""}`,
+		`{"messages":[{"role":"user","content":[]}]}`,
+		`{"system":[{"type":"image_url"}],"input":"hello"}`,
+		`{"messages":[{"role":"system"},{"role":"user","content":"hello"}]}`,
+	} {
+		if sessionHint(req, "a", []byte(body)) != (affinityHint{}) {
+			t.Fatal("unexpected hint for empty user or unsupported system content")
 		}
 	}
 	if sessionHint(req, "a", []byte(`{"input":"hello"}`)) != first {
