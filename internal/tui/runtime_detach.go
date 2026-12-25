@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -440,7 +441,7 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 	client := localRouterHTTPClient(1 * time.Second)
 	boundAddr := ""
 	if bindPort > 0 && bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
-		boundAddr = fmt.Sprintf("%s:%d", bindHost, bindPort)
+		boundAddr = net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 	}
 
 	for {

@@ -10,7 +10,8 @@
 Check each node's version and `llmmgr cluster status --json` before and
 after upgrading. Verify registration on workers and the expected providers
 on the master. For [mesh](cluster.md#mesh-mode), check that each binary lists
-`--mesh` in `llmmgr serve --help` before setting `role = "mesh"`. Verify
+`-mesh string` in `llmmgr serve --help` before setting `role = "mesh"`.
+The CLI accepts both `-mesh` and `--mesh`. Verify
 each entry node sees its expected peers and providers. Protect plaintext `credentials.toml` separately from shared
 backups. Keep it owner-only when restoring it.
 

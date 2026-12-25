@@ -280,7 +280,9 @@ func serveCommand(app *App, args []string) int {
 	defer signal.Stop(sighupCh)
 	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
 
-	if routerCfg.Cluster.Master {
+	if cluster.MeshPeers != "" {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
+	} else if routerCfg.Cluster.Master {
 		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
