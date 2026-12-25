@@ -60,7 +60,10 @@ containing a dot. Adapt the definition to the actual installed server.
 - Declare only endpoints the executable and model can actually serve.
   Readiness defaults to GET `/health` with 200 ready, 503 loading and a
   180-second deadline. Override in the engine's `health` table if necessary.
-  Redirects fail. A positive CLI `--startup-timeout` overrides the deadline.
+  Redirects fail. A positive CLI `--startup-timeout` or TUI Run
+  `startup-timeout` overrides the deadline. A router launched from
+  Dashboard (`S`) also treats a positive `startup-timeout`
+  or inherited `router.startup_timeout_seconds` as an override.
 - For GPU engines verify actual device placement. A scheduler budget is an
   estimate. A GPU index alone cannot force a server onto that device.
   Inspect the scheduling policy before relaxing exclusive placement.

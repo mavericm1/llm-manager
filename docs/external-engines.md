@@ -309,7 +309,14 @@ The supervisor polls the external server for readiness using HTTP **`GET`** agai
   - Status code in `health.ready_status` (default `[200]`) → `ready`.
   - Status code in `health.loading_status` (default `[503]`) → `loading`.
   - Any other HTTP status code (including `3xx`, `4xx`, or unlisted `5xx`) → `failed`.
-- **Startup timeout:** `health.startup_timeout` (default `180s`, range `1s`–`30m`) sets the supervisor's readiness deadline for that external engine (and is propagated to detached TUI `run` readiness waits). Increase it (for example `"5m"` or `"10m"`) for large safetensors models or slow Python cold starts. Passing an explicit `--startup-timeout` on the CLI overrides `health.startup_timeout`.
+- **Startup timeout** — `health.startup_timeout` (default `180s`, range `1s`–`30m`) sets the engine readiness deadline. Increase it for large models or slow Python cold starts.
+
+A positive CLI `--startup-timeout` or TUI Run `startup-timeout` overrides
+the engine deadline, including for detached runs. The TUI Bench and
+Optimize forms use the engine deadline.
+When launching the router from Dashboard (`S`), the TUI treats a positive
+`startup-timeout` or, if omitted, a positive `router.startup_timeout_seconds`
+as an override in both detached and in-process mode. See [router timeouts](configuration.md#configtoml).
 
 ## How the router uses declared capabilities
 
@@ -445,6 +452,14 @@ unsupported combinations before measuring and reports skipped named profiles
 on stderr. Inspect `ranked`, `failures` and `recommended` in the JSON report.
 A saved profile holds runtime options. Keep selecting `--engine external:my-llama`
 when reusing it.
+
+If a profile inherits values from `[engines.<name>.defaults]`, both commands
+apply them at launch. `bench` includes them in the recorded options and profile
+fingerprint. `optimize` fingerprints the candidate profile alone, so it can
+miss a cached `bench` result even when the server arguments match. Check
+`effective_options` and `dry_run_args` in `engine external explain --json`
+before comparing results. To reuse a saved benchmark, set the inherited
+values explicitly in the profile used by both commands.
 
 ### TUI integration
 

@@ -258,10 +258,12 @@ before using cluster flags or adding `[cluster]` to strict TOML.
 
 - `references/cli-reference.md` — command, subcommand and
   flag details (install, engine, model, catalog, profile, run, serve, ps, logs,
-  bench, optimize, tui) with `--json` notes.
-- `references/config-and-state.md` — exact `config.toml` / `aliases.toml` /
-  `profiles.toml` schemas, the `downloadableModels.json` entry schema, XDG
-  paths and the five JSON state files.
+  cluster status, bench, optimize, tui) with `--json` notes.
+- `references/config-and-state.md` — `config.toml`, `aliases.toml`,
+  `profiles.toml`, `credentials.toml`, `external-engines.toml`, the
+  `downloadableModels.json` entry schema, XDG paths and JSON state files.
+- `references/cluster.md` — master and worker setup, membership, replica
+  identity, placement, conflict diagnosis and safe retries.
 - `references/router-api.md` — `llmmgr serve` endpoints, request/response
   curl examples, auth, model naming, status/capability semantics, error
   mapping and troubleshooting.

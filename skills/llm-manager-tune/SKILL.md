@@ -130,8 +130,12 @@ llmmgr optimize "$model" --engine "external:$name" --profiles "$profile" \
   endpoint. Omit `--variant`, `--engine-bin` and `--llama-bench`. A supplied
   backend must match the definition. Where there is no suitable profile,
   preview and benchmark explicit flags instead of changing the configuration.
-- Inspect `effective_options` and `dry_run_args` for engine defaults. Run
-  `optimize` once per definition with a comma-separated list of compatible
+- Check `effective_options` and `dry_run_args` for inherited engine defaults.
+  `bench` records and fingerprints the merged options. `optimize` records only
+  the candidate options, so a zero context size can mean the engine supplied
+  the value at launch. Identical launches can have different cache keys.
+  For cache reuse, choose a profile that sets the inherited options explicitly.
+- Run `optimize` once per definition with a comma-separated list of compatible
   profiles to compare. Unsupported named profiles are skipped with a warning
   on stderr. Compare the requested candidates with the returned records.
   Check for any leading CLI warning before parsing benchmark stdout as JSON.

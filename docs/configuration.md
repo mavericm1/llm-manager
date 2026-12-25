@@ -65,9 +65,12 @@ The timeout and capacity overrides below use zero to select defaults.
 | `max_queue` | 32 | Waiting requests |
 | `max_body_mb` | 16 MiB | Individual request limit |
 
-[External engines](external-engines.md) use their own `health.startup_timeout`
-(default `180s`) ahead of the router's configured startup deadline. A positive
-`--startup-timeout` CLI override takes precedence. The router's
+For [external engines](external-engines.md#health-checks), `llmmgr serve` uses
+`health.startup_timeout` (default `180s`) unless you pass a positive
+`--startup-timeout`. When starting the router from the TUI, a positive
+Dashboard (`S`) `startup-timeout` overrides the engine deadline. If left blank,
+a positive `router.startup_timeout_seconds` also overrides it in the TUI.
+A longer, explicitly configured load timeout can raise that override.
 `load_timeout_seconds` separately limits how long a cold request can wait.
 
 OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.

@@ -83,4 +83,6 @@ discovery again after changes.
 Workers renew every five seconds and expire after 15 seconds without renewal.
 A clean shutdown requests immediate removal. A failed POST dial permits one
 retry with matching weights. Refresh discovery after `409 model_changed`.
-Do not replay an uncertain delivery, partial stream or WebSocket session.
+On `504 upstream_timeout` the master dropped a worker while waiting for
+response headers. The worker may have processed the request. Do not replay
+an uncertain delivery, partial stream or WebSocket session.

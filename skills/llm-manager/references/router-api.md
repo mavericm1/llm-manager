@@ -165,10 +165,11 @@ Use `--port 0` to select an ephemeral port and read the actual startup address.
 | `--load-timeout`, `--startup-timeout`, `--orphan-load-grace` | 3m request wait, max(5m, load timeout) startup, 30s grace |
 | `--max-queue`, `--max-body-mb` | 32 waiters, 16 MiB per body and 4× that limit across concurrent bodies |
 
-For configured external engines, `health.startup_timeout` (default 3m)
-takes precedence over the supervisor fallback unless a positive
-`--startup-timeout` is explicit. A longer configured load wait can raise
-that explicit startup bound. The per-request `--load-timeout` still applies.
+For external engines, `llmmgr serve` uses `health.startup_timeout` (default
+3m) unless given a positive `--startup-timeout`. The TUI router treats a
+positive Dashboard (`S`) `startup-timeout` or an inherited positive
+`router.startup_timeout_seconds` as an override. A longer configured load
+wait can raise that override. The per-request `--load-timeout` still applies.
 
 Check `scheduling.policy_summary` in `engine external explain --json`
 for exclusive placement. An external GPU engine with untracked memory
@@ -209,6 +210,7 @@ errors can carry their own payloads. SD WebUI errors are sanitized.
 | 503 | `insufficient_capacity`, `engine_start_failed` | Check free memory, file integrity and compatibility. Use `llmmgr ps --json`, `llmmgr logs` and `llmmgr logs <instance> --tail 200000`. |
 | 503 | `router_closing` | Wait for the supervised service to restart. |
 | 504 | `load_timeout` | Check cold start and startup deadlines before raising `--load-timeout`. |
+| 504 | `upstream_timeout` | The master dropped a worker that missed the response header deadline. Check worker logs before retrying because delivery is uncertain. |
 
 For a standalone reproduction, `llmmgr run <ref> --explain` prints resolver
 evidence and continues to start the engine. It can acquire a model or engine.

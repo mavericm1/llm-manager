@@ -14,7 +14,9 @@
 | Client receives 404 at `/v1/v1/messages` | Set the Anthropic base URL to the router root. OpenAI SDKs use the base URL ending in `/v1`. |
 | Stream stops or a response ID disappears | Check engine exit logs and eviction metrics. Resume with explicit history when possible. Check for completed tool side effects before retrying. |
 | Router returns 503 | Check provisioning, hardware fit and startup logs. Serving never downloads a missing engine or model. |
-| Router returns 429 or 504 | Check queue pressure and cold-load duration. Retry after current streams finish. Review [timeouts](configuration.md#configtoml) before increasing concurrency. |
+| Router returns 429 | Check queue pressure. Retry after current streams finish. |
+| Router returns `504 load_timeout` | Compare cold-load duration with the [request and startup deadlines](configuration.md#configtoml). |
+| Cluster master returns `504 upstream_timeout` | The worker did not return response headers in time. Check worker logs and connectivity before retrying. The worker may already have processed the request. |
 | Removal refused | Stop the active workload. Check `llmmgr ps` for remaining leases. |
 
 ## Cluster routing
@@ -32,7 +34,7 @@
 - **Validation or placeholder errors:** Run `llmmgr engine external validate` and `llmmgr engine external explain <name> <model-ref>` to check `external-engines.toml` without launching the binary. Move optional runtime flags (`--ctx-size`, `--n-gpu-layers`, `--mmproj`, etc.) into `[[engines.<name>.optional_args]]` or set `[defaults]`.
 - **Missing executable or Python venv tools not found:** Ensure `executable` is a clean absolute path with execute permission. Because `llmmgr` runs external engines with a sanitized environment, explicitly set `VIRTUAL_ENV` and `PATH` under `[engines.<name>.environment]` for Python virtual environments.
 - **Router healthy but model unavailable** — `/healthz` only checks the router. Check `llmmgr engine external list` for an enabled, available entry and the startup log for the model's provisioning error. If validation passed but the list is empty, check the config path in `llmmgr engine external validate --json`. An absent file counts as an empty configuration.
-- **Health timeout** — Confirm the child listens on `${HOST}:${PORT}` and returns a ready status (default `200`) at `health.path` without redirecting. For slow starts, check `health.startup_timeout` and any explicit `--startup-timeout`. The router's `--load-timeout` separately bounds the client's wait.
+- **Health timeout** — Confirm the child listens on `${HOST}:${PORT}` and returns a ready status (default `200`) at `health.path` without redirecting. For slow starts, check `health.startup_timeout` and the [CLI or TUI overrides](external-engines.md#health-checks). The router's `--load-timeout` separately bounds the client's wait.
 - **Unexpected evictions** — Check the scheduling policy from `engine external explain`. A fixed `resources.gpu_index` alone cannot enforce CUDA placement. Wire `${MAIN_GPU}` into the launch arguments or environment and review the [resource settings](external-engines.md#resource-scheduling-and-multi-gpu-placement).
 - **Benchmark refused or profile skipped** — Verify the server implements streaming chat and declares `chat_completions = true`. Preview the requested settings with `llmmgr engine external explain <name> <model-ref> --profile <profile>`. Remove unsupported options or map them in the definition before retrying.
 

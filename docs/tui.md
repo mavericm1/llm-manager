@@ -180,9 +180,14 @@ The serve form includes cluster role, join URL, host, **tri-state port**
 (`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key and cluster token,
 idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
 max queue, max body MB (the global concurrent body budget follows the
-CLI's 4× rule), max loaded and placement policy. The run form covers every
-`run` flag including `--startup-timeout` and the tri-state `--gpu-layers` /
-`--flash-attention` (unset = engine default).
+CLI's 4× rule), max loaded and placement policy. The Run form includes
+`startup-timeout` and the tri-state `gpu-layers` and `flash-attention` fields
+(unset = engine default).
+
+For external engines, a positive `startup-timeout` in either form overrides
+the [engine readiness deadline](external-engines.md#health-checks). Leaving
+it blank in Run uses the engine deadline. Leaving it blank in Serve inherits
+a positive `router.startup_timeout_seconds` first.
 
 The **Instances (ps)** table unifies three sources: TUI-run engines, the
 router server itself and **external leased processes**. Stopping an
