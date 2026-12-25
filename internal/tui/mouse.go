@@ -526,6 +526,16 @@ func (m *Model) dashboardLayoutBudget() (topHeight, activityHeight int) {
 	if activityHeight*2 > bodyHeight {
 		activityHeight = bodyHeight / 2
 	}
+	if m.server.Running {
+		target := 16
+		if m.width < 96 {
+			target = 19 + len(m.routerDiagnostics())
+		}
+		activityHeight = min(activityHeight, max(0, bodyHeight-target))
+		if activityHeight < 4 {
+			activityHeight = 0
+		}
+	}
 	return bodyHeight - activityHeight, activityHeight
 }
 
@@ -703,7 +713,7 @@ func (m *Model) dashboardTableGeom() *tableGeom {
 		}
 	}
 	// Narrow: panes stacked, full-width table.
-	serverHeight, instHeight, _ := dashboardNarrowHeights(topHeight)
+	serverHeight, instHeight, _ := m.dashboardNarrowHeights(topHeight)
 	return &tableGeom{
 		firstRowY: 6 + serverHeight,
 		maxRows:   instHeight - 4,

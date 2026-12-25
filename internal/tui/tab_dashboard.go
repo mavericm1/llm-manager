@@ -19,6 +19,7 @@ import (
 
 // dashboardState is the dashboard tab state.
 type dashboardState struct {
+	ips             []interfaceIP
 	cluster, models bool
 	clusterCursor   int
 	cursor          int
@@ -136,7 +137,7 @@ func (m *Model) startServer(opts ServerStartOpts) tea.Cmd {
 			return nil
 		}
 		st := rt.ServerStatus()
-		m.setStatus("server listening on http://%s (auth %s)", st.Address, yesNo(st.AuthEnabled))
+		m.setStatus("server running · Bind: %s (auth %s)", st.Address, yesNo(st.AuthEnabled))
 		return m.refreshInstances()
 	})
 }
@@ -353,6 +354,7 @@ func (m *Model) probeServer() tea.Cmd {
 		return nil
 	}
 	rt := m.rt
+	listener := m.server
 	return m.startJob("probe", func(ctx context.Context, _ jobEmitter) (any, error) {
 		health, herr := rt.ProbeServer(ctx, "/healthz")
 		models, merr := rt.ProbeServer(ctx, "/v1/models")
@@ -367,7 +369,12 @@ func (m *Model) probeServer() tea.Cmd {
 		}
 		return strings.Join(parts, "\n"), nil
 	}, func(value any, err error) tea.Cmd {
+		m.refreshServerStatus()
+		if !listener.sameListener(m.server) {
+			return nil
+		}
 		if err != nil {
+			m.dash.probe = ""
 			m.setStatusErr("probe: %v", err)
 			return nil
 		}
@@ -418,12 +425,30 @@ func (m *Model) showMetrics() tea.Cmd {
 		return nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "router server: http://%s\nauth: %s\nstarted: %s\n\n", st.Address, yesNo(st.AuthEnabled), st.StartedAt.Format("2006-01-02 15:04:05"))
-	b.WriteString(renderMetricsSnapshot(st.Metrics))
+	fmt.Fprintf(&b, "Bind: %s\n", st.Address)
+	for _, u := range routerURLs(st.Address, m.dash.ips) {
+		separator := " "
+		if len(u.label)+2+len(u.address) > m.width-8 {
+			separator = "\n"
+		}
+		fmt.Fprintf(&b, "%s:%s%s\n", u.label, separator, u.address)
+	}
+	fmt.Fprintf(&b, "auth: %s\nstarted: %s\n\n", yesNo(st.AuthEnabled), st.StartedAt.Format("2006-01-02 15:04:05"))
+	if st.MetricsUnavailable {
+		b.WriteString("Metrics unavailable\n")
+	} else {
+		if c := st.Metrics.Cluster; c != nil {
+			fmt.Fprintln(&b, clusterSummary(c))
+		}
+		b.WriteString(renderMetricsSnapshot(st.Metrics))
+	}
+	if m.dash.probe != "" {
+		fmt.Fprintln(&b, m.dash.probe)
+	}
 	if st.LastError != "" {
 		fmt.Fprintf(&b, "\nlast error: %s\n", st.LastError)
 	}
-	m.openModal(newViewerModal("Router Metrics", b.String(), m.width, m.height))
+	m.openModal(newViewerModal("Router Metrics", strings.Join(wrapModalLines(b.String(), m.width-8), "\n"), m.width, m.height))
 	return nil
 }
 
@@ -433,9 +458,9 @@ func renderMetricsSnapshot(snap router.MetricsSnapshot) string {
 	fmt.Fprintf(&b, "requests:        total %d · ok %d · failed %d\n", snap.RequestsTotal, snap.RequestsSucceeded, snap.RequestsFailed)
 	fmt.Fprintf(&b, "loads:           cold %d · failed %d\n", snap.ColdLoadsTotal, snap.LoadFailuresTotal)
 	fmt.Fprintf(&b, "evictions:       %d · queue rejects: %d · catalog reloads: %d\n", snap.EvictionsTotal, snap.QueueRejectsTotal, snap.CatalogReloadsTotal)
-	fmt.Fprintf(&b, "slots:           %d/%d resident · %d loading · %d stopping\n", snap.ActiveResidents, snap.MaxLoaded, snap.LoadingSlots, snap.StoppingSlots)
+	fmt.Fprintf(&b, "local slots:     %d/%d resident · %d loading · %d stopping\n", snap.ActiveResidents, snap.MaxLoaded, snap.LoadingSlots, snap.StoppingSlots)
 	fmt.Fprintf(&b, "in-flight:       %d · queued waiters: %d\n", snap.InFlightRequests, snap.QueuedWaiters)
-	fmt.Fprintf(&b, "catalog:         %d model(s), %d provisioned\n", snap.CatalogModelsTotal, snap.CatalogModelsProvisioned)
+	fmt.Fprintf(&b, "local catalog:   %d model(s), %d provisioned\n", snap.CatalogModelsTotal, snap.CatalogModelsProvisioned)
 	if len(snap.Devices) > 0 {
 		b.WriteString("\ndevices:\n")
 		for _, d := range snap.Devices {
@@ -454,6 +479,21 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// Keep each diagnostic on its own row for sizing and mouse hit-testing.
+func (m *Model) routerDiagnostics() []string {
+	var lines []string
+	if n := m.server.Metrics.LoadFailuresTotal; n > 0 {
+		lines = append(lines, errStyle.Render(fmt.Sprintf("load failures: %d — engine failed to start (press 8 for Logs)", n)))
+	}
+	if m.server.LastError != "" {
+		lines = append(lines, errStyle.Render("last error: "+m.server.LastError))
+	}
+	if m.dash.probe != "" {
+		lines = append(lines, strings.Split(m.dash.probe, "\n")...)
+	}
+	return lines
+}
+
 // viewDashboard renders the dashboard layout: the server panel and the
 // instance table side by side at full height on wide terminals (≥ 96
 // columns, stacked on narrow ones), the activity feed below.
@@ -465,27 +505,40 @@ func (m *Model) viewDashboard() string {
 	serverTitle := "Router Server"
 	var serverLines []string
 	if m.server.Running {
-		serverLines = append(serverLines,
-			"status:  "+badge("ok", "running")+"  address: "+m.server.Address,
-			"auth:    "+yesNo(m.server.AuthEnabled)+"  (key never displayed)",
-			"catalog: "+fmt.Sprintf("%d entries, %d provisioned", m.server.TotalCatalogCount, m.server.ProvisionedCount),
-		)
-		if c := m.server.Metrics.Cluster; c != nil {
-			serverTitle += " · " + clusterSummary(c)
+		st := m.server
+		mt := st.Metrics
+		if c := mt.Cluster; c != nil {
+			serverTitle = clusterSummary(c)
+			paneWidth := m.width
+			if paneWidth >= 96 {
+				paneWidth /= 2
+			}
+			if lipglossWidth("Router · "+serverTitle) <= paneWidth-6 {
+				serverTitle = "Router · " + serverTitle
+			}
 		}
-		mt := m.server.Metrics
-		serverLines = append(serverLines, fmt.Sprintf("metrics: %d/%d resident · %d in-flight · %d queued · %d requests",
-			mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests, mt.QueuedWaiters, mt.RequestsTotal))
-		if mt.LoadFailuresTotal > 0 {
-			serverLines = append(serverLines, errStyle.Render(fmt.Sprintf("load failures: %d — engine failed to start (press 8 for Logs)", mt.LoadFailuresTotal)))
+		serverLines = append(serverLines, "Bind: "+st.Address+"  auth: "+yesNo(st.AuthEnabled))
+		urls := routerURLs(st.Address, m.dash.ips)
+		shown := map[string]bool{}
+		for _, u := range urls {
+			if !shown[u.label] {
+				serverLines = append(serverLines, u.label+": "+u.address)
+				shown[u.label] = true
+			}
 		}
-		if m.dash.probe != "" {
-			serverLines = append(serverLines, "probe:\n"+m.dash.probe)
+		serverLines = append(serverLines, m.routerDiagnostics()...)
+		if st.MetricsUnavailable {
+			serverLines = append(serverLines, "Metrics unavailable")
+		} else {
+			serverLines = append(serverLines,
+				fmt.Sprintf("Local catalog: %d · %d provisioned", st.TotalCatalogCount, st.ProvisionedCount),
+				fmt.Sprintf("Local resident: %d/%d · %d in-flight", mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests),
+				fmt.Sprintf("%d queued · %d requests", mt.QueuedWaiters, mt.RequestsTotal))
 		}
 	} else {
 		serverLines = append(serverLines, "status: "+badge("muted", "stopped")+"  press S to configure & start, s for defaults")
 	}
-	if m.server.LastError != "" {
+	if !m.server.Running && m.server.LastError != "" {
 		serverLines = append(serverLines, errStyle.Render("last error: "+m.server.LastError))
 	}
 
@@ -499,7 +552,9 @@ func (m *Model) viewDashboard() string {
 	rows := make([][]string, 0, len(m.instances))
 	for _, inst := range m.instances {
 		instanceDisplay := inst.InstanceID
-		if len(instanceDisplay) > 12 {
+		if inst.Source == "tui-router" {
+			instanceDisplay = "router"
+		} else if len(instanceDisplay) > 12 {
 			instanceDisplay = instanceDisplay[:12]
 		}
 		rows = append(rows, []string{
@@ -514,17 +569,32 @@ func (m *Model) viewDashboard() string {
 	}
 	instanceHeaders := []string{"instance", "source", "state", "pid", "model", "engine", "endpoint"}
 
+	// Keep the URL column readable when the full table would squash it.
+	tableWidth := m.width - 4
+	if m.width >= 96 {
+		tableWidth = rightWidth - 4
+	}
+	if m.server.Running {
+		instanceHeaders, rows = fitInstanceColumns(instanceHeaders, rows, tableWidth)
+	}
+
 	// Instance detail pane (left side under Router Server): full readable
 	// model, engine, and runtime metadata for the selected instance.
 	var detailLines []string
 	if inst, ok := m.selectedInstance(); ok {
+		endpoint := "endpoint: " + orDash(inst.Endpoint)
+		if inst.Source == "tui-router" {
+			detailLines = append(detailLines, endpoint)
+		}
 		detailLines = append(detailLines,
 			"model:    "+orDash(inst.ModelLabel),
 			"engine:   "+orDash(inst.EngineLabel),
 			"state:    "+badge(statusClass(inst.State), inst.State)+fmt.Sprintf("  pid: %d  source: %s", inst.PID, inst.Source),
-			"endpoint: "+orDash(inst.Endpoint),
-			"id:       "+inst.InstanceID,
 		)
+		if inst.Source != "tui-router" {
+			detailLines = append(detailLines, endpoint)
+		}
+		detailLines = append(detailLines, "id:       "+inst.InstanceID)
 		if inst.CreatedAt != "" {
 			detailLines = append(detailLines, "created:  "+inst.CreatedAt)
 		}
@@ -540,6 +610,9 @@ func (m *Model) viewDashboard() string {
 	var top string
 	if m.width >= 96 {
 		serverHeight := topHeight / 2
+		if m.server.Running {
+			serverHeight = max(serverHeight, min(topHeight-4, len(serverLines)+3))
+		}
 		if serverHeight < 4 {
 			serverHeight = 4
 		}
@@ -556,17 +629,17 @@ func (m *Model) viewDashboard() string {
 		leftPane := lipgloss.JoinVertical(lipgloss.Left, serverPane, detailPane)
 
 		instancePane := pane("Instances (ps)", false,
-			renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4, rightWidth-4), rightWidth, topHeight)
+			fitToHeight(renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4, rightWidth-4), topHeight-3), rightWidth, topHeight)
 
 		top = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, instancePane)
 	} else {
-		serverHeight, instHeight, detailHeight := dashboardNarrowHeights(topHeight)
+		serverHeight, instHeight, detailHeight := m.dashboardNarrowHeights(topHeight)
 		innerW := max(m.width-4, 10)
 		detailMaxLines := max(detailHeight-3, 1)
 		serverPane := pane(clipCellANSI(serverTitle, innerW-2), true,
 			clipPaneLines(serverLines, innerW, max(serverHeight-3, 1)), m.width, serverHeight)
 		instancePane := pane("Instances (ps)", false,
-			renderTable(instanceHeaders, rows, m.dash.cursor, instHeight-4, m.width-4), m.width, instHeight)
+			fitToHeight(renderTable(instanceHeaders, rows, m.dash.cursor, instHeight-4, m.width-4), instHeight-3), m.width, instHeight)
 		detailPane := pane("Instance Details", false,
 			clipPaneLines(compactDetailLines(detailLines, detailMaxLines), innerW, detailMaxLines), m.width, detailHeight)
 
@@ -574,11 +647,11 @@ func (m *Model) viewDashboard() string {
 	}
 
 	// Activity feed under the instance pane(s).
-	activity := m.activity
-	if len(activity) > activityHeight-2 {
-		activity = activity[:max(activityHeight-2, 1)]
+	if activityHeight == 0 {
+		return top
 	}
-	activityPane := pane("Activity", false, mutedStyle.Render(strings.Join(activity, "\n")), m.width, activityHeight)
+	activity := m.activity
+	activityPane := pane("Activity", false, mutedStyle.Render(clipPaneLines(activity, m.width-4, activityHeight-3)), m.width, activityHeight)
 
 	return lipgloss.JoinVertical(lipgloss.Left, top, activityPane)
 }
@@ -586,9 +659,14 @@ func (m *Model) viewDashboard() string {
 // dashboardNarrowHeights partitions the dashboard top height across the
 // stacked Server, Instances, and Instance Details panes on narrow terminals
 // (< 96 columns). Shared with mouse.go so hit-testing never drifts.
-func dashboardNarrowHeights(topHeight int) (serverH, instH, detailH int) {
+func (m *Model) dashboardNarrowHeights(topHeight int) (serverH, instH, detailH int) {
+	if m.server.Running {
+		serverH = max(4, min(10+len(m.routerDiagnostics()), topHeight-9))
+		instH = max(5, (topHeight-serverH)/2)
+		return serverH, instH, max(topHeight-serverH-instH, 4)
+	}
 	serverH = max(topHeight/3, 4)
-	instH = max(topHeight/3, 4)
+	instH = max(topHeight/3, 5)
 	detailH = max(topHeight-serverH-instH, 4)
 	return serverH, instH, detailH
 }
@@ -625,4 +703,28 @@ func clipPaneLines(lines []string, maxW, maxLines int) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// Keep the instance ID and client URL together. Drop optional columns only
+// as needed, leaving the same fields available in the selection details.
+func fitInstanceColumns(headers []string, rows [][]string, width int) ([]string, [][]string) {
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = len(h)
+		for _, row := range rows {
+			widths[i] = max(widths[i], lipglossWidth(row[i]))
+		}
+	}
+	for _, field := range []string{"engine", "model", "source", "pid", "state"} {
+		if tableTotalWidth(widths) <= width {
+			break
+		}
+		i := slices.Index(headers, field)
+		headers = slices.Delete(headers, i, i+1)
+		widths = slices.Delete(widths, i, i+1)
+		for j, row := range rows {
+			rows[j] = slices.Delete(row, i, i+1)
+		}
+	}
+	return headers, rows
 }
