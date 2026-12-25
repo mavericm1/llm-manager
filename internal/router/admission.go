@@ -12,7 +12,7 @@ import (
 
 // Acquire obtains one in-flight reference for the entry's workload
 // (ARCHITECTURE.md §9 steps 3–4). Fast path: a ready resident slot matching
-// the workload's ResidencyKey that is not draining is admitted atomically.
+// the workload's ResidencyKey with spare capacity is admitted atomically.
 // Otherwise the request joins (or creates) its key's FIFO wait group; N
 // concurrent requests for the same key coalesce into ONE shared
 // loader.Start. The call blocks until the engine is ready, the request
@@ -31,16 +31,21 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		s.mu.Unlock()
 		return nil, ErrRouterClosed
 	}
-	// Fast path: slot matches, ready, not draining → atomic inFlight++.
-	if slot, ok := s.slots[key]; ok && slot.state == slotReady && !slot.draining {
+	if len(s.groups) > 0 {
+		s.pumpLocked()
+	}
+	slot := s.slots[key]
+	ready := slot.isReady()
+	if ready && slot.hasCapacity() {
 		slot.inFlight++
+		s.notifySlotChange(slot.workload.Options.ParallelSlots)
 		slot.lastUsedAt = time.Now()
 		slot.idleSince = time.Time{}
 		lease := &Lease{workload: slot.workload, s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
 		s.mu.Unlock()
 		return lease, nil
 	}
-	if !autoload {
+	if !autoload && !ready {
 		s.mu.Unlock()
 		return nil, errNotLoaded
 	}
@@ -61,8 +66,9 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		g.orphanTimer.Stop()
 		g.orphanTimer = nil
 	}
-	w := &waiter{group: g, resultCh: make(chan waiterResult, 1)}
+	w := &waiter{group: g, noAutoload: !autoload, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
+	s.notifySlotChange(g.workload.Options.ParallelSlots)
 	s.pumpLocked()
 	s.mu.Unlock()
 
@@ -149,13 +155,15 @@ func (s *scheduler) queuedCountLocked() int {
 // pumpLocked drives the admission state machine. The caller must hold s.mu.
 // It is invoked after every state change; it never blocks.
 //
-// Each cycle first admits every group whose key has a ready, non-draining
-// slot (a ready slot already holds its capacity, so admitting it never
-// steals resources from a waiting group), then starts loads for the
-// remaining waiting groups in FIFO order — oldest first — while capacity
-// and the reservation-through-reap rule allow. Eviction decisions are
-// therefore always made for the oldest waiting group first (1N fairness),
-// while MaxLoaded > 1 admits distinct workloads concurrently.
+// Each cycle first cleans up empty groups (aborting orphaned loading groups
+// when competing waiters exist), then starts loads or triggers due
+// evictions/drains for waiting groups without slots in FIFO order — oldest
+// first — while capacity and the reservation-through-reap rule allow, and
+// finally admits queued waiters onto remaining ready, non-draining slots
+// with spare capacity. Evaluating non-resident demand first guarantees a
+// competing workload past MinResidency gets priority even when a slot
+// release or fresh request races ahead of the delayed repump timer, while
+// preserving MaxLoaded > 1 coexistence whenever no eviction is required.
 func (s *scheduler) pumpLocked() {
 	if s.closed {
 		return
@@ -165,31 +173,27 @@ func (s *scheduler) pumpLocked() {
 	s.progressDrainsLocked()
 	for {
 		progressed := false
-		// 1. Admit every group with a ready, non-draining slot, and abort
-		// any orphaned loading group immediately if a competing workload
-		// group now needs capacity.
+		// 1. Clean up empty groups, aborting orphaned loading groups
+		// immediately if a competing workload group now needs capacity.
 		for _, g := range append([]*waitGroup(nil), s.groups...) {
-			if len(g.waiters) == 0 {
-				if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
-					if s.hasCompetingWaitersLocked(g.key) {
-						s.abortLoadingGroupLocked(g)
-						progressed = true
-					}
-					continue // keep orphaned loading group alive during OrphanLoadGrace
-				}
-				s.removeGroupLocked(g)
-				progressed = true
+			if len(g.waiters) > 0 {
 				continue
 			}
-			if slot, ok := s.slots[g.key]; ok && slot.state == slotReady && !slot.draining {
-				s.admitGroupLocked(slot, g)
-				progressed = true
+			if s.isLoadingGroupLocked(g) {
+				if s.hasCompetingWaitersLocked(g.key) {
+					s.abortLoadingGroupLocked(g)
+					progressed = true
+				}
+				continue // keep orphaned loading group alive during OrphanLoadGrace
 			}
+			s.removeGroupLocked(g)
+			progressed = true
 		}
-		// 2. Start loads for waiting groups without slots, oldest first.
-		// While ANY slot is mid-shutdown its reservation (and the VRAM it
-		// backs) is held until the process is fully reaped: no new load may
-		// start overlapping it (zero double-booking). The reaps re-pump.
+		// 2. Start loads (or trigger due evictions/drains) for waiting groups
+		// without slots, oldest first. While ANY slot is mid-shutdown its
+		// reservation (and the VRAM it backs) is held until the process is
+		// fully reaped: no new load may start overlapping it (zero
+		// double-booking). The reaps re-pump.
 		if !s.anySlotStoppingLocked() {
 			for _, g := range append([]*waitGroup(nil), s.groups...) {
 				if len(g.waiters) == 0 {
@@ -202,6 +206,20 @@ func (s *scheduler) pumpLocked() {
 					progressed = true
 					break // re-evaluate from the oldest group
 				}
+			}
+		}
+		if progressed {
+			continue
+		}
+		// 3. Admit every group with a ready, non-draining slot and spare
+		// capacity.
+		for _, g := range append([]*waitGroup(nil), s.groups...) {
+			if len(g.waiters) == 0 {
+				continue
+			}
+			if slot := s.slots[g.key]; slot.isReady() && slot.hasCapacity() {
+				s.admitGroupLocked(slot, g)
+				progressed = true
 			}
 		}
 		if !progressed {
@@ -387,7 +405,7 @@ func (s *scheduler) tryAdmitLedgerLocked(g *waitGroup) bool {
 	}
 	stopped := false
 	for _, id := range prefix {
-		if slot := s.slotByReservationID(id); slot != nil && slot.state == slotReady {
+		if slot := s.slotByReservationID(id); slot.isReady() {
 			// Hold the reservation until Stop finishes & the process is
 			// reaped (zero overlapping VRAM allocations).
 			s.beginStopLocked(slot)

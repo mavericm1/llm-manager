@@ -30,7 +30,7 @@ func (s *scheduler) evictSlotsLocked() bool {
 func (s *scheduler) idleVictimsLocked() []*residentSlot {
 	var out []*residentSlot
 	for _, slot := range s.slots {
-		if slot.state != slotReady || slot.draining || slot.inFlight > 0 {
+		if !slot.isReady() || slot.inFlight > 0 {
 			continue
 		}
 		if s.ledger != nil && slot.reservation == nil {
@@ -78,11 +78,15 @@ func (s *scheduler) makeRoomLocked() bool {
 	var minRemaining time.Duration
 	armedAny := false
 	for _, slot := range s.slots {
-		if slot.state != slotReady || slot.draining {
+		if !slot.isReady() {
 			continue
 		}
 		if s.minResidencyElapsedLocked(slot) {
 			slot.draining = true
+			s.failNoAutoloadLocked(slot.key)
+			// Give the competing workload the next load, even if this
+			// resident already had requests waiting for parallel slots.
+			s.moveGroupToBackLocked(slot.key)
 			marked = true
 			continue
 		}
@@ -130,6 +134,12 @@ func (s *scheduler) armRepumpLocked(d time.Duration) {
 // and its reservation released (no overlapping VRAM allocations). The exit
 // watcher frees the slot. The caller must hold s.mu.
 func (s *scheduler) beginStopLocked(slot *residentSlot) {
+	s.failNoAutoloadLocked(slot.key)
+	if !slot.draining {
+		// Give competing workloads priority over queued same-model waiters
+		// when evicting an idle resident so it does not reload first.
+		s.moveGroupToBackLocked(slot.key)
+	}
 	slot.state = slotStopping
 	s.notifyChange()
 	// Telemetry: every scheduler-initiated resident stop counts as an
@@ -162,6 +172,7 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 		// VRAM budget through shutdown.
 		s.releaseReservationLocked(slot)
 		delete(s.slots, slot.key)
+		s.failNoAutoloadLocked(slot.key)
 		s.notifyChange()
 		s.pumpLocked()
 	}
@@ -203,6 +214,7 @@ func (s *scheduler) releaseInFlight(key string, h adapters.ProcessHandle) {
 	if slot, ok := s.slots[key]; ok && slot.state == slotReady && slot.handle == h {
 		if slot.inFlight > 0 {
 			slot.inFlight--
+			s.notifySlotChange(slot.workload.Options.ParallelSlots)
 		}
 		if slot.inFlight == 0 {
 			slot.idleSince = time.Now()
@@ -267,7 +279,7 @@ func (s *scheduler) checkIdle() (time.Duration, bool) {
 	var minRemaining time.Duration
 	hasIdle := false
 	for _, slot := range s.slots {
-		if slot.state != slotReady || slot.draining || slot.inFlight > 0 {
+		if !slot.isReady() || slot.inFlight > 0 {
 			continue
 		}
 		if _, waiting := s.groupByKey[slot.key]; waiting {

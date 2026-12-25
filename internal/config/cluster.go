@@ -36,6 +36,7 @@ func (r ClusterRole) IsClustered() bool {
 // at launch and are never part of the TOML document.
 type ClusterConfig struct {
 	Role               ClusterRole `toml:"role"`
+	ReplicateOnBusy    bool        `toml:"replicate_on_busy,omitempty"`
 	PrefixWorkerModels bool        `toml:"prefix_worker_models,omitempty"`
 	Join               string      `toml:"join,omitempty"`
 }

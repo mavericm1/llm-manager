@@ -9,14 +9,9 @@ import (
 	"strconv"
 )
 
-// validateLlamaCompletion admits one text completion or FIM request. The
-// router owns the autoload decision.
-func validateLlamaCompletion(r *http.Request, body []byte, infill bool) (bool, error) {
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 || len(r.Header.Values("Content-Encoding")) != 0 {
-		return false, errInvalidFields
-	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
+// Placement and final admission must agree on whether a cold start is allowed.
+func llamaAutoload(rawQuery string) (bool, error) {
+	query, err := url.ParseQuery(rawQuery)
 	if err != nil || len(query) > 1 {
 		return false, errInvalidFields
 	}
@@ -32,6 +27,20 @@ func validateLlamaCompletion(r *http.Request, body []byte, infill bool) (bool, e
 		default:
 			return false, errInvalidFields
 		}
+	}
+	return autoload, nil
+}
+
+// validateLlamaCompletion admits one text completion or FIM request. The
+// router owns the autoload decision.
+func validateLlamaCompletion(r *http.Request, body []byte, infill bool) (bool, error) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 || len(r.Header.Values("Content-Encoding")) != 0 {
+		return false, errInvalidFields
+	}
+	autoload, err := llamaAutoload(r.URL.RawQuery)
+	if err != nil {
+		return false, err
 	}
 	fields, err := requestFields(body)
 	if err != nil || fields["model"] == nil {

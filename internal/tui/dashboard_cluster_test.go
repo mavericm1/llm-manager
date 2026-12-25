@@ -41,6 +41,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	if role == nil || join == nil {
 		t.Fatal("missing cluster fields")
 	}
+	f.findField("cluster.replicate_on_busy").value = true
 	role.idx = 2
 	join.input.SetValue("http://secret@example.com")
 	if _, closed := f.submitForm(m); closed {
@@ -54,7 +55,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := m.svc.GetConfig()
-	if !cfg.Cluster.PrefixWorkerModels || cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
+	if !cfg.Cluster.PrefixWorkerModels || !cfg.Cluster.ReplicateOnBusy || cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
 		t.Fatal(cfg)
 	}
 	data, err := os.ReadFile(m.svc.Paths().ConfigFile())
@@ -68,7 +69,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	}
 	m.Update(key('S'))
 	f = m.modal.(*formModal)
-	if !f.findField("cluster.prefix_worker_models").value || !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
+	if !f.findField("cluster.prefix_worker_models").value || !f.findField("cluster.replicate_on_busy").value || !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
 		t.Fatal("launch form did not preserve safe defaults")
 	}
 }
@@ -396,5 +397,29 @@ func TestConcurrentCredentialSavesSerialized(t *testing.T) {
 	}
 	if onDisk != winner {
 		t.Fatalf("on-disk credentials = %+v, want winner %+v", onDisk, winner)
+	}
+}
+
+func TestClusterFormsPreserveIndependentMasterSettings(t *testing.T) {
+	for _, prefix := range []bool{false, true} {
+		m := newTestModel(t, TabConfig)
+		cfg := m.svc.GetConfig()
+		cfg.Cluster = config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: prefix, ReplicateOnBusy: !prefix}
+		if err := m.svc.SaveConfig(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, tab := range []Tab{TabConfig, TabDashboard} {
+			m.tab = tab
+			if tab == TabConfig {
+				m.Update(key('C'))
+			} else {
+				m.Update(key('S'))
+			}
+			f := m.modal.(*formModal)
+			if f.findField("cluster.prefix_worker_models").value != prefix || f.findField("cluster.replicate_on_busy").value != !prefix {
+				t.Fatalf("tab %v changed master settings %+v", tab, cfg.Cluster)
+			}
+			m.modal = nil
+		}
 	}
 }

@@ -29,6 +29,7 @@ llmmgr cluster status --address 127.0.0.1:8080 --json
   for grouped routing on one launch.
   `llmmgr catalog list --endpoints --json` describes the local catalog only.
   Check each provider directly when diagnosing endpoint differences.
+- To load another copy of a busy shared ID, enable `--replicate-on-busy` on the master and configure explicit `--slots` on each replica. Prefixed IDs stay pinned to their worker.
 - Use the local **router API key** for status. A one-time key supplied at
   launch is unavailable to a later CLI or reattached TUI. Supply the matching
   key through the environment or private credentials file. `cluster status`

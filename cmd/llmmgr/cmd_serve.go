@@ -43,6 +43,7 @@ func serveCommand(app *App, args []string) int {
 	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
 	master := fs.Bool("cluster-master", false, "aggregate workers (cluster token from environment or credentials.toml)")
 	prefix := fs.Bool("prefix-worker-models", app.Config.Cluster.PrefixWorkerModels, "prefix worker model IDs with hostname and address tag on the master")
+	replicate := fs.Bool("replicate-on-busy", app.Config.Cluster.ReplicateOnBusy, "load another replica on a free host when model slots are busy (master only)")
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
@@ -113,12 +114,13 @@ func serveCommand(app *App, args []string) int {
 	case *standalone:
 		override = &config.ClusterConfig{Role: config.ClusterRoleStandalone}
 	case *master:
-		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: *prefix}
+		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: *prefix, ReplicateOnBusy: *replicate}
 	case *join != "":
 		override = &config.ClusterConfig{Role: config.ClusterRoleWorker, Join: *join}
 	}
 	savedCluster := app.Config.Cluster
 	savedCluster.PrefixWorkerModels = *prefix
+	savedCluster.ReplicateOnBusy = *replicate
 	cluster, err := internalapp.ResolveCluster(savedCluster, override, bindHost, credentials)
 	if err != nil {
 		return fail(app, err)
@@ -268,6 +270,9 @@ func serveCommand(app *App, args []string) int {
 	defer signal.Stop(sighupCh)
 	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
 
+	if routerCfg.Cluster.Master {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
+	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(entries), provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {

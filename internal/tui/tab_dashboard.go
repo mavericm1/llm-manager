@@ -8,6 +8,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,13 +188,11 @@ func (m *Model) openServeForm() tea.Cmd {
 		title:    "Start router server · this launch only",
 		validate: validateClusterForm,
 		note:     func(f *formModal) string { return credentialNote(cfg, saved, f) },
-		fields: []formField{
+		fields: slices.Concat([]formField{
 			newTextField("host", host, "bind host (config router.bind)"),
 			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
 			newPasswordField("api-key", "", "bearer API key · empty uses environment or credentials.toml"),
-			clusterRoleField(cfg.Cluster),
-			newBoolField("cluster.prefix_worker_models", cfg.Cluster.PrefixWorkerModels),
-			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL"),
+		}, clusterFormFields(cfg.Cluster, "worker only · master URL"), []formField{
 			newPasswordField("cluster-token", "", "shared token · empty uses environment or credentials.toml"),
 			newTextField("idle-ttl", "", fmt.Sprintf("unload idle engines after, e.g. 30s, 5m (empty = config %ds)", cfg.Router.IdleTTLSeconds)),
 			newTextField("load-timeout", "", fmt.Sprintf("cold-load wait bound per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
@@ -204,7 +203,7 @@ func (m *Model) openServeForm() tea.Cmd {
 			newTextField("max-body-mb", "", fmt.Sprintf("per-request body limit in MiB (%s)", cfgHintInt(cfg.Router.MaxBodyMB, "default 16"))),
 			newTextField("max-loaded", "", fmt.Sprintf("concurrently resident models, >= 1 (empty = config %d)", cfg.Router.MaxLoaded)),
 			newChoiceField("placement-policy", policyOpts, policyIdx),
-		},
+		}),
 		onSubmit: func(m *Model, values map[string]string, flags map[string]bool, _ map[string]int) tea.Cmd {
 			cluster := clusterFromForm(values, flags)
 			opts := ServerStartOpts{

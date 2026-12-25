@@ -466,3 +466,31 @@ func TestServePrefixWorkerModelsOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestServeReplicateOnBusyOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved bool
+		args  []string
+		want  string
+	}{
+		{"default", false, nil, "false"},
+		{"saved", true, nil, "true"},
+		{"enable", false, []string{"--replicate-on-busy"}, "true"},
+		{"disable", true, []string{"--replicate-on-busy=false"}, "false"},
+		{"explicit master", true, []string{"--cluster-master", "--replicate-on-busy=false"}, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp(t)
+			app.Config.Cluster.Role = "master"
+			app.Config.Cluster.ReplicateOnBusy = tc.saved
+			args := append([]string{"--host", "127.0.0.1", "--port", "0"}, tc.args...)
+			_, cancel := startServe(t, app, args...)
+			defer cancel()
+			out := app.Stdout.(*safeBuffer).String()
+			if !strings.Contains(out, "cluster master (replicate-on-busy="+tc.want+")") {
+				t.Fatalf("expected replicate-on-busy=%s, got %s", tc.want, out)
+			}
+		})
+	}
+}

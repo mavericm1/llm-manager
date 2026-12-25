@@ -38,7 +38,7 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.6.0  [GPU: …]  ○ SERVE stopped  ● 0 running
+llmmgr 0.6.1  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [c Cluster] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …

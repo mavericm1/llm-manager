@@ -52,8 +52,17 @@ func clusterRoleField(c config.ClusterConfig) formField {
 	return newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
 }
 
+func clusterFormFields(c config.ClusterConfig, joinHint string) []formField {
+	return []formField{
+		clusterRoleField(c),
+		newBoolField("cluster.prefix_worker_models", c.PrefixWorkerModels),
+		newBoolField("cluster.replicate_on_busy", c.ReplicateOnBusy),
+		newTextField("cluster.join", c.Join, joinHint),
+	}
+}
+
 func clusterFromForm(values map[string]string, flags map[string]bool) config.ClusterConfig {
-	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"]), PrefixWorkerModels: flags["cluster.prefix_worker_models"]}
+	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"]), PrefixWorkerModels: flags["cluster.prefix_worker_models"], ReplicateOnBusy: flags["cluster.replicate_on_busy"]}
 	if c.Role == config.ClusterRoleWorker {
 		c.Join = strings.TrimSpace(values["cluster.join"])
 	}
@@ -138,10 +147,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 		title:    "Edit config.toml (validated, atomic)",
 		validate: validateClusterForm,
 		note:     func(f *formModal) string { return credentialNote(cfg, saved, f) },
-		fields: []formField{
-			clusterRoleField(cfg.Cluster),
-			newBoolField("cluster.prefix_worker_models", cfg.Cluster.PrefixWorkerModels),
-			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL, e.g. http://10.0.0.10:8080"),
+		fields: append(clusterFormFields(cfg.Cluster, "worker only · master URL, e.g. http://10.0.0.10:8080"),
 			newTextField("router.bind", cfg.Router.Bind, "serve bind address, e.g. 127.0.0.1:8080"),
 			newPasswordField("router_api_key", saved.APIKey, "credentials.toml · clear to remove · environment takes priority"),
 			newPasswordField("cluster_token", saved.ClusterToken, "credentials.toml · shared by nodes · clear to remove"),
@@ -155,7 +161,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			newTextField("router.max_queue", fmt.Sprintf("%d", cfg.Router.MaxQueue), "maximum queued waiters (0 = default 32)"),
 			newTextField("router.max_body_mb", fmt.Sprintf("%d", cfg.Router.MaxBodyMB), "per-request body limit in MiB (0 = default 16)"),
 			newChoiceField("router.placement_policy", policyOpts, policyIdx),
-		},
+		),
 		onSubmit: func(m *Model, values map[string]string, flags map[string]bool, _ map[string]int) tea.Cmd {
 			next := cfg
 			var perr error
@@ -305,7 +311,11 @@ func (m *Model) viewConfig() string {
 	p := m.svc.Paths()
 	cfg := m.svc.GetConfig()
 	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role.Normalized(), cfg.Router.Bind, cfg.Router.MaxLoaded)
-	if cfg.Cluster.Role == config.ClusterRoleWorker {
+	switch cfg.Cluster.Role {
+	case config.ClusterRoleMaster:
+		fmt.Fprintf(&b, "  cluster.prefix_worker_models: %t\n", cfg.Cluster.PrefixWorkerModels)
+		fmt.Fprintf(&b, "  cluster.replicate_on_busy: %t\n", cfg.Cluster.ReplicateOnBusy)
+	case config.ClusterRoleWorker:
 		fmt.Fprintf(&b, "  cluster.join: %s\n", cfg.Cluster.Join)
 	}
 	fmt.Fprintf(&b, "  %s\n\n", m.savedCredentialNote(cfg))

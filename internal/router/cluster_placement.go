@@ -64,6 +64,9 @@ type nodeState struct {
 }
 
 type offer struct {
+	// Older workers omit these hints. Zero slots means engine-managed concurrency.
+	ParallelSlots int            `json:"parallel_slots,omitempty"`
+	Requests      int            `json:"requests,omitempty"`
 	Model         modelEntryJSON `json:"model"`
 	Digest        string         `json:"digest"`
 	Fits          bool           `json:"fits_without_eviction"`
@@ -76,7 +79,7 @@ func (n nodeState) valid() bool {
 		return false
 	}
 	for id, o := range n.Models {
-		if id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
+		if o.ParallelSlots < 0 || o.Requests < 0 || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
 			return false
 		}
 		if _, err := hex.DecodeString(o.Digest); err != nil {
@@ -132,7 +135,12 @@ func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
 	key := e.Workload.ResidencyKey()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	o.ParallelSlots = e.Workload.Options.ParallelSlots
+	if g := s.groupByKey[key]; g != nil {
+		o.Requests = len(g.waiters)
+	}
 	if slot := s.slots[key]; slot != nil {
+		o.Requests += slot.inFlight
 		o.Draining = slot.draining || slot.state == slotStopping
 		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
 		return true
@@ -258,7 +266,21 @@ func statusRank(st ModelStatus) int {
 	}
 }
 
-func (c *cluster) score(p provider, aliasSensitive bool) (priority, load int) {
+const (
+	preferReady = iota
+	preferResidentQueue
+	preferLoading
+	preferEmpty
+	preferSpare
+	preferQueue
+	preferIdleEviction
+	preferBusyEviction
+	preferDraining
+	preferFailed
+	preferAliasConflict
+)
+
+func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priority, load int) {
 	n := p.node.state
 	occupied := n.Occupied
 	sent := 0
@@ -272,25 +294,36 @@ func (c *cluster) score(p provider, aliasSensitive bool) (priority, load int) {
 		}
 	}
 	load = max(sent, n.Busy)
+	// The worker snapshot and this master's outstanding requests overlap.
+	// Count the larger value per model, including assignments before startup.
+	pending := c.pending[p.key()]
+	demand := max(pending, p.offer.Requests)
+	full := c.cfg.ReplicateOnBusy && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:
-		return 8, load
+		return preferAliasConflict, load
 	case p.offer.Draining:
-		return 6, load
+		return preferDraining, load
+	case full && !allowAutoload && p.offer.Model.Status == StatusReady:
+		// A ready copy with a queue still beats any copy requiring a load.
+		return preferResidentQueue, demand - p.offer.ParallelSlots
+	case full && (p.offer.Model.Status == StatusReady || p.offer.Model.Status == StatusLoading || pending > 0):
+		// Compare overflow for this model, excluding unrelated workloads.
+		return preferQueue, demand - p.offer.ParallelSlots
 	case p.offer.Model.Status == StatusReady:
-		return 0, load
-	case p.offer.Model.Status == StatusLoading || c.pending[p.key()] > 0:
-		return 1, load
+		return preferReady, load
+	case p.offer.Model.Status == StatusLoading || pending > 0:
+		return preferLoading, load
 	case p.offer.Model.Status == StatusFailed:
-		return 7, load
+		return preferFailed, load
 	case occupied == 0:
-		return 2, load
+		return preferEmpty, load
 	case p.offer.Fits && occupied == n.Occupied:
-		return 3, load
+		return preferSpare, load
 	case load == 0:
-		return 4, load
+		return preferIdleEviction, load
 	default:
-		return 5, load
+		return preferBusyEviction, load
 	}
 }
 
@@ -314,6 +347,11 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	var entries []CatalogEntry
 	if exists {
 		entries = []CatalogEntry{entry}
+	}
+	allowAutoload := true
+	if route.api == LlamaCompletion || route.api == LlamaInfill {
+		// Full validation and error reporting happen before forwarding.
+		allowAutoload, _ = llamaAutoload(r.URL.RawQuery)
 	}
 	local := rt.localState(entries)
 	c.mu.Lock()
@@ -340,7 +378,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		if !supported {
 			continue
 		}
-		rank, busy := c.score(p, route.aliasSensitive())
+		rank, busy := c.score(p, route.aliasSensitive(), allowAutoload)
 		if best.node == nil || rank < priority || rank == priority && busy < load {
 			best, priority, load = p, rank, busy
 		}

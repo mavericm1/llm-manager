@@ -226,11 +226,24 @@ type residentSlot struct {
 // closeExited closes the slot's exited channel exactly once (idempotent).
 func (sl *residentSlot) closeExited() { sl.exitedOnce.Do(func() { close(sl.exited) }) }
 
+// isReady reports whether the slot is ready and accepting new requests.
+func (sl *residentSlot) isReady() bool {
+	return sl != nil && sl.state == slotReady && !sl.draining
+}
+
+// hasCapacity reports whether the slot can admit another concurrent request.
+// A nonpositive ParallelSlots leaves concurrency control to the engine.
+func (sl *residentSlot) hasCapacity() bool {
+	limit := sl.workload.Options.ParallelSlots
+	return limit <= 0 || sl.inFlight < limit
+}
+
 // waiter is one queued acquisition request.
 type waiter struct {
-	group    *waitGroup
-	resultCh chan waiterResult // buffered(1): delivered exactly once
-	done     bool              // delivered, timed out or disconnected
+	noAutoload bool // may wait for capacity only while the engine stays loaded
+	group      *waitGroup
+	resultCh   chan waiterResult // buffered(1): delivered exactly once
+	done       bool              // delivered, timed out or disconnected
 }
 
 // waiterResult is the outcome delivered to one waiter.

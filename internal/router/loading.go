@@ -11,6 +11,7 @@ import (
 // its slot (and booking the ledger reservation up front when configured).
 // The caller must hold s.mu.
 func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Reservation) {
+	g.resolved = false // remaining waiters may need another load after eviction
 	g.loadCtx, g.cancel = context.WithCancel(context.Background())
 	s.metrics.coldLoads.Add(1)
 	slot := &residentSlot{
@@ -95,10 +96,11 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 		s.mu.Unlock()
 		return
 	}
-	// Install the resident and admit every waiter with the shared outcome.
+	// Install the resident and admit waiters up to the parallel slot limit.
 	// If the load finished during OrphanLoadGrace with zero waiters, start
 	// its idle-TTL clock immediately so it stays warm for incoming retries
 	// and unloads cleanly after IdleTTL if nobody arrives.
+	slot.group = nil
 	slot.handle = h
 	slot.readyAt = time.Now()
 	slot.lastUsedAt = slot.readyAt
@@ -117,11 +119,17 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	s.mu.Unlock()
 }
 
-// admitGroupLocked hands one in-flight lease to every pending waiter of the
-// group and removes the group. The caller must hold s.mu.
+// admitGroupLocked leaves excess waiters in FIFO order for the next release.
+// The caller must hold s.mu.
 func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
 	now := time.Now()
-	for _, w := range g.waiters {
+	for len(g.waiters) > 0 {
+		if !slot.hasCapacity() {
+			return
+		}
+		w := g.waiters[0]
+		g.waiters[0] = nil
+		g.waiters = g.waiters[1:]
 		if w.done {
 			continue
 		}
@@ -148,6 +156,45 @@ func (s *scheduler) failGroupLocked(g *waitGroup, err error) {
 	s.removeGroupLocked(g)
 }
 
+// isLoadingGroupLocked reports whether this group still owns a shared load.
+func (s *scheduler) isLoadingGroupLocked(g *waitGroup) bool {
+	slot := s.slots[g.key]
+	return slot != nil && slot.state == slotLoading && slot.group == g && !g.resolved
+}
+
+// failNoAutoloadLocked fails any queued noAutoload waiters for key with
+// errNotLoaded, clearing truncated slice pointers and removing empty groups.
+// The caller must hold s.mu.
+func (s *scheduler) failNoAutoloadLocked(key string) {
+	g := s.groupByKey[key]
+	if g == nil {
+		return
+	}
+	remaining := g.waiters[:0]
+	removed := false
+	for _, w := range g.waiters {
+		if w.done {
+			removed = true
+			continue
+		}
+		if w.noAutoload {
+			w.done = true
+			w.resultCh <- waiterResult{err: errNotLoaded} // buffered(1): never blocks
+			removed = true
+			continue
+		}
+		remaining = append(remaining, w)
+	}
+	clear(g.waiters[len(remaining):])
+	g.waiters = remaining
+	if removed {
+		s.notifySlotChange(g.workload.Options.ParallelSlots)
+	}
+	if len(g.waiters) == 0 && !s.isLoadingGroupLocked(g) {
+		s.removeGroupLocked(g)
+	}
+}
+
 // dropWaiter removes one disconnected/timed-out waiter. It removes ONLY
 // that waiter: a shared load stays alive while other waiters still need it.
 // When the last waiter leaves a loading group:
@@ -166,12 +213,15 @@ func (s *scheduler) dropWaiter(w *waiter) {
 	g := w.group
 	for i, ww := range g.waiters {
 		if ww == w {
-			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+			copy(g.waiters[i:], g.waiters[i+1:])
+			g.waiters[len(g.waiters)-1] = nil
+			g.waiters = g.waiters[:len(g.waiters)-1]
+			s.notifySlotChange(g.workload.Options.ParallelSlots)
 			break
 		}
 	}
 	if len(g.waiters) == 0 {
-		if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
+		if s.isLoadingGroupLocked(g) {
 			if s.cfg.OrphanLoadGrace < 0 || s.hasCompetingWaitersLocked(g.key) {
 				s.abortLoadingGroupLocked(g)
 			} else if g.orphanTimer == nil {
@@ -225,6 +275,23 @@ func (s *scheduler) onOrphanTimeout(g *waitGroup) {
 	s.pumpLocked()
 }
 
+// moveGroupToBackLocked moves key's wait group (if queued) to the back of
+// the FIFO queue so competing workloads waiting for eviction load before it.
+// The caller must hold s.mu.
+func (s *scheduler) moveGroupToBackLocked(key string) {
+	g := s.groupByKey[key]
+	if g == nil {
+		return
+	}
+	for i, gg := range s.groups {
+		if gg == g {
+			copy(s.groups[i:], s.groups[i+1:])
+			s.groups[len(s.groups)-1] = g
+			return
+		}
+	}
+}
+
 // removeGroupLocked detaches a group from the queue. The caller must hold
 // s.mu.
 func (s *scheduler) removeGroupLocked(g *waitGroup) {
@@ -233,7 +300,9 @@ func (s *scheduler) removeGroupLocked(g *waitGroup) {
 	}
 	for i, gg := range s.groups {
 		if gg == g {
-			s.groups = append(s.groups[:i], s.groups[i+1:]...)
+			copy(s.groups[i:], s.groups[i+1:])
+			s.groups[len(s.groups)-1] = nil
+			s.groups = s.groups[:len(s.groups)-1]
 			break
 		}
 	}

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.1
+
+- Cluster masters can [list workers separately](docs/cluster.md#select-a-specific-worker) with `--prefix-worker-models` or `cluster.prefix_worker_models`. Requests using a prefixed ID stay on that worker even when replication is enabled.
+- Cluster masters can [load another replica when busy](docs/cluster.md#load-another-replica-when-busy) with `--replicate-on-busy` or `cluster.replicate_on_busy`. This is off by default.
+- The router now queues requests when all configured parallel slots are busy, including after a cold start. Router metrics and cluster status show how many requests are waiting. With `--slots 0`, the engine still manages concurrency.
+
 ## v0.6.0
 
 - Added optional [cluster routing](docs/cluster.md) to `llmmgr serve`. The master combines live model catalogs, prefers loaded replicas and idle workers, and removes unavailable providers when their membership expires.
