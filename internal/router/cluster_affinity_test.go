@@ -226,6 +226,11 @@ func TestClusterAffinityWorkerFailure(t *testing.T) {
 				w.WriteHeader(404)
 			}))
 			defer worker.Close()
+			if scenario == "dial" {
+				// Force a new TCP dial. A stale keep-alive connection can
+				// instead fail after delivery, when replay would be unsafe.
+				worker.Config.SetKeepAlivesEnabled(false)
+			}
 			c := master.cluster
 			publish := func(status ModelStatus) {
 				state := master.localState([]CatalogEntry{a})
@@ -282,6 +287,9 @@ func TestClusterAffinityWorkerFailure(t *testing.T) {
 			want := (provider{node: &peer{}, offer: master.localState([]CatalogEntry{a}).Models["a"]}).affinityTarget()
 			c.mu.Lock()
 			defer c.mu.Unlock()
+			if scenario == "dial" && c.peers[worker.URL] != nil {
+				t.Fatal("expected a failed dial before local fallback")
+			}
 			b := c.affinity.lookup(explicitHint("a", "one"), time.Now())
 			if b == nil || !b.confirmed || b.target != want || len(c.pending) != 0 {
 				t.Fatal("failed to rebind or release pending work")
