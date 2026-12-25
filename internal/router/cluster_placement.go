@@ -349,8 +349,10 @@ func statusRank(st ModelStatus) int {
 	}
 }
 
+type placementRank int
+
 const (
-	preferReady = iota
+	preferReady placementRank = iota
 	preferResidentQueue
 	preferLoading
 	preferEmpty
@@ -363,7 +365,7 @@ const (
 	preferAliasConflict
 )
 
-func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priority, load int) {
+func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priority placementRank, load int) {
 	n := p.node.state
 	occupied := n.Occupied
 	sent := 0
@@ -467,7 +469,8 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		return
 	}
 	var best provider
-	var priority, load int
+	var priority placementRank
+	var load int
 	for _, p := range choices {
 		// A concurrent renewal may have replaced the failed snapshot.
 		// Keep the single fallback attempt for another provider.

@@ -153,7 +153,11 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 		return nil
 	}
 	cfg := m.svc.GetConfig()
-	saved, _ := m.svc.savedCredentials() // ReloadConfig checked the credential read.
+	saved, err := m.svc.savedCredentials()
+	if err != nil {
+		m.setStatusErr("credentials: %v", err)
+		return nil
+	}
 	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}
 	policyIdx := 0
 	for i, opt := range policyOpts {

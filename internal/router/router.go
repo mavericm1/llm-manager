@@ -395,15 +395,15 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	if !forwarded && rt.cluster != nil && rt.cluster.cfg.aggregates() && m.json {
 		hint = sessionHint(r, m.id, body)
 	}
-	// A 2xx header alone does not establish that the proxy reached EOF.
-	// Keep the failure outcome during a panic without intercepting ErrAbortHandler.
-	var outcome affinityOutcome
+	// Only a completed proxy response can establish affinity. A failed
+	// dial writes no status, and an aborted stream can already have a 200.
+	var completed bool
 	finish := func(done func(affinityOutcome)) {
 		if r.Context().Err() != nil {
 			done(affinityNeutral)
 			return
 		}
-		done(outcome)
+		done(responseOutcome(rec.status, completed))
 	}
 	var failed *peer
 	for {
@@ -444,12 +444,8 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		// when ReverseProxy aborts a stream with http.ErrAbortHandler.
 		dialFailed := func() bool {
 			defer finish(done)
-			outcome = affinityFailed
-			dialFailed := rt.proxyTo(route, rec, r, dest, forwarded, size, release, nil)
-			if !dialFailed {
-				outcome = responseOutcome(rec.status)
-			}
-			return dialFailed
+			completed = !rt.proxyTo(route, rec, r, dest, forwarded, size, release, nil)
+			return !completed
 		}()
 		if !dialFailed {
 			return
@@ -458,7 +454,6 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			route.writeError(rec, 503, errTypeServer, "model_unavailable", "model", "Unable to reach the serving nodes.")
 			return
 		}
-		outcome = affinityNeutral
 		failed = remote
 	}
 
@@ -528,14 +523,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	if lease.workload.PublicModelID != entry.PublicID {
 		dest.publicID = entry.PublicID
 	}
-	outcome = affinityFailed
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
 		rt.proxyTo(route, rec, r, dest, outBody, outLen, nil, rank.attachDocuments)
 	} else {
 		rt.proxyTo(route, rec, r, dest, outBody, outLen, release, nil)
 	}
-	outcome = responseOutcome(rec.status)
+	completed = true
 }
 
 func validateNativeRoute(route inferenceRoute, r *http.Request, body []byte) (autoload bool, rank *rankRequest, err error) {

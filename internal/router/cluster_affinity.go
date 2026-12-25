@@ -71,7 +71,7 @@ func (a *affinityCache) lookup(h affinityHint, now time.Time) *binding {
 	return b
 }
 
-func (p provider) matchesBinding(b *binding, rank int, autoload bool) bool {
+func (p provider) matchesBinding(b *binding, rank placementRank, autoload bool) bool {
 	if b == nil || rank >= preferDraining || p.offer.Model.Status == StatusFailed || b.target != p.affinityTarget() {
 		return false
 	}
@@ -117,12 +117,15 @@ const (
 	affinityFailed
 )
 
-func responseOutcome(status int) affinityOutcome {
+func responseOutcome(status int, completed bool) affinityOutcome {
 	switch status {
-	case http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusServiceUnavailable:
+	case 0, http.StatusNotFound, http.StatusConflict, http.StatusBadGateway, http.StatusServiceUnavailable:
 		return affinityFailed
 	}
 	if status >= 200 && status < 300 {
+		if !completed {
+			return affinityFailed
+		}
 		return affinitySuccess
 	}
 	return affinityNeutral

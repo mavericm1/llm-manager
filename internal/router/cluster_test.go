@@ -1822,7 +1822,8 @@ func TestMeshDemandByOrigin(t *testing.T) {
 	c := rt.cluster
 	for _, tc := range []struct {
 		origin, address string
-		pending, rank   int
+		pending         int
+		rank            placementRank
 	}{
 		{"a", "peer", 1, preferReady}, // A's assignment was already reported.
 		{"a", "peer", 2, preferQueue}, // C's handoff plus two assignments from A.

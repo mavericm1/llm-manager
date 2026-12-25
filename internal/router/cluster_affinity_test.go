@@ -287,3 +287,29 @@ func TestClusterAffinityWorkerFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestClusterAffinityLocalAdmissionFailure(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, masterConfig(), loader, nativeEntry(t, "a", 0))
+	chat := func(want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(chatBody("a", false)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Session-ID", "one")
+		rec := httptest.NewRecorder()
+		rt.Handler().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("got %d, want %d", rec.Code, want)
+		}
+	}
+	chat(200)
+	if err := rt.sched.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	chat(503)
+	rt.cluster.mu.Lock()
+	defer rt.cluster.mu.Unlock()
+	if len(rt.cluster.affinity.entries) != 0 || len(rt.cluster.pending) != 0 {
+		t.Fatal("local failure retained binding or pending assignment")
+	}
+}
