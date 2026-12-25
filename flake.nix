@@ -30,7 +30,7 @@
       # Go control-plane binary (workstream 1A): one statically built,
       # CGO_ENABLED=0 binary via buildGoModule, verified fully-static by
       # verify-elf at postInstall time (AGENTGUIDE.md §2).
-      llmmgrVersion = "0.6.1";
+      llmmgrVersion = "0.6.2";
 
       # Narrow filesets so docs/CI/Docker/Python edits do not invalidate the
       # Go binary derivation (and Go edits do not re-run contract checks).

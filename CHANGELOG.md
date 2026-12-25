@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.2
+
+- Cluster routers now [keep conversations on the same eligible host](docs/cluster.md#keep-a-conversation-on-one-host) for KV cache reuse. Follow-ups wait in the host’s bounded queue while independent conversations can still use other replicas. Send the same `X-Session-ID` on each turn.
+- Opening the cluster configuration editor reloads saved settings, including changes made outside the TUI. Invalid settings produce an error instead of opening a stale form.
+
 ## v0.6.1
 
 - Added [mesh mode](docs/cluster.md#mesh-mode) for masterless routing with `--mesh` or `cluster.mesh_peers`, CLI and TUI controls, and a [cluster operations skill](skills/llm-manager-cluster/SKILL.md).
