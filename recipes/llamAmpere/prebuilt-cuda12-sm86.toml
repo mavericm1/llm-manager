@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/JakeATX/llamAmpere/releases/download/v0.9.3/llamampere-v0.9.3-linux-x86_64-cuda12-server.tar",
+  "https://github.com/JakeATX/llamAmpere/releases/download/v0.9.3.1/llamampere-v0.9.3.1-linux-x86_64-cuda12-server.tar",
 ]
-sha256 = "b55f684cc13812cb5cfa958e466d1a00aae4e194e2f5cf65f6a509a7e7b0eec8"
+sha256 = "8232215fa856b2a31805d62bcd77462c210da796e367c49fcf842f10b547bf86"
 archive_format = "tar"
-executable_path = "llamampere-v0.9.3-linux-x86_64-cuda12-server/llama-server"
-executable_sha256 = "2d511b1312dde7d745eb0e5bc14b1ea39d8dbcb13b71f644469ad8b6329f7f81"
+executable_path = "llamampere-v0.9.3.1-linux-x86_64-cuda12-server/llama-server"
+executable_sha256 = "c39b893730e952b203da55dea57c9a34da7b5a5d0ac39a8498813a8bad76d84f"
 
 [compatibility]
 os = "linux"
