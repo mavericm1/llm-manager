@@ -78,6 +78,32 @@ The monitor requests `GET /metrics?format=json&cluster=1` on the same host.
 Remote metrics requests and ordinary API discovery omit node addresses.
 Updates reflect the most recent worker report.
 
+## Select a specific worker
+
+By default, the master groups compatible replicas under one model ID. To
+list each worker separately, start the master with
+`llmmgr serve --cluster-master --prefix-worker-models` or save the setting
+in **Config → C** or in the master's `config.toml` and restart.
+
+```toml
+[cluster]
+role = "master"
+prefix_worker_models = true
+```
+
+For example, a worker named `gpu01` serving `org/model` might appear as
+`gpu01-3a85be10/org/model`. Copy the full ID from `/v1/models` into requests
+to the master. Only that worker can serve the prefixed ID. When it leaves,
+its entries disappear. Master-local models and direct worker requests keep
+their original IDs. Avoid assigning a local model the same full ID as a
+prefixed entry because the local offer takes precedence.
+
+The prefix exposes the worker's short hostname to clients. Older workers
+without a hostname use `worker`. The eight hex digits come from the verified
+worker IP and listening port. Keep both stable across restarts to retain the
+tag. The master rejects a second live worker with an identical prefix.
+Use `--prefix-worker-models=false` to restore grouping for one launch.
+
 ## What to expect
 
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.

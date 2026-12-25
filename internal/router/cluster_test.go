@@ -1,12 +1,17 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -300,6 +305,10 @@ func TestClusterConcurrentColdRequests(t *testing.T) {
 }
 
 func TestClusterRealtime(t *testing.T) {
+	t.Run("grouped", func(t *testing.T) { testClusterRealtime(t, false) })
+	t.Run("prefixed", func(t *testing.T) { testClusterRealtime(t, true) })
+}
+func testClusterRealtime(t *testing.T, prefix bool) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get(digestHeader) != "" || r.URL.Path != "/v1/realtime" {
 			t.Error("internal metadata leaked")
@@ -318,12 +327,20 @@ func TestClusterRealtime(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	cfg := masterConfig()
 	cfg.APIKey = "test"
+	cfg.Cluster.PrefixWorkerModels = prefix
 	_, front := testRouter(t, cfg, loader)
 	worker, back := testRouter(t, workerConfig(front), nativeLoader{loader, up.URL}, nativeEntry(t, "org/voice", Realtime))
 	joinWorker(t, worker, back)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	resp, err := front.Client().Do(realtimeRequest(front.URL).WithContext(ctx))
+	req := realtimeRequest(front.URL).WithContext(ctx)
+	if prefix {
+		host, _ := os.Hostname()
+		q := req.URL.Query()
+		q.Set("model", workerPrefix(host, back.URL)+"org/voice")
+		req.URL.RawQuery = q.Encode()
+	}
+	resp, err := front.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,5 +954,208 @@ func TestClusterMalformedNativeQueryRejectedBeforeForwarding(t *testing.T) {
 	}
 	if localLoader.startCount() != 0 || remoteLoader.startCount() != 0 {
 		t.Fatalf("malformed query triggered load: local=%d remote=%d", localLoader.startCount(), remoteLoader.startCount())
+	}
+}
+
+func TestClusterPrefixWorkerModels(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "home"}})
+	model := nativeEntry(t, "org/model", 0)
+	master, front := testRouter(t, cfg, local, model)
+	expected := map[string]string{"org/model": "home"}
+	for _, reply := range []string{"first-worker", "second-worker"} {
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: reply}})
+		worker, back := testRouter(t, workerConfig(front), loader, model)
+		joinWorker(t, worker, back)
+		host, _ := os.Hostname()
+		expected[workerPrefix(host, back.URL)+model.PublicID] = reply
+	}
+	list := clusterList(t, front)
+	status := master.ClusterStatus()
+	if len(list) != 3 || len(status.Models) != 3 {
+		t.Fatal(list, status)
+	}
+	for i, m := range list {
+		if status.Models[i].ID != m.ID || len(status.Models[i].Providers) != 1 {
+			t.Fatal(status.Models[i])
+		}
+		resp, err := front.Client().Get(front.URL + "/v1/models/" + m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var single modelEntryJSON
+		err = json.NewDecoder(resp.Body).Decode(&single)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || single.ID != m.ID {
+			t.Fatal(resp.Status, err, single.ID)
+		}
+		if want := expected[m.ID]; want == "" || !strings.Contains(clusterChat(t, front, m.ID, 200), want) {
+			t.Fatalf("wrong provider for %q, want %q", m.ID, want)
+		}
+	}
+}
+
+func TestWorkerPrefix(t *testing.T) {
+	addr := "http://127.0.0.1:8080"
+	prefix := workerPrefix("GPU_1.example.com", addr)
+	if !regexp.MustCompile(`^gpu-1-[a-f0-9]{8}/$`).MatchString(prefix) || prefix != workerPrefix("gpu-1", addr) || prefix == workerPrefix("gpu-1", addr+"1") || !strings.HasPrefix(workerPrefix("", addr), "worker-") {
+		t.Fatal(prefix)
+	}
+}
+
+func TestClusterMultipartPrefix(t *testing.T) {
+	const prefix = "gpu-12345678/"
+	const id = prefix + "org/model"
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	if err := mw.WriteField("prompt", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.WriteField("model", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	reader, n, err := stripMultipartPrefix(req, b.Bytes(), id, "org/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(reader)
+	pos := strings.LastIndex(b.String(), id)
+	if err != nil || int64(len(got)) != n || string(got) != b.String()[:pos]+b.String()[pos+len(prefix):] {
+		t.Fatal(err, string(got))
+	}
+}
+
+func TestClusterPrefixedUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, field string
+		encoded           bool
+	}{
+		{"image", "/v1/images/edits", "image", false},
+		{"quoted-printable image", "/v1/images/edits", "image", true},
+		{"transcription", "/v1/audio/transcriptions", "file", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "org/model"
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := r.ParseMultipartForm(1024); err != nil {
+					t.Error(err)
+					return
+				}
+				if r.URL.Path != tc.path || r.FormValue("model") != id {
+					t.Errorf("unexpected %s model %q", r.URL, r.FormValue("model"))
+				}
+				file, _, err := r.FormFile(tc.field)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer func() { _ = file.Close() }()
+				data, err := io.ReadAll(file)
+				if err != nil || string(data) != "\x00\xffbinary" {
+					t.Error("upload changed", err)
+				}
+				w.WriteHeader(200)
+			}))
+			defer upstream.Close()
+			cfg := masterConfig()
+			cfg.Cluster.PrefixWorkerModels = true
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			_, front := testRouter(t, cfg, loader)
+			entry := nativeEntry(t, id, Transcription)
+			if tc.field == "image" {
+				entry.Capabilities = imageCapabilities()
+				entry.NativeAPIs = 0
+			}
+			worker, back := testRouter(t, workerConfig(front), nativeLoader{loader, upstream.URL}, entry)
+			joinWorker(t, worker, back)
+			models := clusterList(t, front)
+			if len(models) != 1 || models[0].ID == id {
+				t.Fatal(models)
+			}
+			var upload bytes.Buffer
+			form := multipart.NewWriter(&upload)
+			file, err := form.CreateFormFile(tc.field, "sample.wav")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.WriteString(file, "\x00\xffbinary")
+			if tc.encoded {
+				part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="model"`}, "Content-Transfer-Encoding": {"quoted-printable"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.WriteString(part, strings.Replace(models[0].ID, "/", "=2F=\r\n", 1))
+			} else if err := form.WriteField("model", models[0].ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := form.Close(); err != nil {
+				t.Fatal(err)
+			}
+			resp := postMultipart(t, front, tc.path, upload.Bytes(), form.FormDataContentType())
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != 200 {
+				b, _ := io.ReadAll(resp.Body)
+				t.Fatalf("%d %s", resp.StatusCode, b)
+			}
+		})
+	}
+}
+
+func TestClusterPrefixLocalPrecedence(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	home, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "home"}})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, cfg, home)
+	model := nativeEntry(t, "org/model", 0)
+	worker, back := testRouter(t, workerConfig(front), other, model)
+	joinWorker(t, worker, back)
+	models := clusterList(t, front)
+	if len(models) != 1 {
+		t.Fatal(models)
+	}
+	// Keep the digest identical so replica matching cannot mask a collision.
+	model.PublicID = models[0].ID
+	model.Workload.PublicModelID = model.PublicID
+	if err := master.ReloadCatalog(model); err != nil {
+		t.Fatal(err)
+	}
+	status := master.ClusterStatus()
+	if len(status.Models) != 1 || strings.Join(status.Models[0].Providers, ",") != "local" {
+		t.Fatal(status.Models)
+	}
+	if !strings.Contains(clusterChat(t, front, model.PublicID, 200), "home") {
+		t.Fatal("expected local model")
+	}
+}
+
+func TestClusterRejectsDuplicateWorkerPrefix(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, _ := testRouter(t, cfg, loader)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(nodeState{Models: map[string]offer{}})
+	}))
+	defer worker.Close()
+	h := heartbeat{Hostname: "gpu", Port: worker.Listener.Addr().(*net.TCPAddr).Port, Session: strings.Repeat("a", 32)}
+	// Simulate a live peer with the same short tag.
+	const addr = "http://127.0.0.1:1"
+	master.cluster.mu.Lock()
+	master.cluster.peers[addr] = &peer{address: addr, prefix: workerPrefix(h.Hostname, worker.URL), expires: time.Now().Add(peerLifetime)}
+	master.cluster.mu.Unlock()
+	data, _ := json.Marshal(h)
+	req := httptest.NewRequest("POST", clusterPath+"/heartbeat", bytes.NewReader(data))
+	req.RemoteAddr = "127.0.0.1:12345"
+	w := httptest.NewRecorder()
+	master.acceptHeartbeat(w, req)
+	if w.Code != http.StatusConflict || len(master.ClusterStatus().Nodes) != 2 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

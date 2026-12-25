@@ -26,6 +26,7 @@ schema = 1
 
 [cluster]
 role = "standalone"
+# For a master, set prefix_worker_models = true to expose each worker separately.
 # For role = "worker", also set join = "http://10.0.0.10:8080"
 
 [router]

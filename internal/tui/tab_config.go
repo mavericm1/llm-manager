@@ -52,8 +52,8 @@ func clusterRoleField(c config.ClusterConfig) formField {
 	return newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
 }
 
-func clusterFromForm(values map[string]string) config.ClusterConfig {
-	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"])}
+func clusterFromForm(values map[string]string, flags map[string]bool) config.ClusterConfig {
+	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"]), PrefixWorkerModels: flags["cluster.prefix_worker_models"]}
 	if c.Role == config.ClusterRoleWorker {
 		c.Join = strings.TrimSpace(values["cluster.join"])
 	}
@@ -61,7 +61,7 @@ func clusterFromForm(values map[string]string) config.ClusterConfig {
 }
 
 func validateClusterForm(values map[string]string) map[string]string {
-	if err := clusterFromForm(values).Validate(); err != nil {
+	if err := clusterFromForm(values, nil).Validate(); err != nil {
 		return map[string]string{"cluster.join": err.Error()}
 	}
 	return nil
@@ -140,6 +140,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 		note:     func(f *formModal) string { return credentialNote(cfg, saved, f) },
 		fields: []formField{
 			clusterRoleField(cfg.Cluster),
+			newBoolField("cluster.prefix_worker_models", cfg.Cluster.PrefixWorkerModels),
 			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL, e.g. http://10.0.0.10:8080"),
 			newTextField("router.bind", cfg.Router.Bind, "serve bind address, e.g. 127.0.0.1:8080"),
 			newPasswordField("router_api_key", saved.APIKey, "credentials.toml · clear to remove · environment takes priority"),
@@ -155,7 +156,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			newTextField("router.max_body_mb", fmt.Sprintf("%d", cfg.Router.MaxBodyMB), "per-request body limit in MiB (0 = default 16)"),
 			newChoiceField("router.placement_policy", policyOpts, policyIdx),
 		},
-		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+		onSubmit: func(m *Model, values map[string]string, flags map[string]bool, _ map[string]int) tea.Cmd {
 			next := cfg
 			var perr error
 			setInt := func(label string, dst *int) {
@@ -180,7 +181,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			if !routerOnly {
 				setInt("download.concurrent", &next.Download.Concurrent)
 			}
-			next.Cluster = clusterFromForm(values)
+			next.Cluster = clusterFromForm(values, flags)
 			if perr != nil {
 				m.setStatusErr("%v", perr)
 				return nil

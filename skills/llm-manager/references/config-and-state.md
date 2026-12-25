@@ -36,6 +36,7 @@ schema = 1
 
 [cluster]
 role = "standalone"            # "standalone" (default) | "master" | "worker"
+prefix_worker_models = false   # master only, expose hostname-tag/model IDs
 # join = "http://10.0.0.10:8080"  # required when role = "worker"; forbidden otherwise
 
 [router]
