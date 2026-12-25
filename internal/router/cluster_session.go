@@ -72,7 +72,7 @@ func bodySessionHint(model string, body []byte) affinityHint {
 	h := sha256.New()
 	h.Write([]byte(affinitySalt + "chat\x00" + model + "\x00"))
 	for _, system := range []jsontext.Value{f["system"], f["instructions"]} {
-		if system != nil && system.Kind() != 'n' && !hashSystemText(h, system) {
+		if system != nil && system.Kind() != 'n' && !hashText(h, system, true) {
 			return affinityHint{}
 		}
 	}
@@ -96,7 +96,7 @@ func bodySessionHint(model string, body []byte) affinityHint {
 		msg := hintFields(raw, "role", "content")
 		switch hintString(msg["role"]) {
 		case "system", "developer":
-			if !hashSystemText(h, msg["content"]) {
+			if !hashText(h, msg["content"], true) {
 				return affinityHint{}
 			}
 		case "user":
@@ -110,34 +110,26 @@ func bodySessionHint(model string, body []byte) affinityHint {
 
 func openingHint(h hash.Hash, content jsontext.Value, opening bool) affinityHint {
 	h.Write([]byte{1}) // Separate the user turn from any system text.
-	if !hashText(h, content) {
+	if !hashText(h, content, false) {
 		return affinityHint{}
 	}
 	// Learn on an opening, but don't steer independent identical openings.
 	return affinityHint{key: affinityKey(h.Sum(nil)), opening: opening}
 }
 
-// Clients may encode absent instructions as an empty string or block list.
-// Only system text is optional. An empty user turn cannot identify a session.
-func hashSystemText(h hash.Hash, content jsontext.Value) bool {
-	if content.Kind() == '"' && len(content) == 2 {
-		return true
-	}
-	if content.Kind() == '[' && len(bytes.TrimSpace(content[1:len(content)-1])) == 0 {
-		return true
-	}
-	return hashText(h, content)
-}
-
 // Hash fixed-size digests to preserve block boundaries. For exceptionally
 // long strings hash the encoded bytes directly instead of unescaping a copy.
-func hashText(h hash.Hash, content jsontext.Value) bool {
+// Only system instructions may omit text or contain empty text blocks.
+func hashText(h hash.Hash, content jsontext.Value, system bool) bool {
 	add := func(raw jsontext.Value) bool {
 		if raw.Kind() != '"' {
 			return false
 		}
 		if len(raw) <= 16<<10 {
 			text := hintString(raw)
+			if system && text == "" {
+				return true
+			}
 			if strings.TrimSpace(text) == "" {
 				return false
 			}
@@ -165,5 +157,5 @@ func hashText(h hash.Hash, content jsontext.Value) bool {
 		}
 		found = true
 	}
-	return found && d.PeekKind() == ']'
+	return (system || found) && d.PeekKind() == ']'
 }

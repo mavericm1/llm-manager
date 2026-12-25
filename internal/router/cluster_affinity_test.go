@@ -124,6 +124,7 @@ func TestSessionHint(t *testing.T) {
 		`{"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]},{"role":"assistant","content":"` + large + `"}]}`,
 		`{"instructions":"","input":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"system":"","messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
+		`{"system":[{"type":"text","text":""}],"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"system":[ ],"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"messages":[{"role":"system","content":""},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
 		`{"instructions":null,"input":[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`,
@@ -135,6 +136,7 @@ func TestSessionHint(t *testing.T) {
 		}
 	}
 	for _, body := range []string{
+		`{"messages":[{"role":"user","content":[{"type":"text","text":""}]}]}`,
 		`{"input":""}`,
 		`{"messages":[{"role":"user","content":[]}]}`,
 		`{"system":[{"type":"image_url"}],"input":"hello"}`,
@@ -149,6 +151,9 @@ func TestSessionHint(t *testing.T) {
 	}
 	system := sessionHint(req, "a", []byte(`{"system":"special","messages":[{"role":"user","content":"hello"}]}`))
 	withHistory := sessionHint(req, "a", []byte(`{"messages":[{"role":"system","content":"special"},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]}`))
+	if mixed := sessionHint(req, "a", []byte(`{"instructions":[{"type":"input_text","text":""},{"type":"input_text","text":"special"}],"input":"hello"}`)); mixed != system {
+		t.Fatal("empty instruction block changed system scope")
+	}
 	if system.key == first.key || system.key != withHistory.key || !system.opening || withHistory.opening {
 		t.Fatal("system scope")
 	}
@@ -305,7 +310,7 @@ func TestClusterAffinityWorkerFailure(t *testing.T) {
 				t.Fatal("expected a failed dial before local fallback")
 			}
 			b := c.affinity.lookup(explicitHint("a", "one"), time.Now())
-			if b == nil || !b.confirmed || b.target != want || len(c.pending) != 0 {
+			if b == nil || b.outcome != affinitySuccess || b.target != want || len(c.pending) != 0 {
 				t.Fatal("failed to rebind or release pending work")
 			}
 		})
@@ -335,5 +340,32 @@ func TestClusterAffinityLocalAdmissionFailure(t *testing.T) {
 	defer rt.cluster.mu.Unlock()
 	if len(rt.cluster.affinity.entries) != 0 || len(rt.cluster.pending) != 0 {
 		t.Fatal("local failure retained binding or pending assignment")
+	}
+}
+
+func TestAffinityAfterOverlappingStreamFailure(t *testing.T) {
+	var cache affinityCache
+	h := explicitHint("a", "s")
+	p := provider{node: &peer{address: "a"}}
+	now := time.Now()
+	first := cache.start(h, p, now)
+	queued := cache.start(h, p, now)
+	cache.finish(first, responseOutcome(200, false))
+	if cache.lookup(h, now) != nil {
+		t.Fatal("aborted stream still steers placement")
+	}
+	cache.finish(queued, responseOutcome(200, true))
+	if b := cache.lookup(h, now); b == nil || b.outcome != affinitySuccess || b.target != p.affinityTarget() {
+		t.Fatal("successful queued turn lost affinity")
+	}
+
+	first = cache.start(h, p, now)
+	queued = cache.start(h, p, now)
+	cache.finish(first, affinityFailed)
+	replacement := cache.start(h, provider{node: &peer{address: "b"}}, now)
+	cache.finish(replacement, affinitySuccess)
+	cache.finish(queued, affinitySuccess)
+	if cache.lookup(h, now) != replacement {
+		t.Fatal("late success overwrote replacement")
 	}
 }

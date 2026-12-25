@@ -42,11 +42,11 @@ type affinityCache struct {
 }
 
 type binding struct {
-	key       affinityKey
-	target    affinityTarget
-	last      time.Time
-	active    int
-	confirmed bool
+	key     affinityKey
+	target  affinityTarget
+	last    time.Time
+	active  int
+	outcome affinityOutcome
 }
 
 func (p provider) affinityTarget() affinityTarget {
@@ -66,6 +66,11 @@ func (a *affinityCache) lookup(h affinityHint, now time.Time) *binding {
 	b := e.Value.(*binding)
 	if now.Sub(b.last) >= bindingTTL && b.active == 0 {
 		a.remove(e)
+		return nil
+	}
+	// Keep outstanding completions associated with the failed binding,
+	// but don't steer new requests until another turn succeeds.
+	if b.outcome == affinityFailed {
 		return nil
 	}
 	return b
@@ -140,11 +145,13 @@ func (a *affinityCache) finish(b *binding, outcome affinityOutcome) {
 		return // Evicted or rebound while this response was streaming.
 	}
 	b.active--
+	if outcome != affinityNeutral {
+		b.outcome = outcome
+	}
 	if outcome == affinitySuccess {
-		b.confirmed = true
 		b.last = time.Now()
 		a.lru.MoveToFront(e)
-	} else if outcome == affinityFailed || b.active == 0 && !b.confirmed {
+	} else if b.active == 0 && b.outcome != affinitySuccess {
 		a.remove(e)
 	}
 }
