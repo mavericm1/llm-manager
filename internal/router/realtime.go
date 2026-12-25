@@ -62,7 +62,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	var target proxyTarget
 	if remote != nil {
 		target = remote.target(id)
-		id = strings.TrimPrefix(id, remote.prefix)
+		id = remote.localID(id)
 	} else {
 		if !entry.Provisioned {
 			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The selected model is unavailable.")

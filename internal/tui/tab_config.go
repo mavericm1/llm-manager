@@ -52,8 +52,8 @@ func clusterRoleField(c config.ClusterConfig) formField {
 	return newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
 }
 
-func clusterFromForm(values map[string]string) config.ClusterConfig {
-	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"])}
+func clusterFromForm(values map[string]string, flags map[string]bool) config.ClusterConfig {
+	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"]), PrefixWorkerModels: flags["cluster.prefix_worker_models"]}
 	if c.Role == config.ClusterRoleWorker {
 		c.Join = strings.TrimSpace(values["cluster.join"])
 	}
@@ -61,7 +61,7 @@ func clusterFromForm(values map[string]string) config.ClusterConfig {
 }
 
 func validateClusterForm(values map[string]string) map[string]string {
-	if err := clusterFromForm(values).Validate(); err != nil {
+	if err := clusterFromForm(values, nil).Validate(); err != nil {
 		return map[string]string{"cluster.join": err.Error()}
 	}
 	return nil
@@ -181,8 +181,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			if !routerOnly {
 				setInt("download.concurrent", &next.Download.Concurrent)
 			}
-			next.Cluster = clusterFromForm(values)
-			next.Cluster.PrefixWorkerModels = flags["cluster.prefix_worker_models"]
+			next.Cluster = clusterFromForm(values, flags)
 			if perr != nil {
 				m.setStatusErr("%v", perr)
 				return nil

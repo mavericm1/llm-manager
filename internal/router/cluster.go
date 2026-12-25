@@ -56,6 +56,8 @@ type peer struct {
 	state            nodeState
 }
 
+func (p *peer) localID(id string) string { return strings.TrimPrefix(id, p.prefix) }
+
 type heartbeat struct {
 	Hostname string `json:"hostname,omitempty"`
 	Port     int    `json:"port"`

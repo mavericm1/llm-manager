@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/http"
 	"strings"
 	"sync"
@@ -474,7 +475,7 @@ func extractMultipartModel(contentType string, body []byte) (string, error) {
 // stripMultipartPrefix locates the model by part, never by searching upload
 // bytes for a selector that could also appear in a prompt or file. NextRawPart
 // gives us each payload length without decoding or buffering the upload.
-func stripMultipartPrefix(r *http.Request, body []byte, id, prefix string) (io.Reader, int64, error) {
+func stripMultipartPrefix(r *http.Request, body []byte, id, localID string) (io.Reader, int64, error) {
 	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
 		return nil, 0, ErrModelMissing
@@ -507,12 +508,28 @@ func stripMultipartPrefix(r *http.Request, body []byte, id, prefix string) (io.R
 			return nil, 0, ErrModelMissing
 		}
 		if p.FormName() == "model" {
+			// NextPart already decoded and bounded the first model field
+			// during extraction. Replace its entire encoded payload, including
+			// any soft line breaks, and preserve the original MIME headers.
+			if strings.EqualFold(p.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {
+				var encoded bytes.Buffer
+				writer := quotedprintable.NewWriter(&encoded)
+				if _, err := io.WriteString(writer, localID); err != nil {
+					return nil, 0, err
+				}
+				if err := writer.Close(); err != nil {
+					return nil, 0, err
+				}
+				before := body[:len(body)-len(rest)]
+				return io.MultiReader(bytes.NewReader(before), &encoded, bytes.NewReader(rest[n:])), int64(len(body)+encoded.Len()) - n, nil
+			}
 			raw := rest[:n]
 			if n > maxMultipartModelValueBytes || strings.TrimSpace(string(raw)) != id {
 				return nil, 0, ErrModelMissing
 			}
+			removed := len(id) - len(localID)
 			start := len(body) - len(rest) + bytes.Index(raw, []byte(id))
-			return io.MultiReader(bytes.NewReader(body[:start]), bytes.NewReader(body[start+len(prefix):])), int64(len(body) - len(prefix)), nil
+			return io.MultiReader(bytes.NewReader(body[:start]), bytes.NewReader(body[start+removed:])), int64(len(body) - removed), nil
 		}
 		rest = rest[n:]
 	}
