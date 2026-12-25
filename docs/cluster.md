@@ -4,6 +4,8 @@ Choose mesh mode for routing from any host or use a master to route requests to 
 
 ## Mesh mode
 
+For agent-assisted setup and troubleshooting, see the [clustering skill](../skills/llm-manager-cluster/SKILL.md).
+
 Each node accepts client requests, serves its own models and advertises its
 local catalog to the other nodes. Use the same private network and credentials
 setup described [below](#start-a-cluster). On each host, list every other
@@ -190,6 +192,11 @@ changes. Workers report direct client demand separately so the master can includ
 
 ## What to expect
 
+For placement and forwarding, each mesh node acts like the master described
+below and each directly registered peer acts like a worker. Each mesh node
+also serves incoming handoffs. The last point about a single access point
+applies only to master/worker deployments.
+
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.
 - Replicas share an exact public ID and normalized content digest (computed from member roles, sizes, and SHA-256 hashes without host-local symlink targets, using GGUF basenames when unique within each role and preserving relative paths for safetensors or colliding GGUF names). Local store and residency digests remain unchanged. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID from clients. The CLI and TUI mark it as `conflict`. Select it in the TUI model list to see which workers disagree.
 - The master filters by endpoint, favors ready replicas, then pending loads, then empty nodes, then nodes with spare capacity. It uses reported load and outstanding requests to break ties. Each node retains its own queue, memory limits, idle timeout and eviction policy. Reports are snapshots, so a node may still queue or reject a request. Discovery combines capabilities across providers. A chat endpoint on a text-only replica can receive image requests if another replica advertises vision. Keep input capabilities and context limits consistent or assign separate IDs.
@@ -202,13 +209,13 @@ changes. Workers report direct client demand separately so the master can includ
 
 ## Verify placement
 
-Run `llmmgr cluster status --json` on the master. Its `/v1/models` response
+Run `llmmgr cluster status --json` on each mesh node or the master. Its `/v1/models` response
 reports the best available status across the cluster. A model shown as
 `ready` may be running entirely on a worker.
 
 | Field | Interpretation |
 | --- | --- |
-| `models[].providers` | Eligible nodes, including unloaded copies. `local` means the master. |
+| `models[].providers` | Eligible nodes, including unloaded copies. `local` means the reporting node. |
 | `models[].ready` | Nodes with a ready copy at the last update. An empty list means no ready copy. |
 | `models[].conflicts` | Workers with incompatible offers when no local offer resolves the conflict. |
 | `registered` | On a worker, `true` confirms membership. The field is absent when false. |

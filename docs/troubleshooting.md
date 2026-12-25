@@ -17,13 +17,15 @@
 | Router returns 429 | Check queue pressure. Retry after current streams finish. |
 | Router returns `504 queue_timeout` | All parallel slots stayed busy until the request deadline. Check the serving node’s active and queued counts with `llmmgr cluster status`. |
 | Router returns `504 load_timeout` | Compare cold-load duration with the [request and startup deadlines](configuration.md#configtoml). |
-| Cluster master returns `504 upstream_timeout` | The worker did not return response headers in time. Check worker logs and connectivity before retrying. The worker may already have processed the request. |
+| Master or mesh node returns `504 upstream_timeout` | The worker did not return response headers in time. Check worker logs and connectivity before retrying. The worker may already have processed the request. |
 | Removal refused | Stop the active workload. Check `llmmgr ps` for remaining leases. |
 
 ## Cluster routing
 
 | Symptom | Checks and next steps |
 | --- | --- |
+| Mesh discovery works in only one direction | If A cannot see B, check that B lists A in `mesh_peers`. Verify B can reach A and A can call back to B. Check `llmmgr cluster status --json` locally on both hosts. |
+| A busy mesh node keeps queueing | Check for a pinned ID, matching replica weights, explicit `--slots`, spare host capacity and `--replicate-on-busy` on the receiving router. See [mesh settings](cluster.md#mesh-mode). |
 | Worker missing | Run `llmmgr cluster status --json` on the worker. Check `registered`, its master URL, matching membership tokens and direct connectivity in both directions. |
 | Status fails or returns 401 | Use the local listening IP and port with `--address`. Supply the running router's API key in the environment or private file, including after a one-time launch override. A standalone router has no cluster snapshot. |
 | Worker lists an ID but the master returns 404 | Check provisioning, capacity and `models[].conflicts` on the master. See [replica checks](cluster.md#verify-placement). |

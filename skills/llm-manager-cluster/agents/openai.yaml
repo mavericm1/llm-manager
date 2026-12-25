@@ -1,0 +1,4 @@
+interface:
+  display_name: "LLM Manager Cluster"
+  short_description: "Set up and diagnose llmmgr mesh and worker routing"
+  default_prompt: "Use $llm-manager-cluster to verify model placement and routing on each of my llmmgr nodes."

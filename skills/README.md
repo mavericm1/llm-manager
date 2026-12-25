@@ -3,14 +3,18 @@
 | Skill | When to use it |
 | --- | --- |
 | [llm-manager](llm-manager/SKILL.md) | Install engines, manage models, configure profiles and operate or troubleshoot the router. Includes [CLI](llm-manager/references/cli-reference.md), [configuration](llm-manager/references/config-and-state.md) and [router API](llm-manager/references/router-api.md) references. |
+| [llm-manager-cluster](llm-manager-cluster/SKILL.md) | Configure mesh or master/worker routing, verify handoffs and troubleshoot busy replicas and missing models. |
 | [llm-manager-external](llm-manager-external/SKILL.md) | Connect a custom local HTTP server, check its launch arguments without starting it and verify its catalog routes. Includes a [CPU llama-server example](llm-manager-external/assets/local-cpu.toml). |
 | [llm-manager-tune](llm-manager-tune/SKILL.md) | Compare engines and runtime settings for a model on this host. Verify output quality, latency and memory before recommending a command. Includes an optional Python 3 chat probe. |
 
 ## Diagnose a cluster
 
-> Use $llm-manager to check why my worker shows a model that the master
+> Use $llm-manager-cluster to check why my worker shows a model that the master
 > does not list. Inspect registration, model conflicts and placement before
 > changing anything.
+
+> Use $llm-manager-cluster to diagnose why node A sees node B's models but
+> B cannot see A's. Check both peer lists and live providers without restarting.
 
 See [cluster operations](llm-manager/references/cluster.md) and the
 [setup guide](../docs/cluster.md) for llmmgr 0.6.0 and later.
@@ -34,10 +38,10 @@ target host. Results apply to the tested hardware, model files and workload.
 
 ## Project discovery
 
-The repository links all three skills from `.agents/skills/` for agents that
+The repository links all bundled skills from `.agents/skills/` for agents that
 discover project skills there. The source files live under `skills/`.
 For other agents, run the commands below from the repository root.
-Substitute `llm-manager-external` or `llm-manager-tune` for `llm-manager` in both
+Substitute `llm-manager-cluster`, `llm-manager-external` or `llm-manager-tune` for `llm-manager` in both
 the source and destination to link another skill.
 
 ### OpenCode

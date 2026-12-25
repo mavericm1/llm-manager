@@ -35,9 +35,10 @@ Use `schema = 1` in `config.toml`. Unknown keys and invalid values are rejected.
 schema = 1
 
 [cluster]
-role = "standalone"            # "standalone" (default) | "master" | "worker"
-prefix_worker_models = false   # master only, expose hostname-tag/model IDs
-replicate_on_busy = false      # master only, start another copy for a busy shared ID
+role = "standalone"            # "standalone" (default) | "master" | "worker" | "mesh"
+# mesh_peers = "http://10.0.0.11:8080,http://10.0.0.12:8080"  # mesh only
+prefix_worker_models = false   # master or mesh, expose hostname-tag/model IDs
+replicate_on_busy = false      # master or mesh, start another copy for a busy shared ID
 # join = "http://10.0.0.10:8080"  # required when role = "worker"; forbidden otherwise
 
 [router]
@@ -95,7 +96,7 @@ the fallback `LLMMGR_ROUTER_API_KEY`. Use `LLMMGR_CLUSTER_TOKEN` for the
 shared token. There is no CLI `--cluster-token` flag.
 Loopback-only standalone and cluster routers allow empty credentials;
 non-loopback binds require a router API key, and non-loopback cluster
-listeners or workers joining a non-loopback master also require a distinct
+listeners or nodes advertising to non-loopback peers also require a distinct
 cluster token.
 
 ## `external-engines.toml` (`<config>/external-engines.toml`)

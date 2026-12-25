@@ -14,7 +14,7 @@ llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1
 ```
 
 The last two catalog commands return local ID-to-list maps. Use them separately.
-An empty list means no matching routes. On a master, discovery combines
+An empty list means no matching routes. On a master or mesh node, discovery combines
 eligible offers across nodes. Use [cluster operations](cluster.md) for
 per-node readiness, registration and conflicts.
 
@@ -25,7 +25,8 @@ per-node readiness, registration and conflicts.
 - API key resolution: `--api-key` → `LLMMGR_API_KEY` → env named by
   `router.api_key_env` (default `LLMGR_ROUTER_API_KEY`) → `LLMMGR_ROUTER_API_KEY`
   fallback alias → `router_api_key` in private `credentials.toml`.
-- Use `--cluster-master` to aggregate live worker catalogs, `--join URL`
+- Use `--mesh URL,URL` to advertise to peers and route from any node,
+  `--cluster-master` to aggregate live worker catalogs, `--join URL`
   to register a worker and `--standalone` to disable saved cluster settings.
   Use an encrypted private network. Non-loopback clusters require a
   separate shared `LLMMGR_CLUSTER_TOKEN` or `cluster_token` in
@@ -211,7 +212,7 @@ errors can carry their own payloads. SD WebUI errors are sanitized.
 | 503 | `router_closing` | Wait for the supervised service to restart. |
 | 504 | `queue_timeout` | Check parallel slot availability and queued requests on the ready engine. |
 | 504 | `load_timeout` | Check cold start and startup deadlines before raising `--load-timeout`. |
-| 504 | `upstream_timeout` | The master dropped a worker that missed the response header deadline. Check worker logs before retrying because delivery is uncertain. |
+| 504 | `upstream_timeout` | The entry node dropped a provider that missed the response header deadline. Check worker logs before retrying because delivery is uncertain. |
 
 For a standalone reproduction, `llmmgr run <ref> --explain` prints resolver
 evidence and continues to start the engine. It can acquire a model or engine.

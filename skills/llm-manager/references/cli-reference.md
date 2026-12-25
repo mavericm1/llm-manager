@@ -271,9 +271,9 @@ also accept `x-api-key`. Multiple credentials are rejected.
 | `--host` | Bind host (config `router.bind` host, else `127.0.0.1`) |
 | `--port` | Bind port; `0` = ephemeral (config `router.bind` port, else `8080`) |
 | `--api-key` | Bearer key (else `LLMMGR_API_KEY`, else configured env or `credentials.toml`) |
-| `--cluster-master`, `--join URL`, `--standalone` | Override the saved cluster role for this launch |
-| `--prefix-worker-models[=false]` | On a master, list each worker separately or restore grouping with `=false` |
-| `--replicate-on-busy[=false]` | On a master, start another copy when a shared model runs out of parallel slots |
+| `--mesh URL,URL`, `--cluster-master`, `--join URL`, `--standalone` | Override the saved cluster role for this launch |
+| `--prefix-worker-models[=false]` | On a master or mesh node, list each worker separately or restore grouping with `=false` |
+| `--replicate-on-busy[=false]` | On a master or mesh node, start another copy when a shared model runs out of parallel slots |
 | `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
 | `--load-timeout` | Wait for engine readiness or a free slot, 504 on expiry (default `3m`) |
 | `--startup-timeout` | Startup readiness bound (managed default `max(5m, --load-timeout)`). See external timeout rules in `router-api.md`. |
