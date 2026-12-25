@@ -256,8 +256,16 @@ func (m *Model) NotifyReattached(summary ReattachSummary) {
 	m.setStatus("%s", msg)
 }
 
+func (s ServerStatus) sameListener(other ServerStatus) bool {
+	return s.Running && other.Running && s.Address == other.Address && s.StartedAt.Equal(other.StartedAt)
+}
+
 func (m *Model) refreshServerStatus() {
-	m.server = m.rt.ServerStatus()
+	current := m.rt.ServerStatus()
+	if !current.sameListener(m.server) {
+		m.dash.probe = ""
+	}
+	m.server = current
 	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
 }
 
@@ -387,7 +395,7 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 func (m *Model) refreshTab() tea.Cmd {
 	switch m.tab {
 	case TabDashboard:
-		return m.refreshDashboard()
+		return m.refreshDetachedCmd()
 	case TabModels:
 		return m.refreshModels()
 	case TabHub:
@@ -459,7 +467,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case instancesMsg:
 		m.instancesRefreshing = false
-		m.instances = []InstanceInfo(msg)
+		m.instances = msg.instances
+		m.dash.ips = msg.ips
 		return m, nil
 
 	case downloadsMsg:
@@ -880,7 +889,7 @@ func (m *Model) viewHeader() string {
 	// Server pill.
 	serverPill := pill("○ SERVE stopped", "muted")
 	if m.server.Running {
-		serverPill = pill("● SERVE "+m.server.Address, "ok")
+		serverPill = pill("● SERVE running", "ok")
 	}
 
 	// Active runs pill.
@@ -890,13 +899,23 @@ func (m *Model) viewHeader() string {
 			runCount++
 		}
 	}
-	runsPill := pill(fmt.Sprintf("● %d running", runCount), "muted")
+	runStyle := "muted"
 	if runCount > 0 {
-		runsPill = pill(fmt.Sprintf("● %d running", runCount), "active")
+		runStyle = "active"
 	}
+	runs := fmt.Sprintf("● %d model runs", runCount)
+	if runCount == 1 {
+		runs = "● 1 model run"
+	}
+	runsPill := pill(runs, runStyle)
 
 	line := fmt.Sprintf("%s  %s  %s  %s", brand, hwBadge, serverPill, runsPill)
-	// Trim to the terminal width.
+	if lipglossWidth(line) > m.width {
+		line = fmt.Sprintf("%s  %s  %s", brand, serverPill, runsPill)
+	}
+	if lipglossWidth(line) > m.width {
+		line = serverPill + "  " + runsPill
+	}
 	if lipglossWidth(line) > m.width {
 		line = truncateLine(line, m.width)
 	}
@@ -996,12 +1015,22 @@ func (m *Model) refreshInstances() tea.Cmd {
 	m.instancesRefreshing = true
 	rt := m.rt
 	return func() tea.Msg {
-		return instancesMsg(rt.ListInstances(context.Background()))
+		msg := instancesMsg{instances: rt.ListInstances(context.Background())}
+		for _, inst := range msg.instances {
+			if inst.Source == "tui-router" {
+				msg.ips = routerInterfaces()
+				break
+			}
+		}
+		return msg
 	}
 }
 
 // instancesMsg carries the instance table refresh.
-type instancesMsg []InstanceInfo
+type instancesMsg struct {
+	instances []InstanceInfo
+	ips       []interfaceIP
+}
 
 // fitToHeight pads or truncates a rendered string to EXACTLY n lines so
 // the footer row always lands on terminal row m.height-1.

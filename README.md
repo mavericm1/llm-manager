@@ -20,7 +20,7 @@ Run in an empty directory. Set `VERSION` to the desired release tag.
 
 ```sh
 set -eu
-VERSION=${VERSION:-v0.6.1}
+VERSION=${VERSION:-v0.6.2}
 asset="llmmgr-$VERSION-linux-x86_64.tar.gz"
 base="https://github.com/mavericm1/llm-manager/releases/download/$VERSION"
 curl -fsSLO "$base/$asset"
@@ -112,7 +112,7 @@ Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://
 
 ## Terminal UI
 
-Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).
+Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. On the Dashboard, check live cluster status or press `c` for node and model details. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).
 
 ![Command palette showing dashboard, models, Hub, inference, engines, catalog, logs and benchmark actions](docs/palette.svg)
 

@@ -418,20 +418,26 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	if r.rt != nil {
 		serverMetrics = r.rt.MetricsSnapshot()
 	}
+	unavailable := r.detachedServer != nil && r.metricsUnavailable
 	serverStartedAt := r.startedAt
 	r.mu.Unlock()
 
 	out := make([]InstanceInfo, 0, len(managed)+4)
 	if serverRunning {
+		catalog := fmt.Sprintf("%d local catalog", serverMetrics.CatalogModelsTotal)
+		residents := fmt.Sprintf("%d local resident, %d in-flight", serverMetrics.ActiveResidents, serverMetrics.InFlightRequests)
+		if unavailable {
+			catalog, residents = "local catalog unknown", "metrics unavailable"
+		}
 		out = append(out, InstanceInfo{
 			InstanceID:  "router-server",
 			LogID:       serverLogID,
 			Source:      "tui-router",
-			ModelLabel:  fmt.Sprintf("%d catalog model(s)", serverMetrics.CatalogModelsTotal),
-			EngineLabel: fmt.Sprintf("%d resident, %d in-flight", serverMetrics.ActiveResidents, serverMetrics.InFlightRequests),
+			ModelLabel:  catalog,
+			EngineLabel: residents,
 			State:       "running",
 			PID:         serverPID,
-			Endpoint:    "http://" + serverAddress,
+			Endpoint:    routerEndpoint(serverAddress),
 			CreatedAt:   serverStartedAt.Format(time.RFC3339),
 			Managed:     true,
 		})

@@ -32,7 +32,7 @@ func clusterSummary(c *router.ClusterStatus) string {
 		}
 		return fmt.Sprintf("%d %s", n, label)
 	}
-	return string(c.Role) + " · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "model")
+	return string(c.Role) + " · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "cluster model")
 }
 
 func (m *Model) clusterRowCount() int {
@@ -116,20 +116,13 @@ func (m *Model) viewCluster() string {
 		}
 	} else {
 		for _, n := range c.Nodes {
-			seen := fmt.Sprintf("%ds ago", n.AgeSeconds)
-			if n.Address == "local" {
-				seen = "now"
-			}
-			if n.AgeSeconds >= 10 {
-				seen = badge("warn", seen)
-			}
 			var ready []string
 			for _, model := range c.Models {
 				if slices.Contains(model.Ready, n.Address) {
 					ready = append(ready, displayID(model.ID))
 				}
 			}
-			rows = append(rows, []string{n.Address, seen, fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued), orDash(strings.Join(ready, ", "))})
+			rows = append(rows, []string{n.Address, clusterSeen(n), fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued), orDash(strings.Join(ready, ", "))})
 		}
 	}
 	width := m.paneTableWidth()
@@ -141,4 +134,52 @@ func (m *Model) viewCluster() string {
 	top := pane(clipCellANSI(title+" · "+clusterSummary(c), width-2), true, table, m.width, m.clusterRows()+4)
 	detail := clipPaneLines(strings.Split(m.clusterSelection(), "\n"), width, 3)
 	return lipgloss.JoinVertical(lipgloss.Left, top, pane("Selection · Enter for details", false, detail, m.width, 6))
+}
+
+// dashboardClusterStatus uses the same live snapshot as the full monitor.
+func (m *Model) dashboardClusterStatus(width, height int) string {
+	c := m.server.Metrics.Cluster
+	switch {
+	case !m.server.Running:
+		return mutedStyle.Render("Router stopped · C configure")
+	case m.server.MetricsUnavailable:
+		return errStyle.Render("Metrics unavailable")
+	case c == nil:
+		return mutedStyle.Render("Standalone · C configure")
+	}
+
+	lines := []string{clusterSummary(c)}
+	if height >= 3 && len(c.Nodes) > 0 && (height > 3 || len(c.Nodes) == 1) {
+		visible := min(height-2, len(c.Nodes))
+		if visible < len(c.Nodes) {
+			lines[0] = fmt.Sprintf("%s · %d of %d nodes · %d models", c.Role, visible, len(c.Nodes), len(c.Models))
+		}
+		rows := make([][]string, 0, visible)
+		for _, n := range c.Nodes[:visible] {
+			rows = append(rows, []string{displayID(n.Address), clusterSeen(n),
+				fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued)})
+		}
+		lines = append(lines, renderTable([]string{"node", "seen", "slots", "active", "queued"}, rows, -1, height-2, width))
+	} else if height >= 2 && len(c.Nodes) > 0 {
+		var occupied, capacity, active, queued int
+		for _, n := range c.Nodes {
+			occupied += n.Occupied
+			capacity += n.MaxLoaded
+			active += n.Active
+			queued += n.Queued
+		}
+		lines = append(lines, fmt.Sprintf("%d/%d slots · %d active · %d queued", occupied, capacity, active, queued))
+	}
+	return clipPaneLines(lines, width, height)
+}
+
+func clusterSeen(n router.ClusterNode) string {
+	if n.Address == "local" {
+		return "now"
+	}
+	seen := fmt.Sprintf("%ds ago", n.AgeSeconds)
+	if n.AgeSeconds >= 10 {
+		return badge("warn", seen)
+	}
+	return seen
 }

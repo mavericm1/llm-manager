@@ -38,7 +38,7 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.6.1  [GPU: …]  ○ SERVE stopped  ● 0 running
+llmmgr 0.6.2  [GPU: …]  ○ SERVE stopped  ● 0 model runs
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [c Cluster] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
@@ -47,7 +47,8 @@ llmmgr 0.6.1  [GPU: …]  ○ SERVE stopped  ● 0 running
 ```
 
 - **Header** — brand + version, hardware badge (GPU / VRAM / RAM probe),
-  live `SERVE` pill (`○ stopped` / `● <address>`), and active-runs pill.
+  live `SERVE` status (stopped or running), and the number of direct model
+  runs managed by this TUI, including reattached runs.
 - **Tab strip** — ten tabs, `1`–`9` and `0` digits jump directly (`0` is
   the tenth tab, Config). On narrow terminals the strip automatically
   switches to compact `1:Dash … 0:Config` labels so **every** tab stays
@@ -155,6 +156,24 @@ stderr (the alternate screen owns it).
 
 ### 1. Dashboard — serve, run, instances
 
+At 96 columns or wider, the left column shows **Router Server** above
+**Cluster**. The right column shows **Instances (ps)** above **Instance Details**.
+Move the selection with `j` or `k` to update the details. **Activity** spans
+the width below both columns when space permits.
+
+On very short screens with the router stopped, only the top row and Activity
+are shown.
+
+**Cluster** refreshes automatically. Press `r` to refresh immediately.
+The pane indicates when the router is stopped, running standalone or unable
+to report metrics. A count like `2 of 5 nodes` means three nodes are hidden.
+Masters and mesh peers show node and
+model counts. Workers show registration status and the master address.
+As space allows, the pane shows slot usage, active requests, queues and
+when each node was last seen. Press `c` for the complete list.
+Below 96 columns, the panes stack and the router heading carries the
+cluster summary.
+
 | Key | Action |
 | --- | --- |
 | `s` | start the router server with the configured bind |
@@ -164,11 +183,28 @@ stderr (the alternate screen owns it).
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
-| `m` | router metrics snapshot (residents, in-flight, queued, requests) |
+| `m` | all client URLs and router metrics (residents, in-flight, queued, requests) |
 | `n` | start a model run (every `llmmgr run` flag) |
 | `X` | stop the selected instance |
 | `l` | open the logs tab for the selected instance |
 | `j`/`k` | move the instance selection |
+
+**Bind** shows the actual listener, including the assigned port. For example,
+with `[::]:18081` on a dual-stack host, copy **Local** `http://127.0.0.1:18081`
+for a client on this machine. The router instance uses the same URL. For
+other machines, the dashboard lists **LAN** and **Tailscale** URLs from
+active interfaces when available. These are suggestions based on local
+addresses. Reachability still depends on routing, firewalls and access rules.
+Press `m` for additional addresses, including IPv6, or when space is tight.
+An IPv4 wildcard lists only IPv4 URLs. An explicit bind shows only that
+host, so a loopback bind never suggests a remote URL.
+
+**Local catalog** counts router entries on this machine. **Provisioned**
+counts those with the required local assets available. **Local resident**
+shows loaded slots against this router's capacity. A mesh or master also
+shows the combined count of distinct cluster model IDs. For example, a
+two-node mesh can have 55 cluster models and 41 local entries. A running
+router can have zero residents and zero direct model runs.
 
 In the cluster monitor, press `v` to switch between nodes and models. Select
 a row with the mouse or `j` and `k`. Press Enter for details and Esc to go back.

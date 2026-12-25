@@ -429,6 +429,64 @@ func TestClusterFormsPreserveIndependentMasterSettings(t *testing.T) {
 	}
 }
 
+func TestDashboardClusterConfigReloadsOnOpen(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.server.Running = true
+	m.Update(key('c'))
+	if !m.dash.cluster {
+		t.Fatal("expected cluster monitor")
+	}
+	cfg := m.svc.GetConfig()
+	cfg.Cluster = config.ClusterConfig{Role: config.ClusterRoleMesh, MeshPeers: "http://peer:8080", PrefixWorkerModels: true}
+	cfg.Router.MaxLoaded = 2
+	path := m.svc.Paths().ConfigFile()
+	// Simulate a config change outside the running TUI.
+	if err := config.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(key('C'))
+	f := m.modal.(*formModal)
+	role := f.findField("cluster.role")
+	if role.options[role.idx] != "mesh" || f.findField("cluster.mesh_peers").text() != cfg.Cluster.MeshPeers ||
+		!f.findField("cluster.prefix_worker_models").value || f.findField("router.max_loaded").text() != "2" {
+		t.Fatal("dashboard editor did not load the external mesh settings")
+	}
+
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if err := os.WriteFile(path, []byte("[cluster]\nrole = \"invalid\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(key('C'))
+	if m.modal != nil || !m.statusIsErr {
+		t.Fatal("invalid config should report an error instead of opening stale settings")
+	}
+}
+
+func TestStoppedServeFormReloadsOnOpen(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	cfg := m.svc.GetConfig()
+	cfg.Cluster = config.ClusterConfig{Role: config.ClusterRoleMesh, MeshPeers: "http://peer:8080", ReplicateOnBusy: true}
+	path := m.svc.Paths().ConfigFile()
+	if err := config.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(key('S'))
+	f := m.modal.(*formModal)
+	role := f.findField("cluster.role")
+	if role.options[role.idx] != "mesh" || f.findField("cluster.mesh_peers").text() != cfg.Cluster.MeshPeers ||
+		!f.findField("cluster.replicate_on_busy").value {
+		t.Fatal("stopped serve form did not reload saved settings")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if err := os.WriteFile(path, []byte("[cluster]\nrole = \"invalid\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(key('S'))
+	if m.modal != nil || !m.statusIsErr {
+		t.Fatal("invalid config opened a stale serve form")
+	}
+}
+
 func TestMeshSettingsForm(t *testing.T) {
 	const peers = "http://127.0.0.1:9010,http://127.0.0.1:9011"
 	m := newTestModel(t, TabConfig)
@@ -459,5 +517,138 @@ func TestMeshSettingsForm(t *testing.T) {
 	}
 	if got.Role != config.ClusterRoleMesh || got.MeshPeers != peers || !got.PrefixWorkerModels || !got.ReplicateOnBusy {
 		t.Fatal(got)
+	}
+}
+
+func TestDashboardClusterGrid(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 121, 40
+	m.server.Running = true
+	m.server.Metrics.Cluster = &router.ClusterStatus{
+		Role: "master",
+		Nodes: []router.ClusterNode{
+			{Address: "local", MaxLoaded: 2},
+			{Address: "gpu01", AgeSeconds: 12, Occupied: 2, MaxLoaded: 3, Active: 1},
+		},
+	}
+	m.activity = []string{"activity marker"}
+	m.instances = make([]InstanceInfo, 30)
+	m.instances[29].ModelLabel = "selected-model"
+	m.dash.cursor = 29
+	view := ansiSGR.ReplaceAllString(m.viewDashboard(), "")
+	lines := strings.Split(view, "\n")
+	top, activity := m.dashboardLayoutBudget()
+	if len(lines) != top+activity || activity != 8 || !strings.Contains(lines[top+1], "Activity") || !strings.Contains(lines[top+2], "activity marker") {
+		t.Fatalf("activity moved:\n%s", view)
+	}
+	geom := m.dashboardTableGeom()
+	divider := geom.maxRows + 4
+	for y, titles := range map[int][2]string{1: {"Router Server", "Instances (ps)"}, divider + 1: {"Cluster", "Instance Details"}} {
+		if !strings.Contains(lines[y], titles[0]) || strings.Index(lines[y], titles[1]) <= strings.Index(lines[y], titles[0]) {
+			t.Fatalf("misaligned panes:\n%s", view)
+		}
+	}
+	for _, want := range []string{"master · 2 nodes", "gpu01", "12s ago", "2/3", "model:    selected-model"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q:\n%s", want, view)
+		}
+	}
+	m = updateMouse(t, m, mousePress(m.width-10, divider+5))
+	if m.dash.cursor != 29 {
+		t.Fatal("click in details changed the instance selection")
+	}
+	m = updateMouse(t, m, mousePress(10, divider+5))
+	m = updateMouse(t, m, mousePress(m.width-10, geom.firstRowY+geom.maxRows))
+	if m.dash.cursor != 29 {
+		t.Fatal("click outside the table changed selection")
+	}
+	m = updateMouse(t, m, mousePress(m.width-10, geom.firstRowY))
+	if m.dash.cursor != len(m.instances)-geom.maxRows {
+		t.Fatal("scrolled instance click missed the first visible row")
+	}
+}
+
+func TestDashboardClusterStates(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 96, 24
+	check := func(want string) {
+		t.Helper()
+		if view := m.viewDashboard(); !strings.Contains(view, want) {
+			t.Fatalf("missing %q:\n%s", want, view)
+		}
+	}
+	check("Router stopped")
+	m.server.Running = true
+	check("Standalone")
+	c := &router.ClusterStatus{Role: "worker", Master: "http://master:8080"}
+	m.server.Metrics.Cluster = c
+	check("worker · retrying")
+	c.Registered = true
+	check("worker · registered")
+	m.server.MetricsUnavailable = true
+	check("Metrics unavailable")
+	if strings.Contains(m.viewDashboard(), "registered") {
+		t.Fatal("displayed stale registration")
+	}
+}
+
+func TestDashboardShortGridPreservesActivity(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width = 100
+	for _, height := range []int{12, 18, 19, 20} {
+		m.height = height
+		m.instances = []InstanceInfo{{InstanceID: "alpha"}, {InstanceID: "beta"}}
+		m.dash.cursor = 1
+		top, activity := m.dashboardLayoutBudget()
+		lines := strings.Split(m.viewDashboard(), "\n")
+		if len(lines) != top+activity || !strings.Contains(lines[top+1], "Activity") {
+			t.Fatal("short grid displaced Activity")
+		}
+		geom := m.dashboardTableGeom()
+		if y := selectedRowY(t, m.View(), "beta"); y != geom.firstRowY+min(1, geom.maxRows-1) {
+			t.Fatalf("short grid selection rendered at %d", y)
+		}
+	}
+}
+
+func TestDashboardCompactCluster(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.server.Running = true
+	c := &router.ClusterStatus{Role: "mesh", Nodes: []router.ClusterNode{
+		{Address: "local", Occupied: 1, MaxLoaded: 2}, {Address: "gpu", MaxLoaded: 3, Active: 2, Queued: 1}, {Address: "remote", MaxLoaded: 1},
+	}}
+	m.server.Metrics.Cluster = c
+	for h, want := range map[int]string{1: "mesh · 3 nodes", 2: "1/6 slots · 2 active · 1 queued", 3: "1/6 slots", 4: "2 of 3 nodes", 5: "remote"} {
+		if got := m.dashboardClusterStatus(44, h); !strings.Contains(got, want) || strings.Count(got, "\n") >= h {
+			t.Errorf("height %d: %q, want %q", h, got, want)
+		}
+	}
+	c.Nodes = c.Nodes[:1]
+	if got := m.dashboardClusterStatus(44, 3); !strings.Contains(got, "local") {
+		t.Fatal(got)
+	}
+	m.width, m.height = 95, 30
+	if view := m.viewDashboard(); strings.Contains(view, "c expand") || !strings.Contains(view, "mesh · 1 node") {
+		t.Fatal(view)
+	}
+	m.server.MetricsUnavailable = true
+	if strings.Contains(m.viewDashboard(), "mesh · 1 node") {
+		t.Fatal("stale narrow summary")
+	}
+}
+
+func TestDashboardGridRefreshAndMonitor(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 120, 32
+	if _, cmd := m.Update(key('r')); cmd == nil || !m.detachedRefreshing {
+		t.Fatal("refresh skipped")
+	}
+	m.Update(key('c'))
+	if !m.dash.cluster {
+		t.Fatal("monitor did not open")
+	}
+	m.Update(key('c'))
+	if !strings.Contains(m.viewDashboard(), "Cluster · c expand") {
+		t.Fatal("grid did not return")
 	}
 }

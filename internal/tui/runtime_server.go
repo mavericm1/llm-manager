@@ -276,7 +276,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		r.emit(EventServer, fmt.Sprintf("server error: %v", err), "")
 	}()
 
-	r.emit(EventServer, fmt.Sprintf("server started on http://%s (%d catalog model(s), %d provisioned)",
+	r.emit(EventServer, fmt.Sprintf("server started · Bind: %s (%d local catalog model(s), %d provisioned)",
 		ln.Addr().String(), len(entries), prov), "")
 	return nil
 }

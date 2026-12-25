@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.2
+
+- The [TUI dashboard](docs/tui.md#1-dashboard--serve-run-instances) now shows live cluster status below Router Server and details below the selected instance at 96 columns or wider. Press `c` for the full monitor.
+- Cluster routers now [keep conversations on the same eligible host](docs/cluster.md#keep-a-conversation-on-one-host) for KV cache reuse. Follow-ups wait in the host’s bounded queue while independent conversations can still use other replicas. Send the same `X-Session-ID` on each turn.
+- The cluster configuration editor and stopped-server launch form reload saved settings when opened. Invalid settings produce an error instead of opening a stale form.
+- The TUI dashboard separates router bind addresses from client URLs and distinguishes direct model runs, local catalog entries, resident slots and cluster totals. Press `m` for all suggested addresses and metrics.
+
 ## v0.6.1
 
 - Added [mesh mode](docs/cluster.md#mesh-mode) for masterless routing with `--mesh` or `cluster.mesh_peers`, CLI and TUI controls, and a [cluster operations skill](skills/llm-manager-cluster/SKILL.md).

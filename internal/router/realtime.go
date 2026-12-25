@@ -57,12 +57,12 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	}
 	rt.metrics.requestsTotal.Add(1)
 	w.admitted = true
-	entry, remote, finish, ok := rt.resolve(route, w, r, id, nil)
+	entry, remote, finish, ok := rt.resolve(route, w, r, id, nil, affinityHint{})
 	if !ok {
 		return
 	}
 	if finish != nil {
-		defer finish()
+		defer finish(affinityNeutral)
 	}
 	var target proxyTarget
 	backendID := id
