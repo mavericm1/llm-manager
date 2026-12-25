@@ -147,12 +147,13 @@ func (m *Model) savedCredentialNote(cfg config.Config) string {
 }
 
 func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
-	cfg := m.svc.GetConfig()
-	saved, err := m.svc.Paths().LoadCredentials()
-	if err != nil {
-		m.setStatusErr("%v", err)
+	// Dashboard shortcuts can open this editor without visiting the Config tab.
+	if err := m.svc.ReloadConfig(); err != nil {
+		m.setStatusErr("config: %v", err)
 		return nil
 	}
+	cfg := m.svc.GetConfig()
+	saved, _ := m.svc.savedCredentials() // ReloadConfig checked the credential read.
 	policyOpts := []string{"default", "single-first", "tensor-split", "cpu-only"}
 	policyIdx := 0
 	for i, opt := range policyOpts {
