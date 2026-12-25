@@ -494,29 +494,11 @@ func (m *Model) routerDiagnostics() []string {
 	return lines
 }
 
-// viewDashboard renders the dashboard layout: the server panel and the
-// instance table side by side at full height on wide terminals (≥ 96
-// columns, stacked on narrow ones), the activity feed below.
-func (m *Model) viewDashboard() string {
-	if m.dash.cluster {
-		return m.viewCluster()
-	}
-	// Server panel.
-	serverTitle := "Router Server"
+func (m *Model) dashboardServerLines() []string {
 	var serverLines []string
 	if m.server.Running {
 		st := m.server
 		mt := st.Metrics
-		if c := mt.Cluster; c != nil {
-			serverTitle = clusterSummary(c)
-			paneWidth := m.width
-			if paneWidth >= 96 {
-				paneWidth /= 2
-			}
-			if lipglossWidth("Router · "+serverTitle) <= paneWidth-6 {
-				serverTitle = "Router · " + serverTitle
-			}
-		}
 		serverLines = append(serverLines, "Bind: "+st.Address+"  auth: "+yesNo(st.AuthEnabled))
 		urls := routerURLs(st.Address, m.dash.ips)
 		shown := map[string]bool{}
@@ -540,6 +522,27 @@ func (m *Model) viewDashboard() string {
 	}
 	if !m.server.Running && m.server.LastError != "" {
 		serverLines = append(serverLines, errStyle.Render("last error: "+m.server.LastError))
+	}
+
+	return serverLines
+}
+
+// Both columns share a divider. Leave at least one content line below it.
+func dashboardTopRowHeight(height, serverLines int) int {
+	return min(height-4, max(5, height*3/5, serverLines+3))
+}
+
+func (m *Model) viewDashboard() string {
+	if m.dash.cluster {
+		return m.viewCluster()
+	}
+	serverLines := m.dashboardServerLines()
+	serverTitle := "Router Server"
+	if c := m.server.Metrics.Cluster; m.width < 96 && m.server.Running && !m.server.MetricsUnavailable && c != nil {
+		serverTitle = clusterSummary(c)
+		if lipglossWidth("Router · "+serverTitle) <= m.width-6 {
+			serverTitle = "Router · " + serverTitle
+		}
 	}
 
 	// Height budget: shared with the mouse hit-testing (mouse.go) so the
@@ -578,7 +581,7 @@ func (m *Model) viewDashboard() string {
 		instanceHeaders, rows = fitInstanceColumns(instanceHeaders, rows, tableWidth)
 	}
 
-	// Instance detail pane (left side under Router Server): full readable
+	// Instance detail pane beneath Instances: full readable
 	// model, engine, and runtime metadata for the selected instance.
 	var detailLines []string
 	if inst, ok := m.selectedInstance(); ok {
@@ -605,33 +608,24 @@ func (m *Model) viewDashboard() string {
 		detailLines = append(detailLines, mutedStyle.Render("no instance selected (j/k to navigate)"))
 	}
 
-	// Wide terminals show two main columns: left (Server + Instance Details)
-	// and right (Instances table). Narrow terminals stack all three panes.
 	var top string
 	if m.width >= 96 {
-		serverHeight := topHeight / 2
-		if m.server.Running {
-			serverHeight = max(serverHeight, min(topHeight-4, len(serverLines)+3))
+		rowHeight := dashboardTopRowHeight(topHeight, len(serverLines))
+		bottomHeight := topHeight - rowHeight
+		if rowHeight == 4 {
+			instanceHeaders = nil // Only the selected row fits.
 		}
-		if serverHeight < 4 {
-			serverHeight = 4
-		}
-		detailHeight := topHeight - serverHeight
-		if detailHeight < 4 {
-			detailHeight = 4
-		}
-		leftInnerW := max(leftWidth-4, 10)
-		detailMaxLines := max(detailHeight-3, 1)
-		serverPane := pane(clipCellANSI(serverTitle, leftInnerW-2), true,
-			clipPaneLines(serverLines, leftInnerW, max(serverHeight-3, 1)), leftWidth, serverHeight)
-		detailPane := pane("Instance Details", false,
-			clipPaneLines(compactDetailLines(detailLines, detailMaxLines), leftInnerW, detailMaxLines), leftWidth, detailHeight)
-		leftPane := lipgloss.JoinVertical(lipgloss.Left, serverPane, detailPane)
-
+		serverPane := pane(serverTitle, true,
+			clipPaneLines(serverLines, leftWidth-4, rowHeight-3), leftWidth, rowHeight)
 		instancePane := pane("Instances (ps)", false,
-			fitToHeight(renderTable(instanceHeaders, rows, m.dash.cursor, topHeight-4, rightWidth-4), topHeight-3), rightWidth, topHeight)
-
-		top = lipgloss.JoinHorizontal(lipgloss.Top, leftPane, instancePane)
+			fitToHeight(renderTable(instanceHeaders, rows, m.dash.cursor, max(1, rowHeight-4), rightWidth-4), rowHeight-3), rightWidth, rowHeight)
+		clusterPane := pane("Cluster · c expand", false,
+			m.dashboardClusterStatus(leftWidth-4, bottomHeight-3), leftWidth, bottomHeight)
+		detailPane := pane("Instance Details", false,
+			clipPaneLines(compactDetailLines(detailLines, bottomHeight-3), rightWidth-4, bottomHeight-3), rightWidth, bottomHeight)
+		top = lipgloss.JoinVertical(lipgloss.Left,
+			lipgloss.JoinHorizontal(lipgloss.Top, serverPane, instancePane),
+			lipgloss.JoinHorizontal(lipgloss.Top, clusterPane, detailPane))
 	} else {
 		serverHeight, instHeight, detailHeight := m.dashboardNarrowHeights(topHeight)
 		innerW := max(m.width-4, 10)

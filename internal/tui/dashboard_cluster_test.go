@@ -519,3 +519,81 @@ func TestMeshSettingsForm(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDashboardClusterGrid(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 121, 40
+	m.server.Running = true
+	m.server.Metrics.Cluster = &router.ClusterStatus{
+		Role: "master",
+		Nodes: []router.ClusterNode{
+			{Address: "local", MaxLoaded: 2},
+			{Address: "gpu01", AgeSeconds: 12, Occupied: 2, MaxLoaded: 3, Active: 1},
+		},
+	}
+	m.activity = []string{"activity marker"}
+	m.instances = make([]InstanceInfo, 30)
+	m.instances[29].ModelLabel = "selected-model"
+	m.dash.cursor = 29
+	view := ansiSGR.ReplaceAllString(m.viewDashboard(), "")
+	lines := strings.Split(view, "\n")
+	top, activity := m.dashboardLayoutBudget()
+	if len(lines) != top+activity || activity != 8 || !strings.Contains(lines[top+1], "Activity") || !strings.Contains(lines[top+2], "activity marker") {
+		t.Fatalf("activity moved:\n%s", view)
+	}
+	geom := m.dashboardTableGeom()
+	divider := geom.maxRows + 4
+	for y, titles := range map[int][2]string{1: {"Router Server", "Instances (ps)"}, divider + 1: {"Cluster", "Instance Details"}} {
+		if !strings.Contains(lines[y], titles[0]) || strings.Index(lines[y], titles[1]) <= strings.Index(lines[y], titles[0]) {
+			t.Fatalf("misaligned panes:\n%s", view)
+		}
+	}
+	for _, want := range []string{"master · 2 nodes", "gpu01", "12s ago", "2/3", "model:    selected-model"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q:\n%s", want, view)
+		}
+	}
+	m = updateMouse(t, m, mousePress(m.width-10, divider+5))
+	if m.dash.cursor != 29 {
+		t.Fatal("click in details changed the instance selection")
+	}
+}
+
+func TestDashboardClusterStates(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 96, 24
+	check := func(want string) {
+		t.Helper()
+		if view := m.viewDashboard(); !strings.Contains(view, want) {
+			t.Fatalf("missing %q:\n%s", want, view)
+		}
+	}
+	check("Router stopped")
+	m.server.Running = true
+	check("Standalone")
+	c := &router.ClusterStatus{Role: "worker", Master: "http://master:8080"}
+	m.server.Metrics.Cluster = c
+	check("worker · retrying")
+	c.Registered = true
+	check("worker · registered")
+	m.server.MetricsUnavailable = true
+	check("Metrics unavailable")
+	if strings.Contains(m.viewDashboard(), "registered") {
+		t.Fatal("displayed stale registration")
+	}
+}
+
+func TestDashboardShortGridPreservesActivity(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 100, 20
+	m.instances = []InstanceInfo{{InstanceID: "alpha"}, {InstanceID: "beta"}}
+	m.dash.cursor = 1
+	top, activity := m.dashboardLayoutBudget()
+	lines := strings.Split(m.viewDashboard(), "\n")
+	if len(lines) != top+activity || !strings.Contains(lines[top+1], "Activity") {
+		t.Fatal("short grid displaced Activity")
+	}
+	if y := selectedRowY(t, m.View(), "beta"); y != m.dashboardTableGeom().firstRowY {
+		t.Fatalf("short grid selection rendered at %d", y)
+	}
+}

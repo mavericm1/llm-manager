@@ -103,7 +103,7 @@ func TestExternalLeaseResolvesModelAndEngineNames(t *testing.T) {
 }
 
 // TestDashboardInstanceDetailsRendersAndClampsHeight verifies the Instance
-// Details pane under Router Server displays readable model/engine names and
+// Details pane under Instances displays readable model/engine names and
 // stays within the terminal height budget on both wide and narrow terminals.
 func TestDashboardInstanceDetailsRendersAndClampsHeight(t *testing.T) {
 	for _, tc := range []struct {
