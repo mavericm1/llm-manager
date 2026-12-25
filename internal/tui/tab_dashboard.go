@@ -26,14 +26,6 @@ type dashboardState struct {
 	probe           string
 }
 
-// The monitor also supports an immediate refresh between ticks.
-func (m *Model) refreshDashboard() tea.Cmd {
-	if m.dash.cluster {
-		return m.refreshDetachedCmd()
-	}
-	return nil
-}
-
 // updateDashboard routes the dashboard keys.
 func (m *Model) updateDashboard(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
@@ -527,8 +519,11 @@ func (m *Model) dashboardServerLines() []string {
 	return serverLines
 }
 
-// Both columns share a divider. Leave at least one content line below it.
+// Keep the instance table and Activity visible when two rows cannot fit.
 func dashboardTopRowHeight(height, serverLines int) int {
+	if height < 8 {
+		return height
+	}
 	return min(height-4, max(5, height*3/5, serverLines+3))
 }
 
@@ -619,13 +614,15 @@ func (m *Model) viewDashboard() string {
 			clipPaneLines(serverLines, leftWidth-4, rowHeight-3), leftWidth, rowHeight)
 		instancePane := pane("Instances (ps)", false,
 			fitToHeight(renderTable(instanceHeaders, rows, m.dash.cursor, max(1, rowHeight-4), rightWidth-4), rowHeight-3), rightWidth, rowHeight)
-		clusterPane := pane("Cluster · c expand", false,
-			m.dashboardClusterStatus(leftWidth-4, bottomHeight-3), leftWidth, bottomHeight)
-		detailPane := pane("Instance Details", false,
-			clipPaneLines(compactDetailLines(detailLines, bottomHeight-3), rightWidth-4, bottomHeight-3), rightWidth, bottomHeight)
-		top = lipgloss.JoinVertical(lipgloss.Left,
-			lipgloss.JoinHorizontal(lipgloss.Top, serverPane, instancePane),
-			lipgloss.JoinHorizontal(lipgloss.Top, clusterPane, detailPane))
+		top = lipgloss.JoinHorizontal(lipgloss.Top, serverPane, instancePane)
+		if bottomHeight > 0 {
+			clusterPane := pane("Cluster · c expand", false,
+				m.dashboardClusterStatus(leftWidth-4, bottomHeight-3), leftWidth, bottomHeight)
+			detailPane := pane("Instance Details", false,
+				clipPaneLines(compactDetailLines(detailLines, bottomHeight-3), rightWidth-4, bottomHeight-3), rightWidth, bottomHeight)
+			top = lipgloss.JoinVertical(lipgloss.Left, top,
+				lipgloss.JoinHorizontal(lipgloss.Top, clusterPane, detailPane))
+		}
 	} else {
 		serverHeight, instHeight, detailHeight := m.dashboardNarrowHeights(topHeight)
 		innerW := max(m.width-4, 10)

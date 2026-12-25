@@ -395,7 +395,7 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 func (m *Model) refreshTab() tea.Cmd {
 	switch m.tab {
 	case TabDashboard:
-		return m.refreshDashboard()
+		return m.refreshDetachedCmd()
 	case TabModels:
 		return m.refreshModels()
 	case TabHub:

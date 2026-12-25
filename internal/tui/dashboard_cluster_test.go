@@ -557,6 +557,15 @@ func TestDashboardClusterGrid(t *testing.T) {
 	if m.dash.cursor != 29 {
 		t.Fatal("click in details changed the instance selection")
 	}
+	m = updateMouse(t, m, mousePress(10, divider+5))
+	m = updateMouse(t, m, mousePress(m.width-10, geom.firstRowY+geom.maxRows))
+	if m.dash.cursor != 29 {
+		t.Fatal("click outside the table changed selection")
+	}
+	m = updateMouse(t, m, mousePress(m.width-10, geom.firstRowY))
+	if m.dash.cursor != len(m.instances)-geom.maxRows {
+		t.Fatal("scrolled instance click missed the first visible row")
+	}
 }
 
 func TestDashboardClusterStates(t *testing.T) {
@@ -585,15 +594,61 @@ func TestDashboardClusterStates(t *testing.T) {
 
 func TestDashboardShortGridPreservesActivity(t *testing.T) {
 	m := newTestModel(t, TabDashboard)
-	m.width, m.height = 100, 20
-	m.instances = []InstanceInfo{{InstanceID: "alpha"}, {InstanceID: "beta"}}
-	m.dash.cursor = 1
-	top, activity := m.dashboardLayoutBudget()
-	lines := strings.Split(m.viewDashboard(), "\n")
-	if len(lines) != top+activity || !strings.Contains(lines[top+1], "Activity") {
-		t.Fatal("short grid displaced Activity")
+	m.width = 100
+	for _, height := range []int{12, 18, 19, 20} {
+		m.height = height
+		m.instances = []InstanceInfo{{InstanceID: "alpha"}, {InstanceID: "beta"}}
+		m.dash.cursor = 1
+		top, activity := m.dashboardLayoutBudget()
+		lines := strings.Split(m.viewDashboard(), "\n")
+		if len(lines) != top+activity || !strings.Contains(lines[top+1], "Activity") {
+			t.Fatal("short grid displaced Activity")
+		}
+		geom := m.dashboardTableGeom()
+		if y := selectedRowY(t, m.View(), "beta"); y != geom.firstRowY+min(1, geom.maxRows-1) {
+			t.Fatalf("short grid selection rendered at %d", y)
+		}
 	}
-	if y := selectedRowY(t, m.View(), "beta"); y != m.dashboardTableGeom().firstRowY {
-		t.Fatalf("short grid selection rendered at %d", y)
+}
+
+func TestDashboardCompactCluster(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.server.Running = true
+	c := &router.ClusterStatus{Role: "mesh", Nodes: []router.ClusterNode{
+		{Address: "local", Occupied: 1, MaxLoaded: 2}, {Address: "gpu", MaxLoaded: 3, Active: 2, Queued: 1}, {Address: "remote", MaxLoaded: 1},
+	}}
+	m.server.Metrics.Cluster = c
+	for h, want := range map[int]string{1: "mesh · 3 nodes", 2: "1/6 slots · 2 active · 1 queued", 3: "1/6 slots", 4: "2 of 3 nodes", 5: "remote"} {
+		if got := m.dashboardClusterStatus(44, h); !strings.Contains(got, want) || strings.Count(got, "\n") >= h {
+			t.Errorf("height %d: %q, want %q", h, got, want)
+		}
+	}
+	c.Nodes = c.Nodes[:1]
+	if got := m.dashboardClusterStatus(44, 3); !strings.Contains(got, "local") {
+		t.Fatal(got)
+	}
+	m.width, m.height = 95, 30
+	if view := m.viewDashboard(); strings.Contains(view, "c expand") || !strings.Contains(view, "mesh · 1 node") {
+		t.Fatal(view)
+	}
+	m.server.MetricsUnavailable = true
+	if strings.Contains(m.viewDashboard(), "mesh · 1 node") {
+		t.Fatal("stale narrow summary")
+	}
+}
+
+func TestDashboardGridRefreshAndMonitor(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 120, 32
+	if _, cmd := m.Update(key('r')); cmd == nil || !m.detachedRefreshing {
+		t.Fatal("refresh skipped")
+	}
+	m.Update(key('c'))
+	if !m.dash.cluster {
+		t.Fatal("monitor did not open")
+	}
+	m.Update(key('c'))
+	if !strings.Contains(m.viewDashboard(), "Cluster · c expand") {
+		t.Fatal("grid did not return")
 	}
 }

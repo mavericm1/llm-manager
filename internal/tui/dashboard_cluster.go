@@ -150,8 +150,12 @@ func (m *Model) dashboardClusterStatus(width, height int) string {
 
 	lines := []string{clusterSummary(c)}
 	if height >= 3 && len(c.Nodes) > 0 && (height > 3 || len(c.Nodes) == 1) {
-		rows := make([][]string, 0, min(height-2, len(c.Nodes)))
-		for _, n := range c.Nodes[:min(height-2, len(c.Nodes))] {
+		visible := min(height-2, len(c.Nodes))
+		if visible < len(c.Nodes) {
+			lines[0] = fmt.Sprintf("%s · %d of %d nodes · %d models", c.Role, visible, len(c.Nodes), len(c.Models))
+		}
+		rows := make([][]string, 0, visible)
+		for _, n := range c.Nodes[:visible] {
 			rows = append(rows, []string{displayID(n.Address), clusterSeen(n),
 				fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued)})
 		}

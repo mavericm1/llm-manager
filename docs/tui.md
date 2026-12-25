@@ -156,6 +156,24 @@ stderr (the alternate screen owns it).
 
 ### 1. Dashboard — serve, run, instances
 
+At 96 columns or wider, the left column shows **Router Server** above
+**Cluster**. The right column shows **Instances (ps)** above **Instance Details**.
+Move the selection with `j` or `k` to update the details. **Activity** spans
+the width below both columns when space permits.
+
+On very short screens with the router stopped, only the top row and Activity
+are shown.
+
+**Cluster** refreshes automatically. Press `r` to refresh immediately.
+The pane indicates when the router is stopped, running standalone or unable
+to report metrics. A count like `2 of 5 nodes` means three nodes are hidden.
+Masters and mesh peers show node and
+model counts. Workers show registration status and the master address.
+As space allows, the pane shows slot usage, active requests, queues and
+when each node was last seen. Press `c` for the complete list.
+Below 96 columns, the panes stack and the router heading carries the
+cluster summary.
+
 | Key | Action |
 | --- | --- |
 | `s` | start the router server with the configured bind |
