@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/config"
 )
 
 // benchState is the bench tab state.
@@ -144,7 +145,7 @@ func (m *Model) openBenchForm(prefill string) tea.Cmd {
 	)
 	fields := []formField{
 		modelField,
-		newTextField("engine", "auto", "engine family: auto or an explicit name"),
+		newTextField("engine", "auto", "engine family: auto, managed family, or external:<name>"),
 		newTextField("variant", "", "explicit engine variant filter"),
 		newChoiceField("backend", backendOptions, 0),
 		newTextField("engine-bin", "", "external engine binary (absolute path)"),
@@ -178,6 +179,14 @@ func (m *Model) openBenchForm(prefill string) tea.Cmd {
 			}
 			if opts.EngineFamily == "" {
 				opts.EngineFamily = "auto"
+			}
+			if config.IsExternalEnginePolicy(opts.EngineFamily) && opts.EngineBin != "" {
+				m.setStatusErr("bench: --engine %s cannot be combined with --engine-bin (use the engine's executable in external-engines.toml)", opts.EngineFamily)
+				return nil
+			}
+			if config.IsExternalEnginePolicy(opts.EngineFamily) && opts.LlamaBench != "" {
+				m.setStatusErr("bench: --llama-bench cannot be used with external engine %s", opts.EngineFamily)
+				return nil
 			}
 			rtOpts, err := runtimeOptionsFromForm(values, checks)
 			if err != nil {
@@ -252,7 +261,7 @@ func (m *Model) openOptimizeForm(prefill string) tea.Cmd {
 		modelField,
 		newChoiceField("goal", goals, 0),
 		newTextField("profiles", "", "comma-separated named profiles (empty = conservative built-in candidates)"),
-		newTextField("engine", "auto", "all installed engines (auto) or an explicit family"),
+		newTextField("engine", "auto", "all managed engines (auto), explicit family, or external:<name>"),
 		newTextField("engine-bin", "", "external engine binary (absolute path)"),
 		newTextField("prompt-tokens", "32", "synthetic prompt size"),
 		newTextField("gen-tokens", "32", "generated tokens per completion"),
@@ -279,6 +288,10 @@ func (m *Model) openOptimizeForm(prefill string) tea.Cmd {
 			}
 			if opts.Engine == "" || opts.Engine == "auto" {
 				opts.Engine = ""
+			}
+			if config.IsExternalEnginePolicy(opts.Engine) && opts.EngineBin != "" {
+				m.setStatusErr("optimize: --engine %s cannot be combined with --engine-bin (use the engine's executable in external-engines.toml)", opts.Engine)
+				return nil
 			}
 			opts.ProfileNames = parseCSV(values["profiles"])
 			opts.SaveProfileName = strings.TrimSpace(values["save-profile"])

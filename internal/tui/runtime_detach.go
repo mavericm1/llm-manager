@@ -13,7 +13,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +25,10 @@ import (
 	"syscall"
 	"time"
 
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -76,10 +78,7 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 			}
 			// Ambient key (memory-only) enables authenticated /metrics and
 			// /v1/models probes; never logged or persisted.
-			key := strings.TrimSpace(os.Getenv("LLMMGR_API_KEY"))
-			if key == "" {
-				key = r.svc.Secrets().RouterAPIKey
-			}
+			key := r.svc.Secrets().RouterAPIKey
 			var metrics router.MetricsSnapshot
 			prov, total := 0, 0
 			if snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key); ok {
@@ -96,6 +95,7 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 				r.startedAt = startedAt
 				r.lastError = ""
 				r.detachedMetrics = metrics
+				r.metricsUnavailable = metrics.MaxLoaded == 0
 				r.lastLoadFailures = metrics.LoadFailuresTotal
 				r.provisionedCount = prov
 				r.catalogCount = total
@@ -169,6 +169,7 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 			r.mu.Lock()
 			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
 				r.detachedMetrics = snap
+				r.metricsUnavailable = false
 				r.provisionedCount = snap.CatalogModelsProvisioned
 				r.catalogCount = snap.CatalogModelsTotal
 				if snap.LoadFailuresTotal > r.lastLoadFailures {
@@ -186,6 +187,13 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 				r.setLastError(msg)
 				r.emitErr(EventServer, msg, "")
 			}
+		} else {
+			r.mu.Lock()
+			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
+				r.metricsUnavailable = true
+				r.detachedMetrics.Cluster = nil
+			}
+			r.mu.Unlock()
 		}
 	}
 
@@ -259,6 +267,16 @@ func (r *RuntimeManager) startDetachedServer(
 		"--port", strconv.Itoa(bindPort),
 		"--max-loaded", strconv.Itoa(maxLoaded),
 	}
+	if opts.Cluster != nil {
+		switch opts.Cluster.Role {
+		case config.ClusterRoleMaster:
+			args = append(args, "--cluster-master")
+		case config.ClusterRoleWorker:
+			args = append(args, "--join", opts.Cluster.Join)
+		default:
+			args = append(args, "--standalone")
+		}
+	}
 	if idleTTL > 0 {
 		args = append(args, "--idle-ttl", idleTTL.String())
 	}
@@ -296,6 +314,9 @@ func (r *RuntimeManager) startDetachedServer(
 	// API key is carried ONLY in the child's environment — NEVER in argv
 	// (visible in ps aux) and NEVER persisted to tui-sessions.json.
 	cmd.Env = detachedChildEnv(r.svc.Paths(), key, true)
+	if opts.ClusterToken != "" {
+		cmd.Env = setOrReplaceEnv(cmd.Env, "LLMMGR_CLUSTER_TOKEN", opts.ClusterToken)
+	}
 	cmd.Stdin = nil
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -359,6 +380,7 @@ func (r *RuntimeManager) startDetachedServer(
 	r.startedAt = time.Now()
 	r.lastError = ""
 	r.detachedMetrics = metrics
+	r.metricsUnavailable = metrics.MaxLoaded == 0
 	r.provisionedCount = prov
 	r.catalogCount = total
 	r.mu.Unlock()
@@ -403,7 +425,7 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
-	client := &http.Client{Timeout: 1 * time.Second}
+	client := localRouterHTTPClient(1 * time.Second)
 	boundAddr := ""
 	if bindPort > 0 && bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
 		boundAddr = fmt.Sprintf("%s:%d", bindHost, bindPort)
@@ -489,6 +511,7 @@ func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess Detached
 		r.mu.Lock()
 		if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
 			r.detachedMetrics = snap
+			r.metricsUnavailable = false
 			r.provisionedCount = snap.CatalogModelsProvisioned
 			r.catalogCount = snap.CatalogModelsTotal
 		}
@@ -558,7 +581,8 @@ func (r *RuntimeManager) startDetachedRun(ctx context.Context, selfBin string, o
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
 
-	parsed, readyErr := waitDetachedRunReady(ctx, logPath, opts.StartupTimeout, waitCh)
+	waitTimeout := r.detachedRunStartupTimeout(opts)
+	parsed, readyErr := waitDetachedRunReady(ctx, logPath, waitTimeout, waitCh)
 	if readyErr != nil {
 		if stErr == nil {
 			abortCtx, abortCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -717,12 +741,41 @@ func parseRunReadyLog(logText string) (parsedRunReady, bool) {
 	return out, out.endpoint != ""
 }
 
-func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout time.Duration, waitCh <-chan error) (parsedRunReady, error) {
+// detachedRunStartupTimeout resolves the readiness wait budget for a detached
+// `llmmgr run` subprocess. An explicit opts.StartupTimeout takes precedence;
+// otherwise, when opts.EngineFamily selects an external:<name> engine, the
+// external adapter's configured health.startup_timeout is used so long
+// external cold starts (e.g. 10m) are not killed prematurely.
+func (r *RuntimeManager) detachedRunStartupTimeout(opts RunModelOpts) time.Duration {
+	if opts.StartupTimeout > 0 {
+		return opts.StartupTimeout
+	}
+	extName, isExt := config.ParseExternalEnginePolicy(opts.EngineFamily)
+	if !isExt || r.svc == nil {
+		return 0
+	}
+	extSnap, _ := r.svc.ReloadExternalEnginesSnapshot()
+	def, ok := extSnap.Engines[extName]
+	if !ok {
+		return 0
+	}
+	extAdapter, err := external.NewAdapter(extName, def, nil)
+	if err != nil {
+		return 0
+	}
+	return extAdapter.StartupTimeout(adapters.Workload{})
+}
+
+func detachedRunReadinessDeadline(startupTimeout time.Duration) time.Duration {
 	wait := supervisor.DefaultStartupTimeout
 	if startupTimeout > wait {
 		wait = startupTimeout
 	}
-	deadline := time.NewTimer(wait + 30*time.Second)
+	return wait + 30*time.Second
+}
+
+func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout time.Duration, waitCh <-chan error) (parsedRunReady, error) {
+	deadline := time.NewTimer(detachedRunReadinessDeadline(startupTimeout))
 	defer deadline.Stop()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
@@ -1003,34 +1056,6 @@ func extractLogErrorLine(tail string) string {
 // fetchMetricsSnapshot fetches GET http://<addr>/metrics?format=json with a
 // short timeout. The bearer key (if any) travels only in the request header.
 func fetchMetricsSnapshot(ctx context.Context, addr, apiKey string) (router.MetricsSnapshot, bool) {
-	if strings.TrimSpace(addr) == "" {
-		return router.MetricsSnapshot{}, false
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+addr+"/metrics?format=json", nil)
-	if err != nil {
-		return router.MetricsSnapshot{}, false
-	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return router.MetricsSnapshot{}, false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return router.MetricsSnapshot{}, false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return router.MetricsSnapshot{}, false
-	}
-	var snap router.MetricsSnapshot
-	if err := json.Unmarshal(body, &snap); err != nil {
-		return router.MetricsSnapshot{}, false
-	}
-	return snap, true
+	snap, err := internalapp.RouterMetrics(ctx, addr, apiKey)
+	return snap, err == nil
 }

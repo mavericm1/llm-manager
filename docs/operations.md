@@ -1,9 +1,45 @@
 # Operating the router
 
-1. Install a compatible engine and import a model with `--catalog`, or use `llmmgr catalog add <id> <ref>` for a provisioned set. Check `llmmgr engine list` and `llmmgr catalog list`.
-2. Start `llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1`. Keep the process supervised for persistent operation. Standalone CLI `llmmgr serve` sessions are automatically recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to them automatically. The [production Compose example](docker.md) provides a restart policy and persistent volume.
+1. Install a compatible managed engine or [configure an external engine](#external-engines). Use `llmmgr import --catalog` for automatic managed selection or `llmmgr catalog add <id> <ref> --engine-policy <policy>` to choose the engine explicitly. Check `llmmgr catalog list --endpoints`.
+2. Start `llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1`. Keep the process supervised for persistent operation. Standalone CLI `llmmgr serve` sessions are automatically recorded in `<CacheHome>/tui-sessions.json` so `llmmgr tui` reattaches to them automatically. The [production Compose example](docker.md) provides a restart policy and persistent volume.
 3. Check `curl -fsS http://127.0.0.1:8080/healthz` for router health and `curl -fsS http://127.0.0.1:8080/v1/models` for model availability. A healthy router may have no provisioned models.
-4. After editing the catalog, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Existing streams can finish. Restart to apply changes to bind addresses and server limits.
+4. After editing the catalog or `external-engines.toml`, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Validation runs before the atomic swap, so an invalid reload logs a warning and keeps the last-known-good catalog active. Existing streams can finish. Restart to apply changes to bind addresses, server limits, roles and credentials.
+
+For [multi-server routing](cluster.md), choose `--cluster-master` or
+`--join URL` instead of `--standalone`. Use `llmmgr cluster status --json`
+on the master to see which providers have ready copies.
+
+## External engines
+
+Set `--engine-policy external:<name>` on the catalog entry. The router starts
+the configured local executable on demand. For example, to expose a local
+model named `mymodel` under a new ID `mychat`, first check the configuration
+and preview the launch without running the executable.
+
+```sh
+llmmgr engine external validate
+llmmgr engine external explain my-llama mymodel
+llmmgr catalog add mychat mymodel --engine-policy external:my-llama
+llmmgr catalog list --endpoints
+```
+
+- **Provisioning** — A saved entry can still be missing its engine. At startup,
+  invalid external TOML leaves external entries unprovisioned while managed
+  entries remain usable. A rejected SIGHUP reload keeps the previous catalog
+  and definitions. A valid reload can mark individual models missing, such as
+  when an executable disappears. Check the startup or reload log and verify
+  the live routes with `GET /v1/models`.
+- **Placement** — With `--max-loaded > 1`, external Vulkan, ROCm and SYCL
+  workloads require exclusive residency. CUDA needs enforceable placement
+  through `${MAIN_GPU}` or `${TENSOR_SPLIT}`. A fixed `resources.gpu_index`
+  requires `${MAIN_GPU}`. Without an explicit VRAM budget the router can
+  still reserve a GPU exclusively using complete GGUF metadata. Check the
+  scheduling policy in the explanation before enabling concurrent models.
+- **Capabilities** — The router filters operator-declared routes by workload.
+  Test each required endpoint against the actual server. A successful
+  readiness check does not verify protocol support.
+
+See [External Inference Engines](external-engines.md) for schema details, reload semantics, and scheduling rules.
 
 ## HTTP API surface
 
@@ -11,22 +47,36 @@
 | --- | --- | --- |
 | `GET /healthz` | None | Always returns `200 {"status":"ok"}` independent of cold model state. |
 | `GET /metrics` | Bearer (if set) | Prometheus text format by default; pass `?format=json` or `Accept: application/json` for a JSON `MetricsSnapshot`. |
-| `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Lists exposed catalog IDs, live status (`missing`, `downloading`, `loading`, `ready`, `unloaded`, `failed`), and capabilities/modalities. Never exposes filesystem paths. |
+| `GET /models`, `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Standalone routers and workers show exposed IDs, including missing models. A master combines eligible offers and hides ambiguous IDs. Discovery includes status, routes and modalities. |
 | `POST /v1/chat/completions`, `POST /v1/completions` | Bearer (if set) | Streaming SSE (`FlushInterval = -1`) and non-streaming text/vision inference. |
-| `POST /v1/embeddings` | Bearer (if set) | Requires an embedding-capable workload. |
-| `POST /v1/images/generations`, `POST /v1/images/edits` | Bearer (if set) | OpenAI-compatible image generation (JSON) and editing (`multipart/form-data`) for `stable-diffusion.cpp` (`sd-server`) entries. |
+| `POST /v1/responses` | Bearer (if set) | Native OpenAI Responses, JSON or SSE. |
+| `POST /v1/messages` | Bearer or `x-api-key` (if set) | Native Anthropic Messages, JSON or SSE. |
+| `POST /v1/messages/count_tokens` | Bearer or `x-api-key` (if set) | Independent capability. May cold-load the selected engine. |
+| `POST /v1/embeddings` | Bearer (if set) | Use `--embeddings` on a capable engine. Embeddings-only external engines select this mode automatically. Use a separate ID for generation. |
+| `POST /v1/images/generations`, `POST /v1/images/edits` | Bearer (if set) | OpenAI-compatible image generation (JSON) and editing (`multipart/form-data`) for `sd-server` or compatible external engines. |
+| `POST /v1/rerank`, `/rerank`, `/reranking`, `/v1/reranking` | Bearer (if set) | Dedicated ranking profile. JSON text documents only. |
+| `POST /v1/audio/transcriptions`, `POST /v1/audio/speech` | Bearer (if set) | Multipart upload or JSON speech request. Normal upload limits apply. |
+| `GET /v1/realtime?model=ID` | Bearer (if set) | HTTP/1.1 WebSocket. A live session holds a slot until disconnect or router shutdown. |
+| `POST /completion`, `POST /infill` | Bearer (if set) | Native text generation. Use `?autoload=false` to require a ready resident. |
+| `POST /sdapi/v1/txt2img`, `POST /sdapi/v1/img2img` | Bearer (if set) | SD.cpp WebUI subset with explicit model and redacted metadata. |
 
-Errors return OpenAI-shaped JSON envelopes (`400` invalid/missing model or unsupported endpoint, `401` auth, `404` unknown model/endpoint, `413` body limit exceeded, `429` queue full, `502` upstream engine failure, `503` unprovisioned/capacity/startup failure, `504` cold-load wait timeout).
+Check POST paths with `llmmgr catalog list --endpoints` and other operations with `llmmgr catalog list --operations`. See the [coverage and workload requirements](evidence/endpoint-coverage.md). A 409 indicates a resident alias conflict on a route that reports the startup alias. Use that ID or wait for idle eviction.
+
+Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSON on the other inference routes. Status codes include `400` for invalid input or unsupported capabilities, `401` for auth, `404` for unknown models or endpoints, `413` for body limits, `429` for a full queue, `502` for upstream connection failures, `503` for provisioning, capacity or startup failures and `504` for a cold-load timeout (`load_timeout`) or a cluster worker that missed the response header deadline (`upstream_timeout`). Check [delivery before retrying](troubleshooting.md) after `upstream_timeout`. Native HTTP errors retain their status and body except for sanitized SD WebUI errors. Failed engine WebSocket handshakes return 502. See [native API examples](native-apis.md).
 
 ## Authentication
 
-Loopback is the default. A non-loopback bind requires a bearer key. The CLI checks `--api-key`, then `LLMMGR_API_KEY`, then the variable named by `router.api_key_env` (default `LLMGR_ROUTER_API_KEY` — note the single `M`; `LLMMGR_ROUTER_API_KEY` is also accepted as a fallback alias when using the default). For example, with `LLMMGR_API_KEY` already set in the environment, use:
+Loopback is the default. A non-loopback bind requires a bearer key. The CLI checks `--api-key`, then `LLMMGR_API_KEY`, then the variable named by `router.api_key_env` (default `LLMGR_ROUTER_API_KEY` — note the single `M`; `LLMMGR_ROUTER_API_KEY` is also accepted as a fallback alias when using the default). The final fallback is `router_api_key` in [credentials.toml](configuration.md#credentialstoml). For example, with `LLMMGR_API_KEY` already set in the environment, use:
 
 ```sh
 curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" http://127.0.0.1:8080/v1/models
 ```
 
+On the Anthropic routes, send the same router key in exactly one of `Authorization: Bearer <key>` or `x-api-key: <key>`. Duplicate or mixed credentials are rejected. Native routes also reject malformed credential headers on keyless loopback servers. Use Bearer for discovery and metrics. The router strips client credentials and cookies before forwarding.
+
 ## Monitor and stop
+
+The `llmmgr_router_endpoint_*` series use fixed `endpoint` path labels. The JSON snapshot includes an `endpoints` array. Per-path attempts include authentication and body failures, while the aggregate request counters begin after the bounded body read or after WebSocket handshake input validation. Cumulative duration includes queueing and the full response. Stream counts measure SSE responses and WebSocket sessions started. In-band error events in a successful HTTP stream are opaque to the router.
 
 `llmmgr ps` lists engine instances and `llmmgr logs <instance>` reads a log. Use `llmmgr logs prune --dry-run` to review inactive logs. Check `/metrics` (`llmmgr_router_requests_*`, `llmmgr_router_active_residents`, `llmmgr_router_cold_loads_total`, `llmmgr_router_evictions_total`, and per-device `llmmgr_router_device_*_bytes`) for aggregate activity. Increase `--max-loaded` only when memory capacity permits. Use Ctrl+C or SIGTERM for graceful shutdown.
 

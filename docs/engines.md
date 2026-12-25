@@ -1,5 +1,7 @@
 # Engines, formats & linkage classes
 
+For protocol support by engine version, see the [native API compatibility matrix](engine-native-matrix.md). Use the [request examples](native-apis.md) to check the selected catalog entry. A compatible model format alone cannot establish support for a protocol, tool calls or reasoning.
+
 | Engine / variant | Formats | Linkage class | Runtime requirement | Portability |
 | --- | --- | --- | --- | --- |
 | `llama.cpp/cpu-generic` | GGUF | `fully-static` (musl, Nix `pkgsStatic`) | none | any x86_64 Linux |
@@ -82,13 +84,9 @@ The adapter serves offline on loopback. CUDA, ROCm and Intel XPU use one GPU, de
 
 The project policy is **prebuilt-first**: when upstream ships release binaries
 that pass our exact linkage/runtime gates, we verify and use them directly
-(`mode = "prebuilt"`) instead of recompiling. The original empirical audit
-([`docs/evidence/upstream-prebuilt-audit.md`](evidence/upstream-prebuilt-audit.md))
-found that **zero** upstream binaries passed the then-frozen `fully-static` /
-`driver-dependent` gates, so it authored nothing. The Option-1 amendment added
-the third linkage class (`prebuilt-upstream`) and its `verify-elf` class, and
-the embedded catalog now ships upstream recipes that need no
-compilation:
+(`mode = "prebuilt"`) instead of recompiling. The `prebuilt-upstream` linkage class accepts
+reviewed bundles of shared libraries. The embedded catalog includes these
+prebuilt recipes.
 
 - `llama.cpp/prebuilt-cpu`, `prebuilt-vulkan`, `prebuilt-cuda12`,
   `prebuilt-metal`, `prebuilt-sycl-fp16`, `prebuilt-sycl-fp32`, plus the
@@ -113,11 +111,8 @@ archive, its local name, active status and pin stay with the original
 install. You can select the same archive by either name while it remains
 in the registry. Both names respect the pin.
 
-The original releases were tested end-to-end (build-stage pipeline, live install + inference on
-NixOS, clean Ubuntu 22.04 runtime, NixOS RPATH hardening) in
-[`docs/evidence/option1-prebuilt-upstream-proof.md`](evidence/option1-prebuilt-upstream-proof.md);
-llamAmpere additionally carries its own audit & proof
-([`docs/evidence/llamampere-prebuilt-proof.md`](evidence/llamampere-prebuilt-proof.md)).
+See [prebuilt package checks](evidence/engine-qualification.md#prebuilt-packages)
+for tested versions, NixOS library resolution and runtime limits.
 The from-source recipes remain the fallback and stay pinned (llama.cpp
 `b13449`, ik_llama.cpp `main-d3d432da`, mistral.rs `v0.9.5`).
 `llama.cpp/cuda12` **from-source** publication remains **HOLD** pending NVIDIA
@@ -218,3 +213,29 @@ The selection is strictly gated and never overrides your trust decisions:
 `--explain` prints the full cold-start report: the hardware evidence the
 decision was made from, every rejected recipe with its concrete reason, and
 the selected `<name>/<variant> <version>`.
+
+## External engines (user-managed)
+
+When you want to run a local HTTP inference server that is not shipped in the
+managed registry or embedded recipe catalog — such as a locally compiled
+`llama.cpp` or `ik_llama.cpp` fork, a self-managed `vLLM` or `SGLang` Python
+virtual environment, or a custom `mistral.rs` build — define it in
+`$XDG_CONFIG_HOME/llm-manager/external-engines.toml` and select it explicitly
+with `external:<name>` (for example `--engine external:my-llama` or
+`--engine-policy external:my-llama`).
+
+- **Distinct from managed engines:** External definitions use `origin = "external"`
+  and `linkage = "external"`. They are never signed, checksum-pinned against the
+  registry, or checked by `verify-elf`, and they are **never auto-selected**
+  under `--engine auto`.
+- `--engine-bin <path>` selects a binary for one invocation. It uses the
+  `sd-server` or `seppia` adapter for executables with those names and
+  otherwise assumes `llama-server` flags. A catalog policy cannot store this
+  override. `external-engines.toml` provides
+  declarative `args`, `optional_args`, sanitized `environment`, `health` checks,
+  operator-declared `capabilities`, and `resources` across `run`, `catalog`,
+  `serve`, `bench`, `optimize`, and the TUI.
+
+See the [External Inference Engines guide](external-engines.md) for the full
+schema v1 reference, placeholders, security boundaries, and example
+configurations.

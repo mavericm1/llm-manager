@@ -1,20 +1,22 @@
-# `llmmgr serve` router API reference (verified against source)
+# `llmmgr serve` router API
 
-The router (`internal/router/`) is an OpenAI-compatible HTTP surface over
-the downloadable-model catalog. It **never downloads**: unprovisioned
-entries stay visible on `GET /v1/models` and answer inference with an
-actionable **503**. Engines are supervised subprocesses on ephemeral
-loopback ports; the router reverse-proxies (unbuffered, SSE-aware) with
-client-cancellation propagation.
+In standalone mode the router serves exposed catalog IDs through local engines. It never downloads
+models or engines and never translates one inference protocol into another.
+A path must be supported by the selected build **and** workload.
 
-## Starting
+## Start and discover
 
 ```sh
-llmmgr serve [--host H] [--port P] [--api-key K] [--max-loaded N]
-             [--idle-ttl 10m] [--placement-policy single-first|tensor-split|cpu-only]
-             [--load-timeout 5m] [--startup-timeout 10m] [--orphan-load-grace 30s]
-             [--min-residency 10s] [--max-queue 64] [--max-body-mb 32]
+llmmgr catalog list --json
+llmmgr catalog list --endpoints --json
+llmmgr catalog list --operations --json
+llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1
 ```
+
+The last two catalog commands return local ID-to-list maps. Use them separately.
+An empty list means no matching routes. On a master, discovery combines
+eligible offers across nodes. Use [cluster operations](cluster.md) for
+per-node readiness, registration and conflicts.
 
 - Bind default: `127.0.0.1:8080` (config `router.bind`). `--port 0` picks an
   ephemeral port.
@@ -22,175 +24,194 @@ llmmgr serve [--host H] [--port P] [--api-key K] [--max-loaded N]
   **rejected without a bearer API key** — validated before binding.
 - API key resolution: `--api-key` → `LLMMGR_API_KEY` → env named by
   `router.api_key_env` (default `LLMGR_ROUTER_API_KEY`) → `LLMMGR_ROUTER_API_KEY`
-  fallback alias. Never printed.
+  fallback alias → `router_api_key` in private `credentials.toml`.
+- Use `--cluster-master` to aggregate live worker catalogs, `--join URL`
+  to register a worker and `--standalone` to disable saved cluster settings.
+  Use an encrypted private network. Non-loopback clusters require a
+  separate shared `LLMMGR_CLUSTER_TOKEN` or `cluster_token` in
+  `credentials.toml`. Monitor with `llmmgr cluster status [--json]`.
 - SIGHUP hot-reloads the catalog (`kill -HUP <pid>`): atomic swap, strictly
   no-download, active streams and residents untouched; a failed/invalid
   reload logs a warning and keeps the previous catalog.
-- SIGINT/SIGTERM: clean shutdown of HTTP, router and every supervised
-  engine.
+- Target only the verified router PID. The TUI reload action also refreshes
+  `downloadableModels.json` and `external-engines.toml`. Existing streams
+  keep their original adapters. Restart for bind or limit changes.
 
-Scheduler defaults (flags override): `--max-loaded 1` (config
-`router.max_loaded`; >1 enables reservation-backed multi-model residency —
-hardware probed once at startup, 5% safety headroom), `--idle-ttl` 5m
-(config `router.idle_ttl_seconds`, default 300s), `--max-queue 32` (429
-beyond), `--load-timeout 3m` (504 on expiry), `--orphan-load-grace 30s`,
-`--min-residency 10s`, body limits 16 MiB per request / 64 MiB concurrent
-global (`--max-body-mb` scales both at the documented 4:1 ratio).
+Check the **running** router in another terminal. The Bash examples below
+use `LLMMGR_API_KEY` for the configured key. Leave it unset for keyless
+loopback. Replace sample IDs with exact IDs from discovery.
 
-## Endpoints
+```bash
+base=http://127.0.0.1:8080
+auth=()
+if [[ -n ${LLMMGR_API_KEY:-} ]]; then
+  auth=(-H "Authorization: Bearer $LLMMGR_API_KEY")
+fi
+curl -fsS "$base/healthz"
+curl -fsS "${auth[@]}" "$base/v1/models"
+curl -fsS "${auth[@]}" "$base/v1/models/coder"
+curl -fsS "${auth[@]}" "$base/metrics?format=json"
+```
 
-| Endpoint | Auth | Purpose |
-| --- | --- | --- |
-| `GET /healthz` | **none — always open** | `{"status":"ok"}`, independent of cold model state |
-| `GET /metrics` | bearer (when key set) | Telemetry: Prometheus text by default; `?format=json` or `Accept: application/json` for the JSON snapshot (counters + per-device ledger gauges; never paths or credentials) |
-| `GET /v1/models` | bearer | OpenAI list of ALL catalog entries (provisioned and missing) |
-| `GET /v1/models/{id}` | bearer | Single entry; OpenAI-shaped 404 for unknown IDs (IDs may contain `/`, e.g. `unsloth/Qwen4-35B-A3B-GGUF:q4_k_xl`) |
-| `POST /v1/chat/completions` | bearer | Chat completions (SSE streaming supported) |
-| `POST /v1/completions` | bearer | Text completions |
-| `POST /v1/embeddings` | bearer | Embeddings |
-| `POST /v1/images/generations` | bearer | Image generation (diffusion engines, e.g. stable-diffusion.cpp `sd-server`) |
-| `POST /v1/images/edits` | bearer | Image edits; body may be `multipart/form-data` (model is a form field) |
-| anything else under `/v1/` | bearer | OpenAI-shaped 404 `not_found` |
+- `GET /healthz` always returns `{"status":"ok"}` independently of model readiness.
+- `GET /v1/models` and its list alias `GET /models` return exposed entries
+  under `data`, including missing entries on standalone routers and workers. `GET /v1/models/{id}` returns one
+  entry. IDs may contain slashes. A local import alias alone is insufficient.
+- For each entry, match a POST path against `endpoints` or a non-POST method
+  and path against `operations`, e.g. `["GET /v1/realtime"]`. Treat omitted
+  arrays as empty. `capabilities` and `architecture.input_modalities` /
+  `output_modalities` describe the workload. Catalog tags cannot enable routes.
+- `status` may be `unloaded` (cold start on demand), `loading`, `ready`,
+  `missing` (needs provisioning), `failed` or `downloading`. Check the serve
+  startup log for local provisioning details.
+
+## Configured external engines
+
+Use `catalog add <id> <ref> --engine-policy external:<name>` to select a
+supervised local server. If its definition is invalid at startup, managed
+entries can still run. Check `llmmgr engine external validate --json` and
+`llmmgr engine external explain <name> <local-ref> --alias <id> --json`
+with the entry's runtime flags. Correct the definition and reload.
+
+External routes come from operator declarations. Test the live server
+before relying on them. Schema v1 covers chat, completions, embeddings,
+image generation and edits, Responses, Messages and token counting.
+Reranking, audio, Realtime and engine-specific extensions require supported
+managed builds. An embeddings-only definition selects embedding mode
+automatically. A vision-capable external safetensors model can advertise
+image input without a separate projector. Always send the catalog ID even
+when the definition specifies a different `upstream_model_id`.
 
 ## Authentication
 
-When an API key is configured, every route except `/healthz` requires:
+Prefer environment variables. Keep secrets out of URLs and logs.
+The double-M fallback applies only with the default environment name.
 
-```
-Authorization: Bearer <key>
-```
+When a key is configured, send `Authorization: Bearer <key>` on every route
+except `/healthz`, including discovery, metrics and WebSocket upgrades.
+Only the two Anthropic POST routes also accept `x-api-key: <key>` instead.
+Mixed or duplicate credentials fail with 401. Omit auth on keyless loopback
+as native routes validate the syntax of supplied credentials. The proxy strips
+client credentials and cookies. Anthropic requests can pass `anthropic-version`
+and `anthropic-beta` to the engine.
 
-Failures return HTTP 401 with the OpenAI error envelope
-(`authentication_error`, code `missing_api_key` or `invalid_api_key`;
-constant-time comparison, key never logged). Without a configured key the
-surface is open but the bind policy keeps it loopback-only.
+## Inference routes
 
-## Model naming & `/v1/models` semantics
+Include the exact public ID as the top-level `model` in uncompressed JSON,
+a multipart form field for uploads, or the Realtime query parameter. POSTs
+reach the same upstream path. The adapter may rewrite the engine-side ID.
 
-The `"model"` field of every inference request must be the **exact catalog
-id** (`catalog add <id> …`). Unknown IDs answer 404 `model_not_found` with
-zero engine involvement. The adapter may translate the public ID to an
-engine-side identifier transparently.
+| Method and path | Request and behavior |
+| --- | --- |
+| `POST /v1/chat/completions`, `POST /v1/completions` | Chat messages or text prompt. Use `stream: true` for SSE. Check image input support before sending vision requests. |
+| `POST /v1/responses` | Native OpenAI Responses with `input`. JSON or SSE. |
+| `POST /v1/messages` | Native Anthropic Messages with `messages` and `max_tokens`. JSON or SSE. |
+| `POST /v1/messages/count_tokens` | Independently supported Anthropic token count. Can cold-load the model. |
+| `POST /v1/embeddings` | Use a dedicated `--embeddings` entry and `input`. That ID cannot serve generation requests. |
+| `POST /v1/rerank`, `POST /rerank`, `POST /reranking`, `POST /v1/reranking` | Ranking workload. Supply `query` and 1–1,000 nonempty text `documents`. Optional `top_n` and `return_documents`. |
+| `POST /v1/audio/transcriptions` | Multipart with one `file` and `model`. Use a plain filename. Optional `prompt`, `language`, `response_format=json`, `stream`. |
+| `POST /v1/audio/speech` | JSON with `input` and an engine-provided `voice`. Save binary WAV (default) or PCM to a file. |
+| `GET /v1/realtime?model=ID` | HTTP/1.1 WebSocket upgrade from a server client. URL-encode the ID. Omit Origin and subprotocols, disable compression and close after use to release the slot. |
+| `POST /completion`, `POST /infill` | Native llama.cpp string `prompt` or `input_prefix` and `input_suffix`. Optional `?autoload=false` requires an immediately ready resident. |
+| `POST /v1/images/generations`, `POST /v1/images/edits` | OpenAI-style generation with `prompt` or multipart edits with `image` and `prompt`. |
+| `POST /sdapi/v1/txt2img`, `POST /sdapi/v1/img2img` | SD.cpp WebUI subset requires `model` and `prompt`. For edits add `init_images` with one base64 PNG or JPEG. No scripts, path overrides or query parameters. |
 
-List-entry shape (llama.cpp-compatible; never carries filesystem paths):
+## Examples
 
-```json
-{
-  "object": "list",
-  "data": [
-    {
-      "id": "qwen3-8b",
-      "object": "model",
-      "created": 1766318400,
-      "status": "ready",
-      "capabilities": ["completion"],
-      "architecture": {
-        "input_modalities": ["text"],
-        "output_modalities": ["text"]
-      }
-    }
-  ]
-}
-```
+Reuse `base` and `auth` from discovery. Select only routes listed for each ID.
+For SSE use curl's `-N` to avoid buffering. A disconnect cancels upstream work.
+The router never retries a partial stream.
 
-- `status` ∈ `missing` (configured, not provisioned) · `downloading` ·
-  `loading` · `ready` (engine resident & serving) · `unloaded` · `failed`.
-- `capabilities`: `"completion"` (text-generation engine), `"multimodal"`
-  (vision: provisioned + mmproj projector member + vision-capable engine or
-  `vision` runtime option), `"image_generation"` (diffusion engine).
-- `architecture.input_modalities` / `output_modalities` mirror what
-  llama-server advertises (text/image in, text/image out) so OpenAI clients
-  discover vision models correctly.
+```bash
+curl -sS "${auth[@]}" "$base/v1/chat/completions" -H 'Content-Type: application/json' \
+  -d '{"model":"coder","messages":[{"role":"user","content":"Hello"}]}'
 
-## Request/response examples
+curl -sSN "${auth[@]}" "$base/v1/responses" -H 'Content-Type: application/json' \
+  -d '{"model":"coder","input":"Name a planet.","max_output_tokens":64,"stream":true}'
 
-```sh
-KEY=...   # only when a key is configured; AUTH=(-H "Authorization: Bearer $KEY")
-
-# Health (no auth, safe probe):
-curl -fsS http://127.0.0.1:8080/healthz
-
-# List models:
-curl -fsS -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/models
-
-# Chat completion:
-curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+curl -sS "${auth[@]}" "$base/v1/messages" -H 'anthropic-version: 2023-06-01' \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen3-8b","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"coder","messages":[{"role":"user","content":"Hello"}],"max_tokens":64}'
 
-# Streaming (SSE):
-curl -sN http://127.0.0.1:8080/v1/chat/completions \
+curl -sS "${auth[@]}" "$base/v1/messages/count_tokens" -H 'anthropic-version: 2023-06-01' \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen3-8b","stream":true,"messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"coder","messages":[{"role":"user","content":"Hello"}]}'
 
-# Embeddings:
-curl -fsS http://127.0.0.1:8080/v1/embeddings \
-  -H 'Content-Type: application/json' \
+curl -sS "${auth[@]}" "$base/v1/embeddings" -H 'Content-Type: application/json' \
   -d '{"model":"embedder","input":"hello world"}'
 
-# Image generation (stable-diffusion.cpp / sd-server):
-curl -fsS http://127.0.0.1:8080/v1/images/generations \
-  -H 'Content-Type: application/json' \
+curl -sS "${auth[@]}" "$base/v1/rerank" -H 'Content-Type: application/json' \
+  -d '{"model":"rank","query":"capital of France","documents":["Berlin","Paris"],"top_n":1}'
+
+curl -sS "${auth[@]}" "$base/v1/audio/transcriptions" \
+  -F model=audio -F file=@sample.wav -F response_format=json
+
+curl -sS "${auth[@]}" "$base/v1/images/generations" -H 'Content-Type: application/json' \
   -d '{"model":"flux-dev","prompt":"a red fox in snow","size":"512x512"}'
 
-# Image edits (multipart/form-data; model is a form field):
-curl -fsS http://127.0.0.1:8080/v1/images/edits \
-  -F 'model=flux-dev' \
-  -F 'image=@./input.png' \
-  -F 'prompt=add winter snow'
-
-# Metrics (JSON):
-curl -fsS -H "Authorization: Bearer $KEY" \
-  'http://127.0.0.1:8080/metrics?format=json'
+curl -sS "${auth[@]}" "$base/v1/images/edits" \
+  -F model=flux-dev -F image=@input.png -F 'prompt=add winter snow'
 ```
 
-Any OpenAI-compatible client works: point `base_url` at
-`http://127.0.0.1:8080/v1` with `api_key` = the configured key (or any
-non-empty string when no key is set and the bind is loopback).
+## Limits and metrics
 
-## Error mapping (OpenAI-shaped envelope)
+Flags override `config.toml [router]`. The default bind is `127.0.0.1:8080`.
+Use `--port 0` to select an ephemeral port and read the actual startup address.
 
-```json
-{"error": {"message": "...", "type": "server_error", "code": "model_unavailable", "param": "model"}}
-```
+| Control | Default |
+| --- | --- |
+| `--max-loaded`, `--idle-ttl`, `--min-residency` | 1 resident, 5m idle, 10s minimum residency |
+| `--placement-policy` | `single-first` (also `tensor-split` or `cpu-only`) |
+| `--load-timeout`, `--startup-timeout`, `--orphan-load-grace` | 3m request wait, max(5m, load timeout) startup, 30s grace |
+| `--max-queue`, `--max-body-mb` | 32 waiters, 16 MiB per body and 4× that limit across concurrent bodies |
 
-| HTTP | Code | Meaning / fix |
+For external engines, `llmmgr serve` uses `health.startup_timeout` (default
+3m) unless given a positive `--startup-timeout`. The TUI router treats a
+positive Dashboard (`S`) `startup-timeout` or an inherited positive
+`router.startup_timeout_seconds` as an override. A longer configured load
+wait can raise that override. The per-request `--load-timeout` still applies.
+
+Check `scheduling.policy_summary` in `engine external explain --json`
+for exclusive placement. An external GPU engine with untracked memory
+or unenforceable device selection may need the router to drain all other
+residents even with `--max-loaded` above one.
+
+With multiple residents, check startup warnings for slot-only scheduling
+when device capacity is unavailable. The device ledger reserves 5% headroom.
+
+`GET /metrics` returns Prometheus text by default. Use `?format=json` or
+`Accept: application/json` for aggregate counters, resident and queue gauges,
+device reservations and per-path `endpoints`. The `llmmgr_router_endpoint_*`
+series track attempts, errors, cancellations, streams started, active requests
+and cumulative duration including queueing and streaming. Per-path attempts
+include auth and body failures. Aggregate request counters begin after body
+read or WebSocket input validation. Check stream events for in-band errors.
+
+## Diagnose failures
+
+Use `curl -i` to retain status and error details. Router errors on Anthropic
+paths carry `{"type":"error","error":{"type":"…","message":"…"}}`.
+Other inference paths use OpenAI-style `error.code` values below. Engine HTTP
+errors can carry their own payloads. SD WebUI errors are sanitized.
+
+| HTTP | Router code or symptom | Next step |
 | --- | --- | --- |
-| 400 | `invalid_body` | Unreadable request body |
-| 400 | `missing_model` | Body lacks a top-level string `"model"` field |
-| 400 | `endpoint_unsupported` | The resolved engine does not serve that endpoint (check `capabilities` on `/v1/models`) |
-| 401 | `missing_api_key` / `invalid_api_key` | Add/fix the `Authorization: Bearer` header |
-| 404 | `not_found` | Unknown `/v1/*` route |
-| 404 | `model_not_found` | `"model"` is not a catalog id — `llmmgr catalog list --json` |
-| 413 | `request_too_large` | Body exceeds `--max-body-mb` (default 16 MiB) |
-| 429 | `queue_full` | Admission queue full (default 32) — retry shortly or raise `--max-queue` |
-| 502 | `upstream_error` | Resident engine endpoint unreachable or failed before response headers — check `llmmgr logs <instance>` |
-| 503 | `model_unavailable` | Entry configured but **not provisioned**; the message carries the actionable reason (e.g. "model X is not available locally; run 'llmmgr pull …'" or "run 'llmmgr import <path>' …", or an engine/runtime_options problem) |
-| 503 | `insufficient_capacity` | The workload can never fit the available devices — free memory or choose a smaller model/quant |
-| 503 | `engine_start_failed` | Engine spawn/readiness failed — details stay in the manager logs (`llmmgr logs <instance>`), never in the response; incompatible weights include a safe model-format hint |
-| 503 | `router_closing` | Router is shutting down |
-| 504 | `load_timeout` | Cold-load wait expired (`--load-timeout`, default 3m) — raise it for large cold models |
+| 400 | `invalid_body`, `missing_model`, `invalid_upgrade` | Check encoding, route-specific fields and model selector. For Realtime send exactly one model query in the upgrade. |
+| 400 | `endpoint_unsupported` or `unsupported_endpoint` | Check live `endpoints` or `operations` and choose a compatible build and workload. |
+| 401 | `missing_api_key`, `invalid_api_key` | Supply one valid credential for this route. |
+| 404 | `not_found`, `model_not_found` | Check method, path and exact ID in the running router. Reload if the local catalog differs. |
+| 409 | `model_changed` | A worker no longer has the expected weights. Refresh discovery and verify the deployed model before resubmitting. |
+| 409 | `model_alias_conflict` | For Realtime, raw completion or infill, use the resident's public alias or wait for eviction. |
+| 413 | `request_too_large` | Reduce the body or review `--max-body-mb`. |
+| 429 | `queue_full` | Back off and check queued waiters. |
+| 502 | `upstream_error` | Check engine logs for a failed upstream request or WebSocket upgrade. |
+| 503 | `model_unavailable` | Inspect the startup `missing:` reason. Check `llmmgr inspect <ref> --json` and `llmmgr engine list --json` or `llmmgr engine external list --json`. Provision and reload. |
+| 503 | `model_not_loaded` | Omit `autoload=false` if a cold load is acceptable. |
+| 503 | `insufficient_capacity`, `engine_start_failed` | Check free memory, file integrity and compatibility. Use `llmmgr ps --json`, `llmmgr logs` and `llmmgr logs <instance> --tail 200000`. |
+| 503 | `router_closing` | Wait for the supervised service to restart. |
+| 504 | `load_timeout` | Check cold start and startup deadlines before raising `--load-timeout`. |
+| 504 | `upstream_timeout` | The master dropped a worker that missed the response header deadline. Check worker logs before retrying because delivery is uncertain. |
 
-## Troubleshooting workflow
-
-1. **Startup log** — `serve` prints one line per catalog entry:
-   `llmmgr: catalog <id>: provisioned` or `missing: <reason>`. The reason
-   is the exact remediation (pull / import / install engine / fix
-   runtime_options).
-2. **`llmmgr catalog list --json`** — verify the entry exists,
-   `router_exposed: true`, expected `engine_policy` and `runtime_options`.
-3. **`curl /v1/models`** — check `status`: `missing` → follow the 503
-   reason; `failed` → step 4; `unloaded`/`loading` are normal on-demand
-   states.
-4. **`llmmgr ps --json`** — managed instances, PID, endpoint, engine/model
-   digests, state (stale leases reconciled via PID + process start
-   identity).
-5. **`llmmgr logs`** → **`llmmgr logs <instance> --tail 200000`** — engine
-   logs including the last failed start.
-6. **`llmmgr inspect <ref> --json`** — model set integrity (members,
-   hashes, GGUF metadata, aliases).
-7. **`llmmgr run <ref> --explain`** — deterministic engine-selection
-   report (hardware evidence, every rejected recipe with reason) — the
-   fastest way to see why an engine won't resolve for this model/host.
-8. Catalog changes while serving: re-run `llmmgr catalog add …` (replaces
-   the entry) then `kill -HUP <serve-pid>`.
+For a standalone reproduction, `llmmgr run <ref> --explain` prints resolver
+evidence and continues to start the engine. It can acquire a model or engine.
+Check the local inventory first and stop only the process you started.

@@ -116,7 +116,7 @@ func TestSpawnProcessGroupAndPdeathsigWiring(t *testing.T) {
 	)
 	cmd.Env = []string{helperEnv + "=1"}
 
-	child := startChild(cmd, true)
+	child := startChild(cmd, true, 2*time.Second)
 	select {
 	case err := <-child.started:
 		if err != nil {

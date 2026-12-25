@@ -23,7 +23,7 @@ type parentHelpCase struct {
 }
 
 var parentHelpCases = []parentHelpCase{
-	{"engine", []string{"list", "recipes", "install", "install-prebuilt", "update", "activate", "deactivate", "rm", "pin", "unpin", "rollback", "prune", "build", "export", "import"}},
+	{"engine", []string{"list", "recipes", "install", "install-prebuilt", "update", "activate", "deactivate", "rm", "pin", "unpin", "rollback", "prune", "build", "export", "import", "external"}},
 	{"catalog", []string{"add", "list", "rm"}},
 	{"profile", []string{"list", "show", "set", "rm"}},
 	{"bench", []string{"list", "import-community"}},
@@ -142,7 +142,7 @@ func TestCLIReference(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("# Command reference\n\nGenerated from built-in help. Run `llmmgr <command> --help` for live usage.\n")
 	for _, section := range []struct{ name, text string }{
-		{"llmmgr", usageText}, {"engine", engineHelpText}, {"catalog", catalogHelpText}, {"profile", profileHelpText}, {"logs", logsHelpText}, {"bench", benchHelpText},
+		{"llmmgr", usageText}, {"engine", engineHelpText}, {"engine external", engineExternalHelpText}, {"catalog", catalogHelpText}, {"profile", profileHelpText}, {"logs", logsHelpText}, {"bench", benchHelpText},
 	} {
 		fmt.Fprintf(&b, "\n## %s\n\n```text\n%s\n```\n", section.name, strings.TrimSpace(section.text))
 	}
@@ -150,6 +150,7 @@ func TestCLIReference(t *testing.T) {
 	leafCmds := [][]string{
 		{"run"},
 		{"serve"},
+		{"cluster", "status"},
 		{"pull"},
 		{"import"},
 		{"search"},
@@ -159,8 +160,12 @@ func TestCLIReference(t *testing.T) {
 		{"rm"},
 		{"ps"},
 		{"tui"},
+		{"bench", "<model-query>"},
+		{"bench", "list"},
+		{"bench", "import-community"},
 		{"optimize"},
 		{"catalog", "add"},
+		{"catalog", "list"},
 		{"profile", "set"},
 		{"engine", "recipes"},
 		{"engine", "install"},
@@ -169,6 +174,10 @@ func TestCLIReference(t *testing.T) {
 		{"engine", "build"},
 		{"engine", "export"},
 		{"engine", "import"},
+		{"engine", "external", "list"},
+		{"engine", "external", "show"},
+		{"engine", "external", "validate"},
+		{"engine", "external", "explain"},
 	}
 	for _, cmd := range leafCmds {
 		app := newTestApp(t)
@@ -180,6 +189,7 @@ func TestCLIReference(t *testing.T) {
 		if text == "" {
 			t.Fatalf("llmmgr %s --help produced no output", strings.Join(cmd, " "))
 		}
+		text = strings.ReplaceAll(text, "\n    \t", "\n    ")
 		fmt.Fprintf(&b, "\n### llmmgr %s\n\n```text\n%s\n```\n", strings.Join(cmd, " "), text)
 	}
 	const path = "../../docs/cli.md"

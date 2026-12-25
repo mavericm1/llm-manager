@@ -12,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
@@ -53,15 +55,30 @@ type Service struct {
 	ProfileWarning             func(string)
 	Progress                   func(string) func(download.ProgressEvent)
 
+	// ExternalEnginesConfig, when non-nil, pins this Service (and any derived
+	// resolveBatch) to a single pre-validated external-engines.toml snapshot so
+	// catalog construction and reloads never re-read external-engines.toml from
+	// disk mid-operation.
+	ExternalEnginesConfig *config.ExternalEnginesConfig
+
 	// batch, when non-nil, holds read-once state scoped strictly to a single
 	// BuildServeCatalog / ResolveCatalogBatch call so N catalog models do not
 	// re-read the stores or re-hash the same engine binary N times.
 	batch *resolveBatch
+
+	extMu            sync.RWMutex
+	externalAdapters map[string]*external.Adapter
 }
 
 type cachedExec struct {
 	ref adapters.EngineRef
 	err error
+}
+
+type cachedExternal struct {
+	ref     adapters.EngineRef
+	adapter *external.Adapter
+	err     error
 }
 
 type resolveBatch struct {
@@ -75,15 +92,91 @@ type resolveBatch struct {
 	communityBench    []resolver.BenchmarkEvidence
 	execByDigest      map[string]cachedExec
 	adapterReg        *adapters.Registry
+	externalLoaded    bool
+	externalCfg       config.ExternalEnginesConfig
+	externalErr       error
+	externalResolved  map[string]cachedExternal
+	externalAdapters  map[string]*external.Adapter
 }
 
 func (a *Service) withBatch() *Service {
-	cp := *a
-	cp.batch = &resolveBatch{
-		views:        map[string]index.CandidateView{},
-		execByDigest: map[string]cachedExec{},
+	return &Service{
+		Backend:                    a.Backend,
+		Paths:                      a.Paths,
+		Prober:                     a.Prober,
+		RecipesFS:                  a.RecipesFS,
+		RecipesRoot:                a.RecipesRoot,
+		DisableEmbeddedAutoInstall: a.DisableEmbeddedAutoInstall,
+		Stdout:                     a.Stdout,
+		Warn:                       a.Warn,
+		ProfileWarning:             a.ProfileWarning,
+		Progress:                   a.Progress,
+		ExternalEnginesConfig:      a.ExternalEnginesConfig,
+		batch: &resolveBatch{
+			views:            map[string]index.CandidateView{},
+			execByDigest:     map[string]cachedExec{},
+			externalResolved: map[string]cachedExternal{},
+			externalAdapters: map[string]*external.Adapter{},
+		},
 	}
-	return &cp
+}
+
+func (a *Service) rememberExternalAdapter(ref adapters.EngineRef, adapter *external.Adapter) {
+	if adapter == nil {
+		return
+	}
+	if a.batch != nil {
+		if a.batch.externalAdapters == nil {
+			a.batch.externalAdapters = map[string]*external.Adapter{}
+		}
+		if ref.Digest != "" {
+			a.batch.externalAdapters[ref.Digest] = adapter
+		}
+		a.batch.externalAdapters[ref.Adapter] = adapter
+		return
+	}
+	a.extMu.Lock()
+	defer a.extMu.Unlock()
+	if a.externalAdapters == nil {
+		a.externalAdapters = map[string]*external.Adapter{}
+	}
+	if ref.Digest != "" {
+		a.externalAdapters[ref.Digest] = adapter
+	}
+	a.externalAdapters[ref.Adapter] = adapter
+}
+
+// LookupAdapter resolves the adapter for a workload, checking any immutable
+// external adapter resolved by this Service before falling back to the
+// configured adapter registry.
+func (a *Service) LookupAdapter(w adapters.Workload) (adapters.Adapter, error) {
+	if external.IsExternalAdapter(w.Engine.Adapter) {
+		if a.batch != nil && a.batch.externalAdapters != nil {
+			if w.Engine.Digest != "" {
+				if ext, ok := a.batch.externalAdapters[w.Engine.Digest]; ok {
+					return ext, nil
+				}
+			}
+			if ext, ok := a.batch.externalAdapters[w.Engine.Adapter]; ok {
+				return ext, nil
+			}
+		}
+		a.extMu.RLock()
+		if a.externalAdapters != nil {
+			if w.Engine.Digest != "" {
+				if ext, ok := a.externalAdapters[w.Engine.Digest]; ok {
+					a.extMu.RUnlock()
+					return ext, nil
+				}
+			}
+			if ext, ok := a.externalAdapters[w.Engine.Adapter]; ok {
+				a.extMu.RUnlock()
+				return ext, nil
+			}
+		}
+		a.extMu.RUnlock()
+	}
+	return a.adapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
 }
 
 func (a *Service) adapterRegistry() *adapters.Registry {
@@ -143,6 +236,12 @@ type Request struct {
 //     resolved through installer.ResolveExecutable so the archive digest
 //     and known revocations are re-enforced at launch time.
 func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Workload, error) {
+	if strings.TrimSpace(req.EngineBin) != "" && config.IsExternalEnginePolicy(req.EngineFamily) {
+		return adapters.Workload{}, fmt.Errorf("llmmgr: cannot combine --engine %s with --engine-bin", strings.TrimSpace(req.EngineFamily))
+	}
+	if err := rejectInternalExternalDirectives(req.Options.ExtraArgs); err != nil {
+		return adapters.Workload{}, fmt.Errorf("llmmgr: %w", err)
+	}
 	models, err := a.ModelManager()
 	if err != nil {
 		return adapters.Workload{}, err
@@ -157,12 +256,21 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 		return adapters.Workload{}, err
 	}
 
+	opts := req.Options
+	if external.IsExternalAdapter(engineRef.Adapter) {
+		if adapter, lerr := a.LookupAdapter(adapters.Workload{Engine: engineRef}); lerr == nil {
+			if extAdapter, ok := adapter.(*external.Adapter); ok {
+				opts = EffectiveExternalOptions(extAdapter.ExternalConfig().Defaults, opts)
+			}
+		}
+	}
+
 	w := adapters.Workload{
 		ID:            WorkloadID(req.Set, engineRef),
 		ModelSet:      req.Set,
 		Members:       members,
 		Engine:        engineRef,
-		Options:       req.Options,
+		Options:       opts,
 		PublicModelID: req.PublicModelID,
 	}
 	if err := w.Validate(); err != nil {
@@ -178,12 +286,26 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 	return w, nil
 }
 
+// rejectInternalExternalDirectives rejects any user-supplied ExtraArgs
+// attempting to spoof internal --llmmgr-external-* placement directives.
+func rejectInternalExternalDirectives(extraArgs []string) error {
+	for _, arg := range extraArgs {
+		if strings.HasPrefix(arg, "--llmmgr-external") {
+			return external.ValidateUserExtraArgs(extraArgs)
+		}
+	}
+	return nil
+}
+
 // validateWorkloadCapabilities runs the 2A capability check for one
 // validated workload against its engine adapter's capabilities and the
 // model metadata, failing the resolution on a fatal mismatch and printing
 // non-blocking warnings (e.g. context size above the trained length).
 func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
-	adapter, err := a.adapterRegistry().Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	if err := rejectInternalExternalDirectives(w.Options.ExtraArgs); err != nil {
+		return fmt.Errorf("llmmgr: %w", err)
+	}
+	adapter, err := a.LookupAdapter(w)
 	if err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
@@ -201,20 +323,57 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 	}
 	check := profiles.ValidateForWorkload(w.Engine.Name, w.Options, caps, w.ModelSet.Metadata, hasMMProj)
 	for _, warning := range check.Warnings {
-		a.ProfileWarning(warning)
+		if a.ProfileWarning != nil {
+			a.ProfileWarning(warning)
+		}
 	}
 	if check.Err != nil {
 		return fmt.Errorf("llmmgr: %w", check.Err)
+	}
+	// Validate external workloads statically before scheduler placement so
+	// unrepresentable runtime options, missing placeholders, format conflicts,
+	// and disallowed user extra_args fail cleanly while scheduler-assigned
+	// ${MAIN_GPU}/${TENSOR_SPLIT} templates succeed and reach the router.
+	if extAdapter, ok := adapter.(*external.Adapter); ok {
+		if err := extAdapter.ValidateWorkloadStatic(w); err != nil {
+			return fmt.Errorf("llmmgr: %w", err)
+		}
 	}
 	return nil
 }
 
 // resolveEngineRef produces the engine reference for one workload request:
-// the external binary bypass, or the deterministic resolver selection with
-// optional installation.
+// the external binary bypass, an explicitly selected external:<name> server,
+// or the deterministic resolver selection with optional installation.
 func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.EngineRef, error) {
+	if strings.TrimSpace(req.EngineBin) != "" && config.IsExternalEnginePolicy(req.EngineFamily) {
+		return adapters.EngineRef{}, fmt.Errorf("llmmgr: cannot combine --engine %s with --engine-bin", strings.TrimSpace(req.EngineFamily))
+	}
 	if req.EngineBin != "" {
 		return ExternalEngineRef(req.EngineBin)
+	}
+	if extName, ok := config.ParseExternalEnginePolicy(req.EngineFamily); ok {
+		if strings.TrimSpace(req.Variant) != "" {
+			return adapters.EngineRef{}, fmt.Errorf("llmmgr: external engine %q does not support --variant %q", extName, req.Variant)
+		}
+		engineRef, _, err := a.ResolveExternalEngine(ctx, extName)
+		if err != nil {
+			return adapters.EngineRef{}, err
+		}
+		if strings.TrimSpace(req.Backend) != "" {
+			wantBackend := resolver.NormalizeBackend(req.Backend)
+			if wantBackend != engineRef.Backend {
+				return adapters.EngineRef{}, fmt.Errorf("llmmgr: external engine %q uses backend %q, which conflicts with requested backend %q",
+					extName, engineRef.Backend, req.Backend)
+			}
+		}
+		if req.Explain && a.Stdout != nil {
+			expl, _ := a.ExplainExternalWorkload(ctx, extName, req.Set, req.Options, req.PublicModelID)
+			if expl.EngineName != "" {
+				_, _ = fmt.Fprintln(a.Stdout, expl.FormatText())
+			}
+		}
+		return engineRef, nil
 	}
 
 	plan, err := a.selectEngine(ctx, req)
@@ -662,6 +821,29 @@ func (a *Service) selectEngine(ctx context.Context, req Request) (selection, err
 // ExplainWorkload uses local inventory only, without refreshing or installing.
 func (a *Service) ExplainWorkload(ctx context.Context, req Request) (string, error) {
 	req.AllowAcquire = false
+	if strings.TrimSpace(req.EngineBin) != "" && config.IsExternalEnginePolicy(req.EngineFamily) {
+		return "", fmt.Errorf("llmmgr: cannot combine --engine %s with --engine-bin", strings.TrimSpace(req.EngineFamily))
+	}
+	if extName, ok := config.ParseExternalEnginePolicy(req.EngineFamily); ok {
+		if strings.TrimSpace(req.Variant) != "" {
+			return "", fmt.Errorf("llmmgr: external engine %q does not support --variant %q", extName, req.Variant)
+		}
+		expl, err := a.ExplainExternalWorkload(ctx, extName, req.Set, req.Options, req.PublicModelID)
+		if strings.TrimSpace(req.Backend) != "" && expl.Backend != "" {
+			wantBackend := resolver.NormalizeBackend(req.Backend)
+			if wantBackend != expl.Backend {
+				return expl.FormatText(), fmt.Errorf("llmmgr: external engine %q uses backend %q, which conflicts with requested backend %q",
+					extName, expl.Backend, req.Backend)
+			}
+		}
+		if err != nil {
+			if expl.EngineName != "" {
+				return expl.FormatText(), err
+			}
+			return "", err
+		}
+		return expl.FormatText(), nil
+	}
 	plan, err := a.selectEngine(ctx, req)
 	if err != nil {
 		return "", err

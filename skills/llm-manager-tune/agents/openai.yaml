@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tune a model with llm-manager"
+  short_description: "Benchmark engines and tune model settings on this host"
+  default_prompt: "Use $llm-manager-tune to compare local engines and settings for my model, then recommend a tested configuration."

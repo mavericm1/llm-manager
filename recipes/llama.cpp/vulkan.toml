@@ -4,7 +4,7 @@
 # + Target priorities P1, §11 task 2I). Proven against upstream b13449
 # (0e66caddc718cfabf35b7c04c4097a8cfa26eb4e) inside the pinned old-glibc
 # Vulkan builder container (see build/toolchains/vulkan-ubuntu2204.Dockerfile
-# and docs/evidence/2I-vulkan-qualification-report.md).
+# and docs/evidence/build-verification.md#vulkan).
 #
 # Linkage policy (ARCHITECTURE.md §5):
 #   - linkage = "driver-dependent": host glibc (>= 2.35, Ubuntu 22.04

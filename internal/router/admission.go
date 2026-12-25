@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 // loader.Start. The call blocks until the engine is ready, the request
 // context is canceled, or LoadTimeout expires.
 func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, error) {
+	return s.acquire(ctx, entry, true)
+}
+
+var errNotLoaded = errors.New("model not loaded")
+
+func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bool) (*Lease, error) {
 	key := entry.Workload.ResidencyKey()
 
 	s.mu.Lock()
@@ -33,6 +40,10 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 		s.mu.Unlock()
 		return lease, nil
 	}
+	if !autoload {
+		s.mu.Unlock()
+		return nil, errNotLoaded
+	}
 	// Bounded queue: reject when queued waiters are at the depth limit.
 	if s.queuedCountLocked() >= s.cfg.MaxQueueDepth {
 		s.mu.Unlock()
@@ -41,7 +52,7 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 	}
 	g := s.groupByKey[key]
 	if g == nil {
-		g = &waitGroup{key: key, workload: entry.Workload, estimate: s.estimateFor(entry)}
+		g = s.newGroup(entry, key)
 		s.groupByKey[key] = g
 		s.groups = append(s.groups, g)
 	} else if g.orphanTimer != nil {
@@ -85,6 +96,19 @@ func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, er
 		default:
 		}
 		return nil, ErrLoadTimeout
+	}
+}
+
+func (s *scheduler) newGroup(entry CatalogEntry, key string) *waitGroup {
+	return &waitGroup{
+		key:                key,
+		workload:           entry.Workload,
+		estimate:           s.estimateFor(entry),
+		exclusiveGPU:       entry.ExclusiveGPU,
+		exclusiveAll:       entry.ExclusiveAll,
+		disableTensorSplit: entry.DisableTensorSplit,
+		allowedGPUs:        append([]int(nil), entry.AllowedGPUs...),
+		hostOverheadBytes:  entry.HostOverheadBytes,
 	}
 }
 
@@ -208,6 +232,41 @@ func (s *scheduler) progressDrainsLocked() {
 	}
 }
 
+// hasExclusiveSlotLocked reports whether any currently tracked slot (loading,
+// ready, or stopping) requires exclusive access to the host. The caller must
+// hold s.mu.
+func (s *scheduler) hasExclusiveSlotLocked() bool {
+	for _, slot := range s.slots {
+		if slot.exclusiveAll {
+			return true
+		}
+	}
+	return false
+}
+
+// ledgerTracksBackend reports whether the configured resource ledger tracks
+// capacity for the given engine backend. CPU and Metal always use host-ram
+// (or discrete metal:* devices), while discrete GPU backends require at least
+// one matching device kind in the ledger.
+func (s *scheduler) ledgerTracksBackend(backend string) bool {
+	if s.ledger == nil {
+		return false
+	}
+	if backend == "cpu" || backend == "metal" {
+		return true
+	}
+	return hasDeviceKind(s.ledger.Snapshot(), DeviceKind(backend))
+}
+
+// effectiveExclusiveAll reports whether g requires host-wide exclusivity.
+// When no resource ledger is configured (e.g. an untracked managed backend
+// disabled ledger tracking), per-GPU exclusivity cannot be enforced on an
+// individual device, so ExclusiveGPU is conservatively promoted to
+// ExclusiveAll.
+func (s *scheduler) effectiveExclusiveAll(g *waitGroup) bool {
+	return g.exclusiveAll || (s.ledger == nil && g.requiresExclusiveGPU())
+}
+
 // tryAdmitLocked attempts to admit one waiting group by starting its load:
 // directly when a slot is free (and, with a ledger, when the placement
 // reserves cleanly), otherwise through minimal LRU eviction, slot draining
@@ -216,6 +275,34 @@ func (s *scheduler) progressDrainsLocked() {
 // stopping victims, marked a drain or failed the group). The caller must
 // hold s.mu.
 func (s *scheduler) tryAdmitLocked(g *waitGroup) bool {
+	exclusiveAll := s.effectiveExclusiveAll(g)
+	if s.hasExclusiveSlotLocked() || (exclusiveAll && len(s.slots) > 0) {
+		if s.ledger != nil && (!exclusiveAll || s.ledgerTracksBackend(g.workload.Engine.Backend)) {
+			if _, err := PlanPlacementForCapacity(s.ledger, g.placementRequest(s.cfg)); err != nil {
+				s.history[g.key] = StatusFailed
+				s.failGroupLocked(g, fmt.Errorf("%w: %v", ErrPlacementImpossible, err))
+				return true
+			}
+		}
+		victims := s.idleVictimsLocked()
+		if len(victims) > 0 {
+			for _, v := range victims {
+				s.beginStopLocked(v)
+			}
+			if len(victims) < len(s.slots) {
+				s.makeRoomLocked()
+			}
+			return true
+		}
+		return s.makeRoomLocked()
+	}
+	if exclusiveAll {
+		if s.ledger == nil || !s.ledgerTracksBackend(g.workload.Engine.Backend) {
+			s.beginLoadLocked(g, g.workload, nil)
+			return true
+		}
+		return s.tryAdmitLedgerLocked(g)
+	}
 	if s.ledger == nil {
 		if len(s.slots) < s.cfg.MaxLoaded {
 			s.beginLoadLocked(g, g.workload, nil)
@@ -265,12 +352,23 @@ func (s *scheduler) tryAdmitLedgerLocked(g *waitGroup) bool {
 	//    release makes the capacity plan fit (CanFitWithEviction is a pure
 	//    simulation; the victims' reservations stay held until reaped).
 	victims := s.idleVictimsLocked()
+	var unreserved []*residentSlot
 	victimIDs := make([]string, 0, len(victims))
 	for _, v := range victims {
+		if v.reservation == nil {
+			unreserved = append(unreserved, v)
+			continue
+		}
 		victimIDs = append(victimIDs, v.reservation.ID)
 	}
 	prefix, ok := s.ledger.CanFitWithEviction(capPlan.Allocations, victimIDs)
 	if !ok {
+		if len(unreserved) > 0 {
+			for _, v := range unreserved {
+				s.beginStopLocked(v)
+			}
+			return true
+		}
 		// Even every idle victim is not enough: the remaining reservations
 		// belong to active or not-yet-eligible slots. Drain them fairly.
 		return s.makeRoomLocked()
@@ -280,6 +378,10 @@ func (s *scheduler) tryAdmitLedgerLocked(g *waitGroup) bool {
 		// at least the LRU-oldest idle slot.
 		if len(victims) == 0 {
 			return s.makeRoomLocked()
+		}
+		if victims[0].reservation == nil {
+			s.beginStopLocked(victims[0])
+			return true
 		}
 		prefix = []string{victims[0].reservation.ID}
 	}

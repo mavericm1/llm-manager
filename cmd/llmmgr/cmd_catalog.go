@@ -8,6 +8,7 @@ import (
 	"time"
 
 	workloads "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -65,7 +66,7 @@ func catalogAddCommand(app *App, args []string) int {
 	quant := fs.String("quant", "", "quantization (normalized to lowercase)")
 	revision := fs.String("revision", "", "pinned revision or ref (default: main)")
 	description := fs.String("description", "", "human-readable description")
-	enginePolicy := fs.String("engine-policy", "auto", "engine selection policy: auto or an explicit family")
+	enginePolicy := fs.String("engine-policy", "auto", "engine selection policy: auto, an explicit family, or external:<name>")
 	capabilities := fs.String("capabilities", "", "comma-separated capability slugs (e.g. chat,completions,embeddings,vision,multimodal,image_generation)")
 	noRouter := fs.Bool("no-router", false, "register the model without exposing it on the router")
 	profileName := fs.String("profile", "", "named runtime profile from profiles.toml persisted with the entry (explicit flags override it)")
@@ -90,6 +91,14 @@ func catalogAddCommand(app *App, args []string) int {
 	id, ref := fs.Arg(0), strings.TrimSpace(fs.Arg(1))
 	if strings.TrimSpace(id) == "" {
 		return fail(app, fmt.Errorf("catalog id must not be empty"))
+	}
+
+	policy := strings.TrimSpace(*enginePolicy)
+	if extName, isExt := config.ParseExternalEnginePolicy(policy); isExt {
+		if err := config.ValidateExternalEngineName(extName); err != nil {
+			return fail(app, fmt.Errorf("invalid --engine-policy %q: %w", policy, err))
+		}
+		policy = config.FormatExternalEnginePolicy(extName)
 	}
 
 	ctx, cancel := app.commandContext()
@@ -152,7 +161,7 @@ func catalogAddCommand(app *App, args []string) int {
 		Quant:          quantValue,
 		Revision:       strings.TrimSpace(*revision),
 		Description:    strings.TrimSpace(*description),
-		EnginePolicy:   strings.TrimSpace(*enginePolicy),
+		EnginePolicy:   policy,
 		RuntimeOptions: runtimeMap,
 		Capabilities:   caps,
 		RouterExposed:  !*noRouter,
@@ -166,6 +175,29 @@ func catalogAddCommand(app *App, args []string) int {
 		return fail(app, fmt.Errorf("catalog add %s: %w", id, err))
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: catalog %s -> %s\n", id, ref)
+
+	if extName, isExt := config.ParseExternalEnginePolicy(entry.EnginePolicy); isExt {
+		cfgPath := app.BasePaths().ExternalEnginesFile()
+		extCfg, extErr := config.LoadExternalEngines(cfgPath)
+		switch {
+		case extErr != nil:
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external engine config %s is invalid (%v); catalog entry saved as unprovisioned until fixed\n", cfgPath, extErr)
+		default:
+			def, defined := extCfg.Engines[extName]
+			if !defined {
+				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external engine %q is not defined in %s; catalog entry saved as unprovisioned until configured\n", extName, cfgPath)
+			} else {
+				st := config.InspectExternalEngine(extName, def)
+				switch st.Status {
+				case "disabled":
+					_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external engine %q is disabled in %s; catalog entry saved as unprovisioned until enabled\n", extName, cfgPath)
+				case "missing", "invalid":
+					_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external engine %q is %s (%s); catalog entry saved as unprovisioned until resolved\n", extName, st.Status, st.Issue)
+				}
+			}
+		}
+	}
+
 	// Saving remains valid while models download. Warn only on a known
 	// mismatch, using the same local-only resolution as the router.
 	if entry.EnginePolicy != "" && entry.EnginePolicy != "auto" {
@@ -183,12 +215,49 @@ func catalogAddCommand(app *App, args []string) int {
 func catalogListCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog list", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
-	asJSON := fs.Bool("json", false, "print the catalog entries as a JSON array")
+	asJSON := fs.Bool("json", false, "print JSON (entries by default, ID-to-route map with --endpoints or --operations)")
+	endpoints := fs.Bool("endpoints", false, "list resolved POST paths for exposed catalog IDs (local only)")
+	operations := fs.Bool("operations", false, "list resolved non-POST operations for exposed catalog IDs (local only)")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr catalog list [--endpoints | --operations] [--json]")
+		fs.VisitAll(func(f *flag.Flag) { _, _ = fmt.Fprintf(app.Stderr, "  --%-12s %s\n", f.Name, f.Usage) })
+	}
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
+	if *endpoints && *operations {
+		_, _ = fmt.Fprintln(app.Stderr, "choose either --endpoints or --operations")
+		fs.Usage()
+		return 2
+	}
+	if *endpoints || *operations {
+		svc := app.workloads()
+		svc.ProfileWarning = func(w string) { _, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: %s\n", w) }
+		entries, _, err := svc.BuildServeCatalog(ctx)
+		if err != nil {
+			return fail(app, err)
+		}
+		paths := make(map[string][]string, len(entries))
+		for _, item := range entries {
+			id := item.Entry.PublicID
+			if *operations {
+				paths[id] = item.Entry.Operations()
+			} else {
+				paths[id] = item.Entry.InferenceEndpoints()
+			}
+			if !*asJSON {
+				_, _ = fmt.Fprintf(app.Stdout, "%s\t%s\n", id, orDash(strings.Join(paths[id], ", ")))
+			}
+		}
+		if *asJSON {
+			if err := writeJSON(app.Stdout, paths); err != nil {
+				return fail(app, err)
+			}
+		}
+		return 0
+	}
 	doc, err := app.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return fail(app, err)

@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -443,10 +445,16 @@ func (m *Model) openRunForm(prefillRef string) tea.Cmd {
 			return m.openRefModelPicker(fm, "Select Local Model (run)", "model ref")
 		},
 	)
+	engineField := attachModelPicker(
+		newTextField("engine family", "auto", "auto, family, or external:<name> · Ctrl+L or [Pick]"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openRunEnginePicker(fm)
+		},
+	)
 	fields := []formField{
 		refField,
-		newTextField("engine family", "auto", "auto or an explicit name (e.g. llama.cpp)"),
-		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2)"),
+		engineField,
+		newTextField("variant", "", "explicit variant filter (e.g. cpu-avx2; unused for external:<name>)"),
 		newChoiceField("backend", backendOptions, 0),
 		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
 		newTextField("quant", "", "quantization override for the pull fallback"),
@@ -468,6 +476,166 @@ func (m *Model) openRunForm(prefillRef string) tea.Cmd {
 	}
 	m.configureDraftChoices(f)
 	return m.openModal(f)
+}
+
+// openRunEnginePicker opens a filterable picker of selectable run engines:
+// "auto", every active non-revoked managed engine, and every enabled external
+// engine configured in external-engines.toml ("external:<name>").
+func (m *Model) openRunEnginePicker(fm *formModal) tea.Cmd {
+	setRunEngine := func(family, variant string) {
+		if ef := fm.findField("engine family"); ef != nil {
+			ef.input.SetValue(family)
+		}
+		if vf := fm.findField("variant"); vf != nil {
+			vf.input.SetValue(variant)
+		}
+		if bf := fm.findField("engine-bin"); bf != nil {
+			bf.input.SetValue("")
+		}
+	}
+
+	actions := []paletteAction{
+		{
+			Title: "auto",
+			Hint:  "automatic managed engine selection",
+			Run: func(m *Model) tea.Cmd {
+				setRunEngine("auto", "")
+				m.setStatus("selected engine: auto")
+				return m.openModal(fm)
+			},
+		},
+	}
+
+	// Active managed engines.
+	views := m.engines.installed
+	if m.svc != nil {
+		if list, err := m.svc.ListInstalledEngines(context.Background()); err == nil {
+			views = list
+		}
+	}
+	seenManaged := map[string]bool{}
+	type managedEntry struct {
+		title   string
+		name    string
+		variant string
+		hint    string
+	}
+	var managed []managedEntry
+	for _, v := range views {
+		if !v.Active || v.Revoked {
+			continue
+		}
+		name := strings.TrimSpace(v.Install.Name)
+		variant := strings.TrimSpace(v.Install.Variant)
+		if name == "" {
+			continue
+		}
+		key := name + "/" + variant
+		if seenManaged[key] {
+			continue
+		}
+		seenManaged[key] = true
+		title := name
+		if variant != "" {
+			title = name + "/" + variant
+		}
+		hint := formatEngineOrigin(v.Install.Origin) + " · " + orDash(v.Install.Backend) + " · " + orDash(v.Install.Version)
+		managed = append(managed, managedEntry{title: title, name: name, variant: variant, hint: hint})
+	}
+	sort.Slice(managed, func(i, j int) bool { return managed[i].title < managed[j].title })
+	for _, entry := range managed {
+		e := entry
+		actions = append(actions, paletteAction{
+			Title: e.title,
+			Hint:  e.hint,
+			Run: func(m *Model) tea.Cmd {
+				setRunEngine(e.name, e.variant)
+				m.setStatus("selected engine: %s", e.title)
+				return m.openModal(fm)
+			},
+		})
+	}
+
+	// Enabled user-managed external engines from the cached in-memory snapshot
+	// (avoiding synchronous disk I/O and executable SHA-256 hashing on the UI
+	// thread). Cached status hints from the Engines tab are reused when present.
+	seenExt := map[string]bool{}
+	cachedStatus := make(map[string]string, len(m.engines.external))
+	for _, row := range m.engines.external {
+		if row.Policy != "" && row.Status != "" {
+			cachedStatus[row.Policy] = row.Status
+		}
+	}
+	type extPickerEntry struct {
+		policy  string
+		status  string
+		backend string
+		formats []string
+	}
+	var extEntries []extPickerEntry
+	if m.svc != nil {
+		extCfg := m.svc.ExternalEngines()
+		for _, name := range extCfg.SortedNames() {
+			def := extCfg.Engines[name]
+			if !def.IsEnabled() {
+				continue
+			}
+			policy := config.FormatExternalEnginePolicy(name)
+			if seenExt[policy] {
+				continue
+			}
+			seenExt[policy] = true
+			extEntries = append(extEntries, extPickerEntry{
+				policy:  policy,
+				status:  cachedStatus[policy],
+				backend: def.Backend,
+				formats: def.Formats,
+			})
+		}
+	}
+	if len(extEntries) == 0 {
+		for _, row := range m.engines.external {
+			if !row.Enabled || row.Policy == "" || seenExt[row.Policy] {
+				continue
+			}
+			seenExt[row.Policy] = true
+			extEntries = append(extEntries, extPickerEntry{
+				policy:  row.Policy,
+				status:  row.Status,
+				backend: row.Backend,
+				formats: row.Formats,
+			})
+		}
+		sort.Slice(extEntries, func(i, j int) bool { return extEntries[i].policy < extEntries[j].policy })
+	}
+	for _, entry := range extEntries {
+		e := entry
+		hintParts := []string{"external (user-managed)"}
+		if e.status != "" {
+			hintParts = append(hintParts, e.status)
+		}
+		if e.backend != "" {
+			hintParts = append(hintParts, e.backend)
+		}
+		if len(e.formats) > 0 {
+			hintParts = append(hintParts, strings.Join(e.formats, ","))
+		}
+		actions = append(actions, paletteAction{
+			Title: e.policy,
+			Hint:  strings.Join(hintParts, " · "),
+			Run: func(m *Model) tea.Cmd {
+				setRunEngine(e.policy, "")
+				m.setStatus("selected external engine: %s", e.policy)
+				return m.openModal(fm)
+			},
+		})
+	}
+
+	pm := newPickerModal("Select Engine (auto · managed · external:<name>)", actions)
+	pm.onCancel = func(m *Model) tea.Cmd {
+		return m.openModal(fm)
+	}
+	return m.openModal(pm)
 }
 
 // submitRunForm launches the run (or the explain-only preview) as a job.
@@ -506,16 +674,23 @@ func (m *Model) submitRunForm(values map[string]string, checks map[string]bool) 
 	if runOpts.EngineFamily == "" {
 		runOpts.EngineFamily = "auto"
 	}
+	if config.IsExternalEnginePolicy(runOpts.EngineFamily) && runOpts.EngineBin != "" {
+		m.setStatusErr("run: --engine %s cannot be combined with --engine-bin (use the engine's executable in external-engines.toml)", runOpts.EngineFamily)
+		return nil
+	}
 	if checks["explain only"] {
 		rt := m.rt
 		return m.startJob("explain "+runOpts.Ref, func(ctx context.Context, emit jobEmitter) (any, error) {
 			return rt.ExplainRun(ctx, runOpts)
 		}, func(value any, err error) tea.Cmd {
+			report, _ := value.(string)
 			if err != nil {
 				m.setStatusErr("explain: %v", err)
+				if strings.TrimSpace(report) != "" {
+					return m.openModal(newViewerModal("Engine Selection Explain — "+runOpts.Ref, report, m.width, m.height))
+				}
 				return nil
 			}
-			report, _ := value.(string)
 			return m.openModal(newViewerModal("Engine Selection Explain — "+runOpts.Ref, report, m.width, m.height))
 		})
 	}
@@ -551,10 +726,16 @@ func (m *Model) openRunFormFromCatalog(entry store.DownloadableModel) tea.Cmd {
 			return m.openRefModelPicker(fm, "Select Local Model (run)", "model ref")
 		},
 	)
+	engineField := attachModelPicker(
+		newTextField("engine family", engineFamily, "auto, family, or external:<name> · Ctrl+L or [Pick]"),
+		func(m *Model, fm *formModal) tea.Cmd {
+			return m.openRunEnginePicker(fm)
+		},
+	)
 	fields := []formField{
 		refField,
-		newTextField("engine family", engineFamily, "auto or an explicit name (e.g. llama.cpp)"),
-		newTextField("variant", engineVariant, "explicit variant filter (e.g. cpu-avx2)"),
+		engineField,
+		newTextField("variant", engineVariant, "explicit variant filter (e.g. cpu-avx2; unused for external:<name>)"),
 		newChoiceField("backend", backendOptions, 0),
 		newTextField("engine-bin", "", "external engine binary, absolute path (bypasses registry)"),
 		newTextField("quant", entry.Quant, "quantization override for the pull fallback"),

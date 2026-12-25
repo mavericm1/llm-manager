@@ -140,11 +140,12 @@ type Model struct {
 	rotateAt        time.Time
 
 	// Global live state (refreshed by the tick).
-	hw        hwdetect.Snapshot
-	hwErr     string
-	hwLoaded  bool
-	server    ServerStatus
-	instances []InstanceInfo
+	hw                 hwdetect.Snapshot
+	hwErr              string
+	hwLoaded           bool
+	server             ServerStatus
+	detachedRefreshing bool
+	instances          []InstanceInfo
 
 	// activity is the recent event feed (newest first, bounded).
 	activity []string
@@ -249,10 +250,15 @@ func (m *Model) NotifyReattached(summary ReattachSummary) {
 	if summary.Empty() {
 		return
 	}
-	m.server = m.rt.ServerStatus()
+	m.refreshServerStatus()
 	msg := "reattached: " + summary.Summary()
 	m.addActivity(msg)
 	m.setStatus("%s", msg)
+}
+
+func (m *Model) refreshServerStatus() {
+	m.server = m.rt.ServerStatus()
+	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
 }
 
 // detachedRefreshedMsg marks the completion of an async detached-session
@@ -260,6 +266,10 @@ func (m *Model) NotifyReattached(summary ReattachSummary) {
 type detachedRefreshedMsg struct{}
 
 func (m *Model) refreshDetachedCmd() tea.Cmd {
+	if m.detachedRefreshing {
+		return nil
+	}
+	m.detachedRefreshing = true
 	rt := m.rt
 	return func() tea.Msg {
 		rt.RefreshDetached(context.Background())
@@ -486,7 +496,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case detachedRefreshedMsg:
-		m.server = m.rt.ServerStatus()
+		m.detachedRefreshing = false
+		m.refreshServerStatus()
 		return m, nil
 
 	case inferModelsMsg:
@@ -498,7 +509,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.drainWarnings()
-		m.server = m.rt.ServerStatus()
+		m.refreshServerStatus()
 		m.tickCount++
 		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}
 		// Pace external-lease/instance store polling (every ~2s when idle,
@@ -513,7 +524,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if m.tickCount%3 == 0 && m.rt.HasActiveRuntime() {
+		if m.tickCount%3 == 0 && (m.rt.HasActiveRuntime() || m.tab == TabDashboard) {
 			cmds = append(cmds, m.refreshDetachedCmd())
 		}
 		// While the Downloads sub-tab is open, periodically rescan so
@@ -679,6 +690,8 @@ func (m *Model) paletteActions() []paletteAction {
 	actions = append(actions,
 		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.refreshTab() }},
 		paletteAction{Title: "Start router server (defaults)", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.startServer(ServerStartOpts{}) }},
+		paletteAction{Title: "Monitor cluster", Hint: "Dashboard c", Run: func(m *Model) tea.Cmd { return m.openClusterMonitor() }},
+		paletteAction{Title: "Edit router & cluster defaults", Hint: "Config C", Run: func(m *Model) tea.Cmd { return m.routerConfigForm(true) }},
 		paletteAction{Title: "Configure & start router server", Hint: "serve options", Run: func(m *Model) tea.Cmd { return m.openServeForm() }},
 		paletteAction{Title: "Stop router server", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.stopServer() }},
 		paletteAction{Title: "Hot-reload server catalog", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.reloadServerCatalog() }},
@@ -686,6 +699,7 @@ func (m *Model) paletteActions() []paletteAction {
 		paletteAction{Title: "Check model updates", Hint: "downloads", Run: func(m *Model) tea.Cmd { return m.checkModelUpdatesJob("", "") }},
 		paletteAction{Title: "Import a local model", Hint: "import", Run: func(m *Model) tea.Cmd { return m.openImportForm("") }},
 		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
+		paletteAction{Title: "Add external engine", Hint: "external-engines.toml", Run: func(m *Model) tea.Cmd { return m.openExternalEngineForm("") }},
 		paletteAction{Title: "Edit storage paths (config.toml overrides)", Hint: "config", Run: func(m *Model) tea.Cmd { return m.openPathsForm() }},
 		paletteAction{Title: "Search Hugging Face", Hint: "search", Run: func(m *Model) tea.Cmd { return m.openSearchForm() }},
 		paletteAction{Title: "Quant browser", Hint: "quants", Run: func(m *Model) tea.Cmd { return m.openQuantsForm("") }},
@@ -932,7 +946,10 @@ func (m *Model) viewFooter() string {
 func (m *Model) tabHint() string {
 	switch m.tab {
 	case TabDashboard:
-		return "s start · S configure · x stop · R reload · t probe · n run · X stop instance · l logs · ? help · : palette · q quit"
+		if m.dash.cluster {
+			return "v nodes/models · j/k move · Enter details · C defaults · c back · r refresh"
+		}
+		return "s start · S configure · c cluster · C defaults · x stop · R reload · t probe · n run · X stop instance · l logs · ? help · : palette · q quit"
 	case TabModels:
 		return "enter inspect · r run · i import · I scan-import · p pull · a aliases · c catalog · e explain · b bench · o optimize · d remove · g/G top/bottom · / filter · ? help"
 	case TabHub:
@@ -947,9 +964,12 @@ func (m *Model) tabHint() string {
 		return "m model · u unselect · i prompt · t target · p params · x abort · c clear · j/k scroll · r refresh · q quit"
 	case TabEngines:
 		if m.engines.view == 1 {
-			return "v installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
+			return "v external · [ installed · / filter · h actions · I advanced · Enter/a install+activate · i stage · B build · D details · m mode · f compat · S sync recipes"
 		}
-		return "v recipes · / filter · h actions · I registry · R check · U update selected · W update all · r reload local"
+		if m.engines.view == 2 {
+			return "v installed · [ recipes · n add · E edit · t toggle · Enter/i inspect · e explain · r reload · / filter · h actions"
+		}
+		return "v recipes · [ external · / filter · h actions · I registry · R check · U update selected · W update all · r reload local"
 	case TabCatalog:
 		return "Enter detail · r run · n add · e edit · c clone · t toggle router · d remove · g/G top/bottom · R reload server · p pull · / filter · F5 refresh"
 	case TabAliasesProfiles:
@@ -962,7 +982,7 @@ func (m *Model) tabHint() string {
 	case TabBench:
 		return "b benchmark · o optimize · c import community · / filter"
 	case TabConfig:
-		return "e edit config · p edit storage paths · R registry overrides"
+		return "C router & cluster · c monitor · e edit config · p edit storage paths · R registry overrides"
 	}
 	return "? help"
 }

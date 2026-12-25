@@ -49,6 +49,7 @@ Subcommands:
   build              Build an engine from a recipe or ingest an already-staged build
   export             Export a signed offline bundle
   import             Import a signed offline bundle (zero network I/O)
+  external           Inspect and validate operator-configured external inference engines
 
 Run "llmmgr engine <subcommand> --help" for subcommand-specific options.
 `
@@ -57,17 +58,18 @@ Run "llmmgr engine <subcommand> --help" for subcommand-specific options.
 // §2/§6): engine package management separate from models — list, install,
 // update, pin, unpin, rollback, prune, the phase-2 local build (build),
 // the direct prebuilt-recipe install (install-prebuilt, owner-approved
-// Option 1) and the phase-2 signed offline bundle exchange
-// (export/import). Every operation goes through the verified installer,
-// which enforces revocations, index expiry, pins and the active /
-// last-known-good pointer semantics.
+// Option 1), the phase-2 signed offline bundle exchange (export/import),
+// and operator-configured external inference servers (external). Every
+// managed operation goes through the verified installer, which enforces
+// revocations, index expiry, pins and the active / last-known-good
+// pointer semantics.
 func engineCommand(app *App, args []string) int {
 	if parentHelpRequested(args) {
 		_, _ = fmt.Fprint(app.Stdout, engineHelpText)
 		return 0
 	}
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import)")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine: a subcommand is required (list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import, external)")
 		return 2
 	}
 	switch args[0] {
@@ -101,6 +103,8 @@ func engineCommand(app *App, args []string) int {
 		return engineExportCommand(app, args[1:])
 	case "import":
 		return engineImportCommand(app, args[1:])
+	case "external":
+		return engineExternalCommand(app, args[1:])
 	default:
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr engine: unknown subcommand %q\n", args[0])
 		return 2

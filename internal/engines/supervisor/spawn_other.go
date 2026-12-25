@@ -15,7 +15,7 @@ var ErrUnsupportedPlatform = errors.New("supervisor: process supervision require
 // startChild is the non-Linux stub: v1 targets Linux x86_64 only, and the
 // Pdeathsig guarantee cannot be approximated elsewhere, so every spawn
 // fails loudly instead of silently running without death handling.
-func startChild(*exec.Cmd, bool) *ownedChild {
+func startChild(*exec.Cmd, bool, time.Duration) *ownedChild {
 	c := &ownedChild{
 		started: make(chan error, 1),
 		exited:  make(chan exitOutcome, 1),
@@ -26,6 +26,12 @@ func startChild(*exec.Cmd, bool) *ownedChild {
 	}()
 	return c
 }
+
+// processGroupAlive is unreachable on non-Linux/Darwin.
+func processGroupAlive(_ int) bool { return false }
+
+// terminateProcessGroupUntilGone is unreachable on non-Linux/Darwin.
+func terminateProcessGroupUntilGone(_ int, _ time.Duration) {}
 
 // terminateProcessGroup is unreachable on non-Linux: startChild always
 // fails there, so no child process group ever exists.

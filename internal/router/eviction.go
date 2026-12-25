@@ -95,6 +95,9 @@ func (s *scheduler) makeRoomLocked() bool {
 			armedAny = true
 		}
 	}
+	if marked {
+		s.notifyChange()
+	}
 	if armedAny {
 		s.armRepumpLocked(minRemaining)
 	}
@@ -128,6 +131,7 @@ func (s *scheduler) armRepumpLocked(d time.Duration) {
 // watcher frees the slot. The caller must hold s.mu.
 func (s *scheduler) beginStopLocked(slot *residentSlot) {
 	slot.state = slotStopping
+	s.notifyChange()
 	// Telemetry: every scheduler-initiated resident stop counts as an
 	// eviction (minimal-LRU eviction, drain-before-switch or idle-TTL
 	// unload). Graceful router Close stops handles directly and never
@@ -158,6 +162,7 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 		// VRAM budget through shutdown.
 		s.releaseReservationLocked(slot)
 		delete(s.slots, slot.key)
+		s.notifyChange()
 		s.pumpLocked()
 	}
 	s.mu.Unlock()
@@ -170,6 +175,7 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 func (s *scheduler) detachSlotLocked(slot *residentSlot) {
 	if cur, ok := s.slots[slot.key]; ok && cur == slot {
 		delete(s.slots, slot.key)
+		s.notifyChange()
 	}
 	s.releaseReservationLocked(slot)
 	slot.closeExited()

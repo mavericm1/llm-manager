@@ -69,8 +69,9 @@ curl -fsS -H "Authorization: Bearer ${LLMMGR_API_KEY}" \
   -d '{"model": "<your-catalog-model>", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-Hot-reload the catalog/state without restarting the router — send `SIGHUP`
-(`tini` forwards signals as PID 1):
+Send `SIGHUP` to reload the catalog and external engine definitions.
+`tini` forwards signals as PID 1. Restart to apply changes to bind addresses
+or router limits.
 
 ```sh
 docker exec <container> kill -s HUP 1
@@ -90,9 +91,13 @@ whole XDG tree owned by `llmmgr:llmmgr` (`10001:10001`):
 | `/data/share/llm-manager/engines` | installed engine packages (`XDG_DATA_HOME=/data/share`) |
 | `/data/share/llm-manager/models` | models pulled/imported into the store (`XDG_DATA_HOME`) |
 | `/data/state/llm-manager` | the five JSON state files, `locks/`, `logs/` (`XDG_STATE_HOME=/data/state`) |
-| `/data/cache/llm-manager` | `downloads/`, `indexes/` (`XDG_CACHE_HOME=/data/cache`) |
-| `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml` (`XDG_CONFIG_HOME=/data/config`) |
+| `/data/cache/llm-manager` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` (`XDG_CACHE_HOME=/data/cache`) |
+| `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`XDG_CONFIG_HOME=/data/config`) |
 | `/models` | conventional mount point for a host model library (read-only) |
+
+For [external engines](external-engines.md), the executable, working directory
+and dependencies must be accessible **inside the container** to UID 10001.
+Run `llmmgr engine external validate` there to check the mounted configuration.
 
 With **zero** `-v` flags, Docker automatically creates a persistent
 anonymous volume for `/data`: engines, pulled models, the catalog/state
@@ -287,7 +292,7 @@ $C llmmgr pull hf:<org>/<repo>:<quant>     # HF_TOKEN env unlocks gated repos
 # 4. Expose models through the OpenAI-compatible router (with optional engine/context overrides):
 $C llmmgr catalog add <catalog-id> <model-ref> --engine-policy llama.cpp --ctx 8192
 
-# 5. Hot-reload the catalog/state without restarting:
+# 5. Reload the catalog and external engine definitions:
 docker compose -f docker-compose.serve.yml kill -s HUP llmmgr
 ```
 
@@ -301,7 +306,7 @@ docker build -t llmmgr:local .
 docker run --rm llmmgr:local --version
 
 # Inject version metadata:
-docker build --build-arg VERSION=0.5.7 \
+docker build --build-arg VERSION=0.6.0 \
              --build-arg COMMIT=$(git rev-parse --short HEAD) \
              --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
              -t llmmgr:local .
@@ -310,17 +315,17 @@ docker build --build-arg VERSION=0.5.7 \
 # binaries into a docker context (amd64/llmmgr + arm64/llmmgr) and build
 # both platforms — the `prebuilt` target resolves LLMMGR_BIN to
 # ${TARGETARCH}/llmmgr automatically:
-nix develop --command ./scripts/package-llmmgr.sh --version v0.5.7 --target all --out-dir /tmp/llmmgr-release
+nix develop --command ./scripts/package-llmmgr.sh --version v0.6.0 --target all --out-dir /tmp/llmmgr-release
 mkdir -p /tmp/llmmgr-context/amd64 /tmp/llmmgr-context/arm64
-cp /tmp/llmmgr-release/llmmgr-v0.5.7-linux-x86_64 /tmp/llmmgr-context/amd64/llmmgr
-cp /tmp/llmmgr-release/llmmgr-v0.5.7-linux-arm64  /tmp/llmmgr-context/arm64/llmmgr
+cp /tmp/llmmgr-release/llmmgr-v0.6.0-linux-x86_64 /tmp/llmmgr-context/amd64/llmmgr
+cp /tmp/llmmgr-release/llmmgr-v0.6.0-linux-arm64  /tmp/llmmgr-context/arm64/llmmgr
 docker buildx build -f Dockerfile --target prebuilt \
   --platform linux/amd64,linux/arm64 -t llmmgr:prebuilt /tmp/llmmgr-context
 
 # Single-arch local release build (no buildx): embed one raw release
 # binary via the explicit LLMMGR_BIN override:
 docker build -f Dockerfile --target prebuilt \
-  --build-arg LLMMGR_BIN=llmmgr-v0.5.7-linux-x86_64 \
+  --build-arg LLMMGR_BIN=llmmgr-v0.6.0-linux-x86_64 \
   -t llmmgr:prebuilt /tmp/llmmgr-release
 ```
 

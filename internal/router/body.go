@@ -28,7 +28,7 @@ const (
 )
 
 // ErrBodyTooLarge marks a request body that exceeds the per-request or the
-// global concurrent body budget. The router maps it to an OpenAI-shaped 413.
+// global concurrent body budget. The router maps it to a protocol-specific 413.
 var ErrBodyTooLarge = errors.New("router: request body exceeds the configured limit")
 
 // BodyLimiter enforces both a per-request body limit
@@ -228,8 +228,8 @@ var ErrModelMissing = errors.New(`router: request body must carry a top-level st
 
 // extractModel scans body for the top-level "model" string value with a
 // minimal JSON structure walk: it tracks string/escape state and brace/bracket
-// depth so nested "model" keys (e.g. inside messages) never match, and it
-// allocates nothing beyond the model ID itself.
+// depth so nested "model" keys (e.g. inside messages) never match, and
+// rejects duplicate selectors without decoding other values.
 func extractModel(body []byte) (modelSpan, error) {
 	i, n := 0, len(body)
 	skipJSONSpace(body, &i)
@@ -237,6 +237,7 @@ func extractModel(body []byte) (modelSpan, error) {
 		return modelSpan{}, ErrModelMissing
 	}
 	i++
+	var found modelSpan
 	depth := 1
 	for i < n {
 		switch c := body[i]; c {
@@ -247,10 +248,13 @@ func extractModel(body []byte) (modelSpan, error) {
 			depth--
 			i++
 			if depth == 0 {
+				if found.json {
+					return found, nil
+				}
 				return modelSpan{}, ErrModelMissing
 			}
 		case '"':
-			contentEnd, next, err := scanJSONString(body, i)
+			_, next, err := scanJSONString(body, i)
 			if err != nil {
 				return modelSpan{}, err
 			}
@@ -258,7 +262,10 @@ func extractModel(body []byte) (modelSpan, error) {
 				// Confirm the string is a key: the next token is ':'.
 				j := next
 				skipJSONSpace(body, &j)
-				if j < n && body[j] == ':' && string(body[i+1:contentEnd]) == "model" {
+				if j < n && body[j] == ':' && modelKey(body[i:next]) {
+					if found.json {
+						return modelSpan{}, ErrModelMissing
+					}
 					k := j + 1
 					skipJSONSpace(body, &k)
 					if k >= n {
@@ -275,7 +282,11 @@ func extractModel(body []byte) (modelSpan, error) {
 					if err != nil {
 						return modelSpan{}, err
 					}
-					return modelSpan{id: id, spanStart: k, spanEnd: vNext, json: true}, nil
+					if id == "" {
+						return modelSpan{}, ErrModelMissing
+					}
+					found = modelSpan{id: id, spanStart: k, spanEnd: vNext, json: true}
+					next = vNext
 				}
 			}
 			i = next
@@ -284,6 +295,18 @@ func extractModel(body []byte) (modelSpan, error) {
 		}
 	}
 	return modelSpan{}, ErrModelMissing
+}
+
+func modelKey(key []byte) bool {
+	// A five-letter key occupies at most five Unicode escapes plus quotes.
+	if len(key) == 7 {
+		return string(key) == `"model"`
+	}
+	if len(key) > 32 || bytes.IndexByte(key, '\\') < 0 {
+		return false
+	}
+	id, err := decodeJSONString(key, 0, len(key))
+	return err == nil && id == "model"
 }
 
 // skipJSONSpace advances i past any JSON whitespace.

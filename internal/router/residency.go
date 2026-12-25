@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -54,6 +55,7 @@ var (
 // MaxLoaded >= 1 is supported (ARCHITECTURE.md §11 Phase 3: "mixed workloads
 // can coexist, drain and recover without double-booking reservations").
 type Config struct {
+	Cluster ClusterConfig
 	// MaxLoaded is the number of concurrently resident workloads. 0
 	// selects DefaultMaxLoaded (1); any value >= 1 is allowed; negative
 	// values are rejected.
@@ -205,6 +207,9 @@ type residentSlot struct {
 	group *waitGroup
 	// handle is the process handle (set once slotReady).
 	handle adapters.ProcessHandle
+	// exclusiveAll marks a slot that cannot coexist with any other
+	// resident, loading or stopping slot.
+	exclusiveAll bool
 
 	readyAt    time.Time
 	lastUsedAt time.Time
@@ -243,23 +248,69 @@ type waitGroup struct {
 	// estimate is the advisory memory estimate used for placement:
 	// CatalogEntry.MemoryEstimate when provided, else computed from the
 	// workload on the fly (workstream 3E).
-	estimate    hwdetect.MemoryEstimate
-	waiters     []*waiter
-	loadCtx     context.Context // canceled on Close, competing demand, or OrphanLoadGrace expiry
-	cancel      context.CancelFunc
-	orphanTimer *time.Timer // armed while slotLoading has 0 waiters and no competing group
-	resolved    bool        // outcome delivered or the group was abandoned
+	estimate           hwdetect.MemoryEstimate
+	exclusiveGPU       bool
+	exclusiveAll       bool
+	disableTensorSplit bool
+	allowedGPUs        []int
+	hostOverheadBytes  uint64
+	waiters            []*waiter
+	loadCtx            context.Context // canceled on Close, competing demand, or OrphanLoadGrace expiry
+	cancel             context.CancelFunc
+	orphanTimer        *time.Timer // armed while slotLoading has 0 waiters and no competing group
+	resolved           bool        // outcome delivered or the group was abandoned
+}
+
+// impossibleGPUIndex is a non-negative sentinel GPU index that matches no
+// physical device, used when entry-level and router-level AllowedGPUs filters
+// have an empty intersection so placement reports ErrPlacementImpossible
+// rather than silently dropping the filter.
+const impossibleGPUIndex = math.MaxInt
+
+// intersectAllowedGPUs combines an entry-level AllowedGPUs filter with the
+// router-level AllowedGPUs filter.
+func intersectAllowedGPUs(entryAllowed, cfgAllowed []int) []int {
+	if len(entryAllowed) == 0 {
+		return cfgAllowed
+	}
+	if len(cfgAllowed) == 0 {
+		return entryAllowed
+	}
+	inCfg := make(map[int]bool, len(cfgAllowed))
+	for _, idx := range cfgAllowed {
+		inCfg[idx] = true
+	}
+	var out []int
+	seen := make(map[int]bool, len(entryAllowed))
+	for _, idx := range entryAllowed {
+		if inCfg[idx] && !seen[idx] {
+			seen[idx] = true
+			out = append(out, idx)
+		}
+	}
+	if len(out) == 0 {
+		return []int{impossibleGPUIndex}
+	}
+	return out
+}
+
+// requiresExclusiveGPU reports whether the workload requires exclusive access
+// to a full GPU (explicit CatalogEntry.ExclusiveGPU or discrete-GPU vLLM).
+func (g *waitGroup) requiresExclusiveGPU() bool {
+	return g.exclusiveGPU || (g.workload.Engine.Adapter == vllm.AdapterName && g.workload.Engine.Backend != "cpu" && g.workload.Engine.Backend != "metal")
 }
 
 // placementRequest builds the 3F placement request for the group's workload.
 func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
 	return PlacementRequest{
-		ExclusiveGPU: g.workload.Engine.Adapter == vllm.AdapterName && g.workload.Engine.Backend != "cpu" && g.workload.Engine.Backend != "metal",
-		Backend:      g.workload.Engine.Backend,
-		Estimate:     g.estimate,
-		Policy:       cfg.PlacementPolicy,
-		AllowedGPUs:  cfg.AllowedGPUs,
-		LayerCount:   g.workload.ModelSet.Metadata.LayerCount,
+		ExclusiveGPU:       g.requiresExclusiveGPU(),
+		DisableTensorSplit: g.disableTensorSplit,
+		Backend:            g.workload.Engine.Backend,
+		Estimate:           g.estimate,
+		Policy:             cfg.PlacementPolicy,
+		AllowedGPUs:        intersectAllowedGPUs(g.allowedGPUs, cfg.AllowedGPUs),
+		HostOverheadBytes:  g.hostOverheadBytes,
+		LayerCount:         g.workload.ModelSet.Metadata.LayerCount,
 	}
 }
 
@@ -270,6 +321,7 @@ func (g *waitGroup) placementRequest(cfg Config) PlacementRequest {
 // with minimal LRU eviction, slot reservation through shutdown, crash
 // monitoring and per-slot idle-TTL unloading.
 type scheduler struct {
+	changed chan<- struct{} // optional, coalesced worker updates
 	cfg     Config
 	loader  adapters.WorkloadLoader
 	ledger  *ResourceLedger // nil = pure slot-count scheduling

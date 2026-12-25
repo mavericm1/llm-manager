@@ -149,7 +149,7 @@ func TestLocalNixOSRTX3090Turnkey(t *testing.T) {
 	// logs "layer N is assigned to device CUDA0" at the DEFAULT verbosity
 	// (3); the GPU marketing name and the full "offloaded 6/6 layers"
 	// summary line are only emitted at -lv 4, so they are deliberately NOT
-	// asserted here (see docs/evidence/local-nixos-rtx3090-proof.md).
+	// asserted here (see docs/evidence/hardware-verification.md#nvidia-rtx-3090).
 	logsRes := e.runCLI(t, time.Minute, "logs", instance)
 	if logsRes.code != 0 {
 		t.Fatalf("logs %s = %d\nstderr: %s", instance, logsRes.code, logsRes.stderr)

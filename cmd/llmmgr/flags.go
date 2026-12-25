@@ -107,6 +107,18 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	return fs.Args(), nil
 }
 
+// flagExplicitlySet reports whether the named flag was explicitly passed on
+// the command line during fs.Parse.
+func flagExplicitlySet(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
 // writeJSON writes v to w as indented JSON with a trailing newline: the
 // machine-readable surface of the --json output flags.
 func writeJSON(w io.Writer, v any) error {

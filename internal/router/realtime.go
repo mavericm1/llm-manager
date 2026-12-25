@@ -1,0 +1,193 @@
+package router
+
+import (
+	"context"
+	"crypto/sha1" // RFC 6455 handshake
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+func websocketToken(h http.Header, field, token string) bool {
+	for _, line := range h.Values(field) {
+		for part := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Only server-to-server clients. Browser origins and credential-bearing
+// subprotocols are not supported. Do not negotiate compression extensions.
+func realtimeModel(r *http.Request) (string, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	h := r.Header
+	if err != nil || len(query) != 1 || len(query["model"]) != 1 || query.Get("model") == "" ||
+		r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.ContentLength != 0 ||
+		len(h.Values("Origin")) != 0 || len(h.Values("Sec-WebSocket-Protocol")) != 0 ||
+		!websocketToken(h, "Connection", "upgrade") || len(h.Values("Upgrade")) != 1 || !strings.EqualFold(h.Get("Upgrade"), "websocket") ||
+		len(h.Values("Sec-WebSocket-Version")) != 1 || h.Get("Sec-WebSocket-Version") != "13" || len(h.Values("Sec-WebSocket-Key")) != 1 {
+		return "", false
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(h.Get("Sec-WebSocket-Key"))
+	return query.Get("model"), err == nil && len(key) == 16
+}
+
+func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		route.writeError(w, 405, errTypeInvalidRequest, "method_not_allowed", "", "WebSocket upgrades require GET.")
+		return
+	}
+	id, ok := realtimeModel(r)
+	if !ok {
+		route.writeError(w, 400, errTypeInvalidRequest, "invalid_upgrade", "", "Expected a WebSocket upgrade with one model query parameter.")
+		return
+	}
+	rt.metrics.requestsTotal.Add(1)
+	w.admitted = true
+	entry, remote, finish, ok := rt.resolve(route, w, r, id, "")
+	if !ok {
+		return
+	}
+	if finish != nil {
+		defer finish()
+	}
+	var target proxyTarget
+	if remote != nil {
+		target = remote.target(id)
+	} else {
+		if !entry.Provisioned {
+			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The selected model is unavailable.")
+			return
+		}
+		if !route.supported(entry) {
+			route.writeError(w, 400, errTypeInvalidRequest, "unsupported_endpoint", "model", "The selected model does not support Realtime.")
+			return
+		}
+		// The scheduler owns shutdown for queued waiters. A canceled client
+		// context would otherwise hide the router_closing response.
+		lease, err := rt.sched.Acquire(r.Context(), entry)
+		if err != nil {
+			route.writeAcquireError(w, entry, err)
+			return
+		}
+		defer lease.Release()
+		if lease.workload.PublicModelID != id {
+			route.writeError(w, 409, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
+			return
+		}
+		target.address = lease.Endpoint()
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(rt.shutdown, cancel)
+	defer stop()
+	failed := func() {
+		if rt.shutdown.Err() != nil {
+			route.writeAcquireError(w, entry, ErrRouterClosed)
+			return
+		}
+		route.writeError(w, 502, errTypeServer, "upstream_error", "", "Engine WebSocket upgrade failed.")
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", target.address+route.path+"?"+url.Values{"model": {id}}.Encode(), nil)
+	if err != nil {
+		failed()
+		return
+	}
+	key := r.Header.Get("Sec-WebSocket-Key")
+	req.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key}}
+	target.authorize(req.Header)
+	transport := rt.transport.Clone()
+	transport.ResponseHeaderTimeout = 10 * time.Second
+	if remote != nil {
+		transport.ResponseHeaderTimeout += rt.sched.cfg.LoadTimeout
+	}
+	transport.MaxResponseHeaderBytes = 32 << 10
+	defer transport.CloseIdleConnections()
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		if remote != nil && ctx.Err() == nil {
+			rt.cluster.drop(remote)
+		}
+		failed()
+		return
+	}
+	closeBackend := sync.OnceFunc(func() { _ = resp.Body.Close() })
+	defer closeBackend()
+	// Preserve actionable worker admission errors without exposing a raw
+	// upstream body, session credentials or untrusted response headers.
+	if remote != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+		switch resp.StatusCode {
+		case http.StatusBadRequest:
+			route.writeError(w, 400, errTypeInvalidRequest, "unsupported_endpoint", "model", "Worker does not support Realtime.")
+		case http.StatusConflict, http.StatusNotFound:
+			route.writeError(w, resp.StatusCode, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
+		case http.StatusTooManyRequests:
+			route.writeAcquireError(w, entry, ErrQueueFull)
+		case http.StatusServiceUnavailable:
+			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The worker could not serve this model.")
+		case http.StatusGatewayTimeout:
+			route.writeAcquireError(w, CatalogEntry{PublicID: id}, ErrLoadTimeout)
+		default:
+			failed()
+		}
+		return
+	}
+	backend, ok := resp.Body.(io.ReadWriteCloser)
+	digest := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	accept := base64.StdEncoding.EncodeToString(digest[:])
+	if !ok || ctx.Err() != nil || rt.shutdown.Err() != nil || resp.StatusCode != 101 ||
+		!websocketToken(resp.Header, "Connection", "upgrade") || len(resp.Header.Values("Upgrade")) != 1 || !strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") ||
+		len(resp.Header.Values("Sec-WebSocket-Accept")) != 1 || resp.Header.Get("Sec-WebSocket-Accept") != accept ||
+		len(resp.Header.Values("Sec-WebSocket-Protocol")) != 0 || len(resp.Header.Values("Sec-WebSocket-Extensions")) != 0 {
+		failed()
+		return
+	}
+	client, buffer, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		failed()
+		return
+	}
+	// Preserve already-buffered client frames. A blocked writer is interrupted
+	// on either peer's EOF, cancellation, or router shutdown, even after hijack.
+	closeBoth := sync.OnceFunc(func() { _ = client.Close(); closeBackend() })
+	defer closeBoth()
+	interrupt := context.AfterFunc(ctx, closeBoth)
+	defer interrupt()
+	if ctx.Err() != nil || rt.shutdown.Err() != nil {
+		return
+	}
+	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := buffer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"); err != nil || buffer.Flush() != nil {
+		return
+	}
+	_ = client.SetDeadline(time.Time{})
+	w.status = 101
+	w.metrics.streams.Add(1)
+	// A peer can half-close after its Close frame. Give the other direction
+	// a bounded opportunity to return the final frame before closing both.
+	relay := func(dst io.Writer, src io.Reader) {
+		if _, err := io.Copy(dst, src); err == nil {
+			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
+				time.AfterFunc(time.Second, closeBoth)
+				return
+			}
+		}
+		closeBoth()
+	}
+	done := make(chan struct{})
+	// Drain only the bytes buffered by net/http, then read the hijacked
+	// connection directly. Its HTTP reader cancels the request on read EOF,
+	// which would discard the engine's reply to a TCP half-close.
+	incoming := io.MultiReader(io.LimitReader(buffer.Reader, int64(buffer.Reader.Buffered())), client)
+	go func() { defer close(done); relay(backend, incoming) }()
+	relay(client, backend)
+	<-done
+}

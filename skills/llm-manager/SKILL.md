@@ -1,36 +1,26 @@
 ---
 name: llm-manager
 description: >
-  Set up, configure, operate and troubleshoot llm-manager (`llmmgr`), the
-  package manager and runtime orchestrator for LLM inference engines and
-  models. Use when working with the `llmmgr` CLI: installing engines,
-  pulling/importing GGUF or safetensors models, managing the router catalog
-  (`llmmgr catalog`), runtime profiles, aliases, and running or querying the
-  OpenAI-compatible router (`llmmgr serve`: /v1/models, /v1/chat/completions,
-  /v1/completions, /v1/embeddings, /v1/images/generations, /healthz,
-  /metrics). Trigger on tasks like "serve a model with llmmgr", "add a model
-  to the router", "install an inference engine", or "llmmgr serve returns
-  503/404/401".
+  Install, configure and troubleshoot llm-manager (llmmgr). Use for engine
+  installation, external engine selection, model downloads and imports, runtime profiles, catalog
+  management, local inference and router API discovery, including OpenAI
+  Responses, Anthropic Messages, reranking, audio, Realtime, image routes
+  and multi-server cluster setup, placement and troubleshooting.
 ---
 
 # llm-manager (`llmmgr`) agent skill
 
 `llmmgr` manages **engines** (llama.cpp, ik_llama.cpp, mistral.rs, vllm, …) and
-**models** (GGUF, safetensors) as verified packages, then runs them:
-foreground via `llmmgr run`, or multi-model OpenAI-compatible HTTP via
-`llmmgr serve`. Note: `vllm` (`managed-python`) is **opt-in** — `--engine auto`
-skips it; select it explicitly with `--engine vllm` or `--engine-policy vllm`.
-Engines are supervised subprocesses serving HTTP on ephemeral
-loopback ports; the router proxies OpenAI-shaped requests to them. All local
-state is five JSON files under `~/.local/state/llm-manager/` (never an
-embedded DB); config is TOML under `~/.config/llm-manager/`.
+**models** (GGUF, safetensors). Use `llmmgr run` for foreground inference
+or serve multiple catalog entries through the router with
+`llmmgr serve`. The router forwards requests to supervised engines on loopback
+ports. For `run`, `bench` and the router, select managed Python vLLM explicitly
+with `--engine vllm` or `--engine-policy vllm`.
 
-**Machine-readable surface:** `list`, `inspect`, `ps`, `search`, `quants`,
-`catalog list`, `profile list`, `bench list`, `engine list`, `engine
-recipes`, `engine install-prebuilt`, `engine build`, `engine export`,
-`engine import`, `import --scan`, `bench`, `optimize` all accept `--json`
-(indented JSON on stdout; progress always on stderr). Prefer `--json` for
-every agent decision.
+Prefer `--json` where supported (see `references/cli-reference.md`). For
+measured engine and settings comparisons use `llm-manager-tune` if available.
+`optimize --engine auto` tries installed managed builds only. Keep `--save-profile`
+out of JSON pipelines because it prints a confirmation before the report.
 
 ## Quick-start decision tree
 
@@ -40,10 +30,13 @@ Goal?
 │   ├─ Linux/macOS binary  → scripts/install.sh one-liner (README "Install")
 │   ├─ Nix                 → nix run github:mavericm1/llm-manager -- --help
 │   └─ Docker              → docker pull ghcr.io/mavericm1/llm-manager:latest
+├─ Use a custom local HTTP server
+│   ├─ Inspect: `llmmgr engine external list --json`
+│   └─ Preview: `llmmgr engine external explain <name> <local-ref> --json`
 ├─ No engine installed yet
-│   ├─ Easiest: just `llmmgr run <model-ref>` — cold-start auto-installs the
-│   │   best matching embedded prebuilt recipe (run/bench only; serve never)
-│   └─ Explicit: `llmmgr engine recipes` → `llmmgr engine install-prebuilt
+│   ├─ `llmmgr run <model-ref>` can pull weights, install a compatible
+│   │   engine and start it, even with `--explain`
+│   └─ Explicit: `llmmgr engine recipes --no-sync` → `llmmgr engine install-prebuilt
 │       <name>/<variant> --activate`
 ├─ Get a model
 │   ├─ From Hugging Face: `llmmgr search <query> --json` →
@@ -53,24 +46,30 @@ Goal?
 ├─ Expose models on the router  ← the core workflow, see below
 │   ├─ One-shot: `llmmgr import --scan <dir> --catalog`
 │   └─ Fine-grained: `llmmgr catalog add <id> <ref> [--engine-policy … --ctx …]`
+├─ Route across hosts → `llmmgr cluster status --json` on each running node
 ├─ Run / serve
 │   ├─ Single model, foreground: `llmmgr run <ref> [--profile p] [--explain]`
-│   └─ Multi-model HTTP: `llmmgr serve [--host --port --max-loaded --api-key]`
+│   └─ Multi-model HTTP: `llmmgr serve --standalone --host 127.0.0.1 --port 8080`
 └─ Something is wrong → `llmmgr ps --json`, `llmmgr logs`, `llmmgr inspect
     <ref> --json`, router 503/404 bodies (see references/router-api.md)
 ```
 
 ## Core workflow: catalog → per-model settings → `llmmgr serve`
 
-The router serves **exactly** the entries in the downloadable-model catalog
-(`downloadableModels.json`, managed only via `llmmgr catalog …` or
-`llmmgr import --catalog`). A model is served when: (1) it has a catalog
-entry with `router_exposed = true`, (2) its model set is present locally
-(`llmmgr list --json`), and (3) a compatible engine is installed
-(`llmmgr engine list --json`). The router **never downloads** anything:
-missing pieces keep the entry visible on `GET /v1/models` with
-`"status": "missing"` and inference answers **503** with an actionable
-reason.
+In standalone mode only entries with `router_exposed = true` appear on the router.
+Provision the local model and a compatible engine first (`llmmgr list --json`,
+`llmmgr engine list --json`). The router never downloads missing components.
+Standalone routers and workers show unprovisioned entries as `missing`
+and return HTTP 503. Masters combine eligible offers and hide ambiguous
+remote IDs. Check [cluster operations](references/cluster.md) for a missing
+ID on a master.
+
+For a user-managed foreground server check `llmmgr engine external validate`
+and inspect its definition with `llmmgr engine external show NAME --json`.
+Use the `llm-manager-external` skill if available for setup. Select it explicitly
+with `--engine external:NAME` on `run`, `bench` or `optimize`, or
+`--engine-policy external:NAME` on `catalog add`. Automatic selection skips
+these definitions. The router starts the configured local executable on demand.
 
 ### Step 1 — provision the model set
 
@@ -79,29 +78,32 @@ Hugging Face:
 ```sh
 llmmgr search qwen3 --limit 5 --json            # find repos (canonical hf: refs)
 llmmgr quants hf:Qwen/Qwen3-8B-GGUF --json      # quants + advisory HOST FIT
-export HF_TOKEN=hf_...                          # only for gated repos
-llmmgr pull hf:Qwen/Qwen3-8B-GGUF:Q4_K_M
+# For gated repos supply HF_TOKEN through the environment.
+llmmgr pull hf:Qwen/Qwen3-8B-GGUF:Q4_K_M --no-companions
 ```
 
-Local files (100% offline; default is a managed symlink, `--copy` copies):
+For local files choose one import method. The default creates a managed
+symlink. Use `--copy` for independent copies. Check existing IDs with
+`llmmgr catalog list --json` before using `--catalog` or `catalog add`.
+Both replace the entire entry at a matching ID, including custom settings.
 
 ```sh
 llmmgr import ./model.gguf --alias mymodel --catalog          # single GGUF
 llmmgr import ./model.gguf --mmproj ./mmproj.gguf --alias mymodel --catalog  # vision
 llmmgr import ./safetensors-dir --catalog                      # snapshot dir
+llmmgr import --scan ~/models --dry-run --json                 # preview IDs
 llmmgr import --scan ~/models --catalog --json                 # bulk tree import
 llmmgr list --json                                             # verify sets
 ```
 
-`import --catalog` registers every imported set with `id` = first `--alias`
-(or repo name), `hf_ref` = the set's canonical `local:<repo>@<rev>` source,
-`engine_policy = "auto"`, `router_exposed = true` — serve-ready immediately.
+`import --catalog` uses the first alias or repo name as the ID (the generated
+alias for scans), exposes the entry, and sets `engine_policy = "auto"`.
 
 ### Step 2 — register / tune the router catalog entry
 
 ```sh
-# From an already-imported model (alias or digest prefix resolves to its
-# canonical ref; quant defaults to the set's quant):
+# Choose either source for qwen3-8b. An imported alias or digest prefix resolves to its
+# canonical ref. The quant defaults to the set's quant.
 llmmgr catalog add qwen3-8b mymodel
 
 # Straight from the Hub (no local set yet — pull first or serve 503s):
@@ -111,7 +113,7 @@ llmmgr catalog add qwen3-8b hf:Qwen/Qwen3-8B-GGUF:Q4_K_M
 # --profile persists a normalized runtime_options record + fingerprint):
 llmmgr catalog add coder mymodel --engine-policy "llama.cpp/prebuilt-cuda12" \
   --ctx 16384 --gpu-layers -1 --slots 4 \
-  --extra-arg --no-mmap --profile coder-fast
+  --extra-arg=--no-mmap
 
 # Vision model: import with --mmproj, then request vision at catalog time:
 llmmgr catalog add vision-model mymodel --vision
@@ -126,27 +128,26 @@ llmmgr catalog add private-model hf:org/repo:Q4_K_M --no-router
 llmmgr catalog list --json
 ```
 
-Exact flags on `catalog add`: `--quant`, `--revision`, `--description`,
-`--engine-policy` (`auto` | `<family>` | `<family>/<variant>`),
+`catalog add` accepts `--quant`, `--revision`, `--description`,
+`--engine-policy` (`auto` | `<family>` | `<family>/<variant>` | `external:<name>`),
 `--capabilities` (informational slug list), `--no-router`, `--profile <name>`,
 plus the shared runtime flags `--ctx`, `--threads`, `--gpu-layers` (-1 = all,
-0 = CPU only), `--flash-attention[=true|false]`, `--slots`, `--batch`,
+0 = CPU only), `--flash-attention` or `--flash-attention=false`, `--slots`, `--batch`,
 `--kv-cache-type-k`, `--kv-cache-type-v` (f32|f16|bf16|q8_0|q5_1|q5_0|q4_1|
 q4_0|iq4_nl), `--embeddings`, `--vision`, `--spec-type`, `--draft-model`,
-`--extra-arg <arg>` (repeatable).
-There is no separate `--engine`/`--variant` pair on `catalog add` — engine
-and variant are both expressed through `--engine-policy "<family>/<variant>"`.
+`--extra-arg <arg>` (repeatable). For named external engines check the
+specific options with `engine external explain` first. Arbitrary extra
+arguments, KV types and explicit flash attention off are unsupported.
 
-Reference forms accepted by `catalog add <id> <ref>`:
+`catalog add <id> <ref>` accepts
 `hf:<org>/<repo>[:<quant>][@<rev>]`, `local:<repo>[:<quant>][@<rev>]`,
-`sha256:<64-hex set digest>`, or the **alias / digest prefix of an imported
-local model** (resolved to its canonical source ref).
+`sha256:<64-hex set digest>`, or the **alias / digest prefix of a local model** (resolved to its canonical source ref).
 
 ### Step 3 — per-model runtime settings (profiles, aliases)
 
 Named runtime profiles (`~/.config/llm-manager/profiles.toml`) bundle the
-same runtime options for reuse across `run`, `bench`, `optimize` and
-`catalog add`:
+same runtime options. Select them with `--profile` for `run`, `bench` and
+`catalog add`, or `--profiles` for `optimize`.
 
 ```sh
 llmmgr profile set coder-fast --ctx 16384 --threads 8 --gpu-layers -1 \
@@ -155,85 +156,89 @@ llmmgr profile set coder-fast --ctx 16384 --threads 8 --gpu-layers -1 \
 llmmgr profile list --json
 llmmgr profile show coder-fast
 llmmgr run mymodel --profile coder-fast        # explicit flags override it
-llmmgr profile rm old-profile
 ```
 
 `profile set` has **REPLACE semantics** — flags not passed reset that field
-to the engine default; re-pass every field you want to keep.
+to the engine default. Re-pass every field you want to keep.
 
-CLI aliases (`~/.config/llm-manager/aliases.toml`) map short names to Hub
-refs — edit via the file or use `--alias` at import time (repeatable). Alias
-names are safe path segments; `hf_ref` must start with `hf:` and `quant`
-must be lowercase.
+Use `aliases.toml` for short names pointing to Hub references. Import
+`--alias` adds a local lookup name to the model set. The catalog ID is the
+public name clients send to the router.
 
-Precedence (lowest → highest): defaults → named profile → catalog
-`runtime_options` → explicit CLI flags.
+Explicit runtime flags override profile settings. `catalog add --profile`
+stores a snapshot. After editing a profile, re-add the entry with all desired
+flags and reload the router to apply the change.
 
 ### Step 4 — start the router and verify
 
 ```sh
-llmmgr serve --host 127.0.0.1 --port 8080 --max-loaded 1
-# Tuning knobs (flags win over config.toml [router]):
-#   --idle-ttl 10m         unload idle engines (config: router.idle_ttl_seconds, default 300s)
-#   --max-loaded 2         concurrent resident models (reservation-backed, >= 1)
-#   --placement-policy single-first|tensor-split|cpu-only   multi-GPU placement
-#   --api-key "$KEY"       bearer auth; LLMMGR_API_KEY env also works;
-#                          NON-LOOPBACK BINDS REQUIRE A KEY (bind policy)
-#   --load-timeout 5m      cold-load wait per request (default 3m, then 504)
-#   --max-queue 64         admission queue depth (default 32, then 429)
-#   --max-body-mb 32       per-request body limit (default 16 MiB, then 413)
+llmmgr catalog list --endpoints --json   # local POST paths per exposed ID
+llmmgr catalog list --operations --json  # non-POST, e.g. GET /v1/realtime
+llmmgr serve --standalone --host 127.0.0.1 --port 8080 --max-loaded 1
+```
 
-curl -fsS http://127.0.0.1:8080/healthz                      # always open, no auth
-curl -fsS http://127.0.0.1:8080/v1/models                    # + -H "Authorization: Bearer $KEY"
+In another terminal check the running router. This example assumes a
+keyless loopback server. When a key is configured add
+`-H "Authorization: Bearer $LLMMGR_API_KEY"` to protected calls, using
+the configured key. Only the two Anthropic routes also accept `x-api-key`.
+Send one credential header per request.
+
+```sh
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/v1/models
+```
+
+Check the exact catalog ID, status and advertised routes. The CLI resolves
+local files, so the running router may differ until reloaded. Check each
+required path in `endpoints`, including `/v1/responses`, `/v1/messages` and
+`/v1/messages/count_tokens` independently. Check `operations` for Realtime.
+Support depends on the engine build and workload. Catalog capability tags
+cannot enable a route.
+
+For a model advertising `/v1/chat/completions`, test generation with its
+public ID. The first call may cold-load the engine.
+
+```sh
 curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen3-8b","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-Verify the full chain end-to-end:
+After catalog or external definition changes, send `kill -HUP "$serve_pid"` to the verified
+`llmmgr serve` process and check `/v1/models` again. A rejected reload
+leaves the previous catalog active.
 
-1. `llmmgr catalog list --json` — entry present, `router_exposed: true`,
-   expected `engine_policy` / `runtime_options`.
-2. `curl /v1/models` — entry present; `"status": "ready"` (or `loading` /
-   `unloaded` on demand). `"missing"` → fix the 503 reason from an inference
-   attempt or the `serve` startup log (`missing: <reason>`).
-3. Chat completion above — first request cold-loads the engine (may take up
-   to `--load-timeout`); `"model"` must be the **catalog id** exactly.
+See `references/router-api.md` for examples, errors and troubleshooting.
 
-After changing the catalog while `serve` runs, hot-reload without restart:
+## Operating precautions
 
-```sh
-llmmgr catalog add new-model mymodel   # or catalog rm / re-add with new opts
-kill -HUP "$(pgrep -f 'llmmgr serve')" # atomic catalog swap; invalid reloads
-                                       # keep the previous catalog active
-```
-
-Full endpoint/auth/error/troubleshooting detail: `references/router-api.md`.
-
-## Safety rules (non-negotiable)
-
-1. **Never hand-edit the five JSON state files** under
-   `~/.local/state/llm-manager/` while `llmmgr` is running (or at all when a
-   CLI command exists). They are written atomically under per-file `flock`;
-   use `llmmgr catalog/profile/engine/import/rm …` instead. Read-only
-   inspection (`cat`, `jq`) is fine.
+1. Use the CLI to change managed JSON state under
+   `~/.local/state/llm-manager/` so writes stay atomic and locked.
+   Read-only inspection with `cat` or `jq` is fine.
 2. **Never edit `AGENTGUIDE.md` or `ARCHITECTURE.md`** — frozen, SHA-256
    guarded by `nix flake check` and a pre-commit hook.
 3. **`git add` new files BEFORE any Nix command** (`nix build`,
    `nix flake check`, `nix develop`) — flakes only see tracked files.
-4. **Secrets:** `HF_TOKEN` and the router API key live only in the
-   environment (`--api-key` / `LLMMGR_API_KEY` / `LLMGR_ROUTER_API_KEY`);
-   never write them into config, state, logs or commit them. `config.toml`
-   carries env var *names* only (`download.token_env`, `router.api_key_env`).
+4. Keep `HF_TOKEN` in the environment. Router keys and cluster tokens may
+   also come from private `credentials.toml` (mode `0600`). Keep secrets
+   out of `config.toml`, state, logs and commits.
 5. **`config.toml` rejects unknown keys loudly** — verify key names against
    `references/config-and-state.md` before editing.
-6. **The router never downloads.** Provision models (`pull`/`import`) and
-   engines (`engine install*` / cold-start `run`) before expecting `serve` to
-   work; only `run`/`bench` acquire.
-7. Non-loopback `serve` binds **require** a bearer API key — the process
-   refuses to bind otherwise (by design, not a bug to work around).
-8. Run repo verification with Nix only: `nix flake check`,
-   `nix develop --command go test ./...` (AGENTGUIDE.md §2).
+6. Review the executable and arguments of any external definition before
+   starting it. Validation alone does not verify provenance.
+7. Non-loopback binds require an API key. Network clusters also need a
+   separate shared token and an encrypted private network.
+8. For repository work follow `AGENTGUIDE.md`. Verify with `nix flake check`
+   and `nix develop --command go test ./...`.
+
+## Serve across machines
+
+Use [cluster operations](references/cluster.md) for role selection, credentials
+and diagnostics. The master uses `--cluster-master` and workers use
+`--join URL`. Check `llmmgr cluster status --json` locally on each host.
+Use the master's `models[].ready` for residency. A shared ID requires matching
+model content and compatible settings. For older builds check `serve --help`
+before using cluster flags or adding `[cluster]` to strict TOML.
 
 ## Common change workflows
 
@@ -243,20 +248,22 @@ Full endpoint/auth/error/troubleshooting detail: `references/router-api.md`.
 | Change a model's ctx / GPU layers / args | `llmmgr catalog add <id> <same-ref> --ctx N --gpu-layers N …` (re-add replaces the entry) → `kill -HUP` |
 | Stop serving a model but keep files | `llmmgr catalog rm <id>` (or re-add with `--no-router`) → `kill -HUP` |
 | Reuse runtime settings across models | `llmmgr profile set <name> …` then `--profile <name>` on `run`/`bench`/`catalog add` |
-| Switch engine for a model | `llmmgr catalog add <id> <ref> --engine-policy "<family>/<variant>"` → `kill -HUP`; install the engine first (`llmmgr engine install-prebuilt …`) |
-| Advertise vision (multimodal) | import with `--mmproj`, then `catalog add <id> <ref> --vision`; `/v1/models` then shows `multimodal` + image input modality |
+| Switch managed engine for a model | `llmmgr catalog add <id> <ref> --engine-policy "<family>/<variant>"` → `kill -HUP`; install the engine first (`llmmgr engine install-prebuilt …`) |
+| Advertise vision (multimodal) | for GGUF import with `--mmproj`, then `catalog add <id> <ref> --vision`; `/v1/models` then shows `multimodal` + image input modality |
 | Free disk | `llmmgr rm <model-ref> --yes`; `llmmgr engine prune`; `llmmgr logs prune` |
 | Pin an engine against updates | `llmmgr engine pin <name> <variant> <digest>`; undo: `unpin`; recover: `rollback <name> <variant>` |
-| Diagnose a failing model | `llmmgr ps --json` → `llmmgr logs <instance> --tail 200000` → `llmmgr inspect <ref> --json` → `run <ref> --explain` |
+| Diagnose a failing model | `llmmgr ps --json` → `llmmgr logs <instance> --tail 200000` → `llmmgr inspect <ref> --json` → `llmmgr run <ref> --explain` only if launching the engine is intended |
 
 ## References (load on demand)
 
-- `references/cli-reference.md` — every verified command, subcommand and
-  flag (install, engine, model, catalog, profile, run, serve, ps, logs,
-  bench, optimize, tui) with `--json` notes.
-- `references/config-and-state.md` — exact `config.toml` / `aliases.toml` /
-  `profiles.toml` schemas, the `downloadableModels.json` entry schema, XDG
-  paths and the five JSON state files.
+- `references/cli-reference.md` — command, subcommand and
+  flag details (install, engine, model, catalog, profile, run, serve, ps, logs,
+  cluster status, bench, optimize, tui) with `--json` notes.
+- `references/config-and-state.md` — `config.toml`, `aliases.toml`,
+  `profiles.toml`, `credentials.toml`, `external-engines.toml`, the
+  `downloadableModels.json` entry schema, XDG paths and JSON state files.
+- `references/cluster.md` — master and worker setup, membership, replica
+  identity, placement, conflict diagnosis and safe retries.
 - `references/router-api.md` — `llmmgr serve` endpoints, request/response
   curl examples, auth, model naming, status/capability semantics, error
   mapping and troubleshooting.

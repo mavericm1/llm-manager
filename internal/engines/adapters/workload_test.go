@@ -369,3 +369,40 @@ func TestResidencyKeyDistinctness(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkloadValidate_SafetensorsVisionWithoutMMProj(t *testing.T) {
+	// Native safetensors vision workload without mmproj must validate (M8).
+	w := testWorkload()
+	w.ModelSet.Format = "safetensors"
+	w.Members = []ResolvedMember{
+		{Role: RoleWeights, RelativePath: "model.safetensors", AbsPath: "/models/vl/model.safetensors", Size: 1024, SHA256: hex64(0x21)},
+		{Role: RoleConfig, RelativePath: "config.json", AbsPath: "/models/vl/config.json", Size: 64, SHA256: hex64(0x22)},
+	}
+	w.Options.Vision = true
+	if err := w.Validate(); err != nil {
+		t.Fatalf("safetensors vision workload without mmproj rejected: %v", err)
+	}
+
+	caps := Capabilities{
+		Formats:        []string{"safetensors"},
+		SupportsVision: true,
+	}
+	if err := caps.ValidateWorkload(w); err != nil {
+		t.Fatalf("Capabilities.ValidateWorkload rejected safetensors vision without mmproj: %v", err)
+	}
+
+	capsNoVision := Capabilities{
+		Formats:        []string{"safetensors"},
+		SupportsVision: false,
+	}
+	if err := capsNoVision.ValidateWorkload(w); err == nil {
+		t.Fatal("Capabilities.ValidateWorkload accepted safetensors vision on engine without vision support")
+	}
+
+	// GGUF vision workload without mmproj must still be rejected.
+	gguf := testWorkload()
+	gguf.Options.Vision = true
+	if err := gguf.Validate(); err == nil {
+		t.Fatal("GGUF vision workload without mmproj was unexpectedly accepted")
+	}
+}

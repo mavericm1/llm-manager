@@ -1,6 +1,6 @@
 # llm-manager (`llmmgr`)
 
-Run local models from a terminal or serve several models through one OpenAI-compatible endpoint. The CLI and terminal UI share model storage, engine selection and process supervision. Use `--explain` to see why an engine was selected.
+Run local models from a terminal or serve several models through one router with OpenAI and Anthropic APIs. The CLI and terminal UI share model storage, engine selection and process supervision. Use `--explain` to see why an engine was selected.
 
 ## Install
 
@@ -20,7 +20,7 @@ Run in an empty directory. Set `VERSION` to the desired release tag.
 
 ```sh
 set -eu
-VERSION=${VERSION:-v0.5.7}
+VERSION=${VERSION:-v0.6.0}
 asset="llmmgr-$VERSION-linux-x86_64.tar.gz"
 base="https://github.com/mavericm1/llm-manager/releases/download/$VERSION"
 curl -fsSLO "$base/$asset"
@@ -75,7 +75,7 @@ On a fresh host, `run` can download a compatible verified engine. It prints the 
 
 ### Model compatibility
 
-Choose engines that load your GGUF files or Hugging Face safetensors snapshots directly. Check `llmmgr engine recipes` for available builds and the [backend audit](docs/evidence/engine-backend-audit.md) for other upstream options. Engine-specific model packs are outside llmmgr's scope. The [model format research](docs/evidence/pack-models.md) explains why.
+Choose engines that load your GGUF files or Hugging Face safetensors snapshots directly. Check `llmmgr engine recipes` for available builds and the [backend checks](docs/evidence/engine-qualification.md#backend-checks) for other upstream options. Engine-specific model packs are outside llmmgr's scope. See [model portability](docs/evidence/engine-qualification.md#model-portability) for details.
 
 **Copying a catalog entry** keeps the same model files and runtime settings. Select an engine that supports the model's format and architecture. A mismatch warning leaves the entry saved for editing.
 
@@ -100,6 +100,14 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 
 These commands assume loopback defaults with no configured API key. The router only serves exposed catalog entries. Provision models and engines before serving. See [operations](docs/operations.md) for authentication, reloads and monitoring.
 
+See the [endpoint coverage table](docs/evidence/endpoint-coverage.md) for reranking, transcription, speech, Realtime, raw completion, infill and SD.cpp WebUI support.
+
+For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the model's `endpoints` in `GET /v1/models`. Each route requires native support in the selected local engine. See [curl, Codex CLI, Claude Code and SDK examples](docs/native-apis.md) and the [engine compatibility matrix](docs/engine-native-matrix.md).
+
+### Serve across machines
+
+Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. For LAN use, configure a shared cluster token, separate router API keys and reachable bind addresses in **Config → C**. You can also use [credentials.toml](docs/configuration.md#credentialstoml) or environment variables. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
+
 ## Terminal UI
 
 Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).
@@ -112,7 +120,9 @@ Use `llmmgr engine recipes` to see host compatibility for the recipes embedded i
 
 [vLLM](docs/engines.md#vllm) supports local safetensors snapshots by explicit selection with `--engine vllm`. The manager downloads a private Python runtime and verified wheels on first install. Recipes cover Linux CPU, CUDA, ROCm, Intel XPU and Apple Silicon CPU and Metal.
 
-[Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
+[External inference engines](docs/external-engines.md) let `llmmgr` start and supervise your own local foreground HTTP server. Define it in `~/.config/llm-manager/external-engines.toml` or in the TUI's **Engines → External** view. For a definition named `my-llama`, preview the launch without executing the binary using `llmmgr engine external explain my-llama mymodel`. Select it with `--engine external:my-llama` for `run`, `bench` or `optimize`. For `serve`, use `catalog add` with `--engine-policy external:my-llama`. Automatic selection skips external engines.
+
+[Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [External engines](docs/external-engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
 
 ## How it works
 
@@ -134,7 +144,7 @@ flowchart LR
 ## Documentation
 
 - [Quickstart and build walkthrough](docs/quickstart.md) · [CLI reference](docs/cli.md) · [Terminal UI guide](docs/tui.md) · [Docker guide](docs/docker.md)
-- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm) · [Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
+- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm) · [External engines](docs/external-engines.md) · [Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
 - [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Changelog](CHANGELOG.md) · [Agent skills](skills/README.md) · [Evidence reports](docs/evidence/README.md)
 
 ## Contributing

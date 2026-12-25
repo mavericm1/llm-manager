@@ -1,35 +1,44 @@
-# Agent Skills for `llmmgr`
+# Agent skills for `llmmgr`
 
-This directory contains **Agent Skills** — self-contained instruction bundles
-that let AI coding agents (OpenCode, Claude Code, and any agent that follows
-the [Agent Skills `SKILL.md` standard](https://agentskills.io)) install,
-configure, operate and troubleshoot **llm-manager** (`llmmgr`) correctly the
-first time.
+| Skill | When to use it |
+| --- | --- |
+| [llm-manager](llm-manager/SKILL.md) | Install engines, manage models, configure profiles and operate or troubleshoot the router. Includes [CLI](llm-manager/references/cli-reference.md), [configuration](llm-manager/references/config-and-state.md) and [router API](llm-manager/references/router-api.md) references. |
+| [llm-manager-external](llm-manager-external/SKILL.md) | Connect a custom local HTTP server, check its launch arguments without starting it and verify its catalog routes. Includes a [CPU llama-server example](llm-manager-external/assets/local-cpu.toml). |
+| [llm-manager-tune](llm-manager-tune/SKILL.md) | Compare engines and runtime settings for a model on this host. Verify output quality, latency and memory before recommending a command. Includes an optional Python 3 chat probe. |
 
-Every command, flag, config key, state-file field and HTTP endpoint documented
-here was verified against the actual source code (`cmd/llmmgr/`,
-`internal/config/`, `internal/router/`, `internal/store/`) — not guessed.
+## Diagnose a cluster
 
-## What's included
+> Use $llm-manager to check why my worker shows a model that the master
+> does not list. Inspect registration, model conflicts and placement before
+> changing anything.
 
-```text
-skills/
-├── README.md                     ← this file
-└── llm-manager/
-    ├── SKILL.md                  ← the skill: quick-start decision tree,
-    │                               catalog → profile → serve workflows,
-    │                               --json recipes, safety rules
-    └── references/               ← loaded on demand to keep SKILL.md crisp
-        ├── cli-reference.md      ← every verified CLI command, subcommand
-        │                           and flag (esp. --json / non-interactive)
-        ├── config-and-state.md   ← config.toml, aliases.toml, profiles.toml,
-        │                           downloadableModels.json schema, XDG paths,
-        │                           the five JSON state files
-        └── router-api.md         ← llmmgr serve endpoints, curl examples,
-                                    auth, model naming, troubleshooting
-```
+See [cluster operations](llm-manager/references/cluster.md) and the
+[setup guide](../docs/cluster.md) for llmmgr 0.6.0 and later.
 
-## How to install / link the skill for your agent
+## Try an external engine
+
+> Use $llm-manager-external to check my local-cpu definition with my GGUF
+> model at 4096 context. Show the launch arguments without starting the server.
+
+See the [external engine guide](../docs/external-engines.md) for Python
+environments, GPU placement and other example definitions.
+
+## Try the tuning skill
+
+> Use $llm-manager-tune to find the fastest engine for my local Qwen model at
+> 8192 context on this machine. Compare against my current profile, keep
+> 2 GiB of VRAM free and leave my configuration unchanged.
+
+The agent needs access to `llmmgr`, the model and compatible engines on the
+target host. Results apply to the tested hardware, model files and workload.
+
+## Project discovery
+
+The repository links all three skills from `.agents/skills/` for agents that
+discover project skills there. The source files live under `skills/`.
+For other agents, run the commands below from the repository root.
+Substitute `llm-manager-external` or `llm-manager-tune` for `llm-manager` in both
+the source and destination to link another skill.
 
 ### OpenCode
 
@@ -64,19 +73,13 @@ ln -sfn "$(pwd)/skills/llm-manager" ~/.claude/skills/llm-manager
 
 ### Any other agent
 
-Point the agent directly at the skill file:
+Point the agent at the chosen `SKILL.md` and keep its sibling resources
+together. Each skill can be used independently.
 
-```text
-Read and follow skills/llm-manager/SKILL.md — it is the operating guide for
-the llmmgr CLI in this repository. Load the files under
-skills/llm-manager/references/ when you need exact CLI flags, config schemas
-or router API details.
-```
+## Maintenance
 
-## Conventions
-
-- `SKILL.md` follows the Agent Skills standard: YAML frontmatter with `name`
-  and `description`, then task-oriented instructions. It is intentionally
-  compact; the three `references/*.md` files carry the exhaustive detail.
-- When this repository changes, re-verify the skill against
-  `llmmgr <command> --help` and the source before trusting it.
+When the CLI changes, check examples against command help and source in
+`cmd/llmmgr/`. Verify measurements against `internal/bench/` and router
+discovery against `internal/router/routes.go`.
+Run the offline chat probe tests with
+`nix develop --command python3 -m unittest discover -s tests/skills`.

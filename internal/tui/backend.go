@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -119,9 +120,18 @@ type Service struct {
 	// nvidia-smi/vulkaninfo per catalog entry.
 	prober *hwdetect.Prober
 
-	// mu guards the mutable in-memory Config, Aliases, path layouts and
-	// the store manager (SetAlias / SaveConfig / ReloadConfig rebuild
-	// them after an atomic save).
+	// externalEngines holds the last valid parsed external-engines.toml
+	// configuration (empty schema-v1 document if absent or never valid).
+	// externalEnginesErr records the latest validation/read error when the
+	// file on disk is invalid without blocking TUI startup. Guarded by mu.
+	externalEngines    config.ExternalEnginesConfig
+	externalEnginesErr error
+	credentials        config.RouterCredentials
+	credentialsErr     error
+
+	// mu guards the mutable in-memory Config, Aliases, externalEngines,
+	// path layouts and the store manager (SetAlias / SaveConfig /
+	// ReloadConfig / ReloadExternalEngines rebuild them after an atomic save).
 	mu sync.RWMutex
 }
 
@@ -129,6 +139,9 @@ type Service struct {
 // shared store manager is built once so every view sees one consistent
 // state view (the CLI App does the same). The config.toml [paths] storage
 // overrides are applied on top of the XDG base layout immediately.
+// Invalid external-engines.toml never fails TUI startup; the validation error
+// is recorded for display in the Engines tab while preserving an empty valid
+// external config.
 func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Paths.StateHome() == "" || cfg.Paths.LogsDir() == "" {
 		return nil, fmt.Errorf("tui: paths resolve an empty state/logs directory")
@@ -139,15 +152,26 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if cfg.Aliases == nil {
 		cfg.Aliases = config.DefaultAliases()
 	}
+	extCfg, extErr := config.LoadExternalEngines(cfg.Paths.ExternalEnginesFile())
+	if extErr != nil {
+		extCfg = config.DefaultExternalEnginesConfig()
+	}
 	effective := cfg.Paths.ApplyOverrides(cfg.Config.Paths)
-	return &Service{
-		cfg:       cfg,
-		stores:    store.NewManager(effective),
-		dlTracker: download.NewTracker(),
-		basePaths: cfg.Paths,
-		paths:     effective,
-		prober:    hwdetect.NewProber(),
-	}, nil
+	svc := &Service{
+		cfg:                cfg,
+		stores:             store.NewManager(effective),
+		dlTracker:          download.NewTracker(),
+		basePaths:          cfg.Paths,
+		paths:              effective,
+		prober:             hwdetect.NewProber(),
+		externalEngines:    extCfg,
+		externalEnginesErr: extErr,
+	}
+	svc.credentials, svc.credentialsErr = cfg.Paths.LoadCredentials()
+	if extErr != nil {
+		svc.warn("warning: external-engines.toml: %v", extErr)
+	}
+	return svc, nil
 }
 
 // Paths returns the EFFECTIVE XDG layout (the XDG base with the
@@ -233,9 +257,55 @@ func (s *Service) ReloadConfig() error {
 	if err != nil {
 		return err
 	}
+	saved, err := s.cfg.Paths.LoadCredentials()
 	s.mu.Lock()
 	s.applyConfigPaths(cfg)
+	s.credentials, s.credentialsErr = saved, err
 	s.mu.Unlock()
+	return err
+}
+
+func (s *Service) savedCredentials() (config.RouterCredentials, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.credentials, s.credentialsErr
+}
+
+// saveRouterSettings writes the two documents separately. Check for stale
+// edits before replacing credentials and report partial saves explicitly.
+func (s *Service) saveRouterSettings(cfg *config.Config, saved, edited config.RouterCredentials) error {
+	if saved == edited {
+		return s.SaveConfig(cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	paths := s.Paths()
+	if err := func() error {
+		lockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lockFile, err := store.AcquireFileLock(lockCtx, filepath.Join(s.BasePaths().LocksDir(), "credentials.lock"), true)
+		if err != nil {
+			return fmt.Errorf("lock credentials: %w", err)
+		}
+		defer store.ReleaseFileLock(lockFile)
+		current, err := paths.LoadCredentials()
+		if err != nil {
+			return err
+		}
+		if current != saved {
+			return fmt.Errorf("credentials.toml changed · reopen the editor")
+		}
+		return paths.SaveCredentials(edited)
+	}(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.credentials, s.credentialsErr = edited, nil
+	s.mu.Unlock()
+	if err := s.SaveConfig(cfg); err != nil {
+		return fmt.Errorf("credentials saved but config.toml write failed: %w", err)
+	}
 	return nil
 }
 
@@ -250,6 +320,60 @@ func (s *Service) ReloadAliases() error {
 	s.cfg.Aliases = al
 	s.mu.Unlock()
 	return nil
+}
+
+func cloneExternalEnginesConfig(cfg config.ExternalEnginesConfig) config.ExternalEnginesConfig {
+	cp := config.ExternalEnginesConfig{
+		Schema:  cfg.Schema,
+		Engines: make(map[string]config.ExternalEngineConfig, len(cfg.Engines)),
+	}
+	for k, v := range cfg.Engines {
+		cp.Engines[k] = cloneExternalEngineConfig(v)
+	}
+	return cp
+}
+
+// ExternalEngines returns an immutable deep-cloned snapshot of the last valid
+// parsed external-engines.toml configuration.
+func (s *Service) ExternalEngines() config.ExternalEnginesConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneExternalEnginesConfig(s.externalEngines)
+}
+
+// ExternalEnginesErr returns the latest validation/read error for
+// external-engines.toml, or nil when the file is absent or valid.
+func (s *Service) ExternalEnginesErr() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.externalEnginesErr
+}
+
+// ReloadExternalEngines re-reads and validates external-engines.toml from disk.
+// On success it atomically swaps the in-memory configuration and clears any
+// previous error; on error it preserves the last valid configuration and
+// records the validation error.
+func (s *Service) ReloadExternalEngines() error {
+	_, err := s.ReloadExternalEnginesSnapshot()
+	return err
+}
+
+// ReloadExternalEnginesSnapshot re-reads and validates external-engines.toml
+// from disk, swaps the cached snapshot on success (preserving the last valid
+// configuration on error), and returns a single immutable snapshot for the
+// caller to reuse across catalog resolution and registry updates.
+func (s *Service) ReloadExternalEnginesSnapshot() (config.ExternalEnginesConfig, error) {
+	path := s.BasePaths().ExternalEnginesFile()
+	extCfg, err := config.LoadExternalEngines(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.externalEnginesErr = err
+		return cloneExternalEnginesConfig(s.externalEngines), err
+	}
+	s.externalEngines = extCfg
+	s.externalEnginesErr = nil
+	return cloneExternalEnginesConfig(extCfg), nil
 }
 
 // SetRegistryOverrides updates the session registry overrides (the
@@ -301,15 +425,13 @@ func (s *Service) pubkeysSnapshot() []string {
 	return append([]string(nil), s.cfg.Pubkeys...)
 }
 
-// Secrets resolves the HF token and router API key from the configured
-// environment variables. Secrets are NEVER printed or logged; use
-// RedactedSecrets for display.
+// Secrets resolves runtime credentials. Only display RedactedSecrets.
 func (s *Service) Secrets() config.Secrets {
-	s.mu.RLock()
-	tokenEnv := s.cfg.Config.Download.TokenEnv
-	keyEnv := s.cfg.Config.Router.APIKeyEnv
-	s.mu.RUnlock()
-	return config.ResolveSecrets(tokenEnv, keyEnv)
+	cfg := s.GetConfig()
+	saved, _ := s.savedCredentials()
+	secrets := config.ResolveSecrets(cfg.Download.TokenEnv, cfg.Router.APIKeyEnv)
+	secrets.RouterAPIKey = saved.Resolve(cfg.Router, "", "").APIKey
+	return secrets
 }
 
 // RedactedSecrets describes secret presence without revealing values
@@ -422,9 +544,17 @@ func (s *Service) Installer() (*installer.Installer, error) {
 	}, nil
 }
 
-// AdapterRegistry builds the compiled-in adapter registry.
+// AdapterRegistry builds the compiled-in adapter registry augmented with any
+// enabled, valid user-managed external engines from external-engines.toml.
 func (s *Service) AdapterRegistry() *adapters.Registry {
-	return internalapp.DefaultAdapterRegistry()
+	return s.AdapterRegistryForExternal(s.ExternalEngines())
+}
+
+// AdapterRegistryForExternal builds the compiled-in adapter registry augmented
+// with enabled, valid user-managed external engines from a single immutable
+// snapshot of external-engines.toml.
+func (s *Service) AdapterRegistryForExternal(extCfg config.ExternalEnginesConfig) *adapters.Registry {
+	return internalapp.AdapterRegistryWithExternal(extCfg)
 }
 
 // NewSupervisor builds a supervisor over the shared stores with the given
@@ -434,15 +564,20 @@ func (s *Service) NewSupervisor(onState func(adapters.StateEvent)) (*supervisor.
 }
 
 // NewSupervisorWithTimeout builds a supervisor with an explicit startup
-// readiness timeout (0 selects supervisor.DefaultStartupTimeout).
+// readiness timeout (0 selects supervisor.DefaultStartupTimeout without
+// overriding per-adapter defaults such as external health.startup_timeout).
 func (s *Service) NewSupervisorWithTimeout(startupTimeout time.Duration, onState func(adapters.StateEvent)) (*supervisor.Supervisor, error) {
+	var opts []supervisor.Option
+	if startupTimeout > 0 {
+		opts = append(opts, supervisor.WithExplicitStartupTimeout(startupTimeout))
+	}
 	return supervisor.NewSupervisor(supervisor.Config{
 		Paths:          s.effPaths(),
 		Store:          s.Stores(),
 		Registry:       s.AdapterRegistry(),
 		StartupTimeout: startupTimeout,
 		OnStateChange:  onState,
-	})
+	}, opts...)
 }
 
 // DetectHardware probes the host hardware snapshot (ARCHITECTURE.md §8)

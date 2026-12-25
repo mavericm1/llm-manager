@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,12 +38,17 @@ type inferMessage struct {
 // inferModelInfo is one model entry discovered from GET <endpoint>/v1/models.
 type inferModelInfo struct {
 	ID           string
-	Status       string   // e.g. "ready", "unloaded", "loading", "missing" (empty for raw engines)
+	Status       string // e.g. "ready", "unloaded", "loading", "missing" (empty for raw engines)
+	Endpoints    []string
+	Operations   []string
 	Capabilities []string // e.g. ["completion"], ["image_generation"]
 }
 
 // supportsChat reports whether the model can handle /v1/chat/completions.
 func (mi inferModelInfo) supportsChat() bool {
+	if len(mi.Endpoints) > 0 {
+		return slices.Contains(mi.Endpoints, "/v1/chat/completions")
+	}
 	if len(mi.Capabilities) == 0 {
 		return true
 	}
@@ -250,6 +256,7 @@ func (m *Model) applyInferTarget(opt inferTargetOption) {
 func (m *Model) fetchInferModels() tea.Cmd {
 	endpoint := m.infer.endpoint
 	key := m.inferAuthKey()
+	direct := m.infer.useServerKey
 	svc := m.svc
 	return func() tea.Msg {
 		var localModels []store.ModelSet
@@ -261,7 +268,7 @@ func (m *Model) fetchInferModels() tea.Cmd {
 		if endpoint == "" {
 			return inferModelsMsg{localModels: localModels}
 		}
-		models, err := queryOpenAIModels(endpoint, key)
+		models, err := queryOpenAIModels(endpoint, key, direct)
 		return inferModelsMsg{
 			endpoint:    endpoint,
 			models:      models,
@@ -273,7 +280,7 @@ func (m *Model) fetchInferModels() tea.Cmd {
 
 // queryOpenAIModels fetches /v1/models from an OpenAI-compatible server,
 // preserving availability status and capabilities when advertised (router).
-func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
+func queryOpenAIModels(endpoint, apiKey string, direct bool) ([]inferModelInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -284,7 +291,11 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 5 * time.Second}
+	if direct {
+		client = localRouterHTTPClient(5 * time.Second)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -298,6 +309,8 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 		Data []struct {
 			ID           string   `json:"id"`
 			Status       string   `json:"status"`
+			Endpoints    []string `json:"endpoints"`
+			Operations   []string `json:"operations"`
 			Capabilities []string `json:"capabilities"`
 		} `json:"data"`
 	}
@@ -311,6 +324,7 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 				ID:           id,
 				Status:       strings.TrimSpace(item.Status),
 				Capabilities: item.Capabilities,
+				Endpoints:    item.Endpoints, Operations: item.Operations,
 			})
 		}
 	}
@@ -571,6 +585,15 @@ func (m *Model) openInferModelPicker() tea.Cmd {
 		}
 		if info.Status != "" {
 			hint += " · " + info.Status
+		}
+		for _, path := range info.Endpoints {
+			switch path {
+			case "/completion", "/infill", "/v1/audio/transcriptions", "/v1/audio/speech", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens":
+				hint += " · " + strings.TrimPrefix(strings.TrimPrefix(path, "/v1/"), "/")
+			}
+		}
+		if slices.Contains(info.Operations, "GET /v1/realtime") {
+			hint += " · realtime"
 		}
 		actions = append(actions, paletteAction{
 			Title: info.ID,

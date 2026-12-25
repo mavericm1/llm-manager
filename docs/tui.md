@@ -38,9 +38,9 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.5.7  [GPU: …]  ○ SERVE stopped  ● 0 running
+llmmgr 0.6.0  [GPU: …]  ○ SERVE stopped  ● 0 running
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
-[s Start] [S Configure] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
+[s Start] [S Configure] [c Cluster] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
 ██████░░░░░░░░░░ 42% pull org/model [download] 18s · 420 MiB/1 GiB
 ✓ status message, or the contextual key hints of the active tab   [? Help] [: Palette]
@@ -158,7 +158,9 @@ stderr (the alternate screen owns it).
 | Key | Action |
 | --- | --- |
 | `s` | start the router server with the configured bind |
-| `S` | configure & start (every `llmmgr serve` flag) |
+| `S` | configure one launch when stopped, or edit saved defaults while running |
+| `C` | edit saved router and cluster defaults |
+| `c` | open the live cluster monitor |
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
@@ -168,13 +170,24 @@ stderr (the alternate screen owns it).
 | `l` | open the logs tab for the selected instance |
 | `j`/`k` | move the instance selection |
 
-The serve form covers every `serve` flag: host, **tri-state port**
-(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key,
+In the cluster monitor, press `v` to switch between nodes and models. Select
+a row with the mouse or `j` and `k`. Press Enter for details and Esc to go back.
+The master shows heartbeat age, occupied slots, requests, queues and model
+placement. A worker shows its own state and whether registration succeeded.
+See [cluster setup](cluster.md) for network and credential requirements.
+
+The serve form includes cluster role, join URL, host, **tri-state port**
+(`-1` = configured, `0` = ephemeral, `N` = explicit), masked API key and cluster token,
 idle TTL, load timeout, startup timeout, orphan-load grace, min residency,
 max queue, max body MB (the global concurrent body budget follows the
-CLI's 4× rule), max loaded and placement policy. The run form covers every
-`run` flag including `--startup-timeout` and the tri-state `--gpu-layers` /
-`--flash-attention` (unset = engine default).
+CLI's 4× rule), max loaded and placement policy. The Run form includes
+`startup-timeout` and the tri-state `gpu-layers` and `flash-attention` fields
+(unset = engine default).
+
+For external engines, a positive `startup-timeout` in either form overrides
+the [engine readiness deadline](external-engines.md#health-checks). Leaving
+it blank in Run uses the engine deadline. Leaving it blank in Serve inherits
+a positive `router.startup_timeout_seconds` first.
 
 The **Instances (ps)** table unifies three sources: TUI-run engines, the
 router server itself and **external leased processes**. Stopping an
@@ -311,6 +324,8 @@ projector path follows the model if it pointed to the old set's projector.
 Digest pins, other branches, local imports and unrelated quants stay put.
 Resuming an interrupted update shows the catalog confirmation again.
 
+In Catalog, press Enter on an exposed model to inspect resolved POST paths and other operations. The Infer picker highlights extra routes on chat models. Ranking and image-only IDs remain available in Catalog.
+
 ### 4. Infer — interactive chat & streaming inference
 
 Tab 4 (`Infer`, compact label `AI`, `--tab infer|inference|chat`) provides a
@@ -331,18 +346,19 @@ endpoint URL (with optional masked bearer key).
 | `j`/`k`, `g`/`G`, `PgUp`/`PgDn`, `Ctrl+U`/`Ctrl+D` | scroll transcript |
 | `r` | refresh discovered `/v1/models` |
 
-### 5. Engines — installed packages & recipes
+### 5. Engines — installed packages, recipes & external servers
 
 Registry downloads report combined progress for an engine and its companion
 archives. Recipe downloads report each file separately using the HTTP size
 when available. For unknown sizes the progress row shows transferred bytes.
 
-Both views use two rows of clickable commands. Shared controls stay in the
-same positions when you switch views. At 80 columns, shorter labels
-keep every command visible. Press `h` for full descriptions or to reach
-hidden commands on smaller screens. Use `v` / `[` / `]` to switch views.
-Opening the tab or pressing `r` / `F5` reads local data. There is no periodic
-registry check. In either view, `S` writes local recipes to `knownRecipes.json`.
+The Engines tab switches between **Installed engines**, **Recipes**, and
+**External** views using `v` / `[` / `]`. Each view uses two rows of clickable
+commands. Shared controls stay in the same positions when you switch views. At
+80 columns, shorter labels keep every command visible. Press `h` for full
+descriptions or to reach hidden commands on smaller screens. Opening the tab or
+pressing `r` / `F5` reads local data. There is no periodic registry check. In
+managed views, `S` writes local recipes to `knownRecipes.json`.
 
 Press `/` or click **Filter**, type part of a name, variant, backend, version,
 adapter or linkage, then press Enter. Matching ignores case. The filter
@@ -408,10 +424,33 @@ under a different digest does not.
 The status column combines the live badges (`active`, `pinned`, last-known-
 good; revoked wins; staged fallback).
 
+**External engines:**
+
+The **External** view lists operator-defined local HTTP engines from
+`$XDG_CONFIG_HOME/llm-manager/external-engines.toml` with live status badges
+(`available`, `disabled`, `missing`, `invalid`), backend, supported formats,
+and operator-declared capabilities without executing any binary:
+
+| Key | Action |
+|---|---|
+| `n` | add an external engine (also in the command palette `:` / `Ctrl+P` as **Add external engine**, with `custom`, `llama.cpp`, `vllm`, `sglang`, and `mistral.rs` starter presets; saved atomically with `0600` permissions) |
+| `E` | edit the selected external engine (lossless `args` round-trip with no 512-char truncation, preserving advanced TOML sections such as `optional_args`, `defaults`, and `environment`) |
+| `t` | toggle `enabled` / `disabled` for the selected external engine |
+| `Enter` / `i` | inspect full static config, executable SHA-256, operator-declared capabilities & redacted env |
+| `e` | dry-run explain against a local model (command, health probe & scheduling policy) |
+| `r` | reload `external-engines.toml` |
+
+Configured `external:<name>` engines can be selected explicitly in the **Run**,
+**Catalog**, **Bench** (server API), and **Optimize** forms (never auto-selected
+under `auto`, and cannot be combined with `--engine-bin`). See
+[External Inference Engines](external-engines.md).
+
 ### 6. Catalog — the router-allowed model catalog
 
-Saving a model or changing an engine refreshes the catalog and requests a
-hot reload of the managed router. Existing streams continue uninterrupted.
+Saving a catalog entry or activating a managed engine refreshes the catalog
+and requests a hot reload of the managed router. Editing or toggling an
+external definition refreshes the External view. Press `R` on Dashboard or
+Catalog to apply that change to a running router. Existing streams continue.
 Check **engine ver** in the table or open a model for its resolved engine
 and version.
 
@@ -547,19 +586,35 @@ them automatically on launch.
 | --- | --- |
 | `j`/`k`, `g`/`G` | move / top / bottom |
 | `/` | filter by model |
-| `b` | run a benchmark: server-API or `llama-bench` kernel mode, every bench flag (backend, engine/variant/bin, profile, runtime options, prompt/gen tokens, runs, warmup, `--no-save`) |
+| `b` | run a benchmark: server-API or `llama-bench` kernel mode, with engine, profile, runtime settings, prompt/gen tokens, runs, warmup and `--no-save` |
 | `o` | run optimize: goal (`balanced`/`throughput`/`latency`/`memory`), candidate profiles, tokens/runs/warmup, `--save-profile`, `--force` → ranked comparison report |
 | `c` | import a signed community benchmark bundle (bundle + optional Minisign signature) |
 | `Enter` | record detail viewer |
+
+For an external server, enter `external:<name>` in **engine** and leave
+**engine-bin**, **variant** and **llama-bench** empty where shown. Use
+**(any)** or a matching backend. Bench and Optimize require streaming chat
+support and `chat_completions = true`. To override the external startup
+timeout for one measurement, use the CLI's `--startup-timeout`.
 
 ### 10. Config & About
 
 | Key | Action |
 | --- | --- |
+| `C` | save router and cluster defaults for the next start |
+| `c` | open the Dashboard cluster monitor |
 | `e` | edit `config.toml` (every field, validated, atomic save) |
 | `p` | edit storage path overrides (`config.toml [paths]`) |
 | `R` | session registry overrides (`--registry-url` / `--channel` / `--pubkey` equivalents) |
 | `r` | refresh |
+
+Use `C` on Config or Dashboard to edit the masked router API key and cluster
+token. Ctrl+S writes them to [credentials.toml](configuration.md#credentialstoml)
+with owner-only permissions. Clear a field to remove that saved value.
+Environment variables take priority over saved credentials. When stopped,
+Dashboard `S` configures one launch. While running, `S` opens the same
+saved defaults as `C` for the next start. The editor warns when credentials
+are missing for a non-loopback listener or remote master.
 
 The tab shows version/commit/build date, the XDG path layout and the
 **redacted** secrets status (`<set>`/`<unset>` — values are never displayed,
@@ -573,7 +628,8 @@ Every CLI subcommand is reachable from the TUI:
 | --- | --- | --- |
 | `llmmgr version` | Config | view |
 | `llmmgr run <ref>` | Models / Dashboard / Catalog / Aliases | `r` / `n` / `r` (full run form) / `r` |
-| `llmmgr serve` | Dashboard | `s` (defaults), `S` (every flag) |
+| `llmmgr serve` | Dashboard / Config | `s` start, `S` launch options, `C` saved defaults |
+| `llmmgr cluster status` | Dashboard / Config | `c` monitor, `v` nodes or models |
 | interactive chat (`/v1/chat/completions`) | Infer | `i`/`Enter` prompt, `t` target, `m` model, `p` params, `x` abort |
 | `llmmgr search <query>` | Hub | `s` / `/` |
 | `llmmgr quants <ref\|alias>` | Hub / Aliases | `Enter`, `q` / `q`, `Enter` (global rows) |
@@ -586,6 +642,7 @@ Every CLI subcommand is reachable from the TUI:
 | `llmmgr ps` | Dashboard | Instances (ps) table |
 | `llmmgr logs` / `logs rm` / `logs prune` | Logs | `Enter` (also Dashboard `l`), `d` delete, `P` prune |
 | `llmmgr engine list` | Engines | view |
+| `llmmgr engine external list` / `show` | Engines | `v` (external view), `Enter` |
 | `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
 | `llmmgr engine recipes` | Engines | `v` (recipes view) |
 | `llmmgr engine update` | Engines | `U` selected / `W` all |
@@ -614,15 +671,15 @@ Every CLI subcommand is reachable from the TUI:
 - **Same state**: the five schema-1 JSON state files (`knownRecipes.json`,
   `downloadableModels.json`, `modelInventory.json`, `engineList.json`,
   `engineInventory.json`) plus atomic, validated TOML writes for
-  `config.toml`, `aliases.toml` and `profiles.toml`. A TUI session and the
-  CLI are fully interchangeable on the same state home.
+  `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`
+  and optional private `credentials.toml`. For reattachment, provide the
+  running router's API key through the environment or saved credentials.
 - **Strict no-download router**: the TUI's serve catalog resolves with
   `AllowAcquire=false` — exactly like `llmmgr serve`, it never downloads.
-- **Bind policy & auth**: non-loopback binds require a bearer API key; the
-  key is carried in memory and request headers only.
-- **Secret hygiene**: API-key fields are masked (`•`); secrets resolve from
-  the configured env vars but are only ever displayed as `<set>`/`<unset>`
-  — never logged, rendered or persisted.
+- Non-loopback binds require a bearer API key. Network clusters require
+  a separate shared token.
+- Credential fields are masked (`•`). The TUI keeps credentials out of logs,
+  command arguments, session metadata and `config.toml`.
 - **Lease safety**: external processes are only signalled after PID **and**
   process-start-time verification (recycled PIDs are refused).
 - **Static binary**: `CGO_ENABLED=0`, fully static ELF (zero `DT_NEEDED`),

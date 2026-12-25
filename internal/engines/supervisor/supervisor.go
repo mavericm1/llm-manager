@@ -111,11 +111,12 @@ func (e *StartError) Unwrap() error { return e.Err }
 // delivers exactly one terminal wait outcome, and reaped closes once the
 // child is fully reaped by cmd.Wait().
 type ownedChild struct {
-	cmd     *exec.Cmd
-	pid     int
-	started chan error
-	exited  chan exitOutcome
-	reaped  chan struct{}
+	cmd          *exec.Cmd
+	pid          int
+	watchWorkers bool
+	started      chan error
+	exited       chan exitOutcome
+	reaped       chan struct{}
 }
 
 // exitOutcome is the terminal wait outcome of one child, normalized by the
@@ -153,26 +154,53 @@ type Config struct {
 	OnStateChange func(adapters.StateEvent)
 }
 
+// Option configures optional Supervisor behavior on NewSupervisor.
+type Option func(*Supervisor)
+
+// WithExplicitStartupTimeout marks d as an explicit operator-supplied startup
+// timeout (such as a CLI or TUI flag) that takes precedence over per-adapter
+// defaults.
+func WithExplicitStartupTimeout(d time.Duration) Option {
+	return func(s *Supervisor) {
+		if d > 0 {
+			s.startupTimeout = d
+			s.explicitStartupTimeout = true
+		}
+	}
+}
+
+// startupTimeoutProvider is an optional interface adapters may implement to
+// supply a per-workload startup deadline without modifying the frozen
+// adapters.Adapter contract.
+type startupTimeoutProvider interface {
+	StartupTimeout(w adapters.Workload) time.Duration
+}
+
 // Supervisor spawns and supervises engine processes. It implements
 // adapters.WorkloadLoader; `run` and `serve` share this implementation
 // (ARCHITECTURE.md §7).
 type Supervisor struct {
-	paths              config.Paths
-	store              *store.Manager
-	registry           *adapters.Registry
-	startupTimeout     time.Duration
-	healthPollInterval time.Duration
-	shutdownGrace      time.Duration
-	maxPortRetries     int
-	onStateChange      func(adapters.StateEvent)
+	paths                  config.Paths
+	store                  *store.Manager
+	registryMu             sync.RWMutex
+	registry               *adapters.Registry
+	digestAdapters         map[string]adapters.Adapter
+	startupTimeout         time.Duration
+	explicitStartupTimeout bool
+	healthPollInterval     time.Duration
+	shutdownGrace          time.Duration
+	maxPortRetries         int
+	onStateChange          func(adapters.StateEvent)
 
-	mu      sync.Mutex
-	handles map[string]*Handle
-	seq     int
+	mu              sync.Mutex
+	handles         map[string]*Handle
+	startingDigests map[string]int
+	seq             int
 }
 
-// NewSupervisor validates cfg and applies the documented defaults.
-func NewSupervisor(cfg Config) (*Supervisor, error) {
+// NewSupervisor validates cfg and applies the documented defaults and optional
+// functional options.
+func NewSupervisor(cfg Config, opts ...Option) (*Supervisor, error) {
 	if cfg.Registry == nil {
 		return nil, errors.New("supervisor: Config.Registry is required")
 	}
@@ -183,12 +211,14 @@ func NewSupervisor(cfg Config) (*Supervisor, error) {
 		paths:              cfg.Paths,
 		store:              cfg.Store,
 		registry:           cfg.Registry,
+		digestAdapters:     map[string]adapters.Adapter{},
 		startupTimeout:     cfg.StartupTimeout,
 		healthPollInterval: cfg.HealthPollInterval,
 		shutdownGrace:      cfg.ShutdownGrace,
 		maxPortRetries:     cfg.MaxPortRetries,
 		onStateChange:      cfg.OnStateChange,
 		handles:            map[string]*Handle{},
+		startingDigests:    map[string]int{},
 	}
 	if s.startupTimeout <= 0 {
 		s.startupTimeout = DefaultStartupTimeout
@@ -202,7 +232,106 @@ func NewSupervisor(cfg Config) (*Supervisor, error) {
 	if s.maxPortRetries <= 0 {
 		s.maxPortRetries = DefaultMaxPortRetries
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 	return s, nil
+}
+
+// UpdateRegistry atomically replaces the adapter registry used for future
+// Start calls (used during configuration reloads). Existing running processes
+// and previously registered digest-pinned adapters remain unaffected.
+func (s *Supervisor) UpdateRegistry(reg *adapters.Registry) {
+	if reg == nil {
+		return
+	}
+	s.registryMu.Lock()
+	s.registry = reg
+	s.registryMu.Unlock()
+}
+
+// RegisterDigestAdapter binds an immutable adapter instance to an exact
+// engine identity digest so concurrent reloads never cross-wire old and new
+// external engine configurations.
+func (s *Supervisor) RegisterDigestAdapter(engineDigest string, adapter adapters.Adapter) {
+	if engineDigest == "" || adapter == nil {
+		return
+	}
+	s.registryMu.Lock()
+	if s.digestAdapters == nil {
+		s.digestAdapters = map[string]adapters.Adapter{}
+	}
+	s.digestAdapters[engineDigest] = adapter
+	s.registryMu.Unlock()
+}
+
+// PruneDigestAdapters removes any digest-pinned adapter whose engine digest is
+// neither present in keep nor referenced by any currently starting or live
+// supervised instance.
+func (s *Supervisor) PruneDigestAdapters(keep map[string]struct{}) {
+	s.mu.Lock()
+	active := make(map[string]struct{}, len(s.handles)+len(s.startingDigests))
+	for _, h := range s.handles {
+		if h != nil && h.workload.Engine.Digest != "" {
+			active[h.workload.Engine.Digest] = struct{}{}
+		}
+	}
+	for digest, count := range s.startingDigests {
+		if count > 0 {
+			active[digest] = struct{}{}
+		}
+	}
+	s.registryMu.Lock()
+	for digest := range s.digestAdapters {
+		if _, ok := keep[digest]; ok {
+			continue
+		}
+		if _, ok := active[digest]; ok {
+			continue
+		}
+		delete(s.digestAdapters, digest)
+	}
+	s.registryMu.Unlock()
+	s.mu.Unlock()
+}
+
+// EffectiveStartupTimeout returns the startup readiness deadline Start enforces
+// for w. An explicit startup timeout configured via WithExplicitStartupTimeout
+// takes precedence over adapter defaults; otherwise an adapter implementing
+// startupTimeoutProvider overrides the supervisor fallback when positive.
+func (s *Supervisor) EffectiveStartupTimeout(w adapters.Workload) time.Duration {
+	if s.explicitStartupTimeout {
+		return s.startupTimeout
+	}
+	if adapter, err := s.lookupAdapter(w); err == nil {
+		return s.effectiveStartupTimeoutForAdapter(w, adapter)
+	}
+	return s.startupTimeout
+}
+
+func (s *Supervisor) effectiveStartupTimeoutForAdapter(w adapters.Workload, adapter adapters.Adapter) time.Duration {
+	if s.explicitStartupTimeout {
+		return s.startupTimeout
+	}
+	if provider, ok := adapter.(startupTimeoutProvider); ok {
+		if d := provider.StartupTimeout(w); d > 0 {
+			return d
+		}
+	}
+	return s.startupTimeout
+}
+
+func (s *Supervisor) lookupAdapter(w adapters.Workload) (adapters.Adapter, error) {
+	s.registryMu.RLock()
+	if a, ok := s.digestAdapters[w.Engine.Digest]; ok && a.Name() == w.Engine.Adapter && a.Version() == w.Engine.AdapterVersion {
+		s.registryMu.RUnlock()
+		return a, nil
+	}
+	reg := s.registry
+	s.registryMu.RUnlock()
+	return reg.Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
 }
 
 // attemptOutcome is the verdict of one spawn attempt inside Start.
@@ -234,7 +363,24 @@ func (s *Supervisor) Start(ctx context.Context, w adapters.Workload) (adapters.P
 	if err := w.Validate(); err != nil {
 		return nil, fmt.Errorf("supervisor: invalid workload: %w", err)
 	}
-	adapter, err := s.registry.Lookup(w.Engine.Adapter, w.Engine.AdapterVersion)
+	if w.Engine.Digest != "" {
+		s.mu.Lock()
+		if s.startingDigests == nil {
+			s.startingDigests = map[string]int{}
+		}
+		s.startingDigests[w.Engine.Digest]++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			if s.startingDigests[w.Engine.Digest] <= 1 {
+				delete(s.startingDigests, w.Engine.Digest)
+			} else {
+				s.startingDigests[w.Engine.Digest]--
+			}
+			s.mu.Unlock()
+		}()
+	}
+	adapter, err := s.lookupAdapter(w)
 	if err != nil {
 		return nil, fmt.Errorf("supervisor: workload %q: %w", w.ID, err)
 	}
@@ -311,7 +457,8 @@ func (s *Supervisor) startAttempt(
 	cmd.Stdout = lw.StdoutWriter()
 	cmd.Stderr = lw.StderrWriter()
 
-	child := startChild(cmd, w.Engine.Linkage == store.LinkageManagedPython)
+	watchWorkers := w.Engine.Linkage == store.LinkageManagedPython || w.Engine.Linkage == adapters.LinkageExternal
+	child := startChild(cmd, watchWorkers, s.shutdownGrace)
 
 	var startErr error
 	select {
@@ -392,7 +539,8 @@ func (s *Supervisor) startAttempt(
 			}
 		}
 	}()
-	timer := time.NewTimer(s.startupTimeout)
+	startupTimeout := s.effectiveStartupTimeoutForAdapter(w, adapter)
+	timer := time.NewTimer(startupTimeout)
 	defer timer.Stop()
 	defer cancelProbe()
 
@@ -487,7 +635,7 @@ func (s *Supervisor) startAttempt(
 		case <-timer.C:
 			s.abortLiveAttempt(child, leaseID)
 			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w after %s",
-				instanceID, ErrStartupTimeout, s.startupTimeout)}
+				instanceID, ErrStartupTimeout, startupTimeout)}
 		}
 	}
 }
@@ -502,6 +650,9 @@ func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) {
 		// The owner goroutine delivers the terminal outcome before closing
 		// reaped, so this receive never blocks.
 		<-child.exited
+		if child.watchWorkers && processGroupAlive(child.pid) {
+			terminateProcessGroupUntilGone(child.pid, s.shutdownGrace)
+		}
 	}
 	if leaseID != "" {
 		s.removeLeaseDetached(leaseID)
@@ -539,20 +690,21 @@ func (s *Supervisor) newHandle(
 	leaseRecorded bool,
 ) *Handle {
 	h := &Handle{
-		sup:        s,
-		instanceID: instanceID,
-		workload:   w,
-		key:        w.ResidencyKey(),
-		endpoint:   endpoint,
-		pid:        pid,
-		child:      child,
-		adapter:    adapter,
-		log:        lw,
-		logPath:    lw.Path(),
-		grace:      s.shutdownGrace,
-		wait:       make(chan adapters.ExitResult, 1),
-		reapDone:   make(chan struct{}),
-		state:      adapters.StateStarting,
+		sup:          s,
+		instanceID:   instanceID,
+		workload:     w,
+		key:          w.ResidencyKey(),
+		endpoint:     endpoint,
+		pid:          pid,
+		child:        child,
+		adapter:      adapter,
+		log:          lw,
+		logPath:      lw.Path(),
+		grace:        s.shutdownGrace,
+		watchWorkers: child != nil && child.watchWorkers,
+		wait:         make(chan adapters.ExitResult, 1),
+		reapDone:     make(chan struct{}),
+		state:        adapters.StateStarting,
 	}
 	if leaseRecorded {
 		h.leaseID = instanceID

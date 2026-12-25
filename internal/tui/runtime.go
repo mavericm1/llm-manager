@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -63,6 +64,7 @@ type RuntimeEvent struct {
 // ServerStartOpts configures one StartServer call. Zero values fall back
 // to the configured defaults (config router.bind, router.max_loaded, ...).
 type ServerStartOpts struct {
+	Cluster *config.ClusterConfig // nil uses the saved role and join URL
 	// Host overrides the configured bind host.
 	Host string
 	// Port overrides the configured bind port with tri-state semantics:
@@ -71,7 +73,8 @@ type ServerStartOpts struct {
 	Port *int
 	// APIKey overrides the resolved key (flag → LLMMGR_API_KEY → the
 	// configured key env). Empty keeps the resolved key.
-	APIKey string
+	APIKey       string
+	ClusterToken string
 	// MaxLoaded overrides the configured router.max_loaded (0 keeps it).
 	MaxLoaded int
 	// IdleTTL overrides the configured idle TTL (0 keeps it).
@@ -108,7 +111,8 @@ type ServerStatus struct {
 	// entries.
 	TotalCatalogCount int
 	// Metrics is the router telemetry snapshot (zero when stopped).
-	Metrics router.MetricsSnapshot
+	Metrics            router.MetricsSnapshot
+	MetricsUnavailable bool
 	// StartedAt is when the server was started.
 	StartedAt time.Time
 	// LastError is the last server error, if any.
@@ -185,6 +189,9 @@ type RuntimeManager struct {
 	mu sync.Mutex
 	// sup is the shared supervisor (created lazily on first use).
 	sup *supervisor.Supervisor
+	// serverSup is the supervisor attached to the running router (may differ
+	// from sup when an explicit startup timeout was configured).
+	serverSup *supervisor.Supervisor
 	// rt is the running router (nil when stopped).
 	rt *router.Router
 	// srv is the running HTTP server (nil when stopped).
@@ -207,14 +214,16 @@ type RuntimeManager struct {
 	provisionedCount int
 	catalogCount     int
 	// runs are the TUI-owned direct runs by instance ID (in-process mode).
-	runs map[string]*runHandle
+	runs       map[string]*runHandle
+	stopWorker func() // waits for worker deregistration on shutdown
 	// detachedServer / detachedMetrics / detachedRuns hold detached
 	// (`Setsid: true`) `llmmgr serve` and `llmmgr run` subprocesses that
 	// survive TUI detachment and reattach on the next TUI launch.
-	detachedServer   *DetachedSession
-	detachedMetrics  router.MetricsSnapshot
-	lastLoadFailures uint64
-	detachedRuns     map[string]DetachedSession
+	metricsUnavailable bool
+	detachedServer     *DetachedSession
+	detachedMetrics    router.MetricsSnapshot
+	lastLoadFailures   uint64
+	detachedRuns       map[string]DetachedSession
 }
 
 // NewRuntimeManager builds the runtime controller over the service.

@@ -1,7 +1,7 @@
 # recipes/llama.cpp-prebuilt-sycl/source.toml — shared source identity for the
 # prebuilt-upstream llama.cpp variant recipes (owner-approved Option 1
 # amendment, ARCHITECTURE.md §1/§4/§5; proof:
-# docs/evidence/option1-prebuilt-upstream-proof.md).
+# docs/evidence/engine-qualification.md#prebuilt-packages).
 #
 # This is a SEPARATE recipe family from recipes/llama.cpp (the from-source
 # builds): the prebuilt family consumes the official upstream GitHub

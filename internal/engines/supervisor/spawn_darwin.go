@@ -11,15 +11,16 @@ import (
 // startChild spawns cmd in its own process group on Darwin and attaches a
 // pipe-monitored watchdog so abrupt manager death (including SIGKILL)
 // terminates the engine process group instead of orphaning it.
-func startChild(cmd *exec.Cmd, watchWorkers bool) *ownedChild {
+func startChild(cmd *exec.Cmd, watchWorkers bool, shutdownGrace time.Duration) *ownedChild {
 	if watchWorkers {
 		cmd.WaitDelay = 2 * time.Second
 	}
 	c := &ownedChild{
-		cmd:     cmd,
-		started: make(chan error, 1),
-		exited:  make(chan exitOutcome, 1),
-		reaped:  make(chan struct{}),
+		cmd:          cmd,
+		watchWorkers: watchWorkers,
+		started:      make(chan error, 1),
+		exited:       make(chan exitOutcome, 1),
+		reaped:       make(chan struct{}),
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid: true,
@@ -41,8 +42,11 @@ func startChild(cmd *exec.Cmd, watchWorkers bool) *ownedChild {
 		c.started <- nil
 
 		outcome := waitExitOutcome(cmd)
-		// Disarm watchdog cleanly unless workers may have survived a crash.
-		if !watchWorkers || outcome.err == nil {
+		if watchWorkers && processGroupAlive(pid) {
+			terminateProcessGroupUntilGone(pid, shutdownGrace)
+		}
+		// Disarm watchdog cleanly once the process group is gone.
+		if !watchWorkers || !processGroupAlive(pid) {
 			_, _ = wdPipe.Write([]byte{watchdogCleanMsg})
 			_ = wdPipe.Close()
 			go func() { _ = wdCmd.Wait() }()

@@ -141,8 +141,10 @@ func (c Capabilities) ValidateWorkload(w Workload) error {
 			return fmt.Errorf("engine %q does not support vision workloads; drop the vision option or select a vision-capable engine",
 				w.Engine.Name)
 		}
-		if _, ok := w.MMProjPath(); !ok {
-			return fmt.Errorf("workload %q requests vision but has no mmproj member", w.ID)
+		if format != "safetensors" {
+			if _, ok := w.MMProjPath(); !ok {
+				return fmt.Errorf("workload %q requests vision but has no mmproj member", w.ID)
+			}
 		}
 	}
 	if w.Options.FlashAttention != nil && *w.Options.FlashAttention && !c.SupportsFlashAttention {

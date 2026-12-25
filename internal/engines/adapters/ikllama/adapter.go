@@ -19,7 +19,7 @@
 // (build/out/ik_llama.cpp/cpu-avx2/main-d3d432da-r1/llama-server, verified
 // flag by flag against the binary's --help and its source). Divergences
 // from upstream llama.cpp b13449 that this adapter encodes (each verified
-// empirically; see docs/evidence/2E-ik-llama-conformance-report.md):
+// empirically; see docs/evidence/engine-qualification.md#ik_llamacpp):
 //
 //   - Headless server: the fork has NO --no-webui flag (it rejects it as
 //     "unknown argument"); the fork's spelling is "--webui none".
