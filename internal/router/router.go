@@ -391,9 +391,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		return
 	}
 	var entry CatalogEntry
+	var hint affinityHint
+	if !forwarded && rt.cluster != nil && rt.cluster.cfg.aggregates() && m.json {
+		hint = sessionHint(r, m.id, body)
+	}
 	var failed *peer
 	for {
-		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed)
+		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed, hint)
 		if !ok {
 			return
 		}

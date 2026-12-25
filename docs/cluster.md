@@ -163,6 +163,40 @@ Use `--prefix-worker-models=false` to restore grouping for one launch.
 A prefixed ID pins requests to that worker even when replication is enabled.
 Keep prefixes off to let the master load a shared model on another host.
 
+## Keep a conversation on one host
+
+Session affinity is always on for clustered JSON inference. Send a unique,
+opaque `X-Session-ID` on every turn, including the first. Use the same public
+model ID and entry router. For example, send `X-Session-ID: chat-42` with
+each request in one conversation and `X-Session-ID: chat-43` in another.
+Use a different ID for each conversation, even for the same user.
+
+A follow-up waits in the original provider’s bounded queue even when
+`replicate_on_busy` is enabled. A full queue returns 429 and an expired
+wait returns 504. Independent conversations can still use another replica.
+Explicit worker prefixes and endpoint requirements always apply. If a
+provider leaves, drains, fails, changes identity or reports the model
+unloaded after the last turn, normal placement can select another host.
+Only a failed connection before delivery allows the usual single retry.
+The router never replays a partial stream.
+
+The router checks `X-Session-ID`, `X-Conversation-ID`, `Session-ID` and
+`Session_id` in order. For JSON bodies up to 128 KiB it also checks string
+fields `session_id`, `conversation_id`, `prompt_cache_key`, then
+`metadata.session_id` and `metadata.conversation_id`. Body fields still go
+to the engine, so use a header if the API rejects extra fields.
+
+Without an explicit key the router can match a chat history by its first
+plain-text user message. New openings use normal placement. Identical
+openings can overwrite each other’s preference, and truncated histories
+or large requests can miss it. Use an explicit header for reliable matching.
+
+Each entry router keeps up to 4,096 bindings in memory, with a 30-minute
+idle expiry and least-recently-used eviction. The table stores hashes of
+the session and provider identities. Restarting clears it. Placement improves
+the chance of KV cache reuse. It cannot reserve an engine slot, prevent cache
+eviction or guarantee a cache hit.
+
 ## Load another replica when busy
 
 By default the master prefers a ready or loading copy, even when all its
@@ -187,8 +221,8 @@ to send the next request. Different runtime settings can require separate
 engines even with identical weights.
 
 Give each replica the same public ID and weights, and set an explicit
-`--slots` value in its catalog entry. With `--slots 1` on two hosts, a second
-overlapping request can start the other copy even during the first cold
+`--slots` value in its catalog entry. With `--slots 1` on two hosts, an overlapping
+request from another conversation can start the other copy even during the first cold
 start. The master uses ready or loading copies with free slots first, then
 an empty host, then a host with room to load without eviction. If all copies
 are full and no host has room, it favors the shortest queue for that model. Each host

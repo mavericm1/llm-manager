@@ -531,7 +531,7 @@ func TestClusterLocalSpareSlotDuringActiveRequest(t *testing.T) {
 	}
 	lease.Release()
 	joinWorker(t, worker, back)
-	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
+	_, remote, done, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
 	if !ok || remote != nil {
 		t.Fatal("expected local assignment")
 	}
@@ -1274,7 +1274,7 @@ func TestClusterReplicateOnBusy(t *testing.T) {
 			joinWorker(t, worker, back)
 			choose := func() (bool, func()) {
 				t.Helper()
-				_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
+				_, remote, release, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
 				if !ok {
 					t.Fatal("no placement")
 				}
@@ -1341,7 +1341,7 @@ func TestClusterWorkerParallelSlotUpdates(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), "a", nil, affinityHint{})
 		if !ok {
 			t.Fatal("no placement")
 		}
@@ -1515,7 +1515,7 @@ func TestClusterResidentOnlyPrefersAvailableReplica(t *testing.T) {
 			}
 			joinWorker(t, worker, back)
 			req := httptest.NewRequest(http.MethodPost, tc.route.path+tc.query, nil)
-			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, nil)
+			_, remote, release, ok := master.resolve(tc.route, &statusRecorder{ResponseWriter: httptest.NewRecorder()}, req, a.PublicID, nil, affinityHint{})
 			if !ok {
 				t.Fatal("no placement")
 			}
@@ -1559,7 +1559,7 @@ func TestClusterMixedWorkerAndMasterDemand(t *testing.T) {
 	// Reserve both requests before either reaches the worker. Only the
 	// first one fits beside the direct client in the last worker snapshot.
 	for i := range 2 {
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), a.PublicID, nil)
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), a.PublicID, nil, affinityHint{})
 		if !ok {
 			t.Fatal("no placement")
 		}
@@ -1921,7 +1921,7 @@ func TestClusterAliasPendingPlacement(t *testing.T) {
 				}
 				joinWorker(t, worker, back)
 				check := func(id string, wantRemote bool) {
-					_, dest, release, ok := rt.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), id, nil)
+					_, dest, release, ok := rt.resolve(inferenceRoutes[0], &statusRecorder{ResponseWriter: httptest.NewRecorder()}, httptest.NewRequest("POST", "/", nil), id, nil, affinityHint{})
 					if !ok {
 						t.Fatal("resolve", id)
 					}

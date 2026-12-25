@@ -425,7 +425,7 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 // resolve selects and accounts for a destination atomically. Tracking
 // outstanding requests bridges the gap before the next worker heartbeat.
 // A nil node means local admission. The caller holds release through EOF.
-func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id string, failed *peer) (entry CatalogEntry, remote *peer, release func(), ok bool) {
+func (rt *Router) resolve(route inferenceRoute, w *statusRecorder, r *http.Request, id string, failed *peer, hint affinityHint) (entry CatalogEntry, remote *peer, release func(), ok bool) {
 	entry, exists := rt.catalog.Get(id)
 	c := rt.cluster
 	// Internal requests terminate here, even when this peer also routes clients.
@@ -452,7 +452,9 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	local := rt.localState(entries)
 	c.mu.Lock()
-	c.expireLocked(time.Now())
+	now := time.Now()
+	c.expireLocked(now)
+	bound := c.affinity.lookup(hint, now)
 	choices := providers(c.peers, local, id)
 	if failed != nil && (len(choices) == 0 || choices[0].offer.Digest != failed.state.Models[id].Digest) {
 		c.mu.Unlock()
@@ -481,6 +483,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 			continue
 		}
 		rank, busy := c.score(p, route.aliasSensitive(), allowAutoload)
+		if bound.prefers(p, rank, allowAutoload) {
+			best = p
+			break
+		}
 		if best.node == nil || rank < priority || rank == priority && busy < load {
 			best, priority, load = p, rank, busy
 		}
@@ -500,10 +506,12 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	key := best.key()
 	c.pending[key]++
+	binding := c.affinity.start(hint, best, now)
 	c.mu.Unlock()
 	release = func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		c.affinity.finish(binding, w.status)
 		c.pending[key]--
 		if c.pending[key] == 0 {
 			delete(c.pending, key)
