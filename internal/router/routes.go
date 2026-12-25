@@ -70,6 +70,10 @@ func (route inferenceRoute) anthropic() bool {
 	return route.api == Messages || route.api == CountTokens
 }
 
+func (route inferenceRoute) aliasSensitive() bool {
+	return route.api == LlamaCompletion || route.api == LlamaInfill || route.api == Realtime
+}
+
 func (route inferenceRoute) supported(e CatalogEntry) bool {
 	if !e.Provisioned {
 		return false

@@ -7,8 +7,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +30,17 @@ func newProxyTransport() *http.Transport {
 		IdleConnTimeout:     90 * time.Second,
 		DisableCompression:  true,
 	}
+}
+
+// clusterHeaderTimeout bounds how long the master waits for a worker to return
+// response headers (including cold load and prompt processing) without capping
+// subsequent SSE streaming duration.
+func (rt *Router) clusterHeaderTimeout() time.Duration {
+	load := rt.sched.cfg.LoadTimeout
+	if load <= 0 {
+		load = DefaultLoadTimeout
+	}
+	return load + min(load, 10*time.Second)
 }
 
 // releaseOnCloseBody wraps an upstream request body reader and invokes release
@@ -81,7 +95,52 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		return
 	}
 
-	outReq := r.WithContext(r.Context())
+	reqCtx := r.Context()
+	var headerTimedOut atomic.Bool
+	var timerMu sync.Mutex
+	var timerStopped bool
+	var headerTimer *time.Timer
+	stopHeaderTimer := func() {
+		timerMu.Lock()
+		timerStopped = true
+		if headerTimer != nil {
+			headerTimer.Stop()
+		}
+		timerMu.Unlock()
+	}
+	if dest.session != "" {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithCancel(reqCtx)
+		defer cancel()
+		if timeout := rt.clusterHeaderTimeout(); timeout > 0 {
+			headerTimer = time.AfterFunc(timeout, func() {
+				timerMu.Lock()
+				stopped := timerStopped
+				if !stopped {
+					headerTimedOut.Store(true)
+				}
+				timerMu.Unlock()
+				if !stopped {
+					cancel()
+				}
+			})
+			defer stopHeaderTimer()
+		}
+		// Release the master's body budget as soon as the request payload is
+		// written to the worker (post-dial, so retries can no longer happen),
+		// and disarm the pre-header timer once the worker begins responding so
+		// multi-minute SSE streams are never interrupted.
+		reqCtx = httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) {
+				if releaseBody != nil {
+					releaseBody()
+				}
+			},
+			GotFirstResponseByte: stopHeaderTimer,
+		})
+	}
+
+	outReq := r.WithContext(reqCtx)
 	outReq.RequestURI = ""
 	outReq.Trailer = nil
 	outReq.TransferEncoding = nil
@@ -104,8 +163,9 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		}
 	}
 	dest.authorize(outReq.Header)
-	// Hold a remote request's body budget until response headers. A dial
-	// failure can then reuse the same bounded bytes on a different node.
+	// Hold a remote request's body budget across TCP dial so a dial failure can
+	// reuse the same bounded bytes on a fallback node; WroteRequest releases it
+	// immediately once transmitted.
 	if dest.session != "" {
 		outReq.Body = io.NopCloser(body)
 	} else {
@@ -124,6 +184,7 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		},
 		ErrorLog: log.New(io.Discard, "", 0), // transport errors can contain private URLs
 		ModifyResponse: func(resp *http.Response) error {
+			stopHeaderTimer()
 			if dest.session != "" && releaseBody != nil {
 				releaseBody()
 			}
@@ -138,9 +199,23 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
+			stopHeaderTimer()
 			// Client disconnected before response headers arrived: nothing
 			// left to write (avoid a misleading 502 error response).
-			if errors.Is(err, context.Canceled) || req.Context().Err() != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			// Bounded wait for worker response headers expired. Delivery is
+			// uncertain, so drop the unresponsive peer and never replay.
+			if headerTimedOut.Load() {
+				if dest.worker != nil {
+					rt.cluster.drop(dest.worker)
+				}
+				route.writeError(rw, http.StatusGatewayTimeout, errTypeServer, "upstream_timeout", "",
+					"serving node timed out before responding")
+				return
+			}
+			if errors.Is(err, context.Canceled) {
 				return
 			}
 			// A failed TCP dial is the only unambiguous pre-delivery error.

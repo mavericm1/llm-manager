@@ -404,6 +404,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			entry = selected
 			break
 		}
+		if retryDigest == "" {
+			if _, _, err := validateNativeRoute(route, r, body); err != nil {
+				done()
+				route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
+				return
+			}
+		}
 		dest := remote.target(m.id)
 		// Release this assignment before resolving a fallback, including
 		// when ReverseProxy aborts a stream with http.ErrAbortHandler.
@@ -443,18 +450,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		return
 	}
 
-	autoload := true
-	var rank *rankRequest
-	switch route.api {
-	case Rerank:
-		rank, err = parseRankRequest(r, body)
-	case Speech:
-		err = validateSpeech(r, body)
-	case LlamaCompletion, LlamaInfill:
-		autoload, err = validateLlamaCompletion(r, body, route.api == LlamaInfill)
-	case Txt2Img, Img2Img:
-		err = validateSDRequest(r, body, route.api == Img2Img)
-	}
+	autoload, rank, err := validateNativeRoute(route, r, body)
 	if err != nil {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
 		return
@@ -499,6 +495,21 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	} else {
 		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, release, nil)
 	}
+}
+
+func validateNativeRoute(route inferenceRoute, r *http.Request, body []byte) (autoload bool, rank *rankRequest, err error) {
+	autoload = true
+	switch route.api {
+	case Rerank:
+		rank, err = parseRankRequest(r, body)
+	case Speech:
+		err = validateSpeech(r, body)
+	case LlamaCompletion, LlamaInfill:
+		autoload, err = validateLlamaCompletion(r, body, route.api == LlamaInfill)
+	case Txt2Img, Img2Img:
+		err = validateSDRequest(r, body, route.api == Img2Img)
+	}
+	return autoload, rank, err
 }
 
 // writeAcquireError maps scheduler acquisition errors to protocol-specific

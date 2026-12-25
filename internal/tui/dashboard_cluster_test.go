@@ -2,8 +2,11 @@ package tui
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,5 +259,140 @@ func TestClusterCredentialEditorAndWarnings(t *testing.T) {
 	emptyRoleCfg.Cluster.Role = ""
 	if note := credentialNote(*emptyRoleCfg, config.RouterCredentials{APIKey: "k", ClusterToken: "k"}, nil); strings.HasPrefix(note, "Warning") {
 		t.Fatalf("unexpected warning for omitted role: %q", note)
+	}
+}
+
+func TestLocalRouterClientsIgnoreHTTPProxyAndRedirects(t *testing.T) {
+	proxyHit := false
+	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHit = true
+		http.Error(w, "unexpected proxy/redirect hit", http.StatusForbidden)
+	}))
+	defer decoy.Close()
+
+	t.Setenv("HTTP_PROXY", decoy.URL)
+	t.Setenv("http_proxy", decoy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	const secret = "local-router-secret"
+	routerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "missing auth", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"demo","status":"ready"}]}`))
+		case "/v1/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		case "/redirect":
+			http.Redirect(w, r, decoy.URL+"/leak", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer routerSrv.Close()
+
+	models, err := queryOpenAIModels(routerSrv.URL, secret, true)
+	if err != nil || len(models) != 1 || models[0].ID != "demo" {
+		t.Fatalf("queryOpenAIModels(direct=true) = (%+v, %v), want [demo]", models, err)
+	}
+
+	ch := make(chan inferStreamEvent, 8)
+	go streamChatCompletion(context.Background(), routerSrv.URL, secret, true, map[string]any{"model": "demo"}, ch)
+	var gotDelta string
+	for ev := range ch {
+		if ev.err != nil {
+			t.Fatalf("streamChatCompletion(direct=true) err: %v", ev.err)
+		}
+		gotDelta += ev.delta
+	}
+	if gotDelta != "ok" {
+		t.Fatalf("streamChatCompletion delta = %q, want ok", gotDelta)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, routerSrv.URL+"/redirect", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := localRouterHTTPClient(2 * time.Second).Do(req)
+	if err != nil {
+		t.Fatalf("localRouterHTTPClient redirect probe: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("redirect status = %d, want 302 (no follow)", resp.StatusCode)
+	}
+	if proxyHit {
+		t.Fatal("local router client sent request to HTTP_PROXY or redirect target")
+	}
+}
+
+func TestConcurrentCredentialSavesSerialized(t *testing.T) {
+	paths := config.PathsFromRoot(t.TempDir())
+	initial := config.RouterCredentials{APIKey: "initial-key", ClusterToken: "initial-token"}
+	if err := paths.SaveCredentials(initial); err != nil {
+		t.Fatal(err)
+	}
+	cfg1 := config.DefaultConfig()
+	cfg2 := config.DefaultConfig()
+	svc1, err := NewService(ServiceConfig{Paths: paths, Config: cfg1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc2, err := NewService(ServiceConfig{Paths: paths, Config: cfg2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edit1 := config.RouterCredentials{APIKey: "rotated-key", ClusterToken: "initial-token"}
+	edit2 := config.RouterCredentials{APIKey: "initial-key", ClusterToken: "rotated-token"}
+
+	start := make(chan struct{})
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[0] = svc1.saveRouterSettings(cfg1, initial, edit1)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		errs[1] = svc2.saveRouterSettings(cfg2, initial, edit2)
+	}()
+	close(start)
+	wg.Wait()
+
+	var okCount, staleCount int
+	var winner config.RouterCredentials
+	for i, err := range errs {
+		if err == nil {
+			okCount++
+			if i == 0 {
+				winner = edit1
+			} else {
+				winner = edit2
+			}
+		} else if strings.Contains(err.Error(), "credentials.toml changed") {
+			staleCount++
+		} else {
+			t.Fatalf("unexpected error from goroutine %d: %v", i, err)
+		}
+	}
+	if okCount != 1 || staleCount != 1 {
+		t.Fatalf("expected 1 success + 1 stale conflict, got ok=%d stale=%d errs=%v", okCount, staleCount, errs)
+	}
+	onDisk, err := paths.LoadCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onDisk != winner {
+		t.Fatalf("on-disk credentials = %+v, want winner %+v", onDisk, winner)
 	}
 }

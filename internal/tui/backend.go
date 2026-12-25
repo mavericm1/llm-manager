@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -280,14 +281,23 @@ func (s *Service) saveRouterSettings(cfg *config.Config, saved, edited config.Ro
 		return err
 	}
 	paths := s.Paths()
-	current, err := paths.LoadCredentials()
-	if err != nil {
-		return err
-	}
-	if current != saved {
-		return fmt.Errorf("credentials.toml changed · reopen the editor")
-	}
-	if err := paths.SaveCredentials(edited); err != nil {
+	if err := func() error {
+		lockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lockFile, err := store.AcquireFileLock(lockCtx, filepath.Join(s.BasePaths().LocksDir(), "credentials.lock"), true)
+		if err != nil {
+			return fmt.Errorf("lock credentials: %w", err)
+		}
+		defer store.ReleaseFileLock(lockFile)
+		current, err := paths.LoadCredentials()
+		if err != nil {
+			return err
+		}
+		if current != saved {
+			return fmt.Errorf("credentials.toml changed · reopen the editor")
+		}
+		return paths.SaveCredentials(edited)
+	}(); err != nil {
 		return err
 	}
 	s.mu.Lock()

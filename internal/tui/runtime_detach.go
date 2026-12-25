@@ -425,7 +425,7 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 
-	client := &http.Client{Timeout: 1 * time.Second}
+	client := localRouterHTTPClient(1 * time.Second)
 	boundAddr := ""
 	if bindPort > 0 && bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
 		boundAddr = fmt.Sprintf("%s:%d", bindHost, bindPort)

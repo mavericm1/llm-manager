@@ -21,10 +21,27 @@ func clusterDigest(w adapters.Workload) string {
 		members := make([]store.FileMember, len(w.ModelSet.Members))
 		for i, m := range w.ModelSet.Members {
 			m.SymlinkTarget = ""
-			if w.ModelSet.Format == "gguf" {
-				m.RelativePath = path.Base(filepath.ToSlash(m.RelativePath))
-			}
 			members[i] = m
+		}
+		if w.ModelSet.Format == "gguf" {
+			ggufMembers := make([]store.FileMember, len(members))
+			seen := make(map[[2]string]bool, len(members))
+			collision := false
+			for i, m := range members {
+				m.RelativePath = path.Base(filepath.ToSlash(m.RelativePath))
+				key := [2]string{m.Role, m.RelativePath}
+				if seen[key] {
+					collision = true
+					break
+				}
+				seen[key] = true
+				ggufMembers[i] = m
+			}
+			if !collision {
+				if d, err := store.ComputeSetDigest(ggufMembers); err == nil {
+					return d
+				}
+			}
 		}
 		if d, err := store.ComputeSetDigest(members); err == nil {
 			return d
@@ -47,10 +64,11 @@ type nodeState struct {
 }
 
 type offer struct {
-	Model    modelEntryJSON `json:"model"`
-	Digest   string         `json:"digest"`
-	Fits     bool           `json:"fits_without_eviction"`
-	Draining bool           `json:"draining"`
+	Model         modelEntryJSON `json:"model"`
+	Digest        string         `json:"digest"`
+	Fits          bool           `json:"fits_without_eviction"`
+	Draining      bool           `json:"draining"`
+	AliasConflict bool           `json:"alias_conflict,omitempty"`
 }
 
 func (n nodeState) valid() bool {
@@ -116,6 +134,7 @@ func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
 	defer s.mu.Unlock()
 	if slot := s.slots[key]; slot != nil {
 		o.Draining = slot.draining || slot.state == slotStopping
+		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
 		return true
 	}
 	g := s.newGroup(e, key)
@@ -236,7 +255,7 @@ func statusRank(st ModelStatus) int {
 	}
 }
 
-func (c *cluster) score(p provider) (priority, load int) {
+func (c *cluster) score(p provider, aliasSensitive bool) (priority, load int) {
 	n := p.node.state
 	occupied := n.Occupied
 	sent := 0
@@ -251,6 +270,8 @@ func (c *cluster) score(p provider) (priority, load int) {
 	}
 	load = max(sent, n.Busy)
 	switch {
+	case aliasSensitive && p.offer.AliasConflict:
+		return 8, load
 	case p.offer.Draining:
 		return 6, load
 	case p.offer.Model.Status == StatusReady:
@@ -316,7 +337,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		if !supported {
 			continue
 		}
-		rank, busy := c.score(p)
+		rank, busy := c.score(p, route.aliasSensitive())
 		if best.node == nil || rank < priority || rank == priority && busy < load {
 			best, priority, load = p, rank, busy
 		}

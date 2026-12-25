@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -628,7 +629,7 @@ func TestClusterDrainNotification(t *testing.T) {
 	}
 	state := worker.localState([]CatalogEntry{a})
 	p := provider{node: &peer{state: state}, offer: state.Models["a"]}
-	if priority, _ := worker.cluster.score(p); priority != 6 {
+	if priority, _ := worker.cluster.score(p, false); priority != 6 {
 		t.Fatal("draining replica still preferred")
 	}
 }
@@ -680,5 +681,261 @@ func TestClusterDigestMatchesAcrossSymlinkPaths(t *testing.T) {
 	}
 	if master.sched.statusFor(masterEntry) == StatusReady {
 		t.Fatal("master unexpectedly evicted busy model for shared")
+	}
+}
+
+func TestClusterDigestDuplicateGGUFBasenamesAndSafetensors(t *testing.T) {
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+	shaProj := strings.Repeat("p", 64)
+
+	makeSet := func(format string, members []store.FileMember) CatalogEntry {
+		e := nativeEntry(t, "m", 0)
+		d, err := store.ComputeSetDigest(members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Workload.ModelSet.Format = format
+		e.Workload.ModelSet.Members = members
+		e.Workload.ModelSet.SetDigest = d
+		return e
+	}
+
+	// Colliding GGUF basenames must still strip SymlinkTarget by falling back
+	// to original RelativePath instead of host-specific SetDigest.
+	m1 := makeSet("gguf", []store.FileMember{
+		{Role: "model", RelativePath: "a/model.gguf", Size: 10, SHA256: shaA, SymlinkTarget: "/host1/a/model.gguf"},
+		{Role: "model", RelativePath: "b/model.gguf", Size: 20, SHA256: shaB, SymlinkTarget: "/host1/b/model.gguf"},
+	})
+	m2 := makeSet("gguf", []store.FileMember{
+		{Role: "model", RelativePath: "a/model.gguf", Size: 10, SHA256: shaA, SymlinkTarget: "/host2/a/model.gguf"},
+		{Role: "model", RelativePath: "b/model.gguf", Size: 20, SHA256: shaB, SymlinkTarget: "/host2/b/model.gguf"},
+	})
+	if m1.Workload.ModelSet.SetDigest == m2.Workload.ModelSet.SetDigest {
+		t.Fatal("expected distinct local SetDigests for different symlink targets")
+	}
+	if clusterDigest(m1.Workload) != clusterDigest(m2.Workload) {
+		t.Fatalf("expected colliding GGUF basenames to match across symlink targets: %s != %s", clusterDigest(m1.Workload), clusterDigest(m2.Workload))
+	}
+
+	// Changing projector hash must produce a distinct cluster digest.
+	withProj1 := makeSet("gguf", []store.FileMember{
+		{Role: "model", RelativePath: "model.gguf", Size: 10, SHA256: shaA},
+		{Role: "mmproj", RelativePath: "proj.gguf", Size: 5, SHA256: shaProj},
+	})
+	withProj2 := makeSet("gguf", []store.FileMember{
+		{Role: "model", RelativePath: "model.gguf", Size: 10, SHA256: shaA},
+		{Role: "mmproj", RelativePath: "proj.gguf", Size: 5, SHA256: strings.Repeat("q", 64)},
+	})
+	if clusterDigest(withProj1.Workload) == clusterDigest(withProj2.Workload) {
+		t.Fatal("expected changed projector SHA256 to change clusterDigest")
+	}
+
+	// Safetensors preserves RelativePath while still stripping SymlinkTarget.
+	st1 := makeSet("safetensors", []store.FileMember{
+		{Role: "weights", RelativePath: "sub/model.safetensors", Size: 10, SHA256: shaA, SymlinkTarget: "/host1/sub/model.safetensors"},
+	})
+	st2 := makeSet("safetensors", []store.FileMember{
+		{Role: "weights", RelativePath: "sub/model.safetensors", Size: 10, SHA256: shaA, SymlinkTarget: "/host2/sub/model.safetensors"},
+	})
+	stOtherPath := makeSet("safetensors", []store.FileMember{
+		{Role: "weights", RelativePath: "other/model.safetensors", Size: 10, SHA256: shaA},
+	})
+	if clusterDigest(st1.Workload) != clusterDigest(st2.Workload) {
+		t.Fatal("expected safetensors replicas with different symlink targets to match")
+	}
+	if clusterDigest(st1.Workload) == clusterDigest(stOtherPath.Workload) {
+		t.Fatal("expected safetensors relative path difference to remain distinct")
+	}
+}
+
+func TestClusterForwardedHeaderTimeoutAndBodyBudget(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "local-ok"}})
+	localModel := nativeEntry(t, "local-ok", 0)
+	hungModel := nativeEntry(t, "hung-remote", 0)
+
+	cfg := masterConfig()
+	cfg.LoadTimeout = 120 * time.Millisecond
+	cfg.MaxRequestBodyBytes = 256
+	cfg.MaxConcurrentBodyBytes = 256
+	master, front := testRouter(t, cfg, loader, localModel)
+
+	hungCat, err := NewCatalog(hungModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := NewRouter(workerConfig(front), hungCat, loader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = worker.Close(context.Background()) })
+
+	entered := make(chan struct{}, 1)
+	releaseHung := make(chan struct{})
+	defer close(releaseHung)
+	var hits atomic.Int32
+	hungSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == clusterPath+"/v1/chat/completions" {
+			hits.Add(1)
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseHung:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		worker.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(hungSrv.Close)
+	joinWorker(t, worker, hungSrv)
+
+	pad := strings.Repeat("x", 160)
+	hungBody := `{"model":"hung-remote","messages":[{"role":"user","content":"` + pad + `"}]}`
+	okBody := `{"model":"local-ok","messages":[{"role":"user","content":"` + pad + `"}]}`
+
+	hungRes := make(chan int, 1)
+	go func() {
+		resp := postJSON(t, front, "/v1/chat/completions", hungBody)
+		_ = resp.Body.Close()
+		hungRes <- resp.StatusCode
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("hung worker never received forwarded request")
+	}
+
+	// Body budget must already be released once the remote request body was
+	// transmitted, so another >50%-budget request to a healthy node succeeds
+	// while the hung worker is still waiting for response headers.
+	resp := postJSON(t, front, "/v1/chat/completions", okBody)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthy request while remote worker hung = %d, want 200 (body budget pinned)", resp.StatusCode)
+	}
+
+	select {
+	case code := <-hungRes:
+		if code != http.StatusGatewayTimeout {
+			t.Fatalf("hung remote request = %d, want 504", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("hung remote request did not time out")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hung remote request hits = %d, want 1 (must not replay)", hits.Load())
+	}
+	if len(master.ClusterStatus().Nodes) != 1 {
+		t.Fatalf("expected timed-out worker to be evicted, nodes=%+v", master.ClusterStatus().Nodes)
+	}
+}
+
+func TestClusterAliasConflictAvoidedOnAliasSensitiveRoutes(t *testing.T) {
+	makeUpstream := func(tag string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/completion":
+				_, _ = io.WriteString(w, `{"content":"`+tag+`","stop":true}`)
+			case "/v1/chat/completions":
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"`+tag+`"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	loaderA, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	loaderB, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	upA, upB := makeUpstream("w1"), makeUpstream("w2")
+
+	sharedA := nativeEntry(t, "alias-a", LlamaCompletion)
+	sharedB := sharedA
+	sharedB.PublicID = "alias-b"
+	sharedB.Workload.PublicModelID = "alias-b"
+	if sharedA.Workload.ResidencyKey() != sharedB.Workload.ResidencyKey() {
+		t.Fatal("test setup requires shared ResidencyKey across alias-a and alias-b")
+	}
+
+	master, front := testRouter(t, masterConfig(), loaderA, nativeEntry(t, "master-only", 0))
+	worker1, back1 := testRouter(t, workerConfig(front), nativeLoader{loaderA, upA.URL}, sharedA, sharedB)
+	worker2, back2 := testRouter(t, workerConfig(front), nativeLoader{loaderB, upB.URL}, sharedB)
+	joinWorker(t, worker1, back1)
+	joinWorker(t, worker2, back2)
+
+	// Load alias-a on worker1 (only provider of alias-a).
+	respA := postJSON(t, front, "/completion", `{"model":"alias-a","prompt":"hi"}`)
+	_ = respA.Body.Close()
+	if respA.StatusCode != http.StatusOK {
+		t.Fatalf("alias-a /completion = %d, want 200", respA.StatusCode)
+	}
+	// Wait for worker1's batched residency snapshot (50ms) to reach master.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ready := false
+		for _, m := range master.ClusterStatus().Models {
+			if m.ID == "alias-a" && m.Status == StatusReady {
+				ready = true
+				break
+			}
+		}
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for master to observe alias-a ready on worker1")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Non-alias-sensitive /v1/chat/completions for alias-b should still reuse
+	// warm worker1 without loading worker2.
+	if reply := clusterChat(t, front, "alias-b", http.StatusOK); !strings.Contains(reply, "w1") {
+		t.Fatalf("expected chat for alias-b to reuse warm worker1, got %q", reply)
+	}
+	if worker2.sched.statusFor(sharedB) == StatusReady {
+		t.Fatal("chat request unnecessarily loaded worker2")
+	}
+
+	// Alias-sensitive /completion for alias-b must avoid worker1 (which would
+	// 409 due to resident alias-a) and route cleanly to worker2.
+	respB := postJSON(t, front, "/completion", `{"model":"alias-b","prompt":"hi"}`)
+	bodyB, _ := io.ReadAll(respB.Body)
+	_ = respB.Body.Close()
+	if respB.StatusCode != http.StatusOK || !strings.Contains(string(bodyB), "w2") {
+		t.Fatalf("alias-b /completion = %d (%s), want 200 via worker2", respB.StatusCode, bodyB)
+	}
+	if worker2.sched.statusFor(sharedB) != StatusReady {
+		t.Fatal("expected alias-b /completion to load on worker2")
+	}
+}
+
+func TestClusterMalformedNativeQueryRejectedBeforeForwarding(t *testing.T) {
+	localLoader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	remoteLoader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+
+	localEntry := nativeEntry(t, "local-comp", LlamaCompletion)
+	remoteEntry := nativeEntry(t, "remote-comp", LlamaCompletion)
+
+	_, front := testRouter(t, masterConfig(), localLoader, localEntry)
+	worker, back := testRouter(t, workerConfig(front), remoteLoader, remoteEntry)
+	joinWorker(t, worker, back)
+
+	for _, id := range []string{"local-comp", "remote-comp"} {
+		resp := postJSON(t, front, "/completion?autoload=false;invalid", `{"model":"`+id+`","prompt":"hi"}`)
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s malformed query = %d (%s), want 400", id, resp.StatusCode, body)
+		}
+	}
+	if localLoader.startCount() != 0 || remoteLoader.startCount() != 0 {
+		t.Fatalf("malformed query triggered load: local=%d remote=%d", localLoader.startCount(), remoteLoader.startCount())
 	}
 }

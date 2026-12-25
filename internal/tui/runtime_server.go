@@ -501,6 +501,30 @@ func (r *RuntimeManager) ServerAPIKey() string {
 	return r.serverAPIKey
 }
 
+// localRouterTransport dials the managed local/LAN router directly without
+// honoring HTTP_PROXY, ensuring saved bearer keys never traverse an ambient
+// proxy. Combined with CheckRedirect below, credentials also never follow
+// redirects.
+var localRouterTransport = &http.Transport{
+	DialContext: (&net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	MaxIdleConns:    16,
+	IdleConnTimeout: 30 * time.Second,
+}
+
+func localRouterHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: localRouterTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// ProbeServer issues a GET request against the currently running managed
 // router server ("/healthz" or "/v1/models") and summarizes the result.
 // The bearer key is set on the request header only — it is never rendered
 // or logged (the response body of /v1/models is summarized to the model ID
@@ -528,7 +552,7 @@ func (r *RuntimeManager) ProbeServer(ctx context.Context, path string) (string, 
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := localRouterHTTPClient(10 * time.Second)
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {

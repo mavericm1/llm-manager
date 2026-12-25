@@ -256,6 +256,7 @@ func (m *Model) applyInferTarget(opt inferTargetOption) {
 func (m *Model) fetchInferModels() tea.Cmd {
 	endpoint := m.infer.endpoint
 	key := m.inferAuthKey()
+	direct := m.infer.useServerKey
 	svc := m.svc
 	return func() tea.Msg {
 		var localModels []store.ModelSet
@@ -267,7 +268,7 @@ func (m *Model) fetchInferModels() tea.Cmd {
 		if endpoint == "" {
 			return inferModelsMsg{localModels: localModels}
 		}
-		models, err := queryOpenAIModels(endpoint, key)
+		models, err := queryOpenAIModels(endpoint, key, direct)
 		return inferModelsMsg{
 			endpoint:    endpoint,
 			models:      models,
@@ -279,7 +280,7 @@ func (m *Model) fetchInferModels() tea.Cmd {
 
 // queryOpenAIModels fetches /v1/models from an OpenAI-compatible server,
 // preserving availability status and capabilities when advertised (router).
-func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
+func queryOpenAIModels(endpoint, apiKey string, direct bool) ([]inferModelInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -290,7 +291,11 @@ func queryOpenAIModels(endpoint, apiKey string) ([]inferModelInfo, error) {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 5 * time.Second}
+	if direct {
+		client = localRouterHTTPClient(5 * time.Second)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
