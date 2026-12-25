@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -413,5 +416,90 @@ func TestClusterMissingCredentialWarnings(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s: %s", want, out)
 		}
+	}
+}
+
+func TestServePrefixWorkerModelsOverride(t *testing.T) {
+	for _, env := range []string{"LLMMGR_CLUSTER_TOKEN", "LLMMGR_API_KEY", "LLMMGR_ROUTER_API_KEY", "LLMGR_ROUTER_API_KEY"} {
+		t.Setenv(env, "")
+	}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"models":{"sample":{"model":{"id":"sample","architecture":{},"status":"unloaded"},"digest":"%s"}}}`, strings.Repeat("a", 64))
+	}))
+	defer worker.Close()
+	heartbeat := fmt.Sprintf(`{"hostname":"gpu","port":%d,"session":"%s"}`, worker.Listener.Addr().(*net.TCPAddr).Port, strings.Repeat("b", 32))
+	for _, tc := range []struct {
+		name        string
+		saved, want bool
+		args        []string
+	}{
+		{"enable", false, true, []string{"--prefix-worker-models"}},
+		{"inherit", true, true, []string{"--cluster-master"}},
+		{"mesh inherit", true, true, []string{"--mesh", worker.URL}},
+		{"mesh disable", true, false, []string{"--mesh", worker.URL, "--prefix-worker-models=false"}},
+		{"disable", true, false, []string{"--cluster-master", "--prefix-worker-models=false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp(t)
+			app.Config.Cluster.Role = "master"
+			app.Config.Cluster.PrefixWorkerModels = tc.saved
+			base, _ := startServe(t, app, append([]string{"--host", "127.0.0.1", "--port", "0"}, tc.args...)...)
+			if tc.args[0] == "--mesh" {
+				out := app.Stdout.(*safeBuffer).String()
+				want := fmt.Sprintf("cluster mesh (prefix-worker-models=%t, replicate-on-busy=false)", tc.want)
+				if !strings.Contains(out, want) || strings.Contains(out, worker.URL) {
+					t.Fatalf("unexpected mesh banner: %s", out)
+				}
+			}
+			resp, err := http.Post(base+"/internal/cluster/v1/heartbeat", "application/json", strings.NewReader(heartbeat))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != 204 {
+				t.Fatal(resp.Status)
+			}
+			resp, err = http.Get(base + "/v1/models")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			var list struct{ Data []struct{ ID string } }
+			if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || len(list.Data) != 1 {
+				t.Fatal(err, list)
+			}
+			id := list.Data[0].ID
+			if tc.want && (!strings.HasPrefix(id, "gpu-") || !strings.HasSuffix(id, "/sample")) || !tc.want && id != "sample" {
+				t.Fatal(id)
+			}
+		})
+	}
+}
+
+func TestServeReplicateOnBusyOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved bool
+		args  []string
+		want  string
+	}{
+		{"default", false, nil, "false"},
+		{"saved", true, nil, "true"},
+		{"enable", false, []string{"--replicate-on-busy"}, "true"},
+		{"disable", true, []string{"--replicate-on-busy=false"}, "false"},
+		{"explicit master", true, []string{"--cluster-master", "--replicate-on-busy=false"}, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp(t)
+			app.Config.Cluster.Role = "master"
+			app.Config.Cluster.ReplicateOnBusy = tc.saved
+			args := append([]string{"--host", "127.0.0.1", "--port", "0"}, tc.args...)
+			_, cancel := startServe(t, app, args...)
+			defer cancel()
+			out := app.Stdout.(*safeBuffer).String()
+			if !strings.Contains(out, "cluster master (replicate-on-busy="+tc.want+")") {
+				t.Fatalf("expected replicate-on-busy=%s, got %s", tc.want, out)
+			}
+		})
 	}
 }

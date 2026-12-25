@@ -41,11 +41,14 @@ func serveCommand(app *App, args []string) int {
 	host := fs.String("host", "", "bind host (default: config router.bind host)")
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
+	mesh := fs.String("mesh", "", "advertise local models to comma-separated peer URLs and route across live peers")
 	master := fs.Bool("cluster-master", false, "aggregate workers (cluster token from environment or credentials.toml)")
+	prefix := fs.Bool("prefix-worker-models", app.Config.Cluster.PrefixWorkerModels, "prefix worker model IDs with hostname and address tag on a master or mesh node")
+	replicate := fs.Bool("replicate-on-busy", app.Config.Cluster.ReplicateOnBusy, "load another replica on a free host when model slots are busy (master or mesh)")
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
-	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
+	loadTimeout := fs.Duration("load-timeout", 0, "bound waiting for engine readiness or a free slot per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
 	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))")
 	orphanLoadGrace := fs.Duration("orphan-load-grace", 0, "keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)")
 	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)")
@@ -105,18 +108,30 @@ func serveCommand(app *App, args []string) int {
 	credentials := saved.Resolve(app.Config.Router, *apiKey, "")
 	key := credentials.APIKey
 	var override *config.ClusterConfig
-	if *standalone && (*master || *join != "") || *master && *join != "" {
-		return fail(app, errors.New("choose only one of --standalone, --cluster-master or --join"))
+	roles := 0
+	meshSet, joinSet := flagExplicitlySet(fs, "mesh"), flagExplicitlySet(fs, "join")
+	for _, selected := range []bool{*standalone, *master, meshSet, joinSet} {
+		if selected {
+			roles++
+		}
+	}
+	if roles > 1 {
+		return fail(app, errors.New("choose only one of --standalone, --cluster-master, --mesh or --join"))
 	}
 	switch {
 	case *standalone:
 		override = &config.ClusterConfig{Role: config.ClusterRoleStandalone}
 	case *master:
-		override = &config.ClusterConfig{Role: config.ClusterRoleMaster}
-	case *join != "":
+		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: *prefix, ReplicateOnBusy: *replicate}
+	case meshSet:
+		override = &config.ClusterConfig{Role: config.ClusterRoleMesh, MeshPeers: *mesh, PrefixWorkerModels: *prefix, ReplicateOnBusy: *replicate}
+	case joinSet:
 		override = &config.ClusterConfig{Role: config.ClusterRoleWorker, Join: *join}
 	}
-	cluster, err := internalapp.ResolveCluster(app.Config.Cluster, override, bindHost, credentials)
+	savedCluster := app.Config.Cluster
+	savedCluster.PrefixWorkerModels = *prefix
+	savedCluster.ReplicateOnBusy = *replicate
+	cluster, err := internalapp.ResolveCluster(savedCluster, override, bindHost, credentials)
 	if err != nil {
 		return fail(app, err)
 	}
@@ -265,6 +280,11 @@ func serveCommand(app *App, args []string) int {
 	defer signal.Stop(sighupCh)
 	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
 
+	if cluster.MeshPeers != "" {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
+	} else if routerCfg.Cluster.Master {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
+	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(entries), provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {
@@ -290,9 +310,11 @@ func serveCommand(app *App, args []string) int {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 
-	if cluster.Join != "" {
+	if cluster.Join != "" || cluster.MeshPeers != "" {
 		stopWorker := rt.StartWorker(ctx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
-			if online {
+			if online && cluster.MeshPeers != "" {
+				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with all mesh peers")
+			} else if online {
 				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
 			} else {
 				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")

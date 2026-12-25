@@ -35,7 +35,10 @@ Use `schema = 1` in `config.toml`. Unknown keys and invalid values are rejected.
 schema = 1
 
 [cluster]
-role = "standalone"            # "standalone" (default) | "master" | "worker"
+role = "standalone"            # "standalone" (default) | "master" | "worker" | "mesh"
+# mesh_peers = "http://10.0.0.11:8080,http://10.0.0.12:8080"  # mesh only
+prefix_worker_models = false   # master or mesh, expose hostname-tag/model IDs
+replicate_on_busy = false      # master or mesh, start another copy for a busy shared ID
 # join = "http://10.0.0.10:8080"  # required when role = "worker"; forbidden otherwise
 
 [router]
@@ -44,7 +47,7 @@ max_loaded = 1                 # concurrently resident models; >= 1; default 1
 idle_ttl_seconds = 300         # idle engine unload TTL; >= 0; default 300 (5m)
 api_key_env = "LLMGR_ROUTER_API_KEY"   # env var NAME holding the bearer key
 # Optional overrides (0 / "" = unset, use built-in default; CLI flags win):
-load_timeout_seconds = 0       # cold-load wait bound per request; >= 0; default 180 (3m)
+load_timeout_seconds = 0       # engine readiness or free slot wait per request; >= 0; default 180 (3m)
 startup_timeout_seconds = 0    # engine startup readiness bound; >= 0; default max(300s, load_timeout)
 orphan_load_grace_seconds = 0  # orphaned cold-load grace; default 30s (<0 disables)
 min_residency_seconds = 0      # minimum resident time before switch; >= 0; default 10s
@@ -93,7 +96,7 @@ the fallback `LLMMGR_ROUTER_API_KEY`. Use `LLMMGR_CLUSTER_TOKEN` for the
 shared token. There is no CLI `--cluster-token` flag.
 Loopback-only standalone and cluster routers allow empty credentials;
 non-loopback binds require a router API key, and non-loopback cluster
-listeners or workers joining a non-loopback master also require a distinct
+listeners or nodes advertising to non-loopback peers also require a distinct
 cluster token.
 
 ## `external-engines.toml` (`<config>/external-engines.toml`)

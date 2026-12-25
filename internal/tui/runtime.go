@@ -79,7 +79,7 @@ type ServerStartOpts struct {
 	MaxLoaded int
 	// IdleTTL overrides the configured idle TTL (0 keeps it).
 	IdleTTL time.Duration
-	// LoadTimeout bounds cold-load waiting per request (0 = default).
+	// LoadTimeout bounds engine readiness or free slot waiting per request (0 = default).
 	LoadTimeout time.Duration
 	// StartupTimeout bounds engine startup readiness (0 = default).
 	StartupTimeout time.Duration

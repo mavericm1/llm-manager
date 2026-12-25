@@ -153,9 +153,9 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 		}()
 		if forwarded || rt.authorized(route, rec, r) {
 			if route.get {
-				rt.handleRealtime(route, rec, r)
+				rt.handleRealtime(route, rec, r, forwarded)
 			} else {
-				rt.handleInference(route, rec, r)
+				rt.handleInference(route, rec, r, forwarded)
 			}
 		}
 		completed = true

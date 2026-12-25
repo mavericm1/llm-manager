@@ -60,9 +60,9 @@ In standalone mode only entries with `router_exposed = true` appear on the route
 Provision the local model and a compatible engine first (`llmmgr list --json`,
 `llmmgr engine list --json`). The router never downloads missing components.
 Standalone routers and workers show unprovisioned entries as `missing`
-and return HTTP 503. Masters combine eligible offers and hide ambiguous
+and return HTTP 503. Masters and mesh nodes combine eligible offers and hide ambiguous
 remote IDs. Check [cluster operations](references/cluster.md) for a missing
-ID on a master.
+ID on a master or mesh node.
 
 For a user-managed foreground server check `llmmgr engine external validate`
 and inspect its definition with `llmmgr engine external show NAME --json`.
@@ -234,9 +234,11 @@ See `references/router-api.md` for examples, errors and troubleshooting.
 ## Serve across machines
 
 Use [cluster operations](references/cluster.md) for role selection, credentials
-and diagnostics. The master uses `--cluster-master` and workers use
+and diagnostics. Use the `llm-manager-cluster` skill when available.
+For masterless routing use `--mesh URL,URL` on each node with all other
+nodes as peers. The master uses `--cluster-master` and workers use
 `--join URL`. Check `llmmgr cluster status --json` locally on each host.
-Use the master's `models[].ready` for residency. A shared ID requires matching
+Use the entry node's `models[].ready` for residency. A shared ID requires matching
 model content and compatible settings. For older builds check `serve --help`
 before using cluster flags or adding `[cluster]` to strict TOML.
 
@@ -262,7 +264,7 @@ before using cluster flags or adding `[cluster]` to strict TOML.
 - `references/config-and-state.md` — `config.toml`, `aliases.toml`,
   `profiles.toml`, `credentials.toml`, `external-engines.toml`, the
   `downloadableModels.json` entry schema, XDG paths and JSON state files.
-- `references/cluster.md` — master and worker setup, membership, replica
+- `references/cluster.md` — mesh and master/worker setup, membership, replica
   identity, placement, conflict diagnosis and safe retries.
 - `references/router-api.md` — `llmmgr serve` endpoints, request/response
   curl examples, auth, model naming, status/capability semantics, error

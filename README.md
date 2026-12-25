@@ -20,7 +20,7 @@ Run in an empty directory. Set `VERSION` to the desired release tag.
 
 ```sh
 set -eu
-VERSION=${VERSION:-v0.6.0}
+VERSION=${VERSION:-v0.6.1}
 asset="llmmgr-$VERSION-linux-x86_64.tar.gz"
 base="https://github.com/mavericm1/llm-manager/releases/download/$VERSION"
 curl -fsSLO "$base/$asset"
@@ -105,6 +105,8 @@ See the [endpoint coverage table](docs/evidence/endpoint-coverage.md) for rerank
 For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the model's `endpoints` in `GET /v1/models`. Each route requires native support in the selected local engine. See [curl, Codex CLI, Claude Code and SDK examples](docs/native-apis.md) and the [engine compatibility matrix](docs/engine-native-matrix.md).
 
 ### Serve across machines
+
+For [mesh mode](docs/cluster.md#mesh-mode), run `llmmgr serve --mesh http://PEER:8080,http://OTHER:8080` on each host, listing the other hosts. Clients can use any node.
 
 Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. For LAN use, configure a shared cluster token, separate router API keys and reachable bind addresses in **Config → C**. You can also use [credentials.toml](docs/configuration.md#credentialstoml) or environment variables. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
 

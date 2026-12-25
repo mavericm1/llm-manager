@@ -28,6 +28,8 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 		switch field.Label {
 		case "cluster.role":
 			role = field
+		case "cluster.prefix_worker_models":
+			field.value = true
 		case "cluster.join":
 			join = field
 		case "router.bind":
@@ -39,6 +41,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	if role == nil || join == nil {
 		t.Fatal("missing cluster fields")
 	}
+	f.findField("cluster.replicate_on_busy").value = true
 	role.idx = 2
 	join.input.SetValue("http://secret@example.com")
 	if _, closed := f.submitForm(m); closed {
@@ -52,7 +55,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := m.svc.GetConfig()
-	if cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
+	if !cfg.Cluster.PrefixWorkerModels || !cfg.Cluster.ReplicateOnBusy || cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
 		t.Fatal(cfg)
 	}
 	data, err := os.ReadFile(m.svc.Paths().ConfigFile())
@@ -66,7 +69,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	}
 	m.Update(key('S'))
 	f = m.modal.(*formModal)
-	if !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
+	if !f.findField("cluster.prefix_worker_models").value || !f.findField("cluster.replicate_on_busy").value || !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
 		t.Fatal("launch form did not preserve safe defaults")
 	}
 }
@@ -179,6 +182,11 @@ func TestClusterCredentialEditorAndWarnings(t *testing.T) {
 	if note := f.note(f); !strings.Contains(note, "Warning") || !strings.Contains(note, "API key and cluster token") {
 		t.Fatal(note)
 	}
+	f.findField("cluster.role").idx = 3
+	if note := f.note(f); !strings.Contains(note, "API key and cluster token") {
+		t.Fatal(note)
+	}
+	f.findField("cluster.role").idx = 1
 	f.findField("router_api_key").input.SetValue("private-key")
 	f.findField("cluster_token").input.SetValue("private-token")
 	if strings.Contains(f.note(f), "Warning") || strings.Contains(f.view(120, 40), "private-") {
@@ -394,5 +402,62 @@ func TestConcurrentCredentialSavesSerialized(t *testing.T) {
 	}
 	if onDisk != winner {
 		t.Fatalf("on-disk credentials = %+v, want winner %+v", onDisk, winner)
+	}
+}
+
+func TestClusterFormsPreserveIndependentMasterSettings(t *testing.T) {
+	for _, prefix := range []bool{false, true} {
+		m := newTestModel(t, TabConfig)
+		cfg := m.svc.GetConfig()
+		cfg.Cluster = config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: prefix, ReplicateOnBusy: !prefix}
+		if err := m.svc.SaveConfig(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, tab := range []Tab{TabConfig, TabDashboard} {
+			m.tab = tab
+			if tab == TabConfig {
+				m.Update(key('C'))
+			} else {
+				m.Update(key('S'))
+			}
+			f := m.modal.(*formModal)
+			if f.findField("cluster.prefix_worker_models").value != prefix || f.findField("cluster.replicate_on_busy").value != !prefix {
+				t.Fatalf("tab %v changed master settings %+v", tab, cfg.Cluster)
+			}
+			m.modal = nil
+		}
+	}
+}
+
+func TestMeshSettingsForm(t *testing.T) {
+	const peers = "http://127.0.0.1:9010,http://127.0.0.1:9011"
+	m := newTestModel(t, TabConfig)
+	m.Update(key('C'))
+	f := m.modal.(*formModal)
+	role := f.findField("cluster.role")
+	role.idx = 3
+	if view := f.view(120, 40); !strings.Contains(view, "comma-separated URLs in cluster.mesh_peers") {
+		t.Fatal(view)
+	}
+	f.findField("cluster.prefix_worker_models").value = true
+	f.findField("cluster.replicate_on_busy").value = true
+	field := f.findField("cluster.mesh_peers")
+	field.input.SetValue(peers + ",")
+	if _, closed := f.submitForm(m); closed {
+		t.Fatal("invalid mesh peer saved")
+	}
+	field.input.SetValue(peers)
+	if _, closed := f.submitForm(m); !closed {
+		t.Fatal("valid mesh rejected")
+	}
+	if err := m.svc.ReloadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	got := m.svc.GetConfig().Cluster
+	if args := strings.Join(detachedClusterArgs(&got), " "); args != "--mesh "+peers+" --prefix-worker-models=true --replicate-on-busy=true" {
+		t.Fatal(args)
+	}
+	if got.Role != config.ClusterRoleMesh || got.MeshPeers != peers || !got.PrefixWorkerModels || !got.ReplicateOnBusy {
+		t.Fatal(got)
 	}
 }

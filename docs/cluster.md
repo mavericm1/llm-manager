@@ -1,6 +1,57 @@
 # Serve models across machines
 
-One master accepts client requests and also runs local models. Workers run the same router and continue to accept their own clients. Each request runs on one machine. A model must fit on that machine.
+Choose mesh mode for routing from any host or use a master to route requests to workers. A master can also run local models. Workers run the same router and continue to accept their own clients. Each request runs on one machine. A model must fit on that machine.
+
+## Mesh mode
+
+For agent-assisted setup and troubleshooting, see the [clustering skill](../skills/llm-manager-cluster/SKILL.md).
+
+Each node accepts client requests, serves its own models and advertises its
+local catalog to the other nodes. Use the same private network and credentials
+setup described [below](#start-a-cluster). On each host, list every other
+host, excluding itself. For example, run one command per machine.
+
+```sh
+llmmgr serve --host 10.0.0.10 --port 8080 --mesh http://10.0.0.11:8080,http://10.0.0.12:8080
+llmmgr serve --host 10.0.0.11 --port 8080 --mesh http://10.0.0.10:8080,http://10.0.0.12:8080
+llmmgr serve --host 10.0.0.12 --port 8080 --mesh http://10.0.0.10:8080,http://10.0.0.11:8080
+```
+
+In **Config → C** (saved defaults) or **Dashboard → Shift+S** (one launch),
+select `mesh` for `cluster.role`. Enter the other nodes’ URLs in
+`cluster.mesh_peers`, separated by commas. Leave `cluster.join` blank.
+Press **Ctrl+S** to submit.
+
+The first node’s equivalent `config.toml` settings with busy replication enabled are below.
+
+```toml
+[cluster]
+role = "mesh"
+mesh_peers = "http://10.0.0.11:8080,http://10.0.0.12:8080"
+replicate_on_busy = true
+prefix_worker_models = false
+```
+
+Send requests to any node using its own API key. Check `llmmgr cluster status`
+locally on each host. The peer list controls outgoing advertisements. Any
+trusted node with the cluster token can register. A node only routes to
+providers that registered directly with it. Handoffs stop after one hop.
+If B cannot see A, check A's launch settings and registration logs. Status
+shows inbound peers and omits outbound registration results. Each peer
+receives updates independently, so a slow registration does not delay
+updates to other peers.
+A clean departure requests immediate removal. Missed heartbeats expire
+after 15 seconds. Clients connected to a failed node must reconnect to a
+surviving node.
+
+Use `--replicate-on-busy` with matching IDs, weights and explicit catalog
+`--slots` to load another copy when a model fills up. Each node makes its
+own placement decisions. Reports distinguish the receiving router’s handoffs
+from other routers’ requests to avoid counting them twice. Simultaneous requests
+at different nodes can still queue. Use `--prefix-worker-models` to select
+a specific peer instead. Bare IDs select only local models and prefixed IDs stay
+pinned even with replication enabled. Set these options on each client-facing
+node and check its own `/v1/models` listing.
 
 ## Start a cluster
 
@@ -35,7 +86,7 @@ Send requests to the same base URL using an exact ID from the list. Client crede
 ## Configure and monitor
 
 In `llmmgr tui`, open **Config** with `0` and press `C` for **Router & Cluster**.
-Choose `standalone`, `master` or `worker`. For a worker, enter the master's
+Choose `standalone`, `master`, `worker` or `mesh`. For a worker, enter the master's
 URL in `cluster.join`. Set `router.bind` to the reachable private address.
 Enter the masked `router_api_key` and `cluster_token` fields and press Ctrl+S.
 The TUI saves them in a separate private `credentials.toml`. Clear a field to remove its saved value. Leave both empty for local testing on loopback with no environment overrides. For example, start `llmmgr serve --cluster-master --port 8080` and `llmmgr serve --join http://127.0.0.1:8080 --port 8081` on one machine with the default bind host. The TUI warns when a non-loopback address needs credentials. Startup fails until you supply them.
@@ -50,7 +101,7 @@ join = "http://10.0.0.10:8080"
 ```
 
 Use `role = "master"` or `role = "standalone"` without `join` for other roles.
-For one launch, override the saved role with `--standalone`, `--cluster-master`
+For one launch, override the saved role with `--standalone`, `--cluster-master`, `--mesh URL,URL`
 or `--join URL`. A running router keeps its current settings until restart.
 SIGHUP reloads the local catalog and `external-engines.toml`. Reload each
 changed provider. Restart for changes to roles, binding or credentials.
@@ -78,7 +129,88 @@ The monitor requests `GET /metrics?format=json&cluster=1` on the same host.
 Remote metrics requests and ordinary API discovery omit node addresses.
 Updates reflect the most recent worker report.
 
+## Select a specific worker
+
+By default, the master groups compatible replicas under one model ID. To
+list each worker separately, start the master with
+`llmmgr serve --cluster-master --prefix-worker-models` or save the setting
+in **Config → C** or in the master's `config.toml` and restart.
+
+```toml
+[cluster]
+role = "master"
+prefix_worker_models = true
+```
+
+For example, a worker named `gpu01` serving `org/model` might appear as
+`gpu01-3a85be10/org/model`. Copy the full ID from `/v1/models` into requests
+to the master. Only that worker can serve the prefixed ID. When it leaves,
+its entries disappear. Master-local models and direct worker requests keep
+their original IDs. Avoid assigning a local model the same full ID as a
+prefixed entry because the local offer takes precedence.
+
+The master or mesh node restores the public ID in model fields of successful, uncompressed
+JSON inference responses up to 4 MiB and streaming SSE events up to 2 MiB.
+Larger payloads pass through unchanged and can show the worker's local ID.
+Generated text and tool arguments keep their original contents.
+
+The prefix exposes the worker's short hostname to clients. Older workers
+without a hostname use `worker`. The eight hex digits come from the verified
+worker IP and listening port. Keep both stable across restarts to retain the
+tag. The master rejects a second live worker with an identical prefix.
+Use `--prefix-worker-models=false` to restore grouping for one launch.
+
+A prefixed ID pins requests to that worker even when replication is enabled.
+Keep prefixes off to let the master load a shared model on another host.
+
+## Load another replica when busy
+
+By default the master prefers a ready or loading copy, even when all its
+parallel request slots are busy. It can use replicas already loaded on other
+hosts. To let it start another copy under load, set this on the master and
+restart it.
+
+```toml
+[cluster]
+role = "master"
+replicate_on_busy = true
+```
+
+For one launch use `llmmgr serve --cluster-master --replicate-on-busy` or
+`--replicate-on-busy=false`. The same switch appears in Config and the
+Dashboard launch form. Turning it off leaves existing copies running until
+normal eviction or idle timeout.
+
+Aliases sharing one resident engine also share its parallel slots. The
+router counts pending requests across those aliases when choosing where
+to send the next request. Different runtime settings can require separate
+engines even with identical weights.
+
+Give each replica the same public ID and weights, and set an explicit
+`--slots` value in its catalog entry. With `--slots 1` on two hosts, a second
+overlapping request can start the other copy even during the first cold
+start. The master uses ready or loading copies with free slots first, then
+an empty host, then a host with room to load without eviction. If all copies
+are full and no host has room, it favors the shortest queue for that model. Each host
+still enforces its queue limit. A cold start can take longer than waiting.
+
+With replication enabled, native `/completion` and `/infill` requests using
+`autoload=false` prefer an available slot on a ready copy, then the shortest
+queue among ready copies. If none is ready, the router returns HTTP 503
+without starting an engine.
+
+A node showing `1/1` has used its model residency capacity. That count says
+nothing about available parallel requests. With `--slots 0` or a worker
+that does not report slot limits, the master cannot detect saturation on
+that copy and keeps the default preference. Upgrade workers to report slot
+changes. Workers report direct client demand separately so the master can include its own outstanding assignments without double counting. Older workers omit this count. Reports are snapshots, so placement remains best effort.
+
 ## What to expect
+
+For placement and forwarding, each mesh node acts like the master described
+below and each directly registered peer acts like a worker. Each mesh node
+also serves incoming handoffs. The last point about a single access point
+applies only to master/worker deployments.
 
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.
 - Replicas share an exact public ID and normalized content digest (computed from member roles, sizes, and SHA-256 hashes without host-local symlink targets, using GGUF basenames when unique within each role and preserving relative paths for safetensors or colliding GGUF names). Local store and residency digests remain unchanged. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID from clients. The CLI and TUI mark it as `conflict`. Select it in the TUI model list to see which workers disagree.
@@ -86,19 +218,19 @@ Updates reflect the most recent worker report.
 - Both the master and worker enforce their own body limits and concurrent body budgets.
 - For a forwarded POST, the master waits for worker response headers for the load timeout plus up to 10 seconds. Allow time for cold starts and prompt processing. If the wait expires, the master drops the worker and returns `504 upstream_timeout` without retrying. The worker may already have processed the request.
 - A remote Realtime upgrade has a header deadline of the load timeout plus 10 seconds. A handshake timeout returns `502 upstream_error`. Neither header deadline limits an active stream.
-- Workers renew every five seconds and signal catalog and residency changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
-- A failed TCP dial for an inference POST removes the stale worker and permits one more attempt with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
+- Workers renew every five seconds and signal catalog, residency and explicit parallel slot changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
+- A failed TCP dial for an inference POST removes the stale worker and permits one more attempt on a different provider with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
 - The master is a single point of access. If it goes down, direct worker APIs remain available. Start the master again at the same address to restore the combined endpoint.
 
 ## Verify placement
 
-Run `llmmgr cluster status --json` on the master. Its `/v1/models` response
+Run `llmmgr cluster status --json` on each mesh node or the master. Its `/v1/models` response
 reports the best available status across the cluster. A model shown as
 `ready` may be running entirely on a worker.
 
 | Field | Interpretation |
 | --- | --- |
-| `models[].providers` | Eligible nodes, including unloaded copies. `local` means the master. |
+| `models[].providers` | Eligible nodes, including unloaded copies. `local` means the reporting node. |
 | `models[].ready` | Nodes with a ready copy at the last update. An empty list means no ready copy. |
 | `models[].conflicts` | Workers with incompatible offers when no local offer resolves the conflict. |
 | `registered` | On a worker, `true` confirms membership. The field is absent when false. |

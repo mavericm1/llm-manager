@@ -32,7 +32,7 @@ func clusterSummary(c *router.ClusterStatus) string {
 		}
 		return fmt.Sprintf("%d %s", n, label)
 	}
-	return "master · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "model")
+	return string(c.Role) + " · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "model")
 }
 
 func (m *Model) clusterRowCount() int {
@@ -93,7 +93,7 @@ func (m *Model) viewCluster() string {
 		cfg := m.svc.GetConfig()
 		msg := "Router stopped. Press s to start with saved defaults or S for a one-time launch."
 		if m.server.Running {
-			msg = "No cluster reported. Save a master or worker role and restart the router."
+			msg = "No cluster reported. Save a master, worker or mesh role and restart the router."
 		}
 		if m.server.MetricsUnavailable {
 			msg = "Metrics unavailable. Check the local router and its API key."

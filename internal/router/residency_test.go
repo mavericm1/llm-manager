@@ -603,3 +603,483 @@ func TestLoadFailureSurfacesToWaiter(t *testing.T) {
 		t.Errorf("status after failed load = %q, want failed", got)
 	}
 }
+
+func acquireAsync(t *testing.T, rt *Router, entry CatalogEntry, autoload bool) <-chan waiterResult {
+	ctx := t.Context()
+	ch := make(chan waiterResult, 1)
+	go func() {
+		lease, err := rt.sched.acquire(ctx, entry, admissionOptions{noAutoload: !autoload})
+		ch <- waiterResult{lease: lease, err: err}
+	}()
+	return ch
+}
+
+func awaitLease(t *testing.T, ch <-chan waiterResult) *Lease {
+	t.Helper()
+	select {
+	case result := <-ch:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		return result.lease
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for admission")
+		return nil
+	}
+}
+
+func TestParallelSlotsColdQueue(t *testing.T) {
+	entry := nativeEntry(t, "demo", 0)
+	entry.Workload.Options.ParallelSlots = 2
+	gate, _ := newGateLoader(t)
+	rt, _ := testRouter(t, Config{}, gate, entry)
+	var requests []<-chan waiterResult
+	for i := 1; i <= 3; i++ {
+		requests = append(requests, acquireAsync(t, rt, entry, true))
+		waitMetrics(t, rt, "cold waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == i })
+	}
+	gate.open()
+	first := awaitLease(t, requests[0])
+	defer first.Release()
+	second := awaitLease(t, requests[1])
+	defer second.Release()
+	if s := rt.MetricsSnapshot(); s.QueuedWaiters != 1 || s.InFlightRequests != 2 {
+		t.Fatalf("queued=%d active=%d", s.QueuedWaiters, s.InFlightRequests)
+	}
+	first.Release()
+	awaitLease(t, requests[2]).Release()
+	if gate.startCount() != 1 {
+		t.Fatal("expected one shared load")
+	}
+}
+
+func awaitErr(t *testing.T, ch <-chan waiterResult, want error) {
+	t.Helper()
+	select {
+	case result := <-ch:
+		if result.lease != nil {
+			result.lease.Release()
+			t.Fatalf("got unexpected lease, want error %v", want)
+		}
+		if !errors.Is(result.err, want) {
+			t.Fatalf("got error %v, want %v", result.err, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for error %v", want)
+	}
+}
+
+func backdateReadyAt(t *testing.T, rt *Router, entry CatalogEntry, age time.Duration) {
+	t.Helper()
+	key := entry.Workload.ResidencyKey()
+	rt.sched.mu.Lock()
+	slot := rt.sched.slots[key]
+	if slot == nil {
+		rt.sched.mu.Unlock()
+		t.Fatalf("slot %q not found", key)
+	}
+	slot.readyAt = time.Now().Add(-age)
+	rt.sched.mu.Unlock()
+}
+
+func TestParallelSlotQueueDrain(t *testing.T) {
+	a, b := nativeEntry(t, "a", 0), nativeEntry(t, "b", 0)
+	a.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, Config{MinResidency: time.Hour}, loader, a, b)
+	first := awaitLease(t, acquireAsync(t, rt, a, true))
+	defer first.Release()
+	hA := loader.handle(0)
+	backdateReadyAt(t, rt, a, 2*time.Hour)
+
+	next := acquireAsync(t, rt, a, true)
+	residentOnly := acquireAsync(t, rt, a, false)
+	waitMetrics(t, rt, "two slot waiters", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+
+	// Competing model B marks A draining immediately; noAutoload must fail
+	// at drain start without waiting for A's active stream or process exit.
+	other := acquireAsync(t, rt, b, true)
+	awaitErr(t, residentOnly, errNotLoaded)
+	if hA.State() != adapters.StateReady {
+		t.Fatalf("handle A state = %q while active lease held, want ready", hA.State())
+	}
+	waitMetrics(t, rt, "competing and autoload waiters", func(s MetricsSnapshot) bool {
+		return s.InFlightRequests == 1 && s.QueuedWaiters == 2
+	})
+
+	first.Release()
+	leaseB := awaitLease(t, other)
+	if leaseB.handle != loader.handle(1) {
+		t.Fatalf("expected B on handle 1, got %v", leaseB.handle)
+	}
+	backdateReadyAt(t, rt, b, 2*time.Hour)
+	leaseB.Release()
+
+	leaseA2 := awaitLease(t, next)
+	defer leaseA2.Release()
+	if leaseA2.handle != loader.handle(2) {
+		t.Fatalf("expected A reload on handle 2, got %v", leaseA2.handle)
+	}
+}
+
+func TestParallelSlotQueueUnexpectedExitFailsNoAutoload(t *testing.T) {
+	t.Run("mixed_waiters", func(t *testing.T) {
+		a := nativeEntry(t, "crash-a", 0)
+		a.Workload.Options.ParallelSlots = 1
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		rt, _ := testRouter(t, Config{IdleTTL: 30 * time.Second}, loader, a)
+
+		first := awaitLease(t, acquireAsync(t, rt, a, true))
+		defer first.Release()
+		h1 := loader.handle(0)
+
+		next := acquireAsync(t, rt, a, true)
+		residentOnly := acquireAsync(t, rt, a, false)
+		waitMetrics(t, rt, "two slot waiters", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+
+		h1.InjectCrash()
+		awaitErr(t, residentOnly, errNotLoaded)
+
+		lease2 := awaitLease(t, next)
+		defer lease2.Release()
+		if lease2.handle == h1 || loader.startCount() != 2 {
+			t.Fatalf("expected fresh load after crash: starts=%d sameHandle=%v", loader.startCount(), lease2.handle == h1)
+		}
+	})
+
+	t.Run("no_autoload_only_does_not_reload", func(t *testing.T) {
+		a := nativeEntry(t, "crash-noauto", 0)
+		a.Workload.Options.ParallelSlots = 1
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		rt, _ := testRouter(t, Config{IdleTTL: 30 * time.Second}, loader, a)
+
+		first := awaitLease(t, acquireAsync(t, rt, a, true))
+		defer first.Release()
+		h1 := loader.handle(0)
+
+		residentOnly := acquireAsync(t, rt, a, false)
+		waitMetrics(t, rt, "resident-only waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+
+		h1.InjectCrash()
+		awaitErr(t, residentOnly, errNotLoaded)
+		waitMetrics(t, rt, "empty queue", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 0 })
+		if got := loader.startCount(); got != 1 {
+			t.Fatalf("starts = %d, want 1 (no reload for noAutoload waiter)", got)
+		}
+	})
+}
+
+func TestFailNoAutoloadClearsPointersAndSkipsDoneWaiters(t *testing.T) {
+	a := nativeEntry(t, "ptr-clear", 0)
+	a.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, Config{}, loader, a)
+	key := a.Workload.ResidencyKey()
+
+	rt.sched.mu.Lock()
+	g := rt.sched.newGroup(a, key)
+	rt.sched.groupByKey[key] = g
+	rt.sched.groups = append(rt.sched.groups, g)
+
+	// Already-full buffered channel on a done noAutoload waiter: if
+	// failNoAutoloadLocked attempted a second send it would deadlock.
+	doneNoAutoCh := make(chan waiterResult, 1)
+	doneNoAutoCh <- waiterResult{err: context.Canceled}
+	doneNoAuto := &waiter{group: g, noAutoload: true, resultCh: doneNoAutoCh, done: true}
+	liveAuto := &waiter{group: g, noAutoload: false, resultCh: make(chan waiterResult, 1)}
+	liveNoAuto := &waiter{group: g, noAutoload: true, resultCh: make(chan waiterResult, 1)}
+	doneAuto := &waiter{group: g, noAutoload: false, resultCh: make(chan waiterResult, 1), done: true}
+
+	backing := []*waiter{doneNoAuto, liveAuto, liveNoAuto, doneAuto}
+	g.waiters = backing
+
+	rt.sched.failNoAutoloadLocked(key)
+	remaining := g.waiters
+	rt.sched.mu.Unlock()
+
+	if len(remaining) != 1 || remaining[0] != liveAuto {
+		t.Fatalf("remaining waiters = %v, want only liveAuto", remaining)
+	}
+	for i := len(remaining); i < len(backing); i++ {
+		if backing[i] != nil {
+			t.Fatalf("truncated backing[%d] = %v, want nil", i, backing[i])
+		}
+	}
+	if !liveNoAuto.done {
+		t.Fatal("liveNoAuto.done = false, want true")
+	}
+	awaitErr(t, liveNoAuto.resultCh, errNotLoaded)
+}
+
+func TestMinResidencyRaceGivesCompetingModelPriority(t *testing.T) {
+	t.Run("idle_eviction_on_release_before_repump", func(t *testing.T) {
+		a, b := nativeEntry(t, "race-a", 0), nativeEntry(t, "race-b", 0)
+		a.Workload.Options.ParallelSlots = 1
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		rt, _ := testRouter(t, Config{MaxLoaded: 1, MinResidency: time.Hour}, loader, a, b)
+
+		first := awaitLease(t, acquireAsync(t, rt, a, true))
+		hA := loader.handle(0)
+
+		queuedA := acquireAsync(t, rt, a, true)
+		residentOnly := acquireAsync(t, rt, a, false)
+		waitMetrics(t, rt, "queued A waiters", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+
+		// B arrives while A is still within MinResidency, so A does not drain
+		// yet and the delayed repump timer is armed ~1h in the future.
+		otherB := acquireAsync(t, rt, b, true)
+		waitMetrics(t, rt, "B queued", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 3 })
+
+		rt.sched.mu.Lock()
+		slotA := rt.sched.slots[a.Workload.ResidencyKey()]
+		if slotA == nil || slotA.draining {
+			rt.sched.mu.Unlock()
+			t.Fatalf("slot A should not be draining before MinResidency elapses")
+		}
+		slotA.readyAt = time.Now().Add(-2 * time.Hour)
+		rt.sched.mu.Unlock()
+
+		// Release A BEFORE the repump timer fires: B must win priority and A's
+		// queued waiters must NOT jump ahead or reload A before B.
+		first.Release()
+		awaitErr(t, residentOnly, errNotLoaded)
+
+		leaseB := awaitLease(t, otherB)
+		if hA.State() != adapters.StateStopped {
+			t.Fatalf("handle A state = %q when B admitted, want stopped", hA.State())
+		}
+		if leaseB.handle != loader.handle(1) {
+			t.Fatalf("expected B as 2nd load, got handle %v (starts=%d)", leaseB.handle, loader.startCount())
+		}
+		select {
+		case res := <-queuedA:
+			if res.lease != nil {
+				res.lease.Release()
+			}
+			t.Fatalf("queued A jumped ahead of B: %+v", res)
+		default:
+		}
+
+		backdateReadyAt(t, rt, b, 2*time.Hour)
+		leaseB.Release()
+
+		leaseA2 := awaitLease(t, queuedA)
+		defer leaseA2.Release()
+		if leaseA2.handle != loader.handle(2) || loader.startCount() != 3 {
+			t.Fatalf("expected A reload as 3rd load: starts=%d", loader.startCount())
+		}
+	})
+
+	t.Run("partial_release_drains_instead_of_admitting_queued_A", func(t *testing.T) {
+		a, b := nativeEntry(t, "part-a", 0), nativeEntry(t, "part-b", 0)
+		a.Workload.Options.ParallelSlots = 2
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		rt, _ := testRouter(t, Config{MaxLoaded: 1, MinResidency: time.Hour}, loader, a, b)
+
+		first := awaitLease(t, acquireAsync(t, rt, a, true))
+		second := awaitLease(t, acquireAsync(t, rt, a, true))
+		defer second.Release()
+
+		queuedA := acquireAsync(t, rt, a, true)
+		residentOnly := acquireAsync(t, rt, a, false)
+		waitMetrics(t, rt, "queued A waiters", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+
+		otherB := acquireAsync(t, rt, b, true)
+		waitMetrics(t, rt, "B queued", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 3 })
+
+		backdateReadyAt(t, rt, a, 2*time.Hour)
+
+		// Releasing one of two active leases races ahead of repump: A must
+		// enter draining (failing noAutoload immediately) instead of admitting
+		// queuedA into the freed slot.
+		first.Release()
+		awaitErr(t, residentOnly, errNotLoaded)
+
+		rt.sched.mu.Lock()
+		slotA := rt.sched.slots[a.Workload.ResidencyKey()]
+		draining := slotA != nil && slotA.draining && slotA.inFlight == 1
+		rt.sched.mu.Unlock()
+		if !draining {
+			t.Fatal("expected slot A draining with 1 in-flight request")
+		}
+		select {
+		case res := <-queuedA:
+			if res.lease != nil {
+				res.lease.Release()
+			}
+			t.Fatalf("queued A jumped into freed parallel slot: %+v", res)
+		default:
+		}
+
+		second.Release()
+		leaseB := awaitLease(t, otherB)
+		if leaseB.handle != loader.handle(1) {
+			t.Fatalf("expected B on handle 1, got %v", leaseB.handle)
+		}
+		backdateReadyAt(t, rt, b, 2*time.Hour)
+		leaseB.Release()
+
+		leaseA2 := awaitLease(t, queuedA)
+		defer leaseA2.Release()
+		if leaseA2.handle != loader.handle(2) {
+			t.Fatalf("expected A reload on handle 2, got %v", leaseA2.handle)
+		}
+	})
+
+	t.Run("fresh_request_cannot_jump_ahead_while_active", func(t *testing.T) {
+		a, b := nativeEntry(t, "fresh-act-a", 0), nativeEntry(t, "fresh-act-b", 0)
+		a.Workload.Options.ParallelSlots = 2
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		rt, _ := testRouter(t, Config{MaxLoaded: 1, MinResidency: time.Hour}, loader, a, b)
+
+		first := awaitLease(t, acquireAsync(t, rt, a, true))
+		otherB := acquireAsync(t, rt, b, true)
+		waitMetrics(t, rt, "B queued", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+
+		backdateReadyAt(t, rt, a, 2*time.Hour)
+
+		// Even though slot A has a spare parallel slot, MinResidency elapsed
+		// while B is waiting: a fresh noAutoload request must fail errNotLoaded
+		// and a fresh autoload request must queue behind B.
+		if _, err := rt.sched.acquire(t.Context(), a, admissionOptions{noAutoload: true}); !errors.Is(err, errNotLoaded) {
+			t.Fatalf("fresh noAutoload acquire = %v, want errNotLoaded", err)
+		}
+		freshA := acquireAsync(t, rt, a, true)
+		waitMetrics(t, rt, "fresh A queued behind B", func(s MetricsSnapshot) bool {
+			return s.InFlightRequests == 1 && s.QueuedWaiters == 2
+		})
+
+		first.Release()
+		leaseB := awaitLease(t, otherB)
+		if leaseB.handle != loader.handle(1) {
+			t.Fatalf("expected B on handle 1, got %v", leaseB.handle)
+		}
+		backdateReadyAt(t, rt, b, 2*time.Hour)
+		leaseB.Release()
+
+		leaseA2 := awaitLease(t, freshA)
+		defer leaseA2.Release()
+		if leaseA2.handle != loader.handle(2) {
+			t.Fatalf("expected A reload on handle 2, got %v", leaseA2.handle)
+		}
+	})
+
+	t.Run("fresh_request_cannot_jump_ahead_when_idle", func(t *testing.T) {
+		a, b := nativeEntry(t, "fresh-idle-a", 0), nativeEntry(t, "fresh-idle-b", 0)
+		a.Workload.Options.ParallelSlots = 1
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		rt, _ := testRouter(t, Config{MaxLoaded: 1, MinResidency: time.Hour}, loader, a, b)
+
+		awaitLease(t, acquireAsync(t, rt, a, true)).Release()
+		otherB := acquireAsync(t, rt, b, true)
+		waitMetrics(t, rt, "B queued", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+
+		backdateReadyAt(t, rt, a, 2*time.Hour)
+
+		// Fresh request for idle A arrives before repump: must trigger idle
+		// eviction for B and queue behind B rather than taking the fast path.
+		freshA := acquireAsync(t, rt, a, true)
+		leaseB := awaitLease(t, otherB)
+		if leaseB.handle != loader.handle(1) {
+			t.Fatalf("expected B on handle 1, got %v", leaseB.handle)
+		}
+		select {
+		case res := <-freshA:
+			if res.lease != nil {
+				res.lease.Release()
+			}
+			t.Fatalf("fresh A jumped ahead of B: %+v", res)
+		default:
+		}
+
+		backdateReadyAt(t, rt, b, 2*time.Hour)
+		leaseB.Release()
+
+		leaseA2 := awaitLease(t, freshA)
+		defer leaseA2.Release()
+		if leaseA2.handle != loader.handle(2) {
+			t.Fatalf("expected A reload on handle 2, got %v", leaseA2.handle)
+		}
+	})
+}
+
+func TestMultiResidencyNoDrainWithoutPressure(t *testing.T) {
+	a, b := nativeEntry(t, "multi-a", 0), nativeEntry(t, "multi-b", 0)
+	a.Workload.Options.ParallelSlots = 1
+	b.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, Config{MaxLoaded: 2, MinResidency: time.Hour}, loader, a, b)
+
+	firstA := awaitLease(t, acquireAsync(t, rt, a, true))
+	hA := loader.handle(0)
+	backdateReadyAt(t, rt, a, 2*time.Hour)
+
+	secondA := acquireAsync(t, rt, a, true)
+	waitMetrics(t, rt, "queued second A", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+
+	// B fits in the second resident slot with zero eviction pressure.
+	leaseB := awaitLease(t, acquireAsync(t, rt, b, true))
+	defer leaseB.Release()
+
+	// Releasing firstA must admit secondA on the SAME warm handle without
+	// draining slot A.
+	firstA.Release()
+	leaseA2 := awaitLease(t, secondA)
+	if leaseA2.handle != hA {
+		t.Fatalf("second A did not reuse warm handle A")
+	}
+	if hA.State() != adapters.StateReady {
+		t.Fatalf("handle A state = %q, want ready", hA.State())
+	}
+	leaseA2.Release()
+
+	// A fresh request for A (still past MinResidency, while B is resident)
+	// also reuses handle A with no spurious drain.
+	leaseA3 := awaitLease(t, acquireAsync(t, rt, a, true))
+	defer leaseA3.Release()
+	if leaseA3.handle != hA || loader.startCount() != 2 {
+		t.Fatalf("expected reuse of A without extra loads: sameHandle=%v starts=%d", leaseA3.handle == hA, loader.startCount())
+	}
+}
+
+func TestResidentSlotReadyAndCapacityGuards(t *testing.T) {
+	t.Parallel()
+	var nilSlot *residentSlot
+	if nilSlot.isReady() {
+		t.Fatal("nil slot reported ready")
+	}
+	for _, tc := range []struct {
+		name     string
+		state    slotState
+		draining bool
+		want     bool
+	}{
+		{"loading", slotLoading, false, false},
+		{"ready", slotReady, false, true},
+		{"ready_draining", slotReady, true, false},
+		{"stopping", slotStopping, false, false},
+	} {
+		sl := &residentSlot{state: tc.state, draining: tc.draining}
+		if got := sl.isReady(); got != tc.want {
+			t.Errorf("%s: isReady() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		limit    int
+		inFlight int
+		want     bool
+	}{
+		{"negative_unbounded", -1, 5, true},
+		{"zero_unbounded", 0, 5, true},
+		{"below_limit", 2, 1, true},
+		{"at_limit", 2, 2, false},
+		{"above_limit", 1, 2, false},
+	} {
+		sl := &residentSlot{inFlight: tc.inFlight}
+		sl.workload.Options.ParallelSlots = tc.limit
+		if got := sl.hasCapacity(); got != tc.want {
+			t.Errorf("%s: hasCapacity() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

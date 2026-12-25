@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -251,6 +252,27 @@ func (r *RuntimeManager) ActiveSummary() string {
 // Detached serve lifecycle.
 // ---------------------------------------------------------------------------
 
+func detachedClusterArgs(c *config.ClusterConfig) []string {
+	var args []string
+	if c != nil {
+		switch c.Role {
+		case config.ClusterRoleMaster, config.ClusterRoleMesh:
+			if c.Role == config.ClusterRoleMesh {
+				args = append(args, "--mesh", c.MeshPeers)
+			} else {
+				args = append(args, "--cluster-master")
+			}
+			args = append(args, "--prefix-worker-models="+strconv.FormatBool(c.PrefixWorkerModels),
+				"--replicate-on-busy="+strconv.FormatBool(c.ReplicateOnBusy))
+		case config.ClusterRoleWorker:
+			args = append(args, "--join", c.Join)
+		default:
+			args = append(args, "--standalone")
+		}
+	}
+	return args
+}
+
 func (r *RuntimeManager) startDetachedServer(
 	ctx context.Context,
 	selfBin, bindHost string,
@@ -267,16 +289,7 @@ func (r *RuntimeManager) startDetachedServer(
 		"--port", strconv.Itoa(bindPort),
 		"--max-loaded", strconv.Itoa(maxLoaded),
 	}
-	if opts.Cluster != nil {
-		switch opts.Cluster.Role {
-		case config.ClusterRoleMaster:
-			args = append(args, "--cluster-master")
-		case config.ClusterRoleWorker:
-			args = append(args, "--join", opts.Cluster.Join)
-		default:
-			args = append(args, "--standalone")
-		}
-	}
+	args = append(args, detachedClusterArgs(opts.Cluster)...)
 	if idleTTL > 0 {
 		args = append(args, "--idle-ttl", idleTTL.String())
 	}
@@ -428,7 +441,7 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 	client := localRouterHTTPClient(1 * time.Second)
 	boundAddr := ""
 	if bindPort > 0 && bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
-		boundAddr = fmt.Sprintf("%s:%d", bindHost, bindPort)
+		boundAddr = net.JoinHostPort(bindHost, strconv.Itoa(bindPort))
 	}
 
 	for {

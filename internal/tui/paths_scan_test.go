@@ -94,14 +94,9 @@ func TestServiceSaveConfigUpdatesAndClearsPaths(t *testing.T) {
 func TestConfigTabPathsFormSavesAndClearsOverrides(t *testing.T) {
 	m := newTestModel(t, TabConfig)
 	base := m.svc.BasePaths()
-	// A SHORT override path: the config view renders one line per
-	// directory and a long temp path would word-wrap in the 100-column
-	// frame.
-	modelsDir, err := os.MkdirTemp("", "bm")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(modelsDir) })
+	modelsDir := t.TempDir()
+	// Keep the entire path and override marker on one line even with a long TMPDIR.
+	m.width = max(m.width, len(modelsDir)+64)
 
 	// "p" opens the paths form pre-filled with the current overrides.
 	m.Update(key('p'))

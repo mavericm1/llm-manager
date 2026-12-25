@@ -232,13 +232,15 @@ options:
   -join string
     register with a cluster master URL
   -load-timeout duration
-    bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
+    bound waiting for engine readiness or a free slot per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
   -max-body-mb int
     per-request body limit in MiB; 413 beyond (default: config router.max_body_mb, else 16)
   -max-loaded int
     number of concurrently resident models, >= 1 (default: config router.max_loaded, else 1)
   -max-queue int
     maximum queued waiters; 429 beyond (default: config router.max_queue, else 32)
+  -mesh string
+    advertise local models to comma-separated peer URLs and route across live peers
   -min-residency duration
     minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)
   -orphan-load-grace duration
@@ -247,10 +249,14 @@ options:
     multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)
   -port int
     bind port; 0 selects an ephemeral port (default: config router.bind port) (default -1)
+  -prefix-worker-models
+    prefix worker model IDs with hostname and address tag on a master or mesh node
   -pubkey value
     trusted Minisign public key file or inline key (repeatable)
   -registry-url string
     registry base URL (overrides config engine.registry_url)
+  -replicate-on-busy
+    load another replica on a free host when model slots are busy (master or mesh)
   -standalone
     disable saved cluster settings for this launch
   -startup-timeout duration

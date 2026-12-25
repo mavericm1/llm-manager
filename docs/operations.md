@@ -5,9 +5,9 @@
 3. Check `curl -fsS http://127.0.0.1:8080/healthz` for router health and `curl -fsS http://127.0.0.1:8080/v1/models` for model availability. A healthy router may have no provisioned models.
 4. After editing the catalog or `external-engines.toml`, send `kill -HUP "$router_pid"` to the running **llmmgr serve** process, or use the TUI reload action (`R` on Dashboard/Catalog). Validation runs before the atomic swap, so an invalid reload logs a warning and keeps the last-known-good catalog active. Existing streams can finish. Restart to apply changes to bind addresses, server limits, roles and credentials.
 
-For [multi-server routing](cluster.md), choose `--cluster-master` or
+For [multi-server routing](cluster.md), choose `--mesh URL,URL`, `--cluster-master` or
 `--join URL` instead of `--standalone`. Use `llmmgr cluster status --json`
-on the master to see which providers have ready copies.
+on each entry node to see which providers have ready copies.
 
 ## External engines
 
@@ -47,7 +47,7 @@ See [External Inference Engines](external-engines.md) for schema details, reload
 | --- | --- | --- |
 | `GET /healthz` | None | Always returns `200 {"status":"ok"}` independent of cold model state. |
 | `GET /metrics` | Bearer (if set) | Prometheus text format by default; pass `?format=json` or `Accept: application/json` for a JSON `MetricsSnapshot`. |
-| `GET /models`, `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Standalone routers and workers show exposed IDs, including missing models. A master combines eligible offers and hides ambiguous IDs. Discovery includes status, routes and modalities. |
+| `GET /models`, `GET /v1/models`, `GET /v1/models/{id}` | Bearer (if set) | Standalone routers and workers show exposed IDs, including missing models. A master or mesh node combines eligible offers and hides ambiguous IDs. Discovery includes status, routes and modalities. |
 | `POST /v1/chat/completions`, `POST /v1/completions` | Bearer (if set) | Streaming SSE (`FlushInterval = -1`) and non-streaming text/vision inference. |
 | `POST /v1/responses` | Bearer (if set) | Native OpenAI Responses, JSON or SSE. |
 | `POST /v1/messages` | Bearer or `x-api-key` (if set) | Native Anthropic Messages, JSON or SSE. |
@@ -62,7 +62,7 @@ See [External Inference Engines](external-engines.md) for schema details, reload
 
 Check POST paths with `llmmgr catalog list --endpoints` and other operations with `llmmgr catalog list --operations`. See the [coverage and workload requirements](evidence/endpoint-coverage.md). A 409 indicates a resident alias conflict on a route that reports the startup alias. Use that ID or wait for idle eviction.
 
-Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSON on the other inference routes. Status codes include `400` for invalid input or unsupported capabilities, `401` for auth, `404` for unknown models or endpoints, `413` for body limits, `429` for a full queue, `502` for upstream connection failures, `503` for provisioning, capacity or startup failures and `504` for a cold-load timeout (`load_timeout`) or a cluster worker that missed the response header deadline (`upstream_timeout`). Check [delivery before retrying](troubleshooting.md) after `upstream_timeout`. Native HTTP errors retain their status and body except for sanitized SD WebUI errors. Failed engine WebSocket handshakes return 502. See [native API examples](native-apis.md).
+Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSON on the other inference routes. Status codes include `400` for invalid input or unsupported capabilities, `401` for auth, `404` for unknown models or endpoints, `413` for body limits, `429` for a full queue, `502` for upstream connection failures, `503` for provisioning, capacity or startup failures and `504` for a cold-load timeout (`load_timeout`), a busy parallel slot (`queue_timeout`) or a cluster worker that missed the response header deadline (`upstream_timeout`). Check [delivery before retrying](troubleshooting.md) after `upstream_timeout`. Native HTTP errors retain their status and body except for sanitized SD WebUI errors. Failed engine WebSocket handshakes return 502. See [native API examples](native-apis.md).
 
 ## Authentication
 
