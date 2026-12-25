@@ -1371,7 +1371,7 @@ func TestClusterResidentOnlyWaiterOnDrain(t *testing.T) {
 }
 
 func TestClusterFullReplicasPreferShorterModelQueue(t *testing.T) {
-	c := &cluster{}
+	c := &cluster{cfg: ClusterConfig{ReplicateOnBusy: true}}
 	score := func(slots, requests, busy int) int {
 		t.Helper()
 		p := provider{
@@ -1425,5 +1425,76 @@ func TestClusterBusyPrefixedWorkerStaysPinned(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("pinned worker did not resume queued request")
+	}
+}
+
+func TestClusterResidentOnlyPrefersAvailableReplica(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		route    inferenceRoute
+		query    string
+		bothFull bool
+	}{
+		{"free slot", inferenceRoute{path: "/completion", api: LlamaCompletion}, "?autoload=false", false},
+		{"shorter queue", inferenceRoute{path: "/infill", api: LlamaInfill}, "?autoload=0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := masterConfig()
+			cfg.Cluster.ReplicateOnBusy = true
+			a, b := nativeEntry(t, "a", LlamaCompletion|LlamaInfill), nativeEntry(t, "b", 0)
+			a.Workload.Options.ParallelSlots = 1
+			local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			master, front := testRouter(t, cfg, local, a)
+			wcfg := workerConfig(front)
+			wcfg.MaxLoaded = 2
+			worker, back := testRouter(t, wcfg, other, a, b)
+
+			// Unrelated traffic makes the worker busier overall, but it
+			// always has less demand for the requested model.
+			defer awaitLease(t, acquireAsync(t, worker, b, true)).Release()
+			defer awaitLease(t, acquireAsync(t, worker, b, true)).Release()
+			workerA := awaitLease(t, acquireAsync(t, worker, a, true))
+			defer workerA.Release()
+			active := awaitLease(t, acquireAsync(t, master, a, true))
+			defer active.Release()
+			if tc.bothFull {
+				next := acquireAsync(t, master, a, true)
+				waitMetrics(t, master, "local queue", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+				defer func() {
+					active.Release()
+					awaitLease(t, next).Release()
+				}()
+			} else {
+				workerA.Release()
+			}
+			joinWorker(t, worker, back)
+			req := httptest.NewRequest(http.MethodPost, tc.route.path+tc.query, nil)
+			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, "")
+			if !ok {
+				t.Fatal("no placement")
+			}
+			defer release()
+			if remote == nil {
+				t.Error("selected the busier local replica")
+			}
+		})
+	}
+}
+
+func TestClusterResidentOnlyDoesNotStartColdReplica(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.ReplicateOnBusy = true
+	a := nativeEntry(t, "a", LlamaCompletion)
+	a.Workload.Options.ParallelSlots = 1
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, cfg, local, a)
+	worker, back := testRouter(t, workerConfig(front), other, a)
+	joinWorker(t, worker, back)
+	resp := postJSON(t, front, "/completion?autoload=false", `{"model":"a","prompt":"hello"}`)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusServiceUnavailable || local.startCount() != 0 || other.startCount() != 0 {
+		t.Fatalf("status=%d local starts=%d worker starts=%d", resp.StatusCode, local.startCount(), other.startCount())
 	}
 }

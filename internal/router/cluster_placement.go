@@ -268,6 +268,7 @@ func statusRank(st ModelStatus) int {
 
 const (
 	preferReady = iota
+	preferResidentQueue
 	preferLoading
 	preferEmpty
 	preferSpare
@@ -279,7 +280,7 @@ const (
 	preferAliasConflict
 )
 
-func (c *cluster) score(p provider, aliasSensitive, replicate bool) (priority, load int) {
+func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priority, load int) {
 	n := p.node.state
 	occupied := n.Occupied
 	sent := 0
@@ -297,12 +298,15 @@ func (c *cluster) score(p provider, aliasSensitive, replicate bool) (priority, l
 	// Count the larger value per model, including assignments before startup.
 	pending := c.pending[p.key()]
 	demand := max(pending, p.offer.Requests)
-	full := replicate && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
+	full := c.cfg.ReplicateOnBusy && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:
 		return preferAliasConflict, load
 	case p.offer.Draining:
 		return preferDraining, load
+	case full && !allowAutoload && p.offer.Model.Status == StatusReady:
+		// A ready copy with a queue still beats any copy requiring a load.
+		return preferResidentQueue, demand - p.offer.ParallelSlots
 	case full && (p.offer.Model.Status == StatusReady || p.offer.Model.Status == StatusLoading || pending > 0):
 		// Compare overflow for this model, excluding unrelated workloads.
 		return preferQueue, demand - p.offer.ParallelSlots
@@ -344,10 +348,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	if exists {
 		entries = []CatalogEntry{entry}
 	}
-	replicate := c.cfg.ReplicateOnBusy
-	if replicate && (route.api == LlamaCompletion || route.api == LlamaInfill) {
+	allowAutoload := true
+	if route.api == LlamaCompletion || route.api == LlamaInfill {
 		// Full validation and error reporting happen before forwarding.
-		replicate, _ = llamaAutoload(r.URL.RawQuery)
+		allowAutoload, _ = llamaAutoload(r.URL.RawQuery)
 	}
 	local := rt.localState(entries)
 	c.mu.Lock()
@@ -374,7 +378,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		if !supported {
 			continue
 		}
-		rank, busy := c.score(p, route.aliasSensitive(), replicate)
+		rank, busy := c.score(p, route.aliasSensitive(), allowAutoload)
 		if best.node == nil || rank < priority || rank == priority && busy < load {
 			best, priority, load = p, rank, busy
 		}

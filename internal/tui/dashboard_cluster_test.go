@@ -399,3 +399,27 @@ func TestConcurrentCredentialSavesSerialized(t *testing.T) {
 		t.Fatalf("on-disk credentials = %+v, want winner %+v", onDisk, winner)
 	}
 }
+
+func TestClusterFormsPreserveIndependentMasterSettings(t *testing.T) {
+	for _, prefix := range []bool{false, true} {
+		m := newTestModel(t, TabConfig)
+		cfg := m.svc.GetConfig()
+		cfg.Cluster = config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: prefix, ReplicateOnBusy: !prefix}
+		if err := m.svc.SaveConfig(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, tab := range []Tab{TabConfig, TabDashboard} {
+			m.tab = tab
+			if tab == TabConfig {
+				m.Update(key('C'))
+			} else {
+				m.Update(key('S'))
+			}
+			f := m.modal.(*formModal)
+			if f.findField("cluster.prefix_worker_models").value != prefix || f.findField("cluster.replicate_on_busy").value != !prefix {
+				t.Fatalf("tab %v changed master settings %+v", tab, cfg.Cluster)
+			}
+			m.modal = nil
+		}
+	}
+}

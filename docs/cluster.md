@@ -133,6 +133,11 @@ an empty host, then a host with room to load without eviction. If all copies
 are full and no host has room, it favors the shortest queue for that model. Each host
 still enforces its queue limit. A cold start can take longer than waiting.
 
+With replication enabled, native `/completion` and `/infill` requests using
+`autoload=false` prefer an available slot on a ready copy, then the shortest
+queue among ready copies. If none is ready, the router returns HTTP 503
+without starting an engine.
+
 A node showing `1/1` has used its model residency capacity. That count says
 nothing about available parallel requests. With `--slots 0` or a worker
 that does not report slot limits, the master cannot detect saturation on

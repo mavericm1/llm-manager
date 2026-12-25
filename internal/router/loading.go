@@ -156,6 +156,12 @@ func (s *scheduler) failGroupLocked(g *waitGroup, err error) {
 	s.removeGroupLocked(g)
 }
 
+// isLoadingGroupLocked reports whether this group still owns a shared load.
+func (s *scheduler) isLoadingGroupLocked(g *waitGroup) bool {
+	slot := s.slots[g.key]
+	return slot != nil && slot.state == slotLoading && slot.group == g && !g.resolved
+}
+
 // failNoAutoloadLocked fails any queued noAutoload waiters for key with
 // errNotLoaded, clearing truncated slice pointers and removing empty groups.
 // The caller must hold s.mu.
@@ -184,10 +190,8 @@ func (s *scheduler) failNoAutoloadLocked(key string) {
 	if removed {
 		s.notifySlotChange(g.workload.Options.ParallelSlots)
 	}
-	if len(g.waiters) == 0 {
-		if slot, ok := s.slots[g.key]; !ok || slot.state != slotLoading || slot.group != g || g.resolved {
-			s.removeGroupLocked(g)
-		}
+	if len(g.waiters) == 0 && !s.isLoadingGroupLocked(g) {
+		s.removeGroupLocked(g)
 	}
 }
 
@@ -217,7 +221,7 @@ func (s *scheduler) dropWaiter(w *waiter) {
 		}
 	}
 	if len(g.waiters) == 0 {
-		if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
+		if s.isLoadingGroupLocked(g) {
 			if s.cfg.OrphanLoadGrace < 0 || s.hasCompetingWaitersLocked(g.key) {
 				s.abortLoadingGroupLocked(g)
 			} else if g.orphanTimer == nil {

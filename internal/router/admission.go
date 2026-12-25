@@ -179,7 +179,7 @@ func (s *scheduler) pumpLocked() {
 			if len(g.waiters) > 0 {
 				continue
 			}
-			if slot, ok := s.slots[g.key]; ok && slot.state == slotLoading && slot.group == g && !g.resolved {
+			if s.isLoadingGroupLocked(g) {
 				if s.hasCompetingWaitersLocked(g.key) {
 					s.abortLoadingGroupLocked(g)
 					progressed = true
