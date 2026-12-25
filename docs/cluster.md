@@ -107,7 +107,10 @@ SIGHUP reloads the local catalog and `external-engines.toml`. Reload each
 changed provider. Restart for changes to roles, binding or credentials.
 
 On **Dashboard** (`1`), press `s` to start with defaults or `S` to configure one
-launch. While running, `S` edits defaults for the next start. Press `c` from Dashboard or Config to open the live monitor. Use `v`
+launch. While running, `S` edits defaults for the next start.
+The [Dashboard](tui.md#1-dashboard--serve-run-instances) shows live cluster
+status below Router Server, or in its heading on narrow terminals.
+Press `c` from Dashboard or Config to open the full monitor. Use `v`
 to switch between nodes and models, Enter for details, and Esc to return.
 The monitor follows the local router, including a reattached CLI process.
 On the master it shows every live worker and the providers and ready copies

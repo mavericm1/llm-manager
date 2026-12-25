@@ -112,7 +112,7 @@ Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://
 
 ## Terminal UI
 
-Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).
+Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. On the Dashboard, check live cluster status or press `c` for node and model details. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).
 
 ![Command palette showing dashboard, models, Hub, inference, engines, catalog, logs and benchmark actions](docs/palette.svg)
 

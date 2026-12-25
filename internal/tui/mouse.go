@@ -699,15 +699,15 @@ func (m *Model) tableGeometry() *tableGeom {
 }
 
 // dashboardTableGeom returns the instance-table geometry of the dashboard,
-// mirroring viewDashboard's wide (side-by-side) and narrow (stacked)
+// mirroring viewDashboard's wide (grid) and narrow (stacked)
 // layouts exactly.
 func (m *Model) dashboardTableGeom() *tableGeom {
 	topHeight, _ := m.dashboardLayoutBudget()
 	if m.width >= 96 {
-		// Wide: the instance pane sits on the right.
+		rowHeight := dashboardTopRowHeight(topHeight, len(m.dashboardServerLines()))
 		return &tableGeom{
-			firstRowY: 6, // border 3, title 4, table header 5
-			maxRows:   topHeight - 4,
+			firstRowY: 5 + boolInt(rowHeight > 4),
+			maxRows:   max(1, rowHeight-4),
 			total:     len(m.instances),
 			minX:      m.width / 2, maxX: m.width,
 		}
