@@ -603,3 +603,77 @@ func TestLoadFailureSurfacesToWaiter(t *testing.T) {
 		t.Errorf("status after failed load = %q, want failed", got)
 	}
 }
+
+func acquireAsync(t *testing.T, rt *Router, entry CatalogEntry, autoload bool) <-chan waiterResult {
+	ctx := t.Context()
+	ch := make(chan waiterResult, 1)
+	go func() {
+		lease, err := rt.sched.acquire(ctx, entry, autoload)
+		ch <- waiterResult{lease: lease, err: err}
+	}()
+	return ch
+}
+
+func awaitLease(t *testing.T, ch <-chan waiterResult) *Lease {
+	t.Helper()
+	select {
+	case result := <-ch:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		return result.lease
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for admission")
+		return nil
+	}
+}
+
+func TestParallelSlotsColdQueue(t *testing.T) {
+	entry := nativeEntry(t, "demo", 0)
+	entry.Workload.Options.ParallelSlots = 2
+	gate, _ := newGateLoader(t)
+	rt, _ := testRouter(t, Config{}, gate, entry)
+	var requests []<-chan waiterResult
+	for i := 1; i <= 3; i++ {
+		requests = append(requests, acquireAsync(t, rt, entry, true))
+		waitMetrics(t, rt, "cold waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == i })
+	}
+	gate.open()
+	first := awaitLease(t, requests[0])
+	defer first.Release()
+	second := awaitLease(t, requests[1])
+	defer second.Release()
+	if s := rt.MetricsSnapshot(); s.QueuedWaiters != 1 || s.InFlightRequests != 2 {
+		t.Fatalf("queued=%d active=%d", s.QueuedWaiters, s.InFlightRequests)
+	}
+	first.Release()
+	awaitLease(t, requests[2]).Release()
+	if gate.startCount() != 1 {
+		t.Fatal("expected one shared load")
+	}
+}
+
+func TestParallelSlotQueueDrain(t *testing.T) {
+	a, b := nativeEntry(t, "a", 0), nativeEntry(t, "b", 0)
+	a.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, Config{MinResidency: time.Millisecond}, loader, a, b)
+	first := awaitLease(t, acquireAsync(t, rt, a, true))
+	defer first.Release()
+	next := acquireAsync(t, rt, a, true)
+	residentOnly := acquireAsync(t, rt, a, false)
+	waitMetrics(t, rt, "two slot waiters", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+	other := acquireAsync(t, rt, b, true)
+	waitMetrics(t, rt, "competing model", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 3 })
+	first.Release()
+	awaitLease(t, other).Release()
+	select {
+	case result := <-residentOnly:
+		if result.err != errNotLoaded {
+			t.Fatalf("autoload disabled: got %v", result.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("resident-only waiter stuck after eviction")
+	}
+	awaitLease(t, next).Release()
+}

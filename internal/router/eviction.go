@@ -83,6 +83,13 @@ func (s *scheduler) makeRoomLocked() bool {
 		}
 		if s.minResidencyElapsedLocked(slot) {
 			slot.draining = true
+			// Give the competing workload the next load, even if this
+			// resident already had requests waiting for parallel slots.
+			if g := s.groupByKey[slot.key]; g != nil {
+				s.removeGroupLocked(g)
+				s.groupByKey[g.key] = g
+				s.groups = append(s.groups, g)
+			}
 			marked = true
 			continue
 		}
@@ -162,6 +169,18 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 		// VRAM budget through shutdown.
 		s.releaseReservationLocked(slot)
 		delete(s.slots, slot.key)
+		if g := s.groupByKey[slot.key]; g != nil {
+			remaining := g.waiters[:0]
+			for _, w := range g.waiters {
+				if w.noAutoload {
+					w.done = true
+					w.resultCh <- waiterResult{err: errNotLoaded}
+				} else {
+					remaining = append(remaining, w)
+				}
+			}
+			g.waiters = remaining
+		}
 		s.notifyChange()
 		s.pumpLocked()
 	}

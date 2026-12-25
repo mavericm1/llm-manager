@@ -939,3 +939,27 @@ func TestClusterMalformedNativeQueryRejectedBeforeForwarding(t *testing.T) {
 		t.Fatalf("malformed query triggered load: local=%d remote=%d", localLoader.startCount(), remoteLoader.startCount())
 	}
 }
+
+func TestClusterParallelSlotQueue(t *testing.T) {
+	entry := nativeEntry(t, "demo", 0)
+	entry.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, masterConfig(), loader, entry)
+	first, err := rt.sched.Acquire(t.Context(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	second := acquireAsync(t, rt, entry, true)
+	waitMetrics(t, rt, "parallel slot waiter", func(s MetricsSnapshot) bool {
+		return s.QueuedWaiters == 1 && s.InFlightRequests == 1
+	})
+	if n := rt.ClusterStatus().Nodes[0]; n.Queued != 1 || n.Active != 1 {
+		t.Fatalf("cluster node = %+v", n)
+	}
+	first.Release()
+	awaitLease(t, second).Release()
+	if n := rt.ClusterStatus().Nodes[0]; n.Queued != 0 || n.Active != 0 {
+		t.Fatalf("after release: %+v", n)
+	}
+}

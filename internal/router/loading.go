@@ -11,6 +11,7 @@ import (
 // its slot (and booking the ledger reservation up front when configured).
 // The caller must hold s.mu.
 func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Reservation) {
+	g.resolved = false // remaining waiters may need another load after eviction
 	g.loadCtx, g.cancel = context.WithCancel(context.Background())
 	s.metrics.coldLoads.Add(1)
 	slot := &residentSlot{
@@ -95,10 +96,11 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 		s.mu.Unlock()
 		return
 	}
-	// Install the resident and admit every waiter with the shared outcome.
+	// Install the resident and admit waiters up to the parallel slot limit.
 	// If the load finished during OrphanLoadGrace with zero waiters, start
 	// its idle-TTL clock immediately so it stays warm for incoming retries
 	// and unloads cleanly after IdleTTL if nobody arrives.
+	slot.group = nil
 	slot.handle = h
 	slot.readyAt = time.Now()
 	slot.lastUsedAt = slot.readyAt
@@ -117,11 +119,17 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	s.mu.Unlock()
 }
 
-// admitGroupLocked hands one in-flight lease to every pending waiter of the
-// group and removes the group. The caller must hold s.mu.
+// admitGroupLocked leaves excess waiters in FIFO order for the next release.
+// The caller must hold s.mu.
 func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
 	now := time.Now()
-	for _, w := range g.waiters {
+	for len(g.waiters) > 0 {
+		if !slot.hasCapacity() {
+			return
+		}
+		w := g.waiters[0]
+		g.waiters[0] = nil
+		g.waiters = g.waiters[1:]
 		if w.done {
 			continue
 		}

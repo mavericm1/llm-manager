@@ -12,7 +12,7 @@ import (
 
 // Acquire obtains one in-flight reference for the entry's workload
 // (ARCHITECTURE.md §9 steps 3–4). Fast path: a ready resident slot matching
-// the workload's ResidencyKey that is not draining is admitted atomically.
+// the workload's ResidencyKey with spare capacity is admitted atomically.
 // Otherwise the request joins (or creates) its key's FIFO wait group; N
 // concurrent requests for the same key coalesce into ONE shared
 // loader.Start. The call blocks until the engine is ready, the request
@@ -31,8 +31,9 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		s.mu.Unlock()
 		return nil, ErrRouterClosed
 	}
-	// Fast path: slot matches, ready, not draining → atomic inFlight++.
-	if slot, ok := s.slots[key]; ok && slot.state == slotReady && !slot.draining {
+	slot := s.slots[key]
+	ready := slot != nil && slot.state == slotReady && !slot.draining
+	if ready && slot.hasCapacity() {
 		slot.inFlight++
 		slot.lastUsedAt = time.Now()
 		slot.idleSince = time.Time{}
@@ -40,7 +41,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		s.mu.Unlock()
 		return lease, nil
 	}
-	if !autoload {
+	if !autoload && !ready {
 		s.mu.Unlock()
 		return nil, errNotLoaded
 	}
@@ -61,7 +62,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		g.orphanTimer.Stop()
 		g.orphanTimer = nil
 	}
-	w := &waiter{group: g, resultCh: make(chan waiterResult, 1)}
+	w := &waiter{group: g, noAutoload: !autoload, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
 	s.pumpLocked()
 	s.mu.Unlock()
@@ -136,6 +137,12 @@ func estimateWorkloadMemory(w adapters.Workload) hwdetect.MemoryEstimate {
 	return hwdetect.EstimateWorkloadMemory(weights, w.ModelSet.Metadata, w.Options, w.Engine.Backend)
 }
 
+// A zero ParallelSlots leaves concurrency control to the engine.
+func (slot *residentSlot) hasCapacity() bool {
+	limit := slot.workload.Options.ParallelSlots
+	return limit == 0 || slot.inFlight < limit
+}
+
 // queuedCountLocked returns the total number of queued (not yet admitted)
 // waiters. The caller must hold s.mu.
 func (s *scheduler) queuedCountLocked() int {
@@ -181,7 +188,7 @@ func (s *scheduler) pumpLocked() {
 				progressed = true
 				continue
 			}
-			if slot, ok := s.slots[g.key]; ok && slot.state == slotReady && !slot.draining {
+			if slot, ok := s.slots[g.key]; ok && slot.state == slotReady && !slot.draining && slot.hasCapacity() {
 				s.admitGroupLocked(slot, g)
 				progressed = true
 			}
