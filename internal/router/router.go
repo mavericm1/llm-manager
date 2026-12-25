@@ -391,9 +391,9 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		return
 	}
 	var entry CatalogEntry
-	var retryDigest string
+	var failed *peer
 	for {
-		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, retryDigest)
+		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed)
 		if !ok {
 			return
 		}
@@ -404,7 +404,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			entry = selected
 			break
 		}
-		if retryDigest == "" {
+		if failed == nil {
 			if _, _, err := validateNativeRoute(route, r, body); err != nil {
 				done()
 				route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
@@ -435,11 +435,11 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		if !dialFailed {
 			return
 		}
-		if retryDigest != "" {
+		if failed != nil {
 			route.writeError(rec, 503, errTypeServer, "model_unavailable", "model", "Unable to reach the serving nodes.")
 			return
 		}
-		retryDigest = dest.digest
+		failed = remote
 	}
 
 	// 3. Unprovisioned configured entries: actionable 503.

@@ -57,7 +57,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	}
 	rt.metrics.requestsTotal.Add(1)
 	w.admitted = true
-	entry, remote, finish, ok := rt.resolve(route, w, r, id, "")
+	entry, remote, finish, ok := rt.resolve(route, w, r, id, nil)
 	if !ok {
 		return
 	}

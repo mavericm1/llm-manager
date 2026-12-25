@@ -219,7 +219,7 @@ applies only to master/worker deployments.
 - For a forwarded POST, the master waits for worker response headers for the load timeout plus up to 10 seconds. Allow time for cold starts and prompt processing. If the wait expires, the master drops the worker and returns `504 upstream_timeout` without retrying. The worker may already have processed the request.
 - A remote Realtime upgrade has a header deadline of the load timeout plus 10 seconds. A handshake timeout returns `502 upstream_error`. Neither header deadline limits an active stream.
 - Workers renew every five seconds and signal catalog, residency and explicit parallel slot changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
-- A failed TCP dial for an inference POST removes the stale worker and permits one more attempt with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
+- A failed TCP dial for an inference POST removes the stale worker and permits one more attempt on a different provider with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
 - The master is a single point of access. If it goes down, direct worker APIs remain available. Start the master again at the same address to restore the combined endpoint.
 
 ## Verify placement

@@ -425,7 +425,7 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 // resolve selects and accounts for a destination atomically. Tracking
 // outstanding requests bridges the gap before the next worker heartbeat.
 // A nil node means local admission. The caller holds release through EOF.
-func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id, retryDigest string) (entry CatalogEntry, remote *peer, release func(), ok bool) {
+func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id string, failed *peer) (entry CatalogEntry, remote *peer, release func(), ok bool) {
 	entry, exists := rt.catalog.Get(id)
 	c := rt.cluster
 	// Internal requests terminate here, even when this peer also routes clients.
@@ -454,7 +454,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	c.mu.Lock()
 	c.expireLocked(time.Now())
 	choices := providers(c.peers, local, id)
-	if retryDigest != "" && (len(choices) == 0 || choices[0].offer.Digest != retryDigest) {
+	if failed != nil && (len(choices) == 0 || choices[0].offer.Digest != failed.state.Models[id].Digest) {
 		c.mu.Unlock()
 		route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
 		return
@@ -467,6 +467,11 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	var best provider
 	var priority, load int
 	for _, p := range choices {
+		// A concurrent renewal may have replaced the failed snapshot.
+		// Keep the single fallback attempt for another provider.
+		if failed != nil && p.node.address == failed.address {
+			continue
+		}
 		m := p.offer.Model
 		supported := slices.Contains(m.Endpoints, route.path)
 		if route.get {
@@ -482,7 +487,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	if best.node == nil {
 		c.mu.Unlock()
-		if retryDigest != "" {
+		if failed != nil {
 			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
 			return
 		}

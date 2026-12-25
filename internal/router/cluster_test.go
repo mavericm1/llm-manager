@@ -253,7 +253,16 @@ func TestClusterDialFailureFallsBackToLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease.Release()
-	joinWorker(t, worker, back)
+	// Register once so no concurrent renewal can supersede the snapshot
+	// whose removal is asserted below. The next test covers that race.
+	payload, _ := json.Marshal(heartbeat{Session: worker.cluster.session, Port: back.Listener.Addr().(*net.TCPAddr).Port})
+	req := httptest.NewRequest("POST", clusterPath+"/heartbeat", bytes.NewReader(payload))
+	req.RemoteAddr = back.Listener.Addr().String()
+	rec := httptest.NewRecorder()
+	master.acceptHeartbeat(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Body.String())
+	}
 	if reply := clusterChat(t, front, "same", 200); !strings.Contains(reply, "warm worker") || local.startCount() != 0 {
 		t.Fatal(reply)
 	}
@@ -269,6 +278,42 @@ func TestClusterDialFailureFallsBackToLocal(t *testing.T) {
 	defer master.cluster.mu.Unlock()
 	if len(master.cluster.pending) != 0 || len(master.cluster.peers) != 0 {
 		t.Fatal("stale peer or request")
+	}
+}
+
+func TestClusterDialFailureSkipsRenewedAddress(t *testing.T) {
+	model := nativeEntry(t, "same", 0)
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "local fallback"}})
+	master, front := testRouter(t, masterConfig(), loader, model)
+	state := master.localState([]CatalogEntry{model})
+	o := state.Models["same"]
+	o.Model.Status = StatusReady
+	state.Models["same"] = o
+	const addr = "127.0.0.1:1"
+	warm := &peer{address: "http://" + addr, session: "test", expires: time.Now().Add(peerLifetime), state: state}
+	master.cluster.peers[warm.address] = warm
+	// Publish a fresh snapshot while the original dial is in flight.
+	// Other requests may use it, but this one must try a different host.
+	var attempts atomic.Int32
+	dialer := &net.Dialer{}
+	master.transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != addr {
+			return dialer.DialContext(ctx, network, address)
+		}
+		attempts.Add(1)
+		renewed := *warm
+		master.cluster.mu.Lock()
+		master.cluster.peers[warm.address] = &renewed
+		master.cluster.mu.Unlock()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: io.ErrClosedPipe}
+	}
+	if reply := clusterChat(t, front, "same", 200); !strings.Contains(reply, "local fallback") || attempts.Load() != 1 {
+		t.Fatalf("dials=%d reply=%s", attempts.Load(), reply)
+	}
+	master.cluster.mu.Lock()
+	defer master.cluster.mu.Unlock()
+	if master.cluster.peers[warm.address] == nil {
+		t.Fatal("lost the newer registration")
 	}
 }
 
@@ -486,7 +531,7 @@ func TestClusterLocalSpareSlotDuringActiveRequest(t *testing.T) {
 	}
 	lease.Release()
 	joinWorker(t, worker, back)
-	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
 	if !ok || remote != nil {
 		t.Fatal("expected local assignment")
 	}
@@ -1229,7 +1274,7 @@ func TestClusterReplicateOnBusy(t *testing.T) {
 			joinWorker(t, worker, back)
 			choose := func() (bool, func()) {
 				t.Helper()
-				_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+				_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
 				if !ok {
 					t.Fatal("no placement")
 				}
@@ -1296,7 +1341,7 @@ func TestClusterWorkerParallelSlotUpdates(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
 		if !ok {
 			t.Fatal("no placement")
 		}
@@ -1470,7 +1515,7 @@ func TestClusterResidentOnlyPrefersAvailableReplica(t *testing.T) {
 			}
 			joinWorker(t, worker, back)
 			req := httptest.NewRequest(http.MethodPost, tc.route.path+tc.query, nil)
-			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, "")
+			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, nil)
 			if !ok {
 				t.Fatal("no placement")
 			}
@@ -1514,7 +1559,7 @@ func TestClusterMixedWorkerAndMasterDemand(t *testing.T) {
 	// Reserve both requests before either reaches the worker. Only the
 	// first one fits beside the direct client in the last worker snapshot.
 	for i := range 2 {
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), a.PublicID, "")
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), a.PublicID, nil)
 		if !ok {
 			t.Fatal("no placement")
 		}
@@ -1876,7 +1921,7 @@ func TestClusterAliasPendingPlacement(t *testing.T) {
 				}
 				joinWorker(t, worker, back)
 				check := func(id string, wantRemote bool) {
-					_, dest, release, ok := rt.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), id, "")
+					_, dest, release, ok := rt.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), id, nil)
 					if !ok {
 						t.Fatal("resolve", id)
 					}
