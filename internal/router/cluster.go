@@ -26,12 +26,14 @@ const (
 	clusterPath       = "/internal/cluster/v1"
 	heartbeatInterval = 5 * time.Second
 	peerLifetime      = 3 * heartbeatInterval
+	originHeader      = "X-Llmmgr-Router-ID"
 	digestHeader      = "X-Llmmgr-Model-Digest"
 )
 
 // ClusterConfig is opt-in. Workers connect directly to the master over a
 // trusted network. The master derives the callback IP from the TCP peer.
 type ClusterConfig struct {
+	MeshPeers          string
 	Master             bool
 	ReplicateOnBusy    bool
 	PrefixWorkerModels bool
@@ -40,6 +42,7 @@ type ClusterConfig struct {
 }
 
 type cluster struct {
+	origin     string // public identifier for matching pending work, never a credential
 	registered bool
 	cfg        ClusterConfig
 	session    string
@@ -67,6 +70,18 @@ type heartbeat struct {
 
 // NeedsToken reports whether registration or the listener crosses loopback.
 func (cfg ClusterConfig) NeedsToken(host string) bool {
+	if cfg.MeshPeers != "" {
+		peers, err := config.ParseMeshPeers(cfg.MeshPeers)
+		if err != nil || !IsLoopbackHost(host) {
+			return true
+		}
+		for _, origin := range peers {
+			u, _ := url.Parse(origin)
+			if !IsLoopbackHost(u.Hostname()) {
+				return true
+			}
+		}
+	}
 	if cfg.Join != "" {
 		u, err := url.Parse(cfg.Join)
 		if err != nil || !IsLoopbackHost(u.Hostname()) {
@@ -92,6 +107,14 @@ func ValidateClusterToken(token, apiKey string) error {
 }
 
 func (cfg ClusterConfig) Validate(host, apiKey string) error {
+	if cfg.MeshPeers != "" {
+		if cfg.Master || cfg.Join != "" {
+			return errors.New("--mesh cannot be combined with --cluster-master or --join")
+		}
+		if _, err := config.ParseMeshPeers(cfg.MeshPeers); err != nil {
+			return err
+		}
+	}
 	if cfg.Master && cfg.Join != "" {
 		return errors.New("choose either --cluster-master or --join")
 	}
@@ -106,18 +129,28 @@ func (cfg ClusterConfig) Validate(host, apiKey string) error {
 	return ValidateClusterToken(cfg.Token, apiKey)
 }
 
+func (cfg ClusterConfig) aggregates() bool { return cfg.Master || cfg.MeshPeers != "" }
+
 func newCluster(cfg ClusterConfig, host, apiKey string) (*cluster, error) {
-	if !cfg.Master && cfg.Join == "" {
+	if !cfg.aggregates() && cfg.Join == "" {
 		return nil, nil
 	}
 	if err := cfg.Validate(host, apiKey); err != nil {
 		return nil, err
 	}
-	if cfg.Master {
-		return &cluster{cfg: cfg, peers: make(map[string]*peer), verifying: make(map[string]*heartbeat), pending: make(map[assignment]int)}, nil
-	}
 	cfg.Join = strings.TrimSuffix(cfg.Join, "/")
-	return &cluster{cfg: cfg, session: rand.Text(), changed: make(chan struct{}, 1)}, nil
+	c := &cluster{cfg: cfg}
+	if cfg.aggregates() {
+		c.origin = rand.Text()
+		c.peers = make(map[string]*peer)
+		c.verifying = make(map[string]*heartbeat)
+		c.pending = make(map[assignment]int)
+	}
+	if !cfg.Master {
+		c.session = rand.Text()
+		c.changed = make(chan struct{}, 1)
+	}
+	return c, nil
 }
 
 func clusterAuth(secret string, next http.HandlerFunc) http.HandlerFunc {
@@ -139,15 +172,17 @@ func (rt *Router) registerCluster() {
 	if c == nil {
 		return
 	}
-	if c.cfg.Master {
+	if c.cfg.aggregates() {
 		for _, method := range []string{"POST", "DELETE"} {
 			rt.mux.HandleFunc(method+" "+clusterPath+"/heartbeat", clusterAuth(c.cfg.Token, rt.acceptHeartbeat))
 		}
+	}
+	if c.cfg.Master {
 		return
 	}
 	rt.mux.HandleFunc("GET "+clusterPath+"/state", clusterAuth(c.session, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(rt.localState(rt.catalog.List()))
+		_ = json.NewEncoder(w).Encode(rt.advertisedState(r.Header.Get(originHeader)))
 	}))
 }
 
@@ -161,11 +196,11 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 	}
 	hostname, _ := os.Hostname()
 	hostname, _, _ = strings.Cut(hostname, ".")
-	send := func(ctx context.Context, method string) bool {
+	sendTo := func(ctx context.Context, method, origin string) bool {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		data, _ := json.Marshal(heartbeat{Hostname: hostname, Port: port, Session: c.session})
-		req, err := http.NewRequestWithContext(ctx, method, c.cfg.Join+clusterPath+"/heartbeat", bytes.NewReader(data))
+		req, err := http.NewRequestWithContext(ctx, method, origin+clusterPath+"/heartbeat", bytes.NewReader(data))
 		if err != nil {
 			return false
 		}
@@ -180,28 +215,80 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode == http.StatusNoContent
 	}
+	targets := []string{c.cfg.Join}
+	if c.cfg.MeshPeers != "" {
+		targets, _ = config.ParseMeshPeers(c.cfg.MeshPeers)
+	}
+	// Serialize renewals per destination, independently of other peers.
+	// A buffered signal preserves one update while a callback is in flight.
+	type result struct {
+		index  int
+		online bool
+	}
+	results := make(chan result)
+	changes := make([]chan struct{}, len(targets))
+	var wg sync.WaitGroup
+	for i, origin := range targets {
+		changed := make(chan struct{}, 1)
+		changes[i] = changed
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				leave, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				sendTo(leave, http.MethodDelete, origin)
+			}()
+			for ctx.Err() == nil {
+				ok := sendTo(ctx, http.MethodPost, origin)
+				select {
+				case results <- result{i, ok}:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-changed:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	defer wg.Wait()
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
-	var online, reported bool
+	online := make(map[int]bool)
+	var reported, last bool
 	for {
-		ok := send(ctx, http.MethodPost)
-		c.mu.Lock()
-		c.registered = ok
-		c.mu.Unlock()
-		if ctx.Err() == nil && (!reported || ok != online) && report != nil {
-			report(ok)
-		}
-		online, reported = ok, true
 		select {
 		case <-ctx.Done():
-			leave, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			send(leave, http.MethodDelete)
 			return
+		case res := <-results:
+			online[res.index] = res.online
+			all := len(online) == len(targets)
+			if !all && res.online {
+				continue
+			}
+			for _, ok := range online {
+				all = all && ok
+			}
+			c.mu.Lock()
+			c.registered = all
+			c.mu.Unlock()
+			if ctx.Err() == nil && (!reported || all != last) && report != nil {
+				report(all)
+			}
+			reported, last = true, all
+			continue
 		case <-ticker.C:
 		case <-c.changed:
-			// Batch bursts of residency and request updates.
 			time.Sleep(50 * time.Millisecond)
+		}
+		for _, changed := range changes {
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -232,6 +319,10 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	address := "http://" + net.JoinHostPort(host, strconv.Itoa(h.Port))
 	c := rt.cluster
+	if h.Session == c.session {
+		http.Error(w, "cannot register self", http.StatusConflict)
+		return
+	}
 	c.mu.Lock()
 	if r.Method == http.MethodDelete {
 		if pending := c.verifying[address]; pending != nil && pending.Session == h.Session {
@@ -265,6 +356,9 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+h.Session)
+	if c.origin != "" {
+		req.Header.Set(originHeader, c.origin)
+	}
 	resp, err := rt.transport.RoundTrip(req)
 	if err != nil {
 		http.Error(w, "worker unreachable", http.StatusBadGateway)
@@ -284,6 +378,9 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		models := make(map[string]offer, len(state.Models))
 		for id, o := range state.Models {
 			o.Model.ID = prefix + id
+			if o.AliasOf != "" {
+				o.AliasOf = prefix + o.AliasOf
+			}
 			models[o.Model.ID] = o
 		}
 		state.Models = models

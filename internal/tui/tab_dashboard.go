@@ -195,7 +195,7 @@ func (m *Model) openServeForm() tea.Cmd {
 		}, clusterFormFields(cfg.Cluster, "worker only · master URL"), []formField{
 			newPasswordField("cluster-token", "", "shared token · empty uses environment or credentials.toml"),
 			newTextField("idle-ttl", "", fmt.Sprintf("unload idle engines after, e.g. 30s, 5m (empty = config %ds)", cfg.Router.IdleTTLSeconds)),
-			newTextField("load-timeout", "", fmt.Sprintf("cold-load wait bound per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
+			newTextField("load-timeout", "", fmt.Sprintf("engine readiness or free slot wait per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
 			newTextField("startup-timeout", "", fmt.Sprintf("engine startup readiness bound, e.g. 5m (%s)", cfgHintDur(cfg.Router.StartupTimeoutSeconds, "max(5m, load-timeout)"))),
 			newTextField("orphan-load-grace", "", fmt.Sprintf("keep orphaned cold load alive for retries (%s)", cfgHintGrace(cfg.Router.OrphanLoadGraceSeconds))),
 			newTextField("min-residency", "", fmt.Sprintf("minimum resident time before a switch, e.g. 10s (%s)", cfgHintDur(cfg.Router.MinResidencySeconds, "default 10s"))),

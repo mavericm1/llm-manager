@@ -63,17 +63,31 @@ func (b *releaseOnCloseBody) Close() error {
 
 type proxyTarget struct {
 	address, session, digest string
+	publicID                 string
 	worker                   *peer
 }
 
 func (p *peer) target(id string) proxyTarget {
-	return proxyTarget{worker: p, address: p.address + clusterPath, session: p.session, digest: p.state.Models[id].Digest}
+	publicID := ""
+	if p.prefix != "" && p.localID(id) != id {
+		publicID = id
+	}
+	return proxyTarget{
+		worker:   p,
+		address:  p.address + clusterPath,
+		session:  p.session,
+		digest:   p.state.Models[id].Digest,
+		publicID: publicID,
+	}
 }
 
-func (t proxyTarget) authorize(h http.Header) {
+func (t proxyTarget) authorize(h http.Header, c *cluster) {
 	if t.session != "" {
 		h.Set("Authorization", "Bearer "+t.session)
 		h.Set(digestHeader, t.digest)
+		if c.origin != "" {
+			h.Set(originHeader, c.origin)
+		}
 	}
 }
 
@@ -162,7 +176,7 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 			outReq.Header.Add(key, v)
 		}
 	}
-	dest.authorize(outReq.Header)
+	dest.authorize(outReq.Header, rt.cluster)
 	// Hold a remote request's body budget across TCP dial so a dial failure can
 	// reuse the same bounded bytes on a fallback node; WroteRequest releases it
 	// immediately once transmitted.
@@ -194,7 +208,12 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 				return scrubSDResponse(resp)
 			}
 			if modify != nil && resp.StatusCode == http.StatusOK {
-				return modify(resp)
+				if err := modify(resp); err != nil {
+					return err
+				}
+			}
+			if dest.publicID != "" && resp.StatusCode == http.StatusOK {
+				return rewritePrefixedResponse(route, resp, dest.publicID)
 			}
 			return nil
 		},

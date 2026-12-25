@@ -55,32 +55,47 @@ func clusterDigest(w adapters.Workload) string {
 type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
-	resident  map[assignment]bool
-	MaxLoaded int              `json:"max_loaded"`
-	Queued    int              `json:"queued"`
-	Models    map[string]offer `json:"models"`
-	Occupied  int              `json:"occupied"`
-	Busy      int              `json:"busy"`
+	resident    map[string]bool
+	MaxLoaded   int              `json:"max_loaded"`
+	Queued      int              `json:"queued"`
+	Models      map[string]offer `json:"models"`
+	Occupied    int              `json:"occupied"`
+	Busy        int              `json:"busy"`
+	OriginAware bool             `json:"origin_aware,omitempty"`
+	OriginBusy  int              `json:"origin_busy,omitempty"`
+	DirectBusy  int              `json:"direct_busy,omitempty"`
 }
 
 type offer struct {
+	// Local placement can use the scheduler key directly. On the wire
+	// identify shared capacity by one of the exposed aliases instead.
+	residency string
+	AliasOf   string `json:"alias_of,omitempty"`
 	// Older workers omit these hints. Zero slots means engine-managed concurrency.
-	ParallelSlots int            `json:"parallel_slots,omitempty"`
-	Requests      int            `json:"requests,omitempty"`
-	Model         modelEntryJSON `json:"model"`
-	Digest        string         `json:"digest"`
-	Fits          bool           `json:"fits_without_eviction"`
-	Draining      bool           `json:"draining"`
-	AliasConflict bool           `json:"alias_conflict,omitempty"`
+	ParallelSlots  int            `json:"parallel_slots,omitempty"`
+	Requests       int            `json:"requests,omitempty"`
+	OriginRequests int            `json:"origin_requests,omitempty"`
+	DirectRequests int            `json:"direct_requests,omitempty"`
+	Model          modelEntryJSON `json:"model"`
+	Digest         string         `json:"digest"`
+	Fits           bool           `json:"fits_without_eviction"`
+	Draining       bool           `json:"draining"`
+	AliasConflict  bool           `json:"alias_conflict,omitempty"`
 }
 
 func (n nodeState) valid() bool {
-	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.MaxLoaded < 0 {
+	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.DirectBusy < 0 || n.DirectBusy > n.Busy || n.OriginBusy < 0 || n.OriginBusy > n.Busy-n.DirectBusy || n.MaxLoaded < 0 {
 		return false
 	}
 	for id, o := range n.Models {
-		if o.ParallelSlots < 0 || o.Requests < 0 || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
+		if o.ParallelSlots < 0 || o.DirectRequests < 0 || o.DirectRequests > o.Requests || o.OriginRequests < 0 || o.OriginRequests > o.Requests-o.DirectRequests || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
 			return false
+		}
+		if o.AliasOf != "" {
+			primary, ok := n.Models[o.AliasOf]
+			if !ok || primary.AliasOf != "" || primary.Digest != o.Digest {
+				return false
+			}
 		}
 		if _, err := hex.DecodeString(o.Digest); err != nil {
 			return false
@@ -95,8 +110,13 @@ func (n nodeState) valid() bool {
 }
 
 func (rt *Router) localState(entries []CatalogEntry) nodeState {
+	return rt.stateFor(entries, "")
+}
+
+// Only report the requesting router's share of the current load.
+func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 	s := rt.sched
-	state := nodeState{Models: make(map[string]offer)}
+	state := nodeState{OriginAware: origin != "" && rt.cluster != nil && rt.cluster.cfg.MeshPeers != "", Models: make(map[string]offer)}
 	now := time.Now().Unix()
 	for _, e := range entries {
 		if !e.Provisioned || e.Downloading {
@@ -107,7 +127,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 			continue
 		}
 		o := offer{Model: model, Digest: clusterDigest(e.Workload)}
-		if s.placementHint(e, &o) {
+		if s.placementHint(e, &o, origin) {
 			state.Models[e.PublicID] = o
 		}
 	}
@@ -116,31 +136,86 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	state.MaxLoaded = s.cfg.MaxLoaded
 	state.Queued = s.queuedCountLocked()
 	state.Busy = state.Queued
-	if rt.cluster != nil && rt.cluster.cfg.Master {
-		state.resident = make(map[assignment]bool, len(s.slots))
+	// Count at the scheduler level, since multiple aliases can share a slot.
+	for _, g := range s.groups {
+		state.DirectBusy += g.directWaiters()
+		state.OriginBusy += g.originWaiters(origin)
 	}
-	for _, slot := range s.slots {
+	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
+		state.resident = make(map[string]bool, len(s.slots))
+	}
+	for key, slot := range s.slots {
 		if state.resident != nil {
-			state.resident[assignment{id: slot.workload.PublicModelID, digest: clusterDigest(slot.workload)}] = true
+			state.resident[key] = true
 		}
 		state.Busy += slot.inFlight
+		state.DirectBusy += slot.directInFlight
+		state.OriginBusy += slot.byOrigin[origin]
 	}
 	s.mu.Unlock()
 	return state
 }
 
+// advertisedState groups aliases only within this provider. Equal weights
+// with different runtime options can still occupy independent slots.
+func (rt *Router) advertisedState(origin string) nodeState {
+	state := rt.stateFor(rt.catalog.List(), origin)
+	first := make(map[string]string, len(state.Models))
+	for id, o := range state.Models {
+		if name := first[o.residency]; name == "" || id < name {
+			first[o.residency] = id
+		}
+	}
+	for id, o := range state.Models {
+		if name := first[o.residency]; name != id {
+			o.AliasOf = name
+			state.Models[id] = o
+		}
+	}
+	return state
+}
+
+// directWaiters counts queued worker-local clients with the scheduler locked.
+func (g *waitGroup) directWaiters() int {
+	count := 0
+	for _, w := range g.waiters {
+		if w.directWorker {
+			count++
+		}
+	}
+	return count
+}
+
+func (g *waitGroup) originWaiters(origin string) int {
+	if origin == "" {
+		return 0
+	}
+	count := 0
+	for _, w := range g.waiters {
+		if w.origin == origin {
+			count++
+		}
+	}
+	return count
+}
+
 // A hint is advisory. Admission always rechecks capacity on the serving
 // node under the scheduler lock, including exclusive external engines.
-func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
+func (s *scheduler) placementHint(e CatalogEntry, o *offer, origin string) bool {
 	key := e.Workload.ResidencyKey()
+	o.residency = key
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o.ParallelSlots = e.Workload.Options.ParallelSlots
 	if g := s.groupByKey[key]; g != nil {
 		o.Requests = len(g.waiters)
+		o.DirectRequests = g.directWaiters()
+		o.OriginRequests = g.originWaiters(origin)
 	}
 	if slot := s.slots[key]; slot != nil {
 		o.Requests += slot.inFlight
+		o.DirectRequests += slot.directInFlight
+		o.OriginRequests += slot.byOrigin[origin]
 		o.Draining = slot.draining || slot.state == slotStopping
 		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
 		return true
@@ -168,10 +243,18 @@ type provider struct {
 
 type assignment struct {
 	address, id, digest string
+	residency           string
 }
 
 func (p provider) key() assignment {
-	return assignment{p.node.address, p.offer.Model.ID, p.offer.Digest}
+	if p.node.address == "" && p.offer.residency != "" {
+		return assignment{residency: p.offer.residency}
+	}
+	id := p.offer.Model.ID
+	if p.offer.AliasOf != "" {
+		id = p.offer.AliasOf
+	}
+	return assignment{address: p.node.address, id: id, digest: p.offer.Digest}
 }
 
 // Local definitions take precedence over incompatible replicas. With no
@@ -289,15 +372,27 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 			continue
 		}
 		sent += count
-		if !n.resident[k] && statusRank(n.Models[k.id].Model.Status) >= 2 {
+		resident := n.resident[k.residency]
+		if k.address != "" {
+			resident = statusRank(n.Models[k.id].Model.Status) < 2
+		}
+		if !resident {
 			occupied++
 		}
 	}
-	load = max(sent, n.Busy)
-	// The worker snapshot and this master's outstanding requests overlap.
-	// Count the larger value per model, including assignments before startup.
+	// Add pending work only to demand outside this router. On a local
+	// mesh node our assignments overlap direct clients. On another mesh
+	// node they overlap only handoffs from us, never a third router.
+	// Legacy workers report direct demand or omit it (zero).
+	otherBusy, otherRequests := n.DirectBusy, p.offer.DirectRequests
+	if p.node.address == "" && c.cfg.MeshPeers != "" {
+		otherBusy, otherRequests = n.Busy-n.DirectBusy, p.offer.Requests-p.offer.DirectRequests
+	} else if n.OriginAware {
+		otherBusy, otherRequests = n.Busy-n.OriginBusy, p.offer.Requests-p.offer.OriginRequests
+	}
+	load = max(sent+otherBusy, n.Busy)
 	pending := c.pending[p.key()]
-	demand := max(pending, p.offer.Requests)
+	demand := max(pending+otherRequests, p.offer.Requests)
 	full := c.cfg.ReplicateOnBusy && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:
@@ -330,15 +425,17 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 // resolve selects and accounts for a destination atomically. Tracking
 // outstanding requests bridges the gap before the next worker heartbeat.
 // A nil node means local admission. The caller holds release through EOF.
-func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id, retryDigest string) (entry CatalogEntry, remote *peer, release func(), ok bool) {
+func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.Request, id string, failed *peer) (entry CatalogEntry, remote *peer, release func(), ok bool) {
 	entry, exists := rt.catalog.Get(id)
 	c := rt.cluster
-	if c == nil || !c.cfg.Master {
+	// Internal requests terminate here, even when this peer also routes clients.
+	forwarded := r.Pattern == route.method()+" "+clusterPath+route.path
+	if c == nil || !c.cfg.aggregates() || forwarded {
 		if !exists {
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 			return
 		}
-		if c != nil && r.Pattern == route.method()+" "+clusterPath+route.path && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
+		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
 			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
 			return
 		}
@@ -357,7 +454,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	c.mu.Lock()
 	c.expireLocked(time.Now())
 	choices := providers(c.peers, local, id)
-	if retryDigest != "" && (len(choices) == 0 || choices[0].offer.Digest != retryDigest) {
+	if failed != nil && (len(choices) == 0 || choices[0].offer.Digest != failed.state.Models[id].Digest) {
 		c.mu.Unlock()
 		route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
 		return
@@ -370,6 +467,11 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	var best provider
 	var priority, load int
 	for _, p := range choices {
+		// A concurrent renewal may have replaced the failed snapshot.
+		// Keep the single fallback attempt for another provider.
+		if failed != nil && p.node.address == failed.address {
+			continue
+		}
 		m := p.offer.Model
 		supported := slices.Contains(m.Endpoints, route.path)
 		if route.get {
@@ -385,7 +487,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	if best.node == nil {
 		c.mu.Unlock()
-		if retryDigest != "" {
+		if failed != nil {
 			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
 			return
 		}

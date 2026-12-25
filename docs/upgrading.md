@@ -5,17 +5,21 @@
 3. Install the desired manager release using the [installation instructions](../README.md#install). Verify the binary version and compare model and engine inventories before restarting.
 4. Check `llmmgr engine recipes --no-sync` and test a known workload. Engine updates are separate from manager upgrades. Review `llmmgr engine update --help` before changing installed variants.
 
-## Clusters in 0.6.0
+## Clusters
 
 Check each node's version and `llmmgr cluster status --json` before and
 after upgrading. Verify registration on workers and the expected providers
-on the master. Protect plaintext `credentials.toml` separately from shared
+on the master. For [mesh](cluster.md#mesh-mode), check that each binary lists
+`-mesh string` in `llmmgr serve --help` before setting `role = "mesh"`.
+The CLI accepts both `-mesh` and `--mesh`. Verify
+each entry node sees its expected peers and providers. Protect plaintext `credentials.toml` separately from shared
 backups. Keep it owner-only when restoring it.
 
 ## Rollback
 
 For an engine change, inspect the family's active and last-known-good pointers before using `llmmgr engine rollback <name> <variant>`. For a manager rollback, stop the new version and restore the prior executable. If it cannot read the state schema, restore the matching backup as a unit. Do not manually lower schema numbers.
 
+Before rolling back to a build without mesh support, restore a supported role and remove `mesh_peers`.
 Before starting a pre-cluster build, restore a compatible `config.toml` or
 remove its `[cluster]` section. Older builds reject unknown keys. Supply
 the router key via the supported environment variables if the old version

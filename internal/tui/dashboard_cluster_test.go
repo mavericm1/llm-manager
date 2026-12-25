@@ -182,6 +182,11 @@ func TestClusterCredentialEditorAndWarnings(t *testing.T) {
 	if note := f.note(f); !strings.Contains(note, "Warning") || !strings.Contains(note, "API key and cluster token") {
 		t.Fatal(note)
 	}
+	f.findField("cluster.role").idx = 3
+	if note := f.note(f); !strings.Contains(note, "API key and cluster token") {
+		t.Fatal(note)
+	}
+	f.findField("cluster.role").idx = 1
 	f.findField("router_api_key").input.SetValue("private-key")
 	f.findField("cluster_token").input.SetValue("private-token")
 	if strings.Contains(f.note(f), "Warning") || strings.Contains(f.view(120, 40), "private-") {
@@ -421,5 +426,38 @@ func TestClusterFormsPreserveIndependentMasterSettings(t *testing.T) {
 			}
 			m.modal = nil
 		}
+	}
+}
+
+func TestMeshSettingsForm(t *testing.T) {
+	const peers = "http://127.0.0.1:9010,http://127.0.0.1:9011"
+	m := newTestModel(t, TabConfig)
+	m.Update(key('C'))
+	f := m.modal.(*formModal)
+	role := f.findField("cluster.role")
+	role.idx = 3
+	if view := f.view(120, 40); !strings.Contains(view, "comma-separated URLs in cluster.mesh_peers") {
+		t.Fatal(view)
+	}
+	f.findField("cluster.prefix_worker_models").value = true
+	f.findField("cluster.replicate_on_busy").value = true
+	field := f.findField("cluster.mesh_peers")
+	field.input.SetValue(peers + ",")
+	if _, closed := f.submitForm(m); closed {
+		t.Fatal("invalid mesh peer saved")
+	}
+	field.input.SetValue(peers)
+	if _, closed := f.submitForm(m); !closed {
+		t.Fatal("valid mesh rejected")
+	}
+	if err := m.svc.ReloadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	got := m.svc.GetConfig().Cluster
+	if args := strings.Join(detachedClusterArgs(&got), " "); args != "--mesh "+peers+" --prefix-worker-models=true --replicate-on-busy=true" {
+		t.Fatal(args)
+	}
+	if got.Role != config.ClusterRoleMesh || got.MeshPeers != peers || !got.PrefixWorkerModels || !got.ReplicateOnBusy {
+		t.Fatal(got)
 	}
 }

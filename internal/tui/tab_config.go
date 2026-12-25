@@ -48,21 +48,32 @@ func (m *Model) updateConfig(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) openConfigForm() tea.Cmd { return m.routerConfigForm(false) }
 
 func clusterRoleField(c config.ClusterConfig) formField {
-	roles := []string{string(config.ClusterRoleStandalone), string(config.ClusterRoleMaster), string(config.ClusterRoleWorker)}
-	return newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
+	roles := []string{string(config.ClusterRoleStandalone), string(config.ClusterRoleMaster), string(config.ClusterRoleWorker), string(config.ClusterRoleMesh)}
+	role := newChoiceField("cluster.role", roles, slices.Index(roles, string(c.Role.Normalized())))
+	role.optionLabels = []string{"standalone", "master", "worker · master URL in cluster.join", "mesh · comma-separated URLs in cluster.mesh_peers"}
+	return role
 }
 
 func clusterFormFields(c config.ClusterConfig, joinHint string) []formField {
+	join := newTextField("cluster.join", c.Join, joinHint)
+	join.input.Placeholder = "Worker only · master URL"
+	peers := newTextField("cluster.mesh_peers", "", "Other nodes only, e.g. http://a:8080,http://b:8080")
+	peers.input.Placeholder = "Mesh only · comma-separated peer URLs"
+	peers.input.CharLimit = 0
+	peers.input.SetValue(c.MeshPeers)
 	return []formField{
 		clusterRoleField(c),
 		newBoolField("cluster.prefix_worker_models", c.PrefixWorkerModels),
 		newBoolField("cluster.replicate_on_busy", c.ReplicateOnBusy),
-		newTextField("cluster.join", c.Join, joinHint),
+		join, peers,
 	}
 }
 
 func clusterFromForm(values map[string]string, flags map[string]bool) config.ClusterConfig {
 	c := config.ClusterConfig{Role: config.ClusterRole(values["cluster.role"]), PrefixWorkerModels: flags["cluster.prefix_worker_models"], ReplicateOnBusy: flags["cluster.replicate_on_busy"]}
+	if c.Role == config.ClusterRoleMesh {
+		c.MeshPeers = strings.TrimSpace(values["cluster.mesh_peers"])
+	}
 	if c.Role == config.ClusterRoleWorker {
 		c.Join = strings.TrimSpace(values["cluster.join"])
 	}
@@ -71,6 +82,9 @@ func clusterFromForm(values map[string]string, flags map[string]bool) config.Clu
 
 func validateClusterForm(values map[string]string) map[string]string {
 	if err := clusterFromForm(values, nil).Validate(); err != nil {
+		if values["cluster.role"] == "mesh" {
+			return map[string]string{"cluster.mesh_peers": err.Error()}
+		}
 		return map[string]string{"cluster.join": err.Error()}
 	}
 	return nil
@@ -82,6 +96,9 @@ func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formMo
 	if f != nil {
 		role := f.findField("cluster.role")
 		cfg.Cluster = config.ClusterConfig{Role: config.ClusterRole(role.options[role.idx])}
+		if cfg.Cluster.Role == config.ClusterRoleMesh {
+			cfg.Cluster.MeshPeers = f.findField("cluster.mesh_peers").text()
+		}
 		if cfg.Cluster.Role == config.ClusterRoleWorker {
 			cfg.Cluster.Join = f.findField("cluster.join").text()
 		}
@@ -97,12 +114,13 @@ func credentialNote(cfg config.Config, saved config.RouterCredentials, f *formMo
 		}
 	}
 	c := saved.Resolve(cfg.Router, apiKey, token)
-	cluster := router.ClusterConfig{Master: cfg.Cluster.Role == config.ClusterRoleMaster, Join: cfg.Cluster.Join, Token: c.ClusterToken}
+	cluster := router.ClusterConfig{Master: cfg.Cluster.Role == config.ClusterRoleMaster, MeshPeers: cfg.Cluster.MeshPeers, Join: cfg.Cluster.Join, Token: c.ClusterToken}
 	var missing []string
 	if router.ValidateBindPolicy(host, c.APIKey) != nil {
 		missing = append(missing, "router API key")
 	}
-	if cluster.NeedsToken(host) && c.ClusterToken == "" {
+	networkRole := cfg.Cluster.Role.IsClustered() && !router.IsLoopbackHost(host)
+	if (networkRole || cluster.NeedsToken(host)) && c.ClusterToken == "" {
 		missing = append(missing, "cluster token")
 	}
 	if len(missing) > 0 {
@@ -154,7 +172,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
 			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
 			newTextField("router.api_key_env", cfg.Router.APIKeyEnv, "environment variable holding the router API key"),
-			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), "cold-load wait timeout in seconds (0 = default 180s)"),
+			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), "engine readiness or free slot timeout in seconds (0 = default 180s)"),
 			newTextField("router.startup_timeout_seconds", fmt.Sprintf("%d", cfg.Router.StartupTimeoutSeconds), "engine startup readiness timeout in seconds (0 = default max(300s, load_timeout))"),
 			newTextField("router.orphan_load_grace_seconds", fmt.Sprintf("%d", cfg.Router.OrphanLoadGraceSeconds), "keep orphaned cold load alive in seconds (0 = default 30s; <0 disables)"),
 			newTextField("router.min_residency_seconds", fmt.Sprintf("%d", cfg.Router.MinResidencySeconds), "minimum resident time before switch in seconds (0 = default 10s)"),
@@ -312,6 +330,9 @@ func (m *Model) viewConfig() string {
 	cfg := m.svc.GetConfig()
 	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role.Normalized(), cfg.Router.Bind, cfg.Router.MaxLoaded)
 	switch cfg.Cluster.Role {
+	case config.ClusterRoleMesh:
+		fmt.Fprintf(&b, "  cluster.mesh_peers: %s\n", cfg.Cluster.MeshPeers)
+		fallthrough
 	case config.ClusterRoleMaster:
 		fmt.Fprintf(&b, "  cluster.prefix_worker_models: %t\n", cfg.Cluster.PrefixWorkerModels)
 		fmt.Fprintf(&b, "  cluster.replicate_on_busy: %t\n", cfg.Cluster.ReplicateOnBusy)

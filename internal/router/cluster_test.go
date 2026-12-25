@@ -253,7 +253,16 @@ func TestClusterDialFailureFallsBackToLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	lease.Release()
-	joinWorker(t, worker, back)
+	// Register once so no concurrent renewal can supersede the snapshot
+	// whose removal is asserted below. The next test covers that race.
+	payload, _ := json.Marshal(heartbeat{Session: worker.cluster.session, Port: back.Listener.Addr().(*net.TCPAddr).Port})
+	req := httptest.NewRequest("POST", clusterPath+"/heartbeat", bytes.NewReader(payload))
+	req.RemoteAddr = back.Listener.Addr().String()
+	rec := httptest.NewRecorder()
+	master.acceptHeartbeat(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatal(rec.Body.String())
+	}
 	if reply := clusterChat(t, front, "same", 200); !strings.Contains(reply, "warm worker") || local.startCount() != 0 {
 		t.Fatal(reply)
 	}
@@ -269,6 +278,42 @@ func TestClusterDialFailureFallsBackToLocal(t *testing.T) {
 	defer master.cluster.mu.Unlock()
 	if len(master.cluster.pending) != 0 || len(master.cluster.peers) != 0 {
 		t.Fatal("stale peer or request")
+	}
+}
+
+func TestClusterDialFailureSkipsRenewedAddress(t *testing.T) {
+	model := nativeEntry(t, "same", 0)
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "local fallback"}})
+	master, front := testRouter(t, masterConfig(), loader, model)
+	state := master.localState([]CatalogEntry{model})
+	o := state.Models["same"]
+	o.Model.Status = StatusReady
+	state.Models["same"] = o
+	const addr = "127.0.0.1:1"
+	warm := &peer{address: "http://" + addr, session: "test", expires: time.Now().Add(peerLifetime), state: state}
+	master.cluster.peers[warm.address] = warm
+	// Publish a fresh snapshot while the original dial is in flight.
+	// Other requests may use it, but this one must try a different host.
+	var attempts atomic.Int32
+	dialer := &net.Dialer{}
+	master.transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address != addr {
+			return dialer.DialContext(ctx, network, address)
+		}
+		attempts.Add(1)
+		renewed := *warm
+		master.cluster.mu.Lock()
+		master.cluster.peers[warm.address] = &renewed
+		master.cluster.mu.Unlock()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: io.ErrClosedPipe}
+	}
+	if reply := clusterChat(t, front, "same", 200); !strings.Contains(reply, "local fallback") || attempts.Load() != 1 {
+		t.Fatalf("dials=%d reply=%s", attempts.Load(), reply)
+	}
+	master.cluster.mu.Lock()
+	defer master.cluster.mu.Unlock()
+	if master.cluster.peers[warm.address] == nil {
+		t.Fatal("lost the newer registration")
 	}
 }
 
@@ -486,7 +531,7 @@ func TestClusterLocalSpareSlotDuringActiveRequest(t *testing.T) {
 	}
 	lease.Release()
 	joinWorker(t, worker, back)
-	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+	_, remote, done, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
 	if !ok || remote != nil {
 		t.Fatal("expected local assignment")
 	}
@@ -1229,7 +1274,7 @@ func TestClusterReplicateOnBusy(t *testing.T) {
 			joinWorker(t, worker, back)
 			choose := func() (bool, func()) {
 				t.Helper()
-				_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+				_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
 				if !ok {
 					t.Fatal("no placement")
 				}
@@ -1296,7 +1341,7 @@ func TestClusterWorkerParallelSlotUpdates(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", "")
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), "a", nil)
 		if !ok {
 			t.Fatal("no placement")
 		}
@@ -1470,7 +1515,7 @@ func TestClusterResidentOnlyPrefersAvailableReplica(t *testing.T) {
 			}
 			joinWorker(t, worker, back)
 			req := httptest.NewRequest(http.MethodPost, tc.route.path+tc.query, nil)
-			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, "")
+			_, remote, release, ok := master.resolve(tc.route, httptest.NewRecorder(), req, a.PublicID, nil)
 			if !ok {
 				t.Fatal("no placement")
 			}
@@ -1496,5 +1541,398 @@ func TestClusterResidentOnlyDoesNotStartColdReplica(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusServiceUnavailable || local.startCount() != 0 || other.startCount() != 0 {
 		t.Fatalf("status=%d local starts=%d worker starts=%d", resp.StatusCode, local.startCount(), other.startCount())
+	}
+}
+
+func TestClusterMixedWorkerAndMasterDemand(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.ReplicateOnBusy = true
+	a := nativeEntry(t, "mix", 0)
+	a.Workload.Options.ParallelSlots = 2
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, cfg, local, a)
+	worker, back := testRouter(t, workerConfig(front), other, a)
+	direct := awaitLease(t, acquireAsync(t, worker, a, true))
+	defer direct.Release()
+	joinWorker(t, worker, back)
+	// Reserve both requests before either reaches the worker. Only the
+	// first one fits beside the direct client in the last worker snapshot.
+	for i := range 2 {
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), a.PublicID, nil)
+		if !ok {
+			t.Fatal("no placement")
+		}
+		defer release()
+		if (remote != nil) != (i == 0) {
+			t.Fatalf("request %d went to worker=%v, want first on worker and second on idle master", i+1, remote != nil)
+		}
+	}
+}
+
+func TestWorkerSnapshotSeparatesDirectAndForwardedWaiters(t *testing.T) {
+	a := nativeEntry(t, "mix", 0)
+	a.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	worker, _ := testRouter(t, Config{Cluster: ClusterConfig{Join: "http://localhost:8000"}}, loader, a)
+	check := func(requests, direct int) {
+		t.Helper()
+		state := worker.localState([]CatalogEntry{a})
+		o := state.Models[a.PublicID]
+		if !state.valid() || o.Requests != requests || o.DirectRequests != direct || state.DirectBusy != direct || state.Busy != requests {
+			t.Fatalf("got requests=%d direct=%d, want %d and %d", o.Requests, o.DirectRequests, requests, direct)
+		}
+	}
+	first, err := worker.sched.acquire(t.Context(), a, admissionOptions{forwarded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	check(1, 0)
+	direct := acquireAsync(t, worker, a, true)
+	waitMetrics(t, worker, "direct waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+	check(2, 1)
+	forwarded := make(chan waiterResult, 1)
+	ctx := t.Context()
+	go func() {
+		lease, err := worker.sched.acquire(ctx, a, admissionOptions{forwarded: true})
+		forwarded <- waiterResult{lease: lease, err: err}
+	}()
+	waitMetrics(t, worker, "forwarded waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+	check(3, 1)
+	first.Release()
+	second := awaitLease(t, direct)
+	check(2, 1)
+	second.Release()
+	third := awaitLease(t, forwarded)
+	check(1, 0)
+	third.Release()
+	check(0, 0)
+}
+
+func TestClusterMixedDemandDoesNotCountReportedAssignmentsTwice(t *testing.T) {
+	c := &cluster{cfg: ClusterConfig{ReplicateOnBusy: true}, pending: make(map[assignment]int)}
+	p := provider{node: &peer{address: "worker"}, offer: offer{Model: modelEntryJSON{ID: "mix", Status: StatusReady}, ParallelSlots: 3, Requests: 2, DirectRequests: 1}}
+	c.pending[p.key()] = 1
+	if rank, _ := c.score(p, false, true); rank != preferReady {
+		t.Fatal("already reported forwarded request counted twice")
+	}
+	c.pending[p.key()] = 2
+	if rank, depth := c.score(p, false, true); rank != preferQueue || depth != 0 {
+		t.Fatalf("rank=%d depth=%d, want full with no overflow", rank, depth)
+	}
+	p.offer.DirectRequests = 0 // Older worker without a direct count.
+	if rank, _ := c.score(p, false, true); rank != preferReady {
+		t.Fatal("legacy snapshot counted twice")
+	}
+}
+
+func TestClusterRealtimeWorkerQueueTimeout(t *testing.T) {
+	cfg := masterConfig()
+	cfg.APIKey = "test"
+	cfg.Cluster.PrefixWorkerModels = true
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, cfg, loader)
+	wcfg := workerConfig(front)
+	wcfg.LoadTimeout = 250 * time.Millisecond
+	a := nativeEntry(t, "org/voice", Realtime)
+	a.Workload.Options.ParallelSlots = 1
+	worker, back := testRouter(t, wcfg, loader, a)
+	active := awaitLease(t, acquireAsync(t, worker, a, true))
+	defer active.Release()
+	joinWorker(t, worker, back)
+	host, _ := os.Hostname()
+	id := workerPrefix(host, back.URL) + a.PublicID
+	req := realtimeRequest(front.URL)
+	q := req.URL.Query()
+	q.Set("model", id)
+	req.URL.RawQuery = q.Encode()
+	resp, err := front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := decodeError(t, body).Error
+	if resp.StatusCode != 504 || detail.Code == nil || *detail.Code != "queue_timeout" || !strings.Contains(detail.Message, id) {
+		t.Fatalf("expected queue timeout for %s, got %d %s", id, resp.StatusCode, body)
+	}
+}
+
+func TestClusterDirectTrafficBreaksReadyReplicaTie(t *testing.T) {
+	cfg := masterConfig()
+	a, b := nativeEntry(t, "a", 0), nativeEntry(t, "b", 0)
+	a.Workload.Options.ParallelSlots = 4
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, cfg, local)
+	wcfg := workerConfig(front)
+	wcfg.MaxLoaded = 2
+	worker, _ := testRouter(t, wcfg, other, a, b)
+	awaitLease(t, acquireAsync(t, worker, a, true)).Release()
+	defer awaitLease(t, acquireAsync(t, worker, b, true)).Release()
+	defer awaitLease(t, acquireAsync(t, worker, b, true)).Release()
+	state := worker.localState([]CatalogEntry{a, b})
+	p := provider{node: &peer{address: "worker", state: state}, offer: state.Models["a"]}
+	master.cluster.pending[p.key()] = 1
+	if rank, load := master.cluster.score(p, false, true); rank != preferReady || load != 3 {
+		t.Fatalf("rank=%d load=%d, want ready with two direct and one pending request", rank, load)
+	}
+}
+
+func TestMeshHandoffs(t *testing.T) {
+	for _, prefixed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "shared", true: "prefixed"}[prefixed], func(t *testing.T) {
+			var nodes [3]*Router
+			var servers [3]*httptest.Server
+			var origins []string
+			for i := range servers {
+				s := httptest.NewUnstartedServer(nil)
+				servers[i] = s
+				origins = append(origins, "http://"+s.Listener.Addr().String())
+				t.Cleanup(s.Close)
+			}
+			ids := []string{"one", "two", "three"}
+			shared := nativeEntry(t, "shared", 0)
+			shared.Workload.Options.ParallelSlots = 1
+			for i, s := range servers {
+				targets := []string{origins[(i+1)%3], origins[(i+2)%3]}
+				cfg := Config{MaxLoaded: 2, LoadTimeout: time.Second, Host: "127.0.0.1", Cluster: ClusterConfig{MeshPeers: strings.Join(targets, ","), Token: joinSecret, PrefixWorkerModels: prefixed, ReplicateOnBusy: true}}
+				loader, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: ids[i]}})
+				catalog, err := NewCatalog(nativeEntry(t, ids[i], 0), shared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt, err := NewRouter(cfg, catalog, loader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nodes[i] = rt
+				t.Cleanup(func() { _ = rt.Close(context.Background()) })
+				s.Config.Handler = rt.Handler()
+				s.Start()
+			}
+			var leave func()
+			for i, s := range servers {
+				leave = joinWorker(t, nodes[i], s)
+			}
+			host, _ := os.Hostname()
+			for i, s := range servers {
+				status := nodes[i].ClusterStatus()
+				if status.Role != "mesh" || status.Master != "" || len(status.Nodes) != 3 {
+					t.Fatal(status)
+				}
+				want := 4
+				if prefixed {
+					want = 6
+				}
+				if list := clusterList(t, s); len(list) != want {
+					t.Fatal(list)
+				}
+				for j, id := range ids {
+					if i == j {
+						continue
+					}
+					if prefixed {
+						id = workerPrefix(host, origins[j]) + id
+					}
+					if reply := clusterChat(t, s, id, 200); !strings.Contains(reply, ids[j]) {
+						t.Fatal(reply)
+					}
+					// Even a valid internal session cannot request a second handoff.
+					req, err := http.NewRequest("POST", s.URL+clusterPath+"/v1/chat/completions", strings.NewReader(chatBody(id, false)))
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.Header.Set("Authorization", "Bearer "+nodes[i].cluster.session)
+					req.Header.Set("Content-Type", "application/json")
+					resp, err := s.Client().Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_ = resp.Body.Close()
+					if resp.StatusCode != 404 {
+						t.Fatalf("internal hop returned %d", resp.StatusCode)
+					}
+				}
+			}
+			if !prefixed {
+				active := awaitLease(t, acquireAsync(t, nodes[0], shared, true))
+				defer active.Release()
+				if reply := clusterChat(t, servers[0], "shared", 200); strings.Contains(reply, `"content":"one"`) {
+					t.Fatal(reply)
+				}
+			}
+			leave()
+			if got := nodes[0].ClusterStatus(); len(got.Nodes) != 2 {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestMeshValidation(t *testing.T) {
+	for _, cfg := range []ClusterConfig{
+		{MeshPeers: "http://localhost:1,http://10.0.0.1"},
+		{MeshPeers: "http://localhost:1/", Master: true},
+		{MeshPeers: "http://localhost:1", Join: "http://localhost:2"},
+		{MeshPeers: "http://localhost:1,http://localhost:1/"},
+		{MeshPeers: "http://[::1]:8080,http://[0:0:0:0:0:0:0:1]:8080"},
+		{MeshPeers: "http://LOCALHOST:8080,http://localhost:8080"},
+		{MeshPeers: "http://localhost:80,http://localhost"},
+		{MeshPeers: "https://localhost,HTTPS://localhost:443/"},
+		{MeshPeers: "http://localhost:1,https://user@localhost"},
+		{MeshPeers: "http://localhost:1,"},
+	} {
+		if cfg.Validate("127.0.0.1", "") == nil {
+			t.Fatalf("accepted invalid config %+v", cfg)
+		}
+	}
+}
+
+func TestMeshDemandByOrigin(t *testing.T) {
+	entry := nativeEntry(t, "shared", 0)
+	entry.Workload.Options.ParallelSlots = 3
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: "http://localhost:9000", ReplicateOnBusy: true}}, loader, entry)
+	for _, opts := range []admissionOptions{{forwarded: true, origin: "a"}, {forwarded: true, origin: "c"}} {
+		lease, err := rt.sched.acquire(t.Context(), entry, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+	}
+	c := rt.cluster
+	for _, tc := range []struct {
+		origin, address string
+		pending, rank   int
+	}{
+		{"a", "peer", 1, preferReady}, // A's assignment was already reported.
+		{"a", "peer", 2, preferQueue}, // C's handoff plus two assignments from A.
+		{"b", "peer", 1, preferQueue}, // Both reported handoffs came from other routers.
+		{"", "", 1, preferQueue},      // Both handoffs are inbound to this node.
+	} {
+		state := rt.stateFor([]CatalogEntry{entry}, tc.origin)
+		p := provider{node: &peer{address: tc.address, state: state}, offer: state.Models["shared"]}
+		c.pending[p.key()] = tc.pending
+		if rank, load := c.score(p, false, true); rank != tc.rank || rank == preferQueue && load != 0 {
+			t.Fatalf("%+v: rank=%d load=%d", tc, rank, load)
+		}
+	}
+	// A local client now occupies the last slot. Its pending assignment
+	// must not count again on top of the two inbound handoffs.
+	direct := awaitLease(t, acquireAsync(t, rt, entry, true))
+	defer direct.Release()
+	state := rt.localState([]CatalogEntry{entry})
+	local := provider{node: &peer{state: state}, offer: state.Models["shared"]}
+	if rank, depth := c.score(local, false, true); rank != preferQueue || depth != 0 {
+		t.Fatalf("mixed local and forwarded requests: rank=%d depth=%d", rank, depth)
+	}
+}
+
+func TestMeshSlowPeerDoesNotDelayUpdates(t *testing.T) {
+	blocked := make(chan struct{})
+	started := make(chan struct{}, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			started <- struct{}{}
+			<-blocked
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer slow.Close()
+	updates := make(chan struct{}, 2)
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			updates <- struct{}{}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer fast.Close()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, srv := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: slow.URL + "," + fast.URL}}, loader)
+	stop := rt.StartWorker(t.Context(), srv.Listener.Addr().(*net.TCPAddr).Port, nil)
+	defer stop()
+	defer close(blocked)
+	for i, ch := range []chan struct{}{started, updates, updates} {
+		if i == 2 {
+			rt.sched.notifyChange()
+		}
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing heartbeat %d", i)
+		}
+	}
+}
+
+func TestMeshRejectsSelfRegistration(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, srv := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: "http://localhost:9000"}}, loader)
+	payload, _ := json.Marshal(heartbeat{Session: rt.cluster.session, Port: srv.Listener.Addr().(*net.TCPAddr).Port})
+	resp, err := srv.Client().Post(srv.URL+clusterPath+"/heartbeat", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 409 || len(rt.ClusterStatus().Nodes) != 1 {
+		t.Fatal(resp.Status)
+	}
+}
+
+func TestClusterAliasPendingPlacement(t *testing.T) {
+	for _, mode := range []string{"master", "mesh"} {
+		for _, scenario := range []string{"local spare", "remote busy", "distinct profiles"} {
+			t.Run(mode+"/"+scenario, func(t *testing.T) {
+				cfg := masterConfig()
+				if mode == "mesh" {
+					cfg.Cluster = ClusterConfig{MeshPeers: "http://localhost:9000", Token: joinSecret}
+				}
+				cfg.Cluster.ReplicateOnBusy = true
+				cfg.MaxLoaded = 2
+				first := nativeEntry(t, "first", 0)
+				first.Workload.Options.ParallelSlots = 1
+				alias := first
+				alias.PublicID, alias.Workload.PublicModelID = "alias", "alias"
+				if scenario == "distinct profiles" {
+					alias.Workload.Options.ContextSize = 8192
+				}
+				other := nativeEntry(t, "other", 0)
+				other.Workload.Options.ParallelSlots = 1
+				local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+				remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+				rt, front := testRouter(t, cfg, local, first, alias, other)
+				workerCfg := workerConfig(front)
+				workerCfg.MaxLoaded = 2
+				worker, back := testRouter(t, workerCfg, remote, first, alias, other)
+				firstID, secondID := "first", "alias"
+				if scenario == "local spare" {
+					awaitLease(t, acquireAsync(t, rt, first, true)).Release()
+					defer awaitLease(t, acquireAsync(t, worker, other, true)).Release()
+					firstID, secondID = "alias", "other"
+				} else {
+					awaitLease(t, acquireAsync(t, worker, first, true)).Release()
+					if scenario == "distinct profiles" {
+						awaitLease(t, acquireAsync(t, worker, alias, true)).Release()
+					}
+				}
+				joinWorker(t, worker, back)
+				check := func(id string, wantRemote bool) {
+					_, dest, release, ok := rt.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), id, nil)
+					if !ok {
+						t.Fatal("resolve", id)
+					}
+					t.Cleanup(release)
+					if (dest != nil) != wantRemote {
+						t.Fatalf("model %s remote=%v, want %v", id, dest != nil, wantRemote)
+					}
+				}
+				check(firstID, scenario != "local spare")
+				check(secondID, scenario == "distinct profiles")
+			})
+		}
 	}
 }

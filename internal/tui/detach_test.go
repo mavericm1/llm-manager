@@ -469,3 +469,25 @@ func TestRefreshDetachedPicksUpExternalCLIServe(t *testing.T) {
 		t.Fatalf("ServerStatus after RefreshDetached = %+v, want running on 127.0.0.1:18080", status)
 	}
 }
+
+func TestDetachedServeIPv6BeforeLog(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}), ReadHeaderTimeout: time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got, err := waitDetachedServeReady(ctx, "", "::1", ln.Addr().(*net.TCPAddr).Port, nil)
+	if err != nil || got != ln.Addr().String() {
+		t.Fatalf("got %q, %v, want %s", got, err, ln.Addr())
+	}
+}

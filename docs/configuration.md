@@ -26,8 +26,9 @@ schema = 1
 
 [cluster]
 role = "standalone"
-# For a master, set prefix_worker_models = true to expose each worker separately.
+# For a master or mesh node, set prefix_worker_models = true to expose each worker separately.
 # Set replicate_on_busy = true to start another copy for a busy shared ID.
+# For role = "mesh", set mesh_peers = "http://10.0.0.11:8080,http://10.0.0.12:8080"
 # For role = "worker", also set join = "http://10.0.0.10:8080"
 
 [router]
@@ -60,7 +61,7 @@ The timeout and capacity overrides below use zero to select defaults.
 
 | Router field | Effective default | Purpose |
 | --- | --- | --- |
-| `load_timeout_seconds` | 180 s | Client wait for a cold model |
+| `load_timeout_seconds` | 180 s | Client wait for engine readiness or a free parallel slot |
 | `startup_timeout_seconds` | Larger of 300 s and load timeout | Engine readiness deadline |
 | `orphan_load_grace_seconds` | 30 s | Allow a client to retry an abandoned load. Negative disables the grace period. |
 | `min_residency_seconds` | 10 s | Minimum residence before switching workloads |
@@ -73,7 +74,7 @@ For [external engines](external-engines.md#health-checks), `llmmgr serve` uses
 Dashboard (`S`) `startup-timeout` overrides the engine deadline. If left blank,
 a positive `router.startup_timeout_seconds` also overrides it in the TUI.
 A longer, explicitly configured load timeout can raise that override.
-`load_timeout_seconds` separately limits how long a cold request can wait.
+`load_timeout_seconds` limits the total wait for engine readiness and a free parallel slot.
 
 OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.
 
@@ -83,7 +84,7 @@ Optional absolute directory overrides are `data_dir`, `models_dir`, `engines_dir
 
 ## Cluster settings
 
-The default role is `standalone`. Use `master` to combine offers or `worker`
+The default role is `standalone`. For [mesh mode](cluster.md#mesh-mode), set `role = "mesh"` and use `mesh_peers` for a comma-separated list of the other nodes’ origins. Use `master` to combine offers or `worker`
 to register with a master. Set `cluster.join` only for a worker. Use an HTTP
 or HTTPS origin, such as `http://10.0.0.10:8080`, without credentials, a
 path, query or fragment. An explicit port must be 1–65535. A secure join
@@ -105,7 +106,7 @@ Repair the file privately before reopening the editor.
 
 A one-time launch value takes priority, followed by the environment and then the saved value. The router key uses the environment variables above. The cluster token uses `LLMMGR_CLUSTER_TOKEN`. Clearing a masked field in **Config → C** removes the saved value. It leaves any environment override in effect. Restart the router after changes.
 
-A loopback-only [cluster](cluster.md) can run without either credential. Any local process can then register as a worker, so use a token on shared hosts. For non-loopback listeners, including wildcard addresses, the router warns and refuses startup without a client API key. A master or worker on such a listener also needs a distinct shared token. Workers joining a non-loopback master always require the token.
+A loopback-only [cluster](cluster.md) can run without either credential. Any local process can then register as a worker, so use a token on shared hosts. For non-loopback listeners, including wildcard addresses, the router warns and refuses startup without a client API key. Any clustered router on such a listener also needs a distinct shared token. Nodes advertising to a non-loopback destination always require the token.
 
 ## aliases.toml & profiles.toml
 

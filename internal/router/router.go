@@ -300,7 +300,7 @@ func (rt *Router) handleModels(w http.ResponseWriter, _ *http.Request) {
 		Object: "list",
 		Data:   make([]modelEntryJSON, 0, len(entries)),
 	}
-	if rt.cluster != nil && rt.cluster.cfg.Master {
+	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		resp.Data = rt.clusterModels(entries)
 	} else {
 		now := time.Now().Unix()
@@ -320,7 +320,7 @@ func unknownModelMessage(id string) string {
 // handleModel returns the single GET /v1/models/{id} entry, or an OpenAI-shaped 404.
 func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if rt.cluster != nil && rt.cluster.cfg.Master {
+	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		for _, m := range rt.clusterModels(rt.catalog.List()) {
 			if m.ID == id {
 				w.Header().Set("Content-Type", "application/json")
@@ -344,7 +344,7 @@ func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleInference enforces endpoint capability before residency acquisition.
-func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *http.Request) {
+func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *http.Request, forwarded bool) {
 	// 1. Bounded body read (per-request AND global concurrent budget;
 	//    oversized Content-Length or chunked bodies → 413).
 	body, release, err := rt.limiter.Read(r)
@@ -391,9 +391,9 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		return
 	}
 	var entry CatalogEntry
-	var retryDigest string
+	var failed *peer
 	for {
-		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, retryDigest)
+		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed)
 		if !ok {
 			return
 		}
@@ -404,7 +404,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			entry = selected
 			break
 		}
-		if retryDigest == "" {
+		if failed == nil {
 			if _, _, err := validateNativeRoute(route, r, body); err != nil {
 				done()
 				route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "Invalid or unsupported fields for "+route.path+".")
@@ -435,11 +435,11 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		if !dialFailed {
 			return
 		}
-		if retryDigest != "" {
+		if failed != nil {
 			route.writeError(rec, 503, errTypeServer, "model_unavailable", "model", "Unable to reach the serving nodes.")
 			return
 		}
-		retryDigest = dest.digest
+		failed = remote
 	}
 
 	// 3. Unprovisioned configured entries: actionable 503.
@@ -474,7 +474,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
-	lease, err := rt.sched.acquire(r.Context(), entry, autoload)
+	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded, origin: r.Header.Get(originHeader)})
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return
@@ -503,11 +503,16 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// 7. Unbuffered reverse proxy with client-cancellation
 	//    propagation. release is called as soon as the request body
 	//    has been transmitted upstream (and guarded by defer release()).
+	dest := proxyTarget{address: lease.Endpoint()}
+	// An engine shared by aliases may echo the ID used to start it.
+	if lease.workload.PublicModelID != entry.PublicID {
+		dest.publicID = entry.PublicID
+	}
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
-		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, nil, rank.attachDocuments)
+		rt.proxyTo(route, rec, r, dest, outBody, outLen, nil, rank.attachDocuments)
 	} else {
-		rt.proxyTo(route, rec, r, proxyTarget{address: lease.Endpoint()}, outBody, outLen, release, nil)
+		rt.proxyTo(route, rec, r, dest, outBody, outLen, release, nil)
 	}
 }
 
@@ -538,6 +543,9 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	case errors.Is(err, ErrQueueFull):
 		route.writeError(w, http.StatusTooManyRequests, errTypeServer, "queue_full", "",
 			"the router admission queue is full; retry shortly")
+	case errors.Is(err, ErrQueueTimeout):
+		route.writeError(w, http.StatusGatewayTimeout, errTypeServer, "queue_timeout", "model",
+			"timed out waiting for a free request slot for model "+publicID)
 	case errors.Is(err, ErrLoadTimeout):
 		route.writeError(w, http.StatusGatewayTimeout, errTypeServer, "load_timeout", "model",
 			"timed out waiting for the engine for model "+publicID+" to become ready")

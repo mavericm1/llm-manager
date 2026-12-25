@@ -228,9 +228,11 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	r.lastError = ""
 	r.provisionedCount = prov
 	r.catalogCount = len(entries)
-	if cluster.Join != "" {
+	if cluster.Join != "" || cluster.MeshPeers != "" {
 		r.stopWorker = rt.StartWorker(context.Background(), ln.Addr().(*net.TCPAddr).Port, func(ok bool) {
-			if ok {
+			if ok && cluster.MeshPeers != "" {
+				r.emit(EventServer, "registered with all mesh peers", "")
+			} else if ok {
 				r.emit(EventServer, "registered with cluster master", "")
 			} else {
 				r.emit(EventServer, "cluster registration failed, retrying", "")

@@ -18,13 +18,23 @@ import (
 // loader.Start. The call blocks until the engine is ready, the request
 // context is canceled, or LoadTimeout expires.
 func (s *scheduler) Acquire(ctx context.Context, entry CatalogEntry) (*Lease, error) {
-	return s.acquire(ctx, entry, true)
+	return s.acquire(ctx, entry, admissionOptions{})
 }
 
 var errNotLoaded = errors.New("model not loaded")
 
-func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bool) (*Lease, error) {
+type admissionOptions struct {
+	origin     string
+	noAutoload bool
+	forwarded  bool // authenticated internal route, never a client-supplied header
+}
+
+func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, opts admissionOptions) (*Lease, error) {
 	key := entry.Workload.ResidencyKey()
+	if !opts.forwarded || s.cfg.Cluster.MeshPeers == "" || len(opts.origin) > 64 {
+		opts.origin = ""
+	}
+	directWorker := (s.cfg.Cluster.Join != "" || s.cfg.Cluster.MeshPeers != "") && !opts.forwarded
 
 	s.mu.Lock()
 	if s.closed {
@@ -37,15 +47,12 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 	slot := s.slots[key]
 	ready := slot.isReady()
 	if ready && slot.hasCapacity() {
-		slot.inFlight++
+		lease := s.leaseLocked(slot, directWorker, opts.origin)
 		s.notifySlotChange(slot.workload.Options.ParallelSlots)
-		slot.lastUsedAt = time.Now()
-		slot.idleSince = time.Time{}
-		lease := &Lease{workload: slot.workload, s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
 		s.mu.Unlock()
 		return lease, nil
 	}
-	if !autoload && !ready {
+	if opts.noAutoload && !ready {
 		s.mu.Unlock()
 		return nil, errNotLoaded
 	}
@@ -66,7 +73,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		g.orphanTimer.Stop()
 		g.orphanTimer = nil
 	}
-	w := &waiter{group: g, noAutoload: !autoload, resultCh: make(chan waiterResult, 1)}
+	w := &waiter{group: g, noAutoload: opts.noAutoload, directWorker: directWorker, origin: opts.origin, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
 	s.notifySlotChange(g.workload.Options.ParallelSlots)
 	s.pumpLocked()
@@ -93,7 +100,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 		}
 		return nil, ctx.Err()
 	case <-timer.C:
-		s.dropWaiter(w)
+		waitingForSlot := s.dropWaiter(w)
 		select {
 		case res := <-w.resultCh:
 			if res.lease != nil {
@@ -101,8 +108,28 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 			}
 		default:
 		}
+		if waitingForSlot {
+			return nil, ErrQueueTimeout
+		}
 		return nil, ErrLoadTimeout
 	}
+}
+
+// leaseLocked accounts for both immediate and queued admissions under s.mu.
+func (s *scheduler) leaseLocked(slot *residentSlot, directWorker bool, origin string) *Lease {
+	slot.inFlight++
+	if origin != "" {
+		if slot.byOrigin == nil {
+			slot.byOrigin = make(map[string]int)
+		}
+		slot.byOrigin[origin]++
+	}
+	if directWorker {
+		slot.directInFlight++
+	}
+	slot.lastUsedAt = time.Now()
+	slot.idleSince = time.Time{}
+	return &Lease{workload: slot.workload, s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint(), directWorker: directWorker, origin: origin}
 }
 
 func (s *scheduler) newGroup(entry CatalogEntry, key string) *waitGroup {

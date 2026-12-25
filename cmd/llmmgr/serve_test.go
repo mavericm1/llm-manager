@@ -435,6 +435,8 @@ func TestServePrefixWorkerModelsOverride(t *testing.T) {
 	}{
 		{"enable", false, true, []string{"--prefix-worker-models"}},
 		{"inherit", true, true, []string{"--cluster-master"}},
+		{"mesh inherit", true, true, []string{"--mesh", worker.URL}},
+		{"mesh disable", true, false, []string{"--mesh", worker.URL, "--prefix-worker-models=false"}},
 		{"disable", true, false, []string{"--cluster-master", "--prefix-worker-models=false"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -442,6 +444,13 @@ func TestServePrefixWorkerModelsOverride(t *testing.T) {
 			app.Config.Cluster.Role = "master"
 			app.Config.Cluster.PrefixWorkerModels = tc.saved
 			base, _ := startServe(t, app, append([]string{"--host", "127.0.0.1", "--port", "0"}, tc.args...)...)
+			if tc.args[0] == "--mesh" {
+				out := app.Stdout.(*safeBuffer).String()
+				want := fmt.Sprintf("cluster mesh (prefix-worker-models=%t, replicate-on-busy=false)", tc.want)
+				if !strings.Contains(out, want) || strings.Contains(out, worker.URL) {
+					t.Fatalf("unexpected mesh banner: %s", out)
+				}
+			}
 			resp, err := http.Post(base+"/internal/cluster/v1/heartbeat", "application/json", strings.NewReader(heartbeat))
 			if err != nil {
 				t.Fatal(err)

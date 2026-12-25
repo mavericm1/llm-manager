@@ -5,6 +5,7 @@ design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md) (frozen); contributor
 onboarding: [`../AGENTGUIDE.md`](../AGENTGUIDE.md) (frozen).
 
 > **Using an AI agent?** Choose the [operating guide](../skills/llm-manager/SKILL.md),
+> [cluster setup and diagnostics](../skills/llm-manager-cluster/SKILL.md),
 > [external engine setup](../skills/llm-manager-external/SKILL.md) or
 > [model tuning](../skills/llm-manager-tune/SKILL.md). See the
 > [skills directory](../skills/README.md) for discovery and installation.
@@ -328,9 +329,9 @@ Start a standalone router for this example, overriding any saved cluster role.
 hardware is probed once at startup; default `1` keeps single-resident
 scheduling). The router never downloads missing models or engines. On
 standalone routers and workers, unprovisioned entries stay visible on
-`GET /v1/models` and return `503` on inference. A [cluster master](cluster.md)
+`GET /v1/models` and return `503` on inference. A [master or mesh node](cluster.md)
 lists eligible local and worker offers. Check `llmmgr cluster status --json`
-on the master for placement and conflicts.
+on each entry node for placement and conflicts.
 
 LAN binding **requires** a bearer API key (bind policy is validated before
 binding; the key is never printed or logged):
