@@ -462,6 +462,31 @@ func TestDashboardClusterConfigReloadsOnOpen(t *testing.T) {
 	}
 }
 
+func TestStoppedServeFormReloadsOnOpen(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	cfg := m.svc.GetConfig()
+	cfg.Cluster = config.ClusterConfig{Role: config.ClusterRoleMesh, MeshPeers: "http://peer:8080", ReplicateOnBusy: true}
+	path := m.svc.Paths().ConfigFile()
+	if err := config.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(key('S'))
+	f := m.modal.(*formModal)
+	role := f.findField("cluster.role")
+	if role.options[role.idx] != "mesh" || f.findField("cluster.mesh_peers").text() != cfg.Cluster.MeshPeers ||
+		!f.findField("cluster.replicate_on_busy").value {
+		t.Fatal("stopped serve form did not reload saved settings")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if err := os.WriteFile(path, []byte("[cluster]\nrole = \"invalid\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(key('S'))
+	if m.modal != nil || !m.statusIsErr {
+		t.Fatal("invalid config opened a stale serve form")
+	}
+}
+
 func TestMeshSettingsForm(t *testing.T) {
 	const peers = "http://127.0.0.1:9010,http://127.0.0.1:9011"
 	m := newTestModel(t, TabConfig)
