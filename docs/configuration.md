@@ -26,6 +26,8 @@ schema = 1
 
 [cluster]
 role = "standalone"
+# For a master, set prefix_worker_models = true to expose each worker separately.
+# Set replicate_on_busy = true to start another copy for a busy shared ID.
 # For role = "worker", also set join = "http://10.0.0.10:8080"
 
 [router]

@@ -20,10 +20,16 @@ llmmgr cluster status --address 127.0.0.1:8080 --json
   Providers can serve a model even if no copies are currently loaded.
 - On a worker, require `registered: true` to confirm membership. The field
   is omitted when false. Check its `master` address and registration logs.
-- `GET /v1/models` on the master combines eligible offers, their best status,
-  endpoints and modalities. It cannot identify the node that handled a request.
+- `GET /v1/models` on the master combines eligible offers by default.
+  To target a worker, start the master with `--prefix-worker-models` or set
+  `prefix_worker_models = true` in `[cluster]` and restart. Copy the full ID
+  (for example `gpu01-3a85be10/org/model`) from discovery. This exposes short
+  hostnames to clients. The tag changes with the worker IP or port. Local
+  and direct worker IDs stay unchanged. Use `--prefix-worker-models=false`
+  for grouped routing on one launch.
   `llmmgr catalog list --endpoints --json` describes the local catalog only.
   Check each provider directly when diagnosing endpoint differences.
+- To load another copy of a busy shared ID, enable `--replicate-on-busy` on the master and configure explicit `--slots` on each replica. Prefixed IDs stay pinned to their worker.
 - Use the local **router API key** for status. A one-time key supplied at
   launch is unavailable to a later CLI or reattached TUI. Supply the matching
   key through the environment or private credentials file. `cluster status`

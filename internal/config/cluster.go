@@ -35,9 +35,10 @@ func (r ClusterRole) IsClustered() bool {
 // ClusterConfig stores operator preferences only. Credentials are resolved
 // at launch and are never part of the TOML document.
 type ClusterConfig struct {
-	ReplicateOnBusy bool        `toml:"replicate_on_busy,omitempty"`
-	Role            ClusterRole `toml:"role"`
-	Join            string      `toml:"join,omitempty"`
+	Role               ClusterRole `toml:"role"`
+	ReplicateOnBusy    bool        `toml:"replicate_on_busy,omitempty"`
+	PrefixWorkerModels bool        `toml:"prefix_worker_models,omitempty"`
+	Join               string      `toml:"join,omitempty"`
 }
 
 // ValidateClusterJoinURL checks that raw is a plain http(s) origin without

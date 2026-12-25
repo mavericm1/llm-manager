@@ -42,6 +42,7 @@ func serveCommand(app *App, args []string) int {
 	port := fs.Int("port", -1, "bind port; 0 selects an ephemeral port (default: config router.bind port)")
 	standalone := fs.Bool("standalone", false, "disable saved cluster settings for this launch")
 	master := fs.Bool("cluster-master", false, "aggregate workers (cluster token from environment or credentials.toml)")
+	prefix := fs.Bool("prefix-worker-models", app.Config.Cluster.PrefixWorkerModels, "prefix worker model IDs with hostname and address tag on the master")
 	replicate := fs.Bool("replicate-on-busy", app.Config.Cluster.ReplicateOnBusy, "load another replica on a free host when model slots are busy (master only)")
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
@@ -113,11 +114,12 @@ func serveCommand(app *App, args []string) int {
 	case *standalone:
 		override = &config.ClusterConfig{Role: config.ClusterRoleStandalone}
 	case *master:
-		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, ReplicateOnBusy: *replicate}
+		override = &config.ClusterConfig{Role: config.ClusterRoleMaster, PrefixWorkerModels: *prefix, ReplicateOnBusy: *replicate}
 	case *join != "":
 		override = &config.ClusterConfig{Role: config.ClusterRoleWorker, Join: *join}
 	}
 	savedCluster := app.Config.Cluster
+	savedCluster.PrefixWorkerModels = *prefix
 	savedCluster.ReplicateOnBusy = *replicate
 	cluster, err := internalapp.ResolveCluster(savedCluster, override, bindHost, credentials)
 	if err != nil {

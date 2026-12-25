@@ -192,6 +192,7 @@ func (m *Model) openServeForm() tea.Cmd {
 			newTextField("port", "-1", "bind port; 0 = ephemeral; -1 = configured"),
 			newPasswordField("api-key", "", "bearer API key · empty uses environment or credentials.toml"),
 			clusterRoleField(cfg.Cluster),
+			newBoolField("cluster.prefix_worker_models", cfg.Cluster.PrefixWorkerModels),
 			newBoolField("cluster.replicate_on_busy", cfg.Cluster.ReplicateOnBusy),
 			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL"),
 			newPasswordField("cluster-token", "", "shared token · empty uses environment or credentials.toml"),

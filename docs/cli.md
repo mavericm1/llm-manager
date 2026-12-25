@@ -247,6 +247,8 @@ options:
     multi-GPU placement policy: "single-first" (default), "tensor-split" or "cpu-only" (default: config router.placement_policy)
   -port int
     bind port; 0 selects an ephemeral port (default: config router.bind port) (default -1)
+  -prefix-worker-models
+    prefix worker model IDs with hostname and address tag on the master
   -pubkey value
     trusted Minisign public key file or inline key (repeatable)
   -registry-url string

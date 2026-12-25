@@ -36,6 +36,8 @@ schema = 1
 
 [cluster]
 role = "standalone"            # "standalone" (default) | "master" | "worker"
+prefix_worker_models = false   # master only, expose hostname-tag/model IDs
+replicate_on_busy = false      # master only, start another copy for a busy shared ID
 # join = "http://10.0.0.10:8080"  # required when role = "worker"; forbidden otherwise
 
 [router]

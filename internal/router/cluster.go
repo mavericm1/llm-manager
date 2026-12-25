@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,10 +32,11 @@ const (
 // ClusterConfig is opt-in. Workers connect directly to the master over a
 // trusted network. The master derives the callback IP from the TCP peer.
 type ClusterConfig struct {
-	ReplicateOnBusy bool
-	Master          bool
-	Join            string
-	Token           string
+	Master             bool
+	ReplicateOnBusy    bool
+	PrefixWorkerModels bool
+	Join               string
+	Token              string
 }
 
 type cluster struct {
@@ -48,13 +52,17 @@ type cluster struct {
 
 type peer struct {
 	address, session string
+	prefix           string
 	expires          time.Time
 	state            nodeState
 }
 
+func (p *peer) localID(id string) string { return strings.TrimPrefix(id, p.prefix) }
+
 type heartbeat struct {
-	Port    int    `json:"port"`
-	Session string `json:"session"`
+	Hostname string `json:"hostname,omitempty"`
+	Port     int    `json:"port"`
+	Session  string `json:"session"`
 }
 
 // NeedsToken reports whether registration or the listener crosses loopback.
@@ -151,10 +159,12 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 	if c == nil || c.cfg.Master {
 		return
 	}
+	hostname, _ := os.Hostname()
+	hostname, _, _ = strings.Cut(hostname, ".")
 	send := func(ctx context.Context, method string) bool {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		data, _ := json.Marshal(heartbeat{Port: port, Session: c.session})
+		data, _ := json.Marshal(heartbeat{Hostname: hostname, Port: port, Session: c.session})
 		req, err := http.NewRequestWithContext(ctx, method, c.cfg.Join+clusterPath+"/heartbeat", bytes.NewReader(data))
 		if err != nil {
 			return false
@@ -268,6 +278,16 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid worker state", http.StatusBadGateway)
 		return
 	}
+	prefix := ""
+	if c.cfg.PrefixWorkerModels {
+		prefix = workerPrefix(h.Hostname, address)
+		models := make(map[string]offer, len(state.Models))
+		for id, o := range state.Models {
+			o.Model.ID = prefix + id
+			models[o.Model.ID] = o
+		}
+		state.Models = models
+	}
 	c.mu.Lock()
 	if c.verifying[address] != &h || r.Context().Err() != nil {
 		c.mu.Unlock()
@@ -275,9 +295,35 @@ func (rt *Router) acceptHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.expireLocked(time.Now())
-	c.peers[address] = &peer{address: address, session: h.Session, expires: time.Now().Add(peerLifetime), state: state}
+	if prefix != "" {
+		for addr, other := range c.peers {
+			if addr != address && other.prefix == prefix {
+				c.mu.Unlock()
+				http.Error(w, "worker prefix collision", http.StatusConflict)
+				return
+			}
+		}
+	}
+	c.peers[address] = &peer{prefix: prefix, address: address, session: h.Session, expires: time.Now().Add(peerLifetime), state: state}
 	c.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// The hostname is a display label only. Derive the tag from the verified
+// callback address so it survives session rotation and distinguishes ports.
+func workerPrefix(hostname, address string) string {
+	label, _, _ := strings.Cut(hostname, ".")
+	label = strings.Trim(strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(label)), "-")
+	if label == "" || len(label) > 63 {
+		label = "worker"
+	}
+	sum := sha256.Sum256([]byte(address))
+	return label + "-" + hex.EncodeToString(sum[:4]) + "/"
 }
 
 func (c *cluster) expireLocked(now time.Time) {

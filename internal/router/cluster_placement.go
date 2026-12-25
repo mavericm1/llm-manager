@@ -184,6 +184,9 @@ func providers(peers map[string]*peer, local nodeState, id string) []provider {
 	}
 	for _, addr := range slices.Sorted(maps.Keys(peers)) {
 		p := peers[addr]
+		if defined && p.prefix != "" {
+			continue
+		}
 		o, ok := p.state.Models[id]
 		if !ok {
 			continue
