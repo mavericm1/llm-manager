@@ -47,7 +47,7 @@ func serveCommand(app *App, args []string) int {
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
-	loadTimeout := fs.Duration("load-timeout", 0, "bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
+	loadTimeout := fs.Duration("load-timeout", 0, "bound waiting for engine readiness or a free slot per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
 	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))")
 	orphanLoadGrace := fs.Duration("orphan-load-grace", 0, "keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)")
 	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)")

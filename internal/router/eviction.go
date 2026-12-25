@@ -208,12 +208,15 @@ func (s *scheduler) releaseReservationLocked(slot *residentSlot) {
 // releaseInFlight drops one in-flight reference when the full response (or
 // SSE stream) completes, errors or the client disconnects, and re-runs the
 // admission state machine (a drained resident may switch now).
-func (s *scheduler) releaseInFlight(key string, h adapters.ProcessHandle) {
+func (s *scheduler) releaseInFlight(key string, h adapters.ProcessHandle, directWorker bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if slot, ok := s.slots[key]; ok && slot.state == slotReady && slot.handle == h {
 		if slot.inFlight > 0 {
 			slot.inFlight--
+			if directWorker {
+				slot.directInFlight--
+			}
 			s.notifySlotChange(slot.workload.Options.ParallelSlots)
 		}
 		if slot.inFlight == 0 {

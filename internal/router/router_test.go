@@ -355,7 +355,7 @@ func TestHTTPBusyParallelSlotQueue(t *testing.T) {
 		code    string
 	}{
 		{"full and canceled", 30 * time.Second, http.StatusTooManyRequests, "queue_full"},
-		{"expired", 250 * time.Millisecond, http.StatusGatewayTimeout, "load_timeout"},
+		{"expired", 250 * time.Millisecond, http.StatusGatewayTimeout, "queue_timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := nativeEntry(t, "busy", 0)

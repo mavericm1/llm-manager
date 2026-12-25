@@ -209,6 +209,7 @@ errors can carry their own payloads. SD WebUI errors are sanitized.
 | 503 | `model_not_loaded` | Omit `autoload=false` if a cold load is acceptable. |
 | 503 | `insufficient_capacity`, `engine_start_failed` | Check free memory, file integrity and compatibility. Use `llmmgr ps --json`, `llmmgr logs` and `llmmgr logs <instance> --tail 200000`. |
 | 503 | `router_closing` | Wait for the supervised service to restart. |
+| 504 | `queue_timeout` | Check parallel slot availability and queued requests on the ready engine. |
 | 504 | `load_timeout` | Check cold start and startup deadlines before raising `--load-timeout`. |
 | 504 | `upstream_timeout` | The master dropped a worker that missed the response header deadline. Check worker logs before retrying because delivery is uncertain. |
 

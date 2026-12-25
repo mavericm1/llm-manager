@@ -1498,3 +1498,142 @@ func TestClusterResidentOnlyDoesNotStartColdReplica(t *testing.T) {
 		t.Fatalf("status=%d local starts=%d worker starts=%d", resp.StatusCode, local.startCount(), other.startCount())
 	}
 }
+
+func TestClusterMixedWorkerAndMasterDemand(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.ReplicateOnBusy = true
+	a := nativeEntry(t, "mix", 0)
+	a.Workload.Options.ParallelSlots = 2
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, cfg, local, a)
+	worker, back := testRouter(t, workerConfig(front), other, a)
+	direct := awaitLease(t, acquireAsync(t, worker, a, true))
+	defer direct.Release()
+	joinWorker(t, worker, back)
+	// Reserve both requests before either reaches the worker. Only the
+	// first one fits beside the direct client in the last worker snapshot.
+	for i := range 2 {
+		_, remote, release, ok := master.resolve(inferenceRoutes[0], httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), a.PublicID, "")
+		if !ok {
+			t.Fatal("no placement")
+		}
+		defer release()
+		if (remote != nil) != (i == 0) {
+			t.Fatalf("request %d went to worker=%v, want first on worker and second on idle master", i+1, remote != nil)
+		}
+	}
+}
+
+func TestWorkerSnapshotSeparatesDirectAndForwardedWaiters(t *testing.T) {
+	a := nativeEntry(t, "mix", 0)
+	a.Workload.Options.ParallelSlots = 1
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	worker, _ := testRouter(t, Config{Cluster: ClusterConfig{Join: "http://localhost:8000"}}, loader, a)
+	check := func(requests, direct int) {
+		t.Helper()
+		state := worker.localState([]CatalogEntry{a})
+		o := state.Models[a.PublicID]
+		if !state.valid() || o.Requests != requests || o.DirectRequests != direct || state.DirectBusy != direct || state.Busy != requests {
+			t.Fatalf("got requests=%d direct=%d, want %d and %d", o.Requests, o.DirectRequests, requests, direct)
+		}
+	}
+	first, err := worker.sched.acquire(t.Context(), a, admissionOptions{forwarded: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	check(1, 0)
+	direct := acquireAsync(t, worker, a, true)
+	waitMetrics(t, worker, "direct waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+	check(2, 1)
+	forwarded := make(chan waiterResult, 1)
+	ctx := t.Context()
+	go func() {
+		lease, err := worker.sched.acquire(ctx, a, admissionOptions{forwarded: true})
+		forwarded <- waiterResult{lease: lease, err: err}
+	}()
+	waitMetrics(t, worker, "forwarded waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 2 })
+	check(3, 1)
+	first.Release()
+	second := awaitLease(t, direct)
+	check(2, 1)
+	second.Release()
+	third := awaitLease(t, forwarded)
+	check(1, 0)
+	third.Release()
+	check(0, 0)
+}
+
+func TestClusterMixedDemandDoesNotCountReportedAssignmentsTwice(t *testing.T) {
+	c := &cluster{cfg: ClusterConfig{ReplicateOnBusy: true}, pending: make(map[assignment]int)}
+	p := provider{node: &peer{address: "worker"}, offer: offer{Model: modelEntryJSON{ID: "mix", Status: StatusReady}, ParallelSlots: 3, Requests: 2, DirectRequests: 1}}
+	c.pending[p.key()] = 1
+	if rank, _ := c.score(p, false, true); rank != preferReady {
+		t.Fatal("already reported forwarded request counted twice")
+	}
+	c.pending[p.key()] = 2
+	if rank, depth := c.score(p, false, true); rank != preferQueue || depth != 0 {
+		t.Fatalf("rank=%d depth=%d, want full with no overflow", rank, depth)
+	}
+	p.offer.DirectRequests = 0 // Older worker without a direct count.
+	if rank, _ := c.score(p, false, true); rank != preferReady {
+		t.Fatal("legacy snapshot counted twice")
+	}
+}
+
+func TestClusterRealtimeWorkerQueueTimeout(t *testing.T) {
+	cfg := masterConfig()
+	cfg.APIKey = "test"
+	cfg.Cluster.PrefixWorkerModels = true
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, cfg, loader)
+	wcfg := workerConfig(front)
+	wcfg.LoadTimeout = 250 * time.Millisecond
+	a := nativeEntry(t, "org/voice", Realtime)
+	a.Workload.Options.ParallelSlots = 1
+	worker, back := testRouter(t, wcfg, loader, a)
+	active := awaitLease(t, acquireAsync(t, worker, a, true))
+	defer active.Release()
+	joinWorker(t, worker, back)
+	host, _ := os.Hostname()
+	id := workerPrefix(host, back.URL) + a.PublicID
+	req := realtimeRequest(front.URL)
+	q := req.URL.Query()
+	q.Set("model", id)
+	req.URL.RawQuery = q.Encode()
+	resp, err := front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := decodeError(t, body).Error
+	if resp.StatusCode != 504 || detail.Code == nil || *detail.Code != "queue_timeout" || !strings.Contains(detail.Message, id) {
+		t.Fatalf("expected queue timeout for %s, got %d %s", id, resp.StatusCode, body)
+	}
+}
+
+func TestClusterDirectTrafficBreaksReadyReplicaTie(t *testing.T) {
+	cfg := masterConfig()
+	a, b := nativeEntry(t, "a", 0), nativeEntry(t, "b", 0)
+	a.Workload.Options.ParallelSlots = 4
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, cfg, local)
+	wcfg := workerConfig(front)
+	wcfg.MaxLoaded = 2
+	worker, _ := testRouter(t, wcfg, other, a, b)
+	awaitLease(t, acquireAsync(t, worker, a, true)).Release()
+	defer awaitLease(t, acquireAsync(t, worker, b, true)).Release()
+	defer awaitLease(t, acquireAsync(t, worker, b, true)).Release()
+	state := worker.localState([]CatalogEntry{a, b})
+	p := provider{node: &peer{address: "worker", state: state}, offer: state.Models["a"]}
+	master.cluster.pending[p.key()] = 1
+	if rank, load := master.cluster.score(p, false, true); rank != preferReady || load != 3 {
+		t.Fatalf("rank=%d load=%d, want ready with two direct and one pending request", rank, load)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1" // RFC 6455 handshake
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -11,6 +12,10 @@ import (
 	"sync"
 	"time"
 )
+
+// Only the authenticated worker route emits this signal. Rebuild the public
+// error on the master without reading a potentially unbounded handshake body.
+const queueTimeoutHeader = "X-Llmmgr-Queue-Timeout"
 
 func websocketToken(h http.Header, field, token string) bool {
 	for _, line := range h.Values(field) {
@@ -39,7 +44,7 @@ func realtimeModel(r *http.Request) (string, bool) {
 	return query.Get("model"), err == nil && len(key) == 16
 }
 
-func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *http.Request) {
+func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *http.Request, forwarded bool) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		route.writeError(w, 405, errTypeInvalidRequest, "method_not_allowed", "", "WebSocket upgrades require GET.")
@@ -60,9 +65,10 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		defer finish()
 	}
 	var target proxyTarget
+	backendID := id
 	if remote != nil {
 		target = remote.target(id)
-		id = remote.localID(id)
+		backendID = remote.localID(id)
 	} else {
 		if !entry.Provisioned {
 			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The selected model is unavailable.")
@@ -74,8 +80,11 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		}
 		// The scheduler owns shutdown for queued waiters. A canceled client
 		// context would otherwise hide the router_closing response.
-		lease, err := rt.sched.Acquire(r.Context(), entry)
+		lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{forwarded: forwarded})
 		if err != nil {
+			if forwarded && errors.Is(err, ErrQueueTimeout) {
+				w.Header().Set(queueTimeoutHeader, "1")
+			}
 			route.writeAcquireError(w, entry, err)
 			return
 		}
@@ -97,7 +106,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		}
 		route.writeError(w, 502, errTypeServer, "upstream_error", "", "Engine WebSocket upgrade failed.")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", target.address+route.path+"?"+url.Values{"model": {id}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", target.address+route.path+"?"+url.Values{"model": {backendID}}.Encode(), nil)
 	if err != nil {
 		failed()
 		return
@@ -135,7 +144,11 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		case http.StatusServiceUnavailable:
 			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The worker could not serve this model.")
 		case http.StatusGatewayTimeout:
-			route.writeAcquireError(w, CatalogEntry{PublicID: id}, ErrLoadTimeout)
+			timeout := ErrLoadTimeout
+			if resp.Header.Get(queueTimeoutHeader) == "1" {
+				timeout = ErrQueueTimeout
+			}
+			route.writeAcquireError(w, CatalogEntry{PublicID: id}, timeout)
 		default:
 			failed()
 		}

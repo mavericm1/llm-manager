@@ -60,7 +60,7 @@ The timeout and capacity overrides below use zero to select defaults.
 
 | Router field | Effective default | Purpose |
 | --- | --- | --- |
-| `load_timeout_seconds` | 180 s | Client wait for a cold model |
+| `load_timeout_seconds` | 180 s | Client wait for engine readiness or a free parallel slot |
 | `startup_timeout_seconds` | Larger of 300 s and load timeout | Engine readiness deadline |
 | `orphan_load_grace_seconds` | 30 s | Allow a client to retry an abandoned load. Negative disables the grace period. |
 | `min_residency_seconds` | 10 s | Minimum residence before switching workloads |
@@ -73,7 +73,7 @@ For [external engines](external-engines.md#health-checks), `llmmgr serve` uses
 Dashboard (`S`) `startup-timeout` overrides the engine deadline. If left blank,
 a positive `router.startup_timeout_seconds` also overrides it in the TUI.
 A longer, explicitly configured load timeout can raise that override.
-`load_timeout_seconds` separately limits how long a cold request can wait.
+`load_timeout_seconds` limits the total wait for engine readiness and a free parallel slot.
 
 OpenAI Responses, Anthropic Messages and token counting share these limits, the resident pool and the existing router credential. Both Anthropic POST routes also accept that key in `x-api-key`. Use one authentication header per request. No extra configuration enables an unsupported engine route. Check [native API discovery and client examples](native-apis.md) before configuring clients.
 

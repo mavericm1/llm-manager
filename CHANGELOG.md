@@ -2,7 +2,8 @@
 
 ## v0.6.1
 
-- Cluster masters can [list workers separately](docs/cluster.md#select-a-specific-worker) with `--prefix-worker-models` or `cluster.prefix_worker_models`. Requests using a prefixed ID stay on that worker even when replication is enabled.
+- Cluster placement accounts for direct worker traffic alongside requests from the master. Waiting for a busy parallel slot now returns HTTP 504 with `queue_timeout` on expiry. Cold-load timeouts keep `load_timeout`.
+- Cluster masters can [list workers separately](docs/cluster.md#select-a-specific-worker) with `--prefix-worker-models` or `cluster.prefix_worker_models`. Requests using a prefixed ID stay on that worker even when replication is enabled. The master restores the public ID in supported JSON and streaming responses.
 - Cluster masters can [load another replica when busy](docs/cluster.md#load-another-replica-when-busy) with `--replicate-on-busy` or `cluster.replicate_on_busy`. This is off by default.
 - The router now queues requests when all configured parallel slots are busy, including after a cold start. Router metrics and cluster status show how many requests are waiting. With `--slots 0`, the engine still manages concurrency.
 

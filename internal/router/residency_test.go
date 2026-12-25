@@ -608,7 +608,7 @@ func acquireAsync(t *testing.T, rt *Router, entry CatalogEntry, autoload bool) <
 	ctx := t.Context()
 	ch := make(chan waiterResult, 1)
 	go func() {
-		lease, err := rt.sched.acquire(ctx, entry, autoload)
+		lease, err := rt.sched.acquire(ctx, entry, admissionOptions{noAutoload: !autoload})
 		ch <- waiterResult{lease: lease, err: err}
 	}()
 	return ch
@@ -941,7 +941,7 @@ func TestMinResidencyRaceGivesCompetingModelPriority(t *testing.T) {
 		// Even though slot A has a spare parallel slot, MinResidency elapsed
 		// while B is waiting: a fresh noAutoload request must fail errNotLoaded
 		// and a fresh autoload request must queue behind B.
-		if _, err := rt.sched.acquire(t.Context(), a, false); !errors.Is(err, errNotLoaded) {
+		if _, err := rt.sched.acquire(t.Context(), a, admissionOptions{noAutoload: true}); !errors.Is(err, errNotLoaded) {
 			t.Fatalf("fresh noAutoload acquire = %v, want errNotLoaded", err)
 		}
 		freshA := acquireAsync(t, rt, a, true)

@@ -63,11 +63,22 @@ func (b *releaseOnCloseBody) Close() error {
 
 type proxyTarget struct {
 	address, session, digest string
+	publicID                 string
 	worker                   *peer
 }
 
 func (p *peer) target(id string) proxyTarget {
-	return proxyTarget{worker: p, address: p.address + clusterPath, session: p.session, digest: p.state.Models[id].Digest}
+	publicID := ""
+	if p.prefix != "" && p.localID(id) != id {
+		publicID = id
+	}
+	return proxyTarget{
+		worker:   p,
+		address:  p.address + clusterPath,
+		session:  p.session,
+		digest:   p.state.Models[id].Digest,
+		publicID: publicID,
+	}
 }
 
 func (t proxyTarget) authorize(h http.Header) {
@@ -194,7 +205,12 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 				return scrubSDResponse(resp)
 			}
 			if modify != nil && resp.StatusCode == http.StatusOK {
-				return modify(resp)
+				if err := modify(resp); err != nil {
+					return err
+				}
+			}
+			if dest.publicID != "" && resp.StatusCode == http.StatusOK {
+				return rewritePrefixedResponse(route, resp, dest.publicID)
 			}
 			return nil
 		},

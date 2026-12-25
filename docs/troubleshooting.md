@@ -15,6 +15,7 @@
 | Stream stops or a response ID disappears | Check engine exit logs and eviction metrics. Resume with explicit history when possible. Check for completed tool side effects before retrying. |
 | Router returns 503 | Check provisioning, hardware fit and startup logs. Serving never downloads a missing engine or model. |
 | Router returns 429 | Check queue pressure. Retry after current streams finish. |
+| Router returns `504 queue_timeout` | All parallel slots stayed busy until the request deadline. Check the serving node’s active and queued counts with `llmmgr cluster status`. |
 | Router returns `504 load_timeout` | Compare cold-load duration with the [request and startup deadlines](configuration.md#configtoml). |
 | Cluster master returns `504 upstream_timeout` | The worker did not return response headers in time. Check worker logs and connectivity before retrying. The worker may already have processed the request. |
 | Removal refused | Stop the active workload. Check `llmmgr ps` for remaining leases. |

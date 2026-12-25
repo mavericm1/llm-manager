@@ -275,7 +275,7 @@ also accept `x-api-key`. Multiple credentials are rejected.
 | `--prefix-worker-models[=false]` | On a master, list each worker separately or restore grouping with `=false` |
 | `--replicate-on-busy[=false]` | On a master, start another copy when a shared model runs out of parallel slots |
 | `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
-| `--load-timeout` | Cold-load wait per request, 504 on expiry (default `3m`) |
+| `--load-timeout` | Wait for engine readiness or a free slot, 504 on expiry (default `3m`) |
 | `--startup-timeout` | Startup readiness bound (managed default `max(5m, --load-timeout)`). See external timeout rules in `router-api.md`. |
 | `--orphan-load-grace` | Keep an in-flight cold load alive for retries after its last waiter leaves (default `30s`; `<0` disables) |
 | `--min-residency` | Minimum time a resident engine stays before a switch (default `10s`) |

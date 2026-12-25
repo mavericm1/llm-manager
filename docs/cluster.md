@@ -98,6 +98,11 @@ its entries disappear. Master-local models and direct worker requests keep
 their original IDs. Avoid assigning a local model the same full ID as a
 prefixed entry because the local offer takes precedence.
 
+The master restores the public ID in model fields of successful, uncompressed
+JSON inference responses up to 4 MiB and streaming SSE events up to 2 MiB.
+Larger payloads pass through unchanged and can show the worker's local ID.
+Generated text and tool arguments keep their original contents.
+
 The prefix exposes the worker's short hostname to clients. Older workers
 without a hostname use `worker`. The eight hex digits come from the verified
 worker IP and listening port. Keep both stable across restarts to retain the
@@ -142,7 +147,7 @@ A node showing `1/1` has used its model residency capacity. That count says
 nothing about available parallel requests. With `--slots 0` or a worker
 that does not report slot limits, the master cannot detect saturation on
 that copy and keeps the default preference. Upgrade workers to report slot
-changes. Reports are snapshots, so placement remains best effort.
+changes. Workers report direct client demand separately so the master can include its own outstanding assignments without double counting. Older workers omit this count. Reports are snapshots, so placement remains best effort.
 
 ## What to expect
 

@@ -232,7 +232,7 @@ options:
   -join string
     register with a cluster master URL
   -load-timeout duration
-    bound cold-load waiting per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
+    bound waiting for engine readiness or a free slot per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)
   -max-body-mb int
     per-request body limit in MiB; 413 beyond (default: config router.max_body_mb, else 16)
   -max-loaded int

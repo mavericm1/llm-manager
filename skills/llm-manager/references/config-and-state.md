@@ -46,7 +46,7 @@ max_loaded = 1                 # concurrently resident models; >= 1; default 1
 idle_ttl_seconds = 300         # idle engine unload TTL; >= 0; default 300 (5m)
 api_key_env = "LLMGR_ROUTER_API_KEY"   # env var NAME holding the bearer key
 # Optional overrides (0 / "" = unset, use built-in default; CLI flags win):
-load_timeout_seconds = 0       # cold-load wait bound per request; >= 0; default 180 (3m)
+load_timeout_seconds = 0       # engine readiness or free slot wait per request; >= 0; default 180 (3m)
 startup_timeout_seconds = 0    # engine startup readiness bound; >= 0; default max(300s, load_timeout)
 orphan_load_grace_seconds = 0  # orphaned cold-load grace; default 30s (<0 disables)
 min_residency_seconds = 0      # minimum resident time before switch; >= 0; default 10s

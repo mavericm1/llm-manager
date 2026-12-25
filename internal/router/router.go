@@ -344,7 +344,7 @@ func (rt *Router) handleModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleInference enforces endpoint capability before residency acquisition.
-func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *http.Request) {
+func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *http.Request, forwarded bool) {
 	// 1. Bounded body read (per-request AND global concurrent budget;
 	//    oversized Content-Length or chunked bodies → 413).
 	body, release, err := rt.limiter.Read(r)
@@ -474,7 +474,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
-	lease, err := rt.sched.acquire(r.Context(), entry, autoload)
+	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded})
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return
@@ -538,6 +538,9 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	case errors.Is(err, ErrQueueFull):
 		route.writeError(w, http.StatusTooManyRequests, errTypeServer, "queue_full", "",
 			"the router admission queue is full; retry shortly")
+	case errors.Is(err, ErrQueueTimeout):
+		route.writeError(w, http.StatusGatewayTimeout, errTypeServer, "queue_timeout", "model",
+			"timed out waiting for a free request slot for model "+publicID)
 	case errors.Is(err, ErrLoadTimeout):
 		route.writeError(w, http.StatusGatewayTimeout, errTypeServer, "load_timeout", "model",
 			"timed out waiting for the engine for model "+publicID+" to become ready")

@@ -55,31 +55,33 @@ func clusterDigest(w adapters.Workload) string {
 type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
-	resident  map[assignment]bool
-	MaxLoaded int              `json:"max_loaded"`
-	Queued    int              `json:"queued"`
-	Models    map[string]offer `json:"models"`
-	Occupied  int              `json:"occupied"`
-	Busy      int              `json:"busy"`
+	resident   map[assignment]bool
+	MaxLoaded  int              `json:"max_loaded"`
+	Queued     int              `json:"queued"`
+	Models     map[string]offer `json:"models"`
+	Occupied   int              `json:"occupied"`
+	Busy       int              `json:"busy"`
+	DirectBusy int              `json:"direct_busy,omitempty"`
 }
 
 type offer struct {
 	// Older workers omit these hints. Zero slots means engine-managed concurrency.
-	ParallelSlots int            `json:"parallel_slots,omitempty"`
-	Requests      int            `json:"requests,omitempty"`
-	Model         modelEntryJSON `json:"model"`
-	Digest        string         `json:"digest"`
-	Fits          bool           `json:"fits_without_eviction"`
-	Draining      bool           `json:"draining"`
-	AliasConflict bool           `json:"alias_conflict,omitempty"`
+	ParallelSlots  int            `json:"parallel_slots,omitempty"`
+	Requests       int            `json:"requests,omitempty"`
+	DirectRequests int            `json:"direct_requests,omitempty"`
+	Model          modelEntryJSON `json:"model"`
+	Digest         string         `json:"digest"`
+	Fits           bool           `json:"fits_without_eviction"`
+	Draining       bool           `json:"draining"`
+	AliasConflict  bool           `json:"alias_conflict,omitempty"`
 }
 
 func (n nodeState) valid() bool {
-	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.MaxLoaded < 0 {
+	if n.Models == nil || n.Occupied < 0 || n.Queued < 0 || n.Busy < n.Queued || n.DirectBusy < 0 || n.DirectBusy > n.Busy || n.MaxLoaded < 0 {
 		return false
 	}
 	for id, o := range n.Models {
-		if o.ParallelSlots < 0 || o.Requests < 0 || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
+		if o.ParallelSlots < 0 || o.DirectRequests < 0 || o.DirectRequests > o.Requests || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
 			return false
 		}
 		if _, err := hex.DecodeString(o.Digest); err != nil {
@@ -116,6 +118,10 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	state.MaxLoaded = s.cfg.MaxLoaded
 	state.Queued = s.queuedCountLocked()
 	state.Busy = state.Queued
+	// Count at the scheduler level, since multiple aliases can share a slot.
+	for _, g := range s.groups {
+		state.DirectBusy += g.directWaiters()
+	}
 	if rt.cluster != nil && rt.cluster.cfg.Master {
 		state.resident = make(map[assignment]bool, len(s.slots))
 	}
@@ -124,9 +130,21 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 			state.resident[assignment{id: slot.workload.PublicModelID, digest: clusterDigest(slot.workload)}] = true
 		}
 		state.Busy += slot.inFlight
+		state.DirectBusy += slot.directInFlight
 	}
 	s.mu.Unlock()
 	return state
+}
+
+// directWaiters counts queued worker-local clients with the scheduler locked.
+func (g *waitGroup) directWaiters() int {
+	count := 0
+	for _, w := range g.waiters {
+		if w.directWorker {
+			count++
+		}
+	}
+	return count
 }
 
 // A hint is advisory. Admission always rechecks capacity on the serving
@@ -138,9 +156,11 @@ func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
 	o.ParallelSlots = e.Workload.Options.ParallelSlots
 	if g := s.groupByKey[key]; g != nil {
 		o.Requests = len(g.waiters)
+		o.DirectRequests = g.directWaiters()
 	}
 	if slot := s.slots[key]; slot != nil {
 		o.Requests += slot.inFlight
+		o.DirectRequests += slot.directInFlight
 		o.Draining = slot.draining || slot.state == slotStopping
 		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
 		return true
@@ -293,11 +313,11 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 			occupied++
 		}
 	}
-	load = max(sent, n.Busy)
-	// The worker snapshot and this master's outstanding requests overlap.
-	// Count the larger value per model, including assignments before startup.
+	load = max(sent+n.DirectBusy, n.Busy)
+	// Only forwarded requests overlap the master's pending assignments.
+	// Older workers omit DirectRequests, preserving the original estimate.
 	pending := c.pending[p.key()]
-	demand := max(pending, p.offer.Requests)
+	demand := max(pending+p.offer.DirectRequests, p.offer.Requests)
 	full := c.cfg.ReplicateOnBusy && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:

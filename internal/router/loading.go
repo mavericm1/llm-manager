@@ -122,7 +122,6 @@ func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 // admitGroupLocked leaves excess waiters in FIFO order for the next release.
 // The caller must hold s.mu.
 func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
-	now := time.Now()
 	for len(g.waiters) > 0 {
 		if !slot.hasCapacity() {
 			return
@@ -134,10 +133,7 @@ func (s *scheduler) admitGroupLocked(slot *residentSlot, g *waitGroup) {
 			continue
 		}
 		w.done = true
-		slot.inFlight++
-		slot.lastUsedAt = now
-		slot.idleSince = time.Time{}
-		lease := &Lease{workload: slot.workload, s: s, key: slot.key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
+		lease := s.leaseLocked(slot, w.directWorker)
 		w.resultCh <- waiterResult{lease: lease} // buffered(1): never blocks
 	}
 	s.removeGroupLocked(g)
@@ -195,17 +191,19 @@ func (s *scheduler) failNoAutoloadLocked(key string) {
 	}
 }
 
-// dropWaiter removes one disconnected/timed-out waiter. It removes ONLY
-// that waiter: a shared load stays alive while other waiters still need it.
+// dropWaiter removes one waiter and reports whether the model was ready
+// when the wait ended. Other waiters keep their shared load.
 // When the last waiter leaves a loading group:
 //   - if a competing workload group is waiting for a slot OR OrphanLoadGrace
 //     is disabled (< 0), the load is canceled immediately;
 //   - otherwise the load keeps running for up to OrphanLoadGrace so a
 //     retrying client can coalesce onto the already-loading (or newly ready)
 //     engine instead of killing it mid-load and restarting from 0%.
-func (s *scheduler) dropWaiter(w *waiter) {
+func (s *scheduler) dropWaiter(w *waiter) (waitingForSlot bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A cold-start waiter may now be behind another request on a ready engine.
+	waitingForSlot = s.slots[w.group.key].isReady()
 	if w.done {
 		return
 	}
@@ -234,6 +232,7 @@ func (s *scheduler) dropWaiter(w *waiter) {
 		}
 	}
 	s.pumpLocked()
+	return waitingForSlot
 }
 
 // hasCompetingWaitersLocked reports whether any group for a key other than

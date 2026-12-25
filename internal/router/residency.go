@@ -20,8 +20,8 @@ const (
 	DefaultMaxLoaded = 1
 	// DefaultMaxQueueDepth bounds the number of queued waiters.
 	DefaultMaxQueueDepth = 32
-	// DefaultLoadTimeout bounds how long a waiter waits for cold-load
-	// readiness before a 504 (generous enough for large cold models on
+	// DefaultLoadTimeout bounds waits for engine readiness or a free
+	// parallel slot before a 504 (generous enough for large cold models on
 	// first disk read).
 	DefaultLoadTimeout = 3 * time.Minute
 	// DefaultOrphanLoadGrace keeps an in-flight cold load alive briefly
@@ -44,6 +44,8 @@ const (
 var (
 	// ErrQueueFull marks a full admission queue (mapped to HTTP 429).
 	ErrQueueFull = errors.New("router: request queue is full")
+	// ErrQueueTimeout marks a wait for a busy resident's parallel slots.
+	ErrQueueTimeout = errors.New("router: timed out waiting for a free request slot")
 	// ErrLoadTimeout marks an expired cold-load wait (mapped to HTTP 504).
 	ErrLoadTimeout = errors.New("router: timed out waiting for engine readiness")
 	// ErrRouterClosed marks acquisition after the router was closed.
@@ -62,7 +64,7 @@ type Config struct {
 	MaxLoaded int
 	// MaxQueueDepth bounds queued waiters; exceeding it rejects with 429.
 	MaxQueueDepth int
-	// LoadTimeout bounds cold-load waiting per request (504 on expiry).
+	// LoadTimeout bounds engine readiness and parallel slot waiting per request (504 on expiry).
 	LoadTimeout time.Duration
 	// OrphanLoadGrace keeps an in-flight cold load alive for retries after
 	// its last waiter disconnects/times out when no other workload group
@@ -152,12 +154,13 @@ func (c Config) withDefaults() (Config, error) {
 // errors or the client disconnects. The scheduler never evicts or stops a
 // resident while its in-flight count is above zero.
 type Lease struct {
-	workload    adapters.Workload // actual launch options and engine-side model ID
-	s           *scheduler
-	key         string
-	handle      adapters.ProcessHandle
-	endpoint    string
-	releaseOnce sync.Once
+	workload     adapters.Workload // actual launch options and engine-side model ID
+	s            *scheduler
+	key          string
+	handle       adapters.ProcessHandle
+	endpoint     string
+	directWorker bool
+	releaseOnce  sync.Once
 }
 
 // Endpoint returns the resident engine's base URL to proxy to.
@@ -167,7 +170,7 @@ func (l *Lease) Endpoint() string { return l.endpoint }
 // from any goroutine, including after the request has completed.
 func (l *Lease) Release() {
 	l.releaseOnce.Do(func() {
-		l.s.releaseInFlight(l.key, l.handle)
+		l.s.releaseInFlight(l.key, l.handle, l.directWorker)
 	})
 }
 
@@ -217,6 +220,7 @@ type residentSlot struct {
 	// (the per-slot idle-TTL window start).
 	idleSince           time.Time
 	inFlight            int
+	directInFlight      int // subset from clients connecting directly to a worker
 	draining            bool
 	exited              chan struct{}
 	exitedOnce          sync.Once
@@ -240,10 +244,11 @@ func (sl *residentSlot) hasCapacity() bool {
 
 // waiter is one queued acquisition request.
 type waiter struct {
-	noAutoload bool // may wait for capacity only while the engine stays loaded
-	group      *waitGroup
-	resultCh   chan waiterResult // buffered(1): delivered exactly once
-	done       bool              // delivered, timed out or disconnected
+	directWorker bool
+	noAutoload   bool // may wait for capacity only while the engine stays loaded
+	group        *waitGroup
+	resultCh     chan waiterResult // buffered(1): delivered exactly once
+	done         bool              // delivered, timed out or disconnected
 }
 
 // waiterResult is the outcome delivered to one waiter.
