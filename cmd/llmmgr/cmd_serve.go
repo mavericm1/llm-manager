@@ -268,6 +268,9 @@ func serveCommand(app *App, args []string) int {
 	defer signal.Stop(sighupCh)
 	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
 
+	if routerCfg.Cluster.Master {
+		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
+	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(entries), provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {

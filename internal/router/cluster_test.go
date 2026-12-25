@@ -1108,3 +1108,64 @@ func TestClusterWorkerParallelSlotUpdates(t *testing.T) {
 	active.Release()
 	check(0, 0, true)
 }
+
+func TestClusterResidentOnlyWaiterOnDrain(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.ReplicateOnBusy = true
+	cfg.MinResidency = time.Nanosecond
+	cfg.LoadTimeout = 3 * time.Second
+	a, b := nativeEntry(t, "a", LlamaCompletion), nativeEntry(t, "b", 0)
+	a.Workload.Options.ParallelSlots = 1
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	other, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	master, front := testRouter(t, cfg, local, a, b)
+	worker, back := testRouter(t, workerConfig(front), other, a)
+	joinWorker(t, worker, back)
+	active := awaitLease(t, acquireAsync(t, master, a, true))
+	defer active.Release()
+
+	// A resident-only request must wait locally even with an idle replica host.
+	req := httptest.NewRequest("POST", "/completion?autoload=false", strings.NewReader(`{"model":"a","prompt":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		master.Handler().ServeHTTP(rec, req)
+		result <- rec
+	}()
+	waitMetrics(t, master, "resident-only waiter", func(s MetricsSnapshot) bool { return s.QueuedWaiters == 1 })
+	next := acquireAsync(t, master, b, true)
+	select {
+	case rec := <-result:
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "model_not_loaded") {
+			t.Fatalf("drain returned %d: %s", rec.Code, rec.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("resident-only request still waiting for the active stream to end")
+	}
+	if s := master.MetricsSnapshot(); s.InFlightRequests != 1 || s.QueuedWaiters != 1 || other.startCount() != 0 {
+		t.Fatalf("active=%d queued=%d worker starts=%d", s.InFlightRequests, s.QueuedWaiters, other.startCount())
+	}
+	active.Release()
+	awaitLease(t, next).Release()
+}
+
+func TestClusterFullReplicasPreferShorterModelQueue(t *testing.T) {
+	c := &cluster{}
+	score := func(slots, requests, busy int) int {
+		t.Helper()
+		p := provider{
+			node:  &peer{state: nodeState{Busy: busy}},
+			offer: offer{Model: modelEntryJSON{ID: "a", Status: StatusReady}, ParallelSlots: slots, Requests: requests},
+		}
+		priority, load := c.score(p, false, true)
+		if priority != preferQueue {
+			t.Fatalf("expected full replica, got rank %d", priority)
+		}
+		return load
+	}
+	// The four-slot host has unrelated traffic but no waiters for A.
+	if score(4, 4, 10) >= score(1, 2, 2) {
+		t.Fatal("unrelated requests outweighed the shorter queue for model A")
+	}
+}

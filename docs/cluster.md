@@ -101,7 +101,7 @@ Give each replica the same public ID and weights, and set an explicit
 overlapping request can start the other copy even during the first cold
 start. The master uses ready or loading copies with free slots first, then
 an empty host, then a host with room to load without eviction. If all copies
-are full and no host has room, it favors the least busy replica. Each host
+are full and no host has room, it favors the shortest queue for that model. Each host
 still enforces its queue limit. A cold start can take longer than waiting.
 
 A node showing `1/1` has used its model residency capacity. That count says

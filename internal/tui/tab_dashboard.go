@@ -206,8 +206,7 @@ func (m *Model) openServeForm() tea.Cmd {
 			newChoiceField("placement-policy", policyOpts, policyIdx),
 		},
 		onSubmit: func(m *Model, values map[string]string, flags map[string]bool, _ map[string]int) tea.Cmd {
-			cluster := clusterFromForm(values)
-			cluster.ReplicateOnBusy = flags["cluster.replicate_on_busy"]
+			cluster := clusterFromForm(values, flags)
 			opts := ServerStartOpts{
 				Cluster:         &cluster,
 				Host:            strings.TrimSpace(values["host"]),

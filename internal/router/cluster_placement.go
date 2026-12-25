@@ -293,15 +293,16 @@ func (c *cluster) score(p provider, aliasSensitive, replicate bool) (priority, l
 	// The worker snapshot and this master's outstanding requests overlap.
 	// Count the larger value per model, including assignments before startup.
 	pending := c.pending[p.key()]
-	full := replicate && p.offer.ParallelSlots > 0 &&
-		max(pending, p.offer.Requests) >= p.offer.ParallelSlots
+	demand := max(pending, p.offer.Requests)
+	full := replicate && p.offer.ParallelSlots > 0 && demand >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:
 		return preferAliasConflict, load
 	case p.offer.Draining:
 		return preferDraining, load
 	case full && (p.offer.Model.Status == StatusReady || p.offer.Model.Status == StatusLoading || pending > 0):
-		return preferQueue, load
+		// Compare overflow for this model, excluding unrelated workloads.
+		return preferQueue, demand - p.offer.ParallelSlots
 	case p.offer.Model.Status == StatusReady:
 		return preferReady, load
 	case p.offer.Model.Status == StatusLoading || pending > 0:
@@ -340,6 +341,11 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	if exists {
 		entries = []CatalogEntry{entry}
 	}
+	replicate := c.cfg.ReplicateOnBusy
+	if replicate && (route.api == LlamaCompletion || route.api == LlamaInfill) {
+		// Full validation and error reporting happen before forwarding.
+		replicate, _ = llamaAutoload(r.URL.RawQuery)
+	}
 	local := rt.localState(entries)
 	c.mu.Lock()
 	c.expireLocked(time.Now())
@@ -353,12 +359,6 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		c.mu.Unlock()
 		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
-	}
-	replicate := c.cfg.ReplicateOnBusy
-	if route.api == LlamaCompletion || route.api == LlamaInfill {
-		if v := r.URL.Query().Get("autoload"); v == "false" || v == "0" {
-			replicate = false
-		}
 	}
 	var best provider
 	var priority, load int
