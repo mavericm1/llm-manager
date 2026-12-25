@@ -285,7 +285,9 @@ func optimizeEngines(ctx context.Context, app *App, family, engineBin string, se
 func filterExternalOptimizeProfiles(app *App, ext *external.Adapter, base adapters.Workload, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
 	kept := make([]optimizeProfileSet, 0, len(sets))
 	var skippedReasons []string
+	defaults := ext.ExternalConfig().Defaults
 	for _, ps := range sets {
+		ps.opts = workloads.EffectiveExternalOptions(defaults, ps.opts)
 		cand := base
 		cand.Options = ps.opts
 		if err := ext.ValidateWorkloadStatic(cand); err == nil {

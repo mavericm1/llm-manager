@@ -131,10 +131,9 @@ llmmgr optimize "$model" --engine "external:$name" --profiles "$profile" \
   backend must match the definition. Where there is no suitable profile,
   preview and benchmark explicit flags instead of changing the configuration.
 - Check `effective_options` and `dry_run_args` for inherited engine defaults.
-  `bench` records and fingerprints the merged options. `optimize` records only
-  the candidate options, so a zero context size can mean the engine supplied
-  the value at launch. Identical launches can have different cache keys.
-  For cache reuse, choose a profile that sets the inherited options explicitly.
+  `bench` and `optimize` fingerprint and record the merged options. A saved
+  winning profile also includes inherited settings. Use `--force` for fresh
+  measurements, especially when comparing records from older versions.
 - Run `optimize` once per definition with a comma-separated list of compatible
   profiles to compare. Unsupported named profiles are skipped with a warning
   on stderr. Compare the requested candidates with the returned records.

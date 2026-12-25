@@ -453,13 +453,12 @@ on stderr. Inspect `ranked`, `failures` and `recommended` in the JSON report.
 A saved profile holds runtime options. Keep selecting `--engine external:my-llama`
 when reusing it.
 
-If a profile inherits values from `[engines.<name>.defaults]`, both commands
-apply them at launch. `bench` includes them in the recorded options and profile
-fingerprint. `optimize` fingerprints the candidate profile alone, so it can
-miss a cached `bench` result even when the server arguments match. Check
-`effective_options` and `dry_run_args` in `engine external explain --json`
-before comparing results. To reuse a saved benchmark, set the inherited
-values explicitly in the profile used by both commands.
+Both `bench` and `optimize` fill unset profile options from
+`[engines.<name>.defaults]` before computing the cache key. Explicit profile
+values take precedence. With the same model, engine, hardware and token counts,
+`optimize` can reuse a matching server benchmark. Use `--force` to remeasure.
+Saved winning profiles include the inherited values, so later edits to the
+engine defaults will not change those settings.
 
 ### TUI integration
 
