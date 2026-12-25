@@ -35,6 +35,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 	ready := slot != nil && slot.state == slotReady && !slot.draining
 	if ready && slot.hasCapacity() {
 		slot.inFlight++
+		s.notifySlotChange(slot.workload.Options.ParallelSlots)
 		slot.lastUsedAt = time.Now()
 		slot.idleSince = time.Time{}
 		lease := &Lease{workload: slot.workload, s: s, key: key, handle: slot.handle, endpoint: slot.handle.Endpoint()}
@@ -64,6 +65,7 @@ func (s *scheduler) acquire(ctx context.Context, entry CatalogEntry, autoload bo
 	}
 	w := &waiter{group: g, noAutoload: !autoload, resultCh: make(chan waiterResult, 1)}
 	g.waiters = append(g.waiters, w)
+	s.notifySlotChange(g.workload.Options.ParallelSlots)
 	s.pumpLocked()
 	s.mu.Unlock()
 

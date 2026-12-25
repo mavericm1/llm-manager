@@ -2,6 +2,7 @@
 
 ## v0.6.1
 
+- Cluster masters can [load another replica when busy](docs/cluster.md#load-another-replica-when-busy) with `--replicate-on-busy` or `cluster.replicate_on_busy`. This is off by default.
 - The router now queues requests when all configured parallel slots are busy, including after a cold start. Router metrics and cluster status show how many requests are waiting. With `--slots 0`, the engine still manages concurrency.
 
 ## v0.6.0

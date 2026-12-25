@@ -270,7 +270,7 @@ func (r *RuntimeManager) startDetachedServer(
 	if opts.Cluster != nil {
 		switch opts.Cluster.Role {
 		case config.ClusterRoleMaster:
-			args = append(args, "--cluster-master")
+			args = append(args, "--cluster-master", "--replicate-on-busy="+strconv.FormatBool(opts.Cluster.ReplicateOnBusy))
 		case config.ClusterRoleWorker:
 			args = append(args, "--join", opts.Cluster.Join)
 		default:

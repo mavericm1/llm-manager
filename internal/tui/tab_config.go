@@ -140,6 +140,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 		note:     func(f *formModal) string { return credentialNote(cfg, saved, f) },
 		fields: []formField{
 			clusterRoleField(cfg.Cluster),
+			newBoolField("cluster.replicate_on_busy", cfg.Cluster.ReplicateOnBusy),
 			newTextField("cluster.join", cfg.Cluster.Join, "worker only · master URL, e.g. http://10.0.0.10:8080"),
 			newTextField("router.bind", cfg.Router.Bind, "serve bind address, e.g. 127.0.0.1:8080"),
 			newPasswordField("router_api_key", saved.APIKey, "credentials.toml · clear to remove · environment takes priority"),
@@ -155,7 +156,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			newTextField("router.max_body_mb", fmt.Sprintf("%d", cfg.Router.MaxBodyMB), "per-request body limit in MiB (0 = default 16)"),
 			newChoiceField("router.placement_policy", policyOpts, policyIdx),
 		},
-		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
+		onSubmit: func(m *Model, values map[string]string, flags map[string]bool, _ map[string]int) tea.Cmd {
 			next := cfg
 			var perr error
 			setInt := func(label string, dst *int) {
@@ -181,6 +182,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 				setInt("download.concurrent", &next.Download.Concurrent)
 			}
 			next.Cluster = clusterFromForm(values)
+			next.Cluster.ReplicateOnBusy = flags["cluster.replicate_on_busy"]
 			if perr != nil {
 				m.setStatusErr("%v", perr)
 				return nil
@@ -304,7 +306,9 @@ func (m *Model) viewConfig() string {
 	p := m.svc.Paths()
 	cfg := m.svc.GetConfig()
 	fmt.Fprintf(&b, "Router & cluster  [C] edit defaults  [c] monitor\n  %s · %s · %d slots\n", cfg.Cluster.Role.Normalized(), cfg.Router.Bind, cfg.Router.MaxLoaded)
-	if cfg.Cluster.Role == config.ClusterRoleWorker {
+	if cfg.Cluster.Role == config.ClusterRoleMaster {
+		fmt.Fprintf(&b, "  cluster.replicate_on_busy: %t\n", cfg.Cluster.ReplicateOnBusy)
+	} else if cfg.Cluster.Role == config.ClusterRoleWorker {
 		fmt.Fprintf(&b, "  cluster.join: %s\n", cfg.Cluster.Join)
 	}
 	fmt.Fprintf(&b, "  %s\n\n", m.savedCredentialNote(cfg))

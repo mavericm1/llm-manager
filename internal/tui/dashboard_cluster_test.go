@@ -39,6 +39,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	if role == nil || join == nil {
 		t.Fatal("missing cluster fields")
 	}
+	f.findField("cluster.replicate_on_busy").value = true
 	role.idx = 2
 	join.input.SetValue("http://secret@example.com")
 	if _, closed := f.submitForm(m); closed {
@@ -52,7 +53,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := m.svc.GetConfig()
-	if cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
+	if !cfg.Cluster.ReplicateOnBusy || cfg.Cluster.Role != "worker" || cfg.Cluster.Join != "http://127.0.0.1:9010" || cfg.Router.Bind != "127.0.0.1:0" || cfg.Download.Concurrent == 0 {
 		t.Fatal(cfg)
 	}
 	data, err := os.ReadFile(m.svc.Paths().ConfigFile())
@@ -66,7 +67,7 @@ func TestClusterSettingsAndLaunchForm(t *testing.T) {
 	}
 	m.Update(key('S'))
 	f = m.modal.(*formModal)
-	if !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
+	if !f.findField("cluster.replicate_on_busy").value || !strings.Contains(f.view(120, 40), cfg.Cluster.Join) || strings.Contains(f.view(120, 40), secret) {
 		t.Fatal("launch form did not preserve safe defaults")
 	}
 }

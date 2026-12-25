@@ -175,6 +175,7 @@ func (s *scheduler) dropWaiter(w *waiter) {
 	for i, ww := range g.waiters {
 		if ww == w {
 			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
+			s.notifySlotChange(g.workload.Options.ParallelSlots)
 			break
 		}
 	}

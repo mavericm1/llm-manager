@@ -78,6 +78,38 @@ The monitor requests `GET /metrics?format=json&cluster=1` on the same host.
 Remote metrics requests and ordinary API discovery omit node addresses.
 Updates reflect the most recent worker report.
 
+## Load another replica when busy
+
+By default the master prefers a ready or loading copy, even when all its
+parallel request slots are busy. It can use replicas already loaded on other
+hosts. To let it start another copy under load, set this on the master and
+restart it.
+
+```toml
+[cluster]
+role = "master"
+replicate_on_busy = true
+```
+
+For one launch use `llmmgr serve --cluster-master --replicate-on-busy` or
+`--replicate-on-busy=false`. The same switch appears in Config and the
+Dashboard launch form. Turning it off leaves existing copies running until
+normal eviction or idle timeout.
+
+Give each replica the same public ID and weights, and set an explicit
+`--slots` value in its catalog entry. With `--slots 1` on two hosts, a second
+overlapping request can start the other copy even during the first cold
+start. The master uses ready or loading copies with free slots first, then
+an empty host, then a host with room to load without eviction. If all copies
+are full and no host has room, it favors the least busy replica. Each host
+still enforces its queue limit. A cold start can take longer than waiting.
+
+A node showing `1/1` has used its model residency capacity. That count says
+nothing about available parallel requests. With `--slots 0` or a worker
+that does not report slot limits, the master cannot detect saturation on
+that copy and keeps the default preference. Upgrade workers to report slot
+changes. Reports are snapshots, so placement remains best effort.
+
 ## What to expect
 
 - The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.
@@ -86,7 +118,7 @@ Updates reflect the most recent worker report.
 - Both the master and worker enforce their own body limits and concurrent body budgets.
 - For a forwarded POST, the master waits for worker response headers for the load timeout plus up to 10 seconds. Allow time for cold starts and prompt processing. If the wait expires, the master drops the worker and returns `504 upstream_timeout` without retrying. The worker may already have processed the request.
 - A remote Realtime upgrade has a header deadline of the load timeout plus 10 seconds. A handshake timeout returns `502 upstream_error`. Neither header deadline limits an active stream.
-- Workers renew every five seconds and signal catalog and residency changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
+- Workers renew every five seconds and signal catalog, residency and explicit parallel slot changes. The master checks the return path and reads a fresh snapshot on each renewal. A clean shutdown requests immediate removal. A lost worker expires after 15 seconds without a successful renewal. IDs served elsewhere remain listed. Registration resumes automatically after a restart. Membership lives in memory.
 - A failed TCP dial for an inference POST removes the stale worker and permits one more attempt with matching weights. Once delivery is uncertain, a failure ends the request. Streams and WebSocket sessions stay on one node and are never replayed.
 - The master is a single point of access. If it goes down, direct worker APIs remain available. Start the master again at the same address to restore the combined endpoint.
 

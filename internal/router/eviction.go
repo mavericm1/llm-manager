@@ -222,6 +222,7 @@ func (s *scheduler) releaseInFlight(key string, h adapters.ProcessHandle) {
 	if slot, ok := s.slots[key]; ok && slot.state == slotReady && slot.handle == h {
 		if slot.inFlight > 0 {
 			slot.inFlight--
+			s.notifySlotChange(slot.workload.Options.ParallelSlots)
 		}
 		if slot.inFlight == 0 {
 			slot.idleSince = time.Now()

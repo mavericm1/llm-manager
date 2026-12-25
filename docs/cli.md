@@ -251,6 +251,8 @@ options:
     trusted Minisign public key file or inline key (repeatable)
   -registry-url string
     registry base URL (overrides config engine.registry_url)
+  -replicate-on-busy
+    load another replica on a free host when model slots are busy (master only)
   -standalone
     disable saved cluster settings for this launch
   -startup-timeout duration

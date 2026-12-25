@@ -64,6 +64,9 @@ type nodeState struct {
 }
 
 type offer struct {
+	// Older workers omit these hints. Zero slots means engine-managed concurrency.
+	ParallelSlots int            `json:"parallel_slots,omitempty"`
+	Requests      int            `json:"requests,omitempty"`
 	Model         modelEntryJSON `json:"model"`
 	Digest        string         `json:"digest"`
 	Fits          bool           `json:"fits_without_eviction"`
@@ -76,7 +79,7 @@ func (n nodeState) valid() bool {
 		return false
 	}
 	for id, o := range n.Models {
-		if id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
+		if o.ParallelSlots < 0 || o.Requests < 0 || id == "" || id != o.Model.ID || len(o.Digest) != 64 || o.Model.Architecture == nil {
 			return false
 		}
 		if _, err := hex.DecodeString(o.Digest); err != nil {
@@ -132,7 +135,12 @@ func (s *scheduler) placementHint(e CatalogEntry, o *offer) bool {
 	key := e.Workload.ResidencyKey()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	o.ParallelSlots = e.Workload.Options.ParallelSlots
+	if g := s.groupByKey[key]; g != nil {
+		o.Requests = len(g.waiters)
+	}
 	if slot := s.slots[key]; slot != nil {
+		o.Requests += slot.inFlight
 		o.Draining = slot.draining || slot.state == slotStopping
 		o.AliasConflict = slot.workload.PublicModelID != e.PublicID
 		return true
@@ -255,7 +263,20 @@ func statusRank(st ModelStatus) int {
 	}
 }
 
-func (c *cluster) score(p provider, aliasSensitive bool) (priority, load int) {
+const (
+	preferReady = iota
+	preferLoading
+	preferEmpty
+	preferSpare
+	preferQueue
+	preferIdleEviction
+	preferBusyEviction
+	preferDraining
+	preferFailed
+	preferAliasConflict
+)
+
+func (c *cluster) score(p provider, aliasSensitive, replicate bool) (priority, load int) {
 	n := p.node.state
 	occupied := n.Occupied
 	sent := 0
@@ -269,25 +290,32 @@ func (c *cluster) score(p provider, aliasSensitive bool) (priority, load int) {
 		}
 	}
 	load = max(sent, n.Busy)
+	// The worker snapshot and this master's outstanding requests overlap.
+	// Count the larger value per model, including assignments before startup.
+	pending := c.pending[p.key()]
+	full := replicate && p.offer.ParallelSlots > 0 &&
+		max(pending, p.offer.Requests) >= p.offer.ParallelSlots
 	switch {
 	case aliasSensitive && p.offer.AliasConflict:
-		return 8, load
+		return preferAliasConflict, load
 	case p.offer.Draining:
-		return 6, load
+		return preferDraining, load
+	case full && (p.offer.Model.Status == StatusReady || p.offer.Model.Status == StatusLoading || pending > 0):
+		return preferQueue, load
 	case p.offer.Model.Status == StatusReady:
-		return 0, load
-	case p.offer.Model.Status == StatusLoading || c.pending[p.key()] > 0:
-		return 1, load
+		return preferReady, load
+	case p.offer.Model.Status == StatusLoading || pending > 0:
+		return preferLoading, load
 	case p.offer.Model.Status == StatusFailed:
-		return 7, load
+		return preferFailed, load
 	case occupied == 0:
-		return 2, load
+		return preferEmpty, load
 	case p.offer.Fits && occupied == n.Occupied:
-		return 3, load
+		return preferSpare, load
 	case load == 0:
-		return 4, load
+		return preferIdleEviction, load
 	default:
-		return 5, load
+		return preferBusyEviction, load
 	}
 }
 
@@ -326,6 +354,12 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
 	}
+	replicate := c.cfg.ReplicateOnBusy
+	if route.api == LlamaCompletion || route.api == LlamaInfill {
+		if v := r.URL.Query().Get("autoload"); v == "false" || v == "0" {
+			replicate = false
+		}
+	}
 	var best provider
 	var priority, load int
 	for _, p := range choices {
@@ -337,7 +371,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		if !supported {
 			continue
 		}
-		rank, busy := c.score(p, route.aliasSensitive())
+		rank, busy := c.score(p, route.aliasSensitive(), replicate)
 		if best.node == nil || rank < priority || rank == priority && busy < load {
 			best, priority, load = p, rank, busy
 		}

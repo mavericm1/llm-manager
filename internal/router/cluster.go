@@ -29,9 +29,10 @@ const (
 // ClusterConfig is opt-in. Workers connect directly to the master over a
 // trusted network. The master derives the callback IP from the TCP peer.
 type ClusterConfig struct {
-	Master bool
-	Join   string
-	Token  string
+	ReplicateOnBusy bool
+	Master          bool
+	Join            string
+	Token           string
 }
 
 type cluster struct {
@@ -189,9 +190,17 @@ func (rt *Router) RunWorker(ctx context.Context, port int, report func(bool)) {
 			return
 		case <-ticker.C:
 		case <-c.changed:
-			// Batch bursts of load/eviction notifications.
+			// Batch bursts of residency and request updates.
 			time.Sleep(50 * time.Millisecond)
 		}
+	}
+}
+
+// Report admissions, releases and queue changes for explicitly bounded
+// engines so the master can reuse capacity before the next heartbeat.
+func (s *scheduler) notifySlotChange(limit int) {
+	if limit > 0 {
+		s.notifyChange()
 	}
 }
 
