@@ -1,0 +1,141 @@
+package router
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+)
+
+func pendingEntry(t *testing.T, id string) CatalogEntry {
+	t.Helper()
+	e := provisionedEntry(t, id)
+	e.Provisioned, e.Verifying = false, true
+	return e
+}
+
+func waitVerification(t *testing.T, rt *Router) {
+	t.Helper()
+	select {
+	case <-rt.verificationDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("verification did not finish")
+	}
+}
+
+func TestPendingCatalogAvailability(t *testing.T) {
+	for _, mode := range []string{"standalone", "cluster"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := Config{}
+			if mode == "cluster" {
+				cfg = masterConfig()
+			}
+			cfg.MinResidency = time.Millisecond
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			ready := provisionedEntry(t, "cold")
+			rt, srv := testRouter(t, cfg, loader, pendingEntry(t, "cold"), provisionedEntry(t, "warm"))
+			gate := make(chan struct{})
+			rt.VerifyPending(func(ctx context.Context, id string) CatalogEntry {
+				select {
+				case <-ctx.Done():
+				case <-gate:
+				}
+				return ready
+			}, nil)
+			list := clusterList(t, srv)
+			if len(list) != 2 || list[0].ID != "cold" || !list[0].Verifying || list[0].Status != StatusLoading || len(list[0].Endpoints) != 0 {
+				t.Fatalf("pending catalog: %+v", list)
+			}
+			if _, ok := rt.localState(rt.catalog.List()).Models["cold"]; ok {
+				t.Fatal("offered an unverified model to a peer")
+			}
+			resp := postJSON(t, srv, "/v1/chat/completions", chatBody("cold", false))
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" || !strings.Contains(string(body), "model_unavailable") || strings.Contains(string(body), "pull") {
+				t.Fatalf("pending request: %d %s", resp.StatusCode, body)
+			}
+			s := rt.MetricsSnapshot()
+			if loader.startCount() != 0 || s.CatalogModelsVerifying != 1 || s.CatalogModelsProvisioned != 1 || s.QueuedWaiters != 0 {
+				t.Fatalf("admitted pending model: %+v", s)
+			}
+			clusterChat(t, srv, "warm", http.StatusOK)
+			// A rejected reload must not cancel the current verification.
+			if err := rt.ReloadCatalog(ready, ready); err == nil {
+				t.Fatal("accepted duplicate IDs")
+			}
+			close(gate)
+			waitVerification(t, rt)
+			s = rt.MetricsSnapshot()
+			if s.CatalogModelsVerifying != 0 || s.CatalogModelsProvisioned != 2 || s.CatalogReloadsTotal != 0 {
+				t.Fatalf("unexpected counters: %+v", s)
+			}
+			if _, ok := rt.localState(rt.catalog.List()).Models["cold"]; !ok {
+				t.Fatal("verified model never offered to peer")
+			}
+			clusterChat(t, srv, "cold", http.StatusOK)
+		})
+	}
+}
+
+func TestPendingCatalogCannotUndoReload(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	original := provisionedEntry(t, "changed")
+	rt, srv := testRouter(t, Config{}, loader, pendingEntry(t, "changed"))
+	started := make(chan struct{})
+	rt.VerifyPending(func(ctx context.Context, id string) CatalogEntry {
+		close(started)
+		<-ctx.Done()
+		return original
+	}, func(CatalogEntry) { t.Error("published stale result after reload") })
+	<-started
+	if err := rt.ReloadCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	waitVerification(t, rt)
+	clusterChat(t, srv, "changed", http.StatusNotFound)
+	if len(rt.catalog.List()) != 0 || rt.MetricsSnapshot().CatalogReloadsTotal != 1 {
+		t.Fatal("verification resurrected a removed entry")
+	}
+}
+
+func TestPendingCatalogFailureDoesNotBlockNextEntry(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	a, b := pendingEntry(t, "a"), provisionedEntry(t, "b")
+	rt, srv := testRouter(t, Config{}, loader, a, pendingEntry(t, "b"))
+	rt.VerifyPending(func(_ context.Context, id string) CatalogEntry {
+		if id == "a" {
+			a.Verifying = false
+			a.ProvisionError = "private/path: digest mismatch"
+			return a
+		}
+		return b
+	}, nil)
+	waitVerification(t, rt)
+	list := clusterList(t, srv)
+	if len(list) != 2 || list[0].Status != StatusFailed || list[0].Verifying || list[1].Status != StatusUnloaded {
+		t.Fatalf("catalog after mixed verification: %+v", list)
+	}
+	if body := clusterChat(t, srv, "a", 503); strings.Contains(body, "private/path") {
+		t.Fatal("exposed local path")
+	}
+	clusterChat(t, srv, "b", http.StatusOK)
+}
+
+func TestPendingCatalogUsesVerifiedPeer(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	remote, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "from-peer"}})
+	_, master := testRouter(t, masterConfig(), local, pendingEntry(t, "shared"))
+	worker, peer := testRouter(t, workerConfig(master), remote, provisionedEntry(t, "shared"))
+	joinWorker(t, worker, peer)
+	if list := clusterList(t, master); len(list) != 1 || list[0].Verifying {
+		t.Fatalf("verified peer hidden: %+v", list)
+	}
+	if reply := clusterChat(t, master, "shared", 200); !strings.Contains(reply, "from-peer") || local.startCount() != 0 {
+		t.Fatalf("wrong provider: %s", reply)
+	}
+}

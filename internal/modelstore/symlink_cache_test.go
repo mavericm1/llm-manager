@@ -141,7 +141,7 @@ func TestSymlinkVerifyCacheRejectsReplacementAfterPublication(t *testing.T) {
 	if err := os.Rename(src+".new", src); err != nil {
 		t.Fatal(err)
 	}
-	ms.seedSymlinkCache(stage)
+	ms.seedSymlinkCache(t.Context(), stage)
 	if _, err := ms.ResolveMembers(t.Context(), set); !errors.Is(err, ErrSymlinkTargetChanged) {
 		t.Fatalf("delayed cache write trusted replacement: %v", err)
 	}
@@ -155,7 +155,9 @@ func TestSymlinkVerifyCacheRejectsReplacementAfterPublication(t *testing.T) {
 	if !ok {
 		t.Fatal("expected a cacheable target")
 	}
-	saveSymlinkCache(ms.symlinkCachePath(), symlinkVerifyCacheDoc{Schema: 1, Entries: map[string]symlinkVerifyEntry{src: entry}})
+	if err := saveSymlinkCache(ms.symlinkCachePath(), symlinkVerifyCacheDoc{Schema: 1, Entries: map[string]symlinkVerifyEntry{src: entry}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ms.ResolveMembers(t.Context(), set); !errors.Is(err, ErrSymlinkTargetChanged) {
 		t.Fatalf("legacy cache bypassed revalidation: %v", err)
 	}
@@ -220,10 +222,12 @@ func TestSymlinkVerifyCacheSkipsRehash(t *testing.T) {
 	if !ok {
 		t.Fatal("stat identity unavailable on this platform")
 	}
-	ms.updateSymlinkCacheEntry(src, symlinkVerifyEntry{
+	if _, err := ms.updateSymlinkCache(t.Context(), symlinkVerifyEntry{
 		Target: src, Size: mem.Size, Dev: id.Dev, Ino: id.Ino,
 		MtimeNs: id.MtimeNs, CtimeNs: id.CtimeNs, SHA256: mem.SHA256,
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, rerr := ms.ResolveMembers(ctx, set); rerr != nil {
 		t.Fatalf("ResolveMembers with cached large target: %v (want the fast path)", rerr)
 	}
@@ -295,5 +299,180 @@ func TestSymlinkVerifyCacheMissRehashes(t *testing.T) {
 	doc := readVerifyCache(t, cachePath)
 	if _, ok := doc.Entries[src]; !ok {
 		t.Error("cache was not re-seeded after a full re-hash")
+	}
+}
+
+func TestVerificationProgressOnCacheRebuild(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	src := filepath.Join(realTempDir(t), "large.gguf")
+	data := bigSyntheticGGUF(t)
+	writeFile(t, src, data)
+	set, err := ms.Import(t.Context(), src, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := ms.symlinkCachePath()
+	for _, tc := range []struct{ data, reason string }{
+		{`{"schema":1,"entries":{}}`, "cache schema 1 requires rebuild for schema 2"},
+		{"{", "invalid cache JSON"},
+		{`{"schema":2}`, "invalid cache entries"},
+		{`{"schema":2,"entries":{}}`, "uncached file"},
+		{"", "cache missing"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if tc.data != "" {
+				writeFile(t, path, []byte(tc.data))
+			}
+			var counts []int64
+			ms.OnVerification = func(reason string, total int64) func(int64) {
+				if reason != tc.reason || total != int64(len(data)) {
+					t.Errorf("got %q for %d bytes", reason, total)
+				}
+				return func(done int64) { counts = append(counts, done) }
+			}
+			if _, err := ms.ResolveMembers(t.Context(), set); err != nil {
+				t.Fatal(err)
+			}
+			if len(counts) < 2 || counts[0] != 0 || counts[len(counts)-1] != int64(len(data)) {
+				t.Fatal(counts)
+			}
+			counts = nil
+			if _, err := ms.ResolveMembers(t.Context(), set); err != nil || len(counts) != 0 {
+				t.Fatalf("warm lookup %v %v", err, counts)
+			}
+		})
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	ms.OnVerification = func(reason string, _ int64) func(int64) {
+		reasons = append(reasons, reason)
+		return nil
+	}
+	ms.OnCacheWarning = func(reason string) { reasons = append(reasons, reason) }
+	if _, err := ms.ResolveMembers(t.Context(), set); err != nil {
+		t.Fatal(err)
+	}
+	if len(reasons) < 2 || reasons[0] != "cache unreadable" || reasons[len(reasons)-1] != "cache write failed, will recheck on next use" {
+		t.Fatal(reasons)
+	}
+}
+
+func TestImportReportsCacheReplacementAndWriteFailure(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	path := ms.symlinkCachePath()
+	writeFile(t, path, []byte(`{"schema":1,"entries":{}}`))
+	var warnings []string
+	ms.OnCacheWarning = func(reason string) { warnings = append(warnings, reason) }
+	dir := realTempDir(t)
+	data := bigSyntheticGGUF(t)
+	for _, name := range []string{"old-cache.gguf", "unwritable-cache.gguf"} {
+		src := filepath.Join(dir, name)
+		writeFile(t, src, data)
+		if name == "unwritable-cache.gguf" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := ms.Import(t.Context(), src, ImportOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(warnings) != 3 || warnings[0] != "cache schema 1 requires rebuild for schema 2" || warnings[1] != "cache unreadable" || warnings[2] != "cache write failed, will recheck on next use" {
+		t.Fatal(warnings)
+	}
+}
+
+func TestColdChecksShareOneVerification(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	// A pre-existing symlink import remains a symlink import even when
+	// its source is now located under the configured model directory.
+	src := filepath.Join(ms.Paths().ModelsDir(), "original", "big.gguf")
+	data := bigSyntheticGGUF(t)
+	writeFile(t, src, data)
+	set, err := ms.Import(t.Context(), src, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ms.symlinkCachePath()); err != nil {
+		t.Fatal(err)
+	}
+
+	other := NewManager(ms.paths, ms.stores, nil, nil)
+	started, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ms.OnVerification = func(string, int64) func(int64) {
+		close(started)
+		select {
+		case <-ctx.Done():
+		case <-release:
+		}
+		return nil
+	}
+	warmed := make(chan error, 1)
+	go func() {
+		_, err := ms.WarmVerificationCache(ctx, set)
+		warmed <- err
+	}()
+	select {
+	case <-started:
+	case err := <-warmed:
+		t.Fatalf("no verification started: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if members, err := other.ResolveCachedMembers(ctx, set); !errors.Is(err, ErrVerificationPending) || len(members) != 0 {
+		t.Fatalf("cold lookup returned members: %v, %v", members, err)
+	}
+	other.OnVerification = func(string, int64) func(int64) {
+		t.Error("second reader hashed the same file")
+		return nil
+	}
+	short, stop := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer stop()
+	if _, err := other.ResolveMembers(short, set); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lock wait did not honor cancellation: %v", err)
+	}
+	resolved := make(chan error, 1)
+	go func() {
+		_, err := other.ResolveMembers(ctx, set)
+		resolved <- err
+	}()
+	close(release)
+	if err := <-warmed; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-resolved; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.ResolveCachedMembers(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+
+	data[len(data)-1] ^= 1
+	writeFile(t, src+".new", data)
+	if err := os.Rename(src+".new", src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.ResolveCachedMembers(ctx, set); !errors.Is(err, ErrVerificationPending) {
+		t.Fatalf("same-size replacement passed fast lookup: %v", err)
+	}
+	other.OnVerification = nil
+	if _, err := other.WarmVerificationCache(ctx, set); !errors.Is(err, ErrSymlinkTargetChanged) {
+		t.Fatalf("accepted replacement under model root: %v", err)
+	}
+	if _, err := other.ResolveCachedMembers(ctx, set); !errors.Is(err, ErrVerificationPending) {
+		t.Fatalf("cached a failed verification: %v", err)
 	}
 }

@@ -37,10 +37,10 @@ type CatalogPreview struct {
 
 // PreviewEntry contains only what the catalog table and detail view show.
 type PreviewEntry struct {
-	Engine, Version            string
-	Endpoints, Operations      []string
-	Provisioned, ModelMismatch bool
-	ProvisionError             string
+	Engine, Version                       string
+	Endpoints, Operations                 []string
+	Provisioned, ModelMismatch, Verifying bool
+	ProvisionError                        string
 }
 
 type previewRow struct {
@@ -180,6 +180,15 @@ func previewPolicy(s *Service, inv *store.EngineInventoryDoc, policy string) [32
 // Resolve serializes background display scans. The cache is replaced by the
 // current catalog on each successful pass and discarded on explicit refresh.
 func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *modelstore.Manager, items []store.DownloadableModel, force bool) ([]PreviewEntry, error) {
+	return p.resolve(ctx, svc, models, items, force, false)
+}
+
+// ResolveCached lets the TUI show a pending row while the cache is warming.
+func (p *CatalogPreview) ResolveCached(ctx context.Context, svc *Service, models *modelstore.Manager, items []store.DownloadableModel, force bool) ([]PreviewEntry, error) {
+	return p.resolve(ctx, svc, models, items, force, true)
+}
+
+func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *modelstore.Manager, items []store.DownloadableModel, force, cacheOnly bool) ([]PreviewEntry, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -191,6 +200,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, nil
 	}
 	b := svc.withBatch()
+	b.batch.cacheOnly = cacheOnly
 	inv, err := b.Stores().EngineInventory().Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read engine inventory: %w", err)
@@ -268,7 +278,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		entry := b.resolveCatalogSet(ctx, m, set, headers.read)
 		if !entry.Provisioned {
 			// Retry failures on the next visit, including missing or repaired files.
-			result[i] = PreviewEntry{ProvisionError: entry.ProvisionError, ModelMismatch: entry.ModelMismatch}
+			result[i] = PreviewEntry{ProvisionError: entry.ProvisionError, ModelMismatch: entry.ModelMismatch, Verifying: entry.Verifying}
 			continue
 		}
 		engine := entry.Workload.Engine

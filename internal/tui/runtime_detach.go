@@ -537,11 +537,11 @@ func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess Detached
 		return snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, nil
 	}
 	// Fallback when /metrics is auth-protected and no ambient key is set.
-	entries, err := r.buildServeEntries(ctx)
+	plan, err := r.svc.workloads().PrepareServeCatalog(ctx)
 	if err != nil {
-		return 0, 0, nil
+		return 0, 0, fmt.Errorf("tui: reload signalled but catalog status is unavailable: %w", err)
 	}
-	prov := countProvisioned(entries)
+	entries, prov := plan.Entries, plan.Provisioned
 	r.mu.Lock()
 	if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
 		r.provisionedCount = prov

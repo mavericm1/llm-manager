@@ -15,7 +15,7 @@ type offlineCatalogBackend struct {
 }
 
 func (b offlineCatalogBackend) ModelManager() (*modelstore.Manager, error) {
-	return modelstore.NewManager(b.Paths, b.Stores(), nil, nil), nil
+	return b.withVerificationProgress(modelstore.NewManager(b.Paths, b.Stores(), nil, nil)), nil
 }
 
 // Only export operator diagnostics. A resolved workload can contain local

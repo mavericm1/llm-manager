@@ -311,7 +311,8 @@ func (m *Model) Init() tea.Cmd {
 	if m.tab != TabModels {
 		checkModels = m.refreshModels()
 	}
-	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances(), checkModels)
+	warm := m.warmCatalog()
+	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances(), checkModels, warm)
 }
 
 // loadHardware probes the host asynchronously through the shared cached
@@ -526,7 +527,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detachedRefreshedMsg:
 		m.detachedRefreshing = false
+		previous := m.server.Metrics.CatalogModelsVerifying
 		m.refreshServerStatus()
+		if previous != m.server.Metrics.CatalogModelsVerifying && m.tab == TabCatalog {
+			return m, m.refreshCatalog()
+		}
 		return m, nil
 
 	case inferModelsMsg:
@@ -541,6 +546,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshServerStatus()
 		m.tickCount++
 		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}
+		select {
+		case <-m.catalog.warming:
+			if m.tab == TabCatalog {
+				cmds = append(cmds, m.refreshCatalog())
+			}
+		default:
+		}
 		// Pace external-lease/instance store polling (every ~2s when idle,
 		// ~0.8s while a runtime is active) instead of hammering flock+JSON on
 		// every 400ms tick; lifecycle events still trigger instant refreshes.

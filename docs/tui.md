@@ -243,6 +243,13 @@ It flags unavailable models and keeps their inventory entries. Press Enter
 to inspect the expected paths. Restore the files or correct the storage
 path in Config, then press F5 to recheck.
 
+Opening the TUI also starts a background check of large linked catalog
+files, even with the router stopped. The progress row shows the catalog
+ID, reason and bytes read. In Catalog the router column shows `wait` for
+an enabled entry awaiting verification and `no` for a disabled entry.
+The saved toggle stays unchanged. You can start serving while the check
+runs. Dashboard shows the number of local IDs still being verified.
+
 The **loaded** badge marks a model set with a ready local engine, including
 direct runs and router residents. It follows the model set digest even when
 the engine uses a different alias.

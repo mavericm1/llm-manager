@@ -13,7 +13,6 @@ import (
 	"time"
 
 	internalapp "github.com/mavericm1/llm-manager/internal/app"
-	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -123,11 +122,12 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 
 	// Catalog: strict, no-download resolution of every configured entry against
 	// the single validated external-engines snapshot.
-	entries, err := r.buildServeEntriesWithExternal(ctx, extSnap)
+	plan, err := r.svc.workloadsWithExternal(&extSnap).PrepareServeCatalog(ctx)
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
 	}
+	entries := plan.Entries
 	catalog, err := router.NewCatalog(entries...)
 	if err != nil {
 		r.setLastError(err.Error())
@@ -208,8 +208,9 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return fmt.Errorf("tui: listen %s: %w", addr, err)
 	}
 
-	prov := countProvisioned(entries)
+	prov := plan.Provisioned
 	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	r.verifyPending(rt, sup, plan)
 	r.mu.Lock()
 	r.rt = rt
 	r.serverSup = sup
@@ -275,6 +276,20 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	return nil
 }
 
+func (r *RuntimeManager) verifyPending(rt *router.Router, sup *supervisor.Supervisor, plan *internalapp.PreparedCatalog) {
+	if plan.Resolve == nil {
+		return
+	}
+	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
+		registerExternalCatalogAdapters(sup, []router.CatalogEntry{entry})
+		if !entry.Provisioned {
+			r.emitErr(EventServer, fmt.Sprintf("catalog %s: %s", entry.PublicID, entry.ProvisionError), "")
+			return
+		}
+		r.emit(EventServer, "catalog "+entry.PublicID+" provisioned", "")
+	})
+}
+
 // registerExternalCatalogAdapters pins each provisioned external catalog
 // entry's immutable adapter to its exact engine identity digest on sup so
 // concurrent reloads never cross-wire old and new external engine configs.
@@ -323,26 +338,6 @@ func untrackedLedgerBackend(entries []router.CatalogEntry, ledger *router.Resour
 	return ""
 }
 
-// buildServeEntries resolves the strict no-download serve catalog and
-// returns the router entries.
-func (r *RuntimeManager) buildServeEntries(ctx context.Context) ([]router.CatalogEntry, error) {
-	return r.buildServeEntriesWithExternal(ctx, r.svc.ExternalEngines())
-}
-
-// buildServeEntriesWithExternal resolves the strict no-download serve catalog
-// against a single pre-validated ExternalEnginesConfig snapshot.
-func (r *RuntimeManager) buildServeEntriesWithExternal(ctx context.Context, extCfg config.ExternalEnginesConfig) ([]router.CatalogEntry, error) {
-	rows, _, err := r.svc.BuildServeCatalogWithExternal(ctx, extCfg)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]router.CatalogEntry, 0, len(rows))
-	for _, row := range rows {
-		entries = append(entries, row.Entry)
-	}
-	return entries, nil
-}
-
 // serveBodyLimits maps the --max-body-mb option onto the router body
 // budget with the CLI's serve rule (cmd_serve.go): the per-request limit
 // is maxBodyMB MiB and the global concurrent body budget is 4× it.
@@ -350,16 +345,6 @@ func serveBodyLimits(maxBodyMB int) (perRequest, concurrent int64) {
 	perRequest = int64(maxBodyMB) << 20
 	concurrent = 4 * perRequest
 	return perRequest, concurrent
-}
-
-func countProvisioned(entries []router.CatalogEntry) int {
-	n := 0
-	for _, e := range entries {
-		if e.Provisioned {
-			n++
-		}
-	}
-	return n
 }
 
 // StopServer gracefully shuts down the HTTP server and closes the router
@@ -430,6 +415,8 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	if rt == nil {
 		return 0, 0, errors.New("tui: the router server is not running")
 	}
+	r.catalogMu.Lock()
+	defer r.catalogMu.Unlock()
 	extSnap, err := r.svc.ReloadExternalEnginesSnapshot()
 	if err != nil {
 		msg := fmt.Sprintf("external-engines.toml reload failed (keeping previous valid config): %v", err)
@@ -437,10 +424,11 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 		r.emitErr(EventServer, msg, "")
 		return 0, 0, fmt.Errorf("tui: %s", msg)
 	}
-	entries, err := r.buildServeEntriesWithExternal(ctx, extSnap)
+	plan, err := r.svc.workloadsWithExternal(&extSnap).PrepareServeCatalog(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
+	entries := plan.Entries
 	var keepDigests map[string]struct{}
 	if sup != nil {
 		keepDigests = registerExternalCatalogAdapters(sup, entries)
@@ -452,7 +440,8 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	if sup != nil {
 		sup.PruneDigestAdapters(keepDigests)
 	}
-	prov := countProvisioned(entries)
+	r.verifyPending(rt, sup, plan)
+	prov := plan.Provisioned
 	r.mu.Lock()
 	r.provisionedCount = prov
 	r.catalogCount = len(entries)
@@ -483,6 +472,8 @@ func (r *RuntimeManager) ServerStatus() ServerStatus {
 	}
 	if r.rt != nil {
 		st.Metrics = r.rt.MetricsSnapshot()
+		st.ProvisionedCount = st.Metrics.CatalogModelsProvisioned
+		st.TotalCatalogCount = st.Metrics.CatalogModelsTotal
 		st.Metrics.Cluster = r.rt.ClusterStatus()
 	}
 	return st

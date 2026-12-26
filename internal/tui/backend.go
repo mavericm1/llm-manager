@@ -494,6 +494,13 @@ func (s *Service) ModelManager() (*modelstore.Manager, error) {
 	s.mu.RUnlock()
 	mgr := modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, hub), s.DownloadClient())
 	mgr.SetMaxConcurrent(concurrent)
+	mgr.OnVerification = func(reason string, total int64) func(int64) {
+		s.warn("verifying imported file (%s, %s)", humanBytesSimple(total), reason)
+		return nil
+	}
+	mgr.OnCacheWarning = func(reason string) {
+		s.warn("warning: imported model verification: %s", reason)
+	}
 	return mgr, nil
 }
 

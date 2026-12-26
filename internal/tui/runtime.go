@@ -193,6 +193,8 @@ type RuntimeManager struct {
 	mu sync.Mutex
 	// sup is the shared supervisor (created lazily on first use).
 	sup *supervisor.Supervisor
+	// Serialize the in-process catalog swap and its background verifier.
+	catalogMu sync.Mutex
 	// serverSup is the supervisor attached to the running router (may differ
 	// from sup when an explicit startup timeout was configured).
 	serverSup *supervisor.Supervisor

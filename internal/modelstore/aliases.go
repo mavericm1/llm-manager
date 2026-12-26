@@ -95,7 +95,7 @@ func (m *Manager) reuseImport(ctx context.Context, doc *store.ModelInventoryDoc,
 			return store.ModelSet{}, false, err
 		}
 	}
-	m.seedSymlinkCache(stage)
+	m.seedSymlinkCache(ctx, stage)
 	return set, true, nil
 }
 

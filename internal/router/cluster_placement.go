@@ -303,6 +303,15 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	peers := maps.Clone(c.peers)
 	c.mu.Unlock()
 	ids := map[string]bool{}
+	// Expose pending IDs to local clients, never as offers to peers.
+	// A verified replica with the same ID remains available.
+	pending := make(map[string]CatalogEntry)
+	for _, e := range entries {
+		if e.Verifying {
+			pending[e.PublicID] = e
+			ids[e.PublicID] = true
+		}
+	}
 	for id := range local.Models {
 		ids[id] = true
 	}
@@ -315,6 +324,9 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		providers := providers(peers, local, id)
 		if len(providers) == 0 {
+			if e, ok := pending[id]; ok {
+				out = append(out, rt.modelEntryJSONFor(e, time.Now().Unix()))
+			}
 			continue
 		}
 		m := providers[0].offer.Model
@@ -424,6 +436,12 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 	}
 }
 
+func (route inferenceRoute) writeVerifying(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_unavailable", "model",
+		"The model is temporarily unavailable while local files are verified. Retry shortly.")
+}
+
 // resolve selects and accounts for a destination atomically. Tracking
 // outstanding requests bridges the gap before the next worker heartbeat.
 // A nil node means local admission. The caller holds release through EOF.
@@ -435,6 +453,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	if c == nil || !c.cfg.aggregates() || forwarded {
 		if !exists {
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
+			return
+		}
+		if entry.Verifying {
+			route.writeVerifying(w)
 			return
 		}
 		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
@@ -465,6 +487,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	if len(choices) == 0 {
 		c.mu.Unlock()
+		if entry.Verifying {
+			route.writeVerifying(w)
+			return
+		}
 		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
 	}

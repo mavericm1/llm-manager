@@ -138,6 +138,8 @@ type MetricsSnapshot struct {
 	CatalogModelsTotal int `json:"catalog_models_total"`
 	// CatalogModelsProvisioned is the number of provisioned catalog entries.
 	CatalogModelsProvisioned int `json:"catalog_models_provisioned"`
+	// CatalogModelsVerifying counts local IDs waiting on imported files.
+	CatalogModelsVerifying int `json:"catalog_models_verifying"`
 
 	// Devices is the per-device ledger gauge inventory (empty when the
 	// router runs without a resource ledger), in deterministic ledger
@@ -191,7 +193,7 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 	s.mu.Unlock()
 
 	// Catalog gauges (lock-free atomic snapshot read).
-	snap.CatalogModelsTotal, snap.CatalogModelsProvisioned = rt.catalog.counts()
+	snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, snap.CatalogModelsVerifying = rt.catalog.counts()
 
 	// Per-device ledger gauges (only when a ledger is configured).
 	if s.ledger != nil {
@@ -334,6 +336,7 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 	writeGauge("llmmgr_router_queued_waiters", "Number of queued (not yet admitted) waiters.", s.QueuedWaiters)
 	writeGauge("llmmgr_router_catalog_models", "Number of catalog entries.", s.CatalogModelsTotal)
 	writeGauge("llmmgr_router_catalog_models_provisioned", "Number of provisioned catalog entries.", s.CatalogModelsProvisioned)
+	writeGauge("llmmgr_router_catalog_models_verifying", "Catalog entries awaiting imported file verification.", s.CatalogModelsVerifying)
 
 	writeDeviceGauge("llmmgr_router_device_total_bytes", "Total device capacity in bytes.", func(d DeviceMetrics) uint64 { return d.TotalBytes })
 	writeDeviceGauge("llmmgr_router_device_usable_bytes", "Bookable device capacity in bytes after the safety headroom.", func(d DeviceMetrics) uint64 { return d.UsableBytes })
