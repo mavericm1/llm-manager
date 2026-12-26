@@ -60,7 +60,7 @@ func TestExtendedCatalogCapabilities(t *testing.T) {
 			w.Members = append(w.Members, adapters.ResolvedMember{Role: adapters.RoleMMProj, AbsPath: projector})
 		}
 		e := router.CatalogEntry{PublicID: w.PublicModelID, Provisioned: true, Workload: w, Adapter: a, Capabilities: a.Capabilities(w.Engine), NativeAPIs: nativeAPIs(a, w)}
-		resolveAdditionalAPIs(&e)
+		resolveAdditionalAPIs(&e, gguf.ParseFile)
 		return e
 	}
 	rank := endpointFixture(t, map[string]any{"general.architecture": "qwen3", "qwen3.pooling_type": uint32(4)})

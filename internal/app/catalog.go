@@ -11,6 +11,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -123,7 +124,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	if err != nil {
 		return catalogLookupError(m, ref, err)
 	}
-	return a.resolveCatalogSet(ctx, m, set)
+	return a.resolveCatalogSet(ctx, m, set, gguf.ParseFile)
 }
 
 func unprovisionedCatalogEntry(id, reason string) router.CatalogEntry {
@@ -153,7 +154,7 @@ func catalogLookupError(m store.DownloadableModel, ref string, err error) router
 
 // resolveCatalogSet runs the same provisioning checks for a standalone
 // lookup or a model found in a catalog preview snapshot.
-func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableModel, set store.ModelSet) router.CatalogEntry {
+func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableModel, set store.ModelSet, read readGGUF) router.CatalogEntry {
 	family, variant := ParseEnginePolicy(m.EnginePolicy)
 	// Persisted runtime profile (2A): downloadableModels.json carries the
 	// normalized options (plus the fingerprint metadata key). A malformed
@@ -236,7 +237,7 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		entry.HostOverheadBytes = sched.HostOverheadBytes
 		entry.EmbeddingMode = embeddingMode(w) || extAdapter.EmbeddingsOnly()
 	}
-	resolveAdditionalAPIs(&entry)
+	resolveAdditionalAPIs(&entry, read)
 	return entry
 }
 

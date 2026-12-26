@@ -10,6 +10,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -47,8 +48,30 @@ type previewEngine struct {
 }
 
 type previewFile struct {
-	path string
-	info os.FileInfo
+	path   string
+	info   os.FileInfo
+	header *gguf.Info
+}
+
+// The index exists only during a scan. Only files referenced by a current
+// row survive it. Rows sharing a model or projector share the same header.
+type previewHeaders map[string]previewFile
+
+func (h previewHeaders) read(path string) (gguf.Info, error) {
+	if f, ok := h[path]; ok && f.unchanged() {
+		return *f.header, nil
+	}
+	delete(h, path)
+	file := previewFile{path: path, info: previewStat(path)}
+	meta, err := gguf.ParseFile(path)
+	// Skip unusually long metadata. A display cache must never retain
+	// arbitrary model names or multi-megabyte GGUF strings.
+	if err == nil && len(meta.Architecture)+len(meta.AudioType)+len(meta.AudioGenType)+len(meta.ProjectorType) <= 256 {
+		meta.Name = ""
+		file.header = &meta
+		h[path] = file
+	}
+	return meta, err
 }
 
 func previewStat(path string) os.FileInfo {
@@ -136,10 +159,21 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 	b.batch.inventory = inv
 	channel := b.ChannelOrDefault()
 	registry := previewStat(b.Paths.EngineListPath())
-	reuse := !force && p.paths == b.Paths && p.channel == channel && samePreviewFile(p.registry, registry)
+	sameSession := !force && p.paths == b.Paths
+	reuse := sameSession && p.channel == channel && samePreviewFile(p.registry, registry)
 	// Separate unchanged executables from this scan's new checks. Those
 	// checks can include a failed verification for a previously cached ID.
 	unchanged := make(map[string]previewEngine)
+	headers := make(previewHeaders)
+	if sameSession {
+		for _, row := range p.rows {
+			for _, f := range row.files {
+				if f.header != nil {
+					headers[f.path] = f
+				}
+			}
+		}
+	}
 	if reuse {
 		for digest, engine := range p.engines {
 			in, ok := inv.Installs[digest]
@@ -184,7 +218,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			continue
 		}
 
-		entry := b.resolveCatalogSet(ctx, m, set)
+		entry := b.resolveCatalogSet(ctx, m, set, headers.read)
 		if !entry.Provisioned {
 			// Retry failures on the next visit, including missing or repaired files.
 			result[i] = PreviewEntry{ProvisionError: entry.ProvisionError, ModelMismatch: entry.ModelMismatch}
@@ -201,13 +235,17 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			row.engine = engine.Digest
 			if _, exists := engines[row.engine]; !exists {
 				engines[row.engine] = previewEngine{exec: exec, install: previewKey(inv.Installs[row.engine]),
-					file: previewFile{engine.ExecutablePath, previewStat(engine.ExecutablePath)}}
+					file: previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)}}
 			}
 		} else {
-			row.files = append(row.files, previewFile{engine.ExecutablePath, previewStat(engine.ExecutablePath)})
+			row.files = append(row.files, previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)})
 		}
 		for _, member := range entry.Workload.Members {
-			row.files = append(row.files, previewFile{member.AbsPath, previewStat(member.AbsPath)})
+			f, ok := headers[member.AbsPath]
+			if !ok {
+				f = previewFile{path: member.AbsPath, info: previewStat(member.AbsPath)}
+			}
+			row.files = append(row.files, f)
 		}
 		rows[m.ID] = row
 	}

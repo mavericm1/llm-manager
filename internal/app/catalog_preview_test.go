@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -85,6 +86,10 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 		}
 	}
 	check(false, 1, 1)
+	header := preview.rows["first"].files[0].header
+	if header == nil || header != preview.rows["second"].files[0].header {
+		t.Fatal("two profiles read the same model header twice")
+	}
 	for i := range 50 {
 		items[0].RouterExposed = !items[0].RouterExposed
 		items[1].Description = fmt.Sprint(i)
@@ -92,9 +97,15 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 	}
 	items[1].RuntimeOptions = map[string]any{"context_size": 512}
 	check(false, 2, 1)
+	if header != preview.rows["second"].files[0].header {
+		t.Fatal("runtime settings change reread unchanged model data")
+	}
 	items = items[1:]
 	check(false, 2, 1)
 	check(true, 3, 2)
+	if header == preview.rows["second"].files[0].header {
+		t.Fatal("explicit refresh reused old model data")
+	}
 	if row := svc.ResolveCatalogEntry(t.Context(), b.models, items[0]); !row.Provisioned || b.verifications != 3 {
 		t.Fatalf("normal resolution reused a display result: %+v", row)
 	}
@@ -135,12 +146,16 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	if len(preview.engines) != 1 {
 		t.Fatal("retained the old engine")
 	}
+	header := preview.rows["first"].files[0].header
 	if err := b.stores.EngineList().Update(t.Context(), func(*store.EngineListDoc) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	check("b11-r1")
 	if b.verifications != 5 {
 		t.Fatalf("expected fresh verification after registry update, got %d total checks", b.verifications)
+	}
+	if header == nil || header != preview.rows["first"].files[0].header {
+		t.Fatal("a registry update should not invalidate model file metadata")
 	}
 }
 
@@ -186,5 +201,31 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	}
 	if row := resolve(); row.Provisioned {
 		t.Fatalf("missing model still usable: %+v", row)
+	}
+}
+
+func TestPreviewHeadersRecheckReplacedFilesAndLimitStrings(t *testing.T) {
+	h := make(previewHeaders)
+	path := endpointFixture(t, map[string]any{"general.architecture": "llama", "general.name": strings.Repeat("x", 4096)})
+	first, err := h.read(path)
+	if err != nil || first.Architecture != "llama" || h[path].header == nil || h[path].header.Name != "" {
+		t.Fatalf("missing header or retained unneeded name: %v", err)
+	}
+	fresh := endpointFixture(t, map[string]any{"general.architecture": "qwen3"})
+	if err := os.Rename(fresh, path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := h.read(path); err != nil || info.Architecture != "qwen3" {
+		t.Fatalf("replaced file still has old header: %v, %v", info, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.read(path); err == nil || len(h) != 0 {
+		t.Fatal("stale header retained after deletion")
+	}
+	unusual := endpointFixture(t, map[string]any{"general.architecture": strings.Repeat("a", 512)})
+	if _, err := h.read(unusual); err != nil || len(h) != 0 {
+		t.Fatalf("large metadata retained or rejected: %v", err)
 	}
 }
