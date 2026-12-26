@@ -654,6 +654,9 @@ func rmCommand(app *App, args []string) int {
 			}
 			for _, file := range plan.Files {
 				_, _ = fmt.Fprintf(app.Stdout, "  %-16s %s\n", file.Action, file.RelativePath)
+				if file.Action == "keep_default_link" {
+					_, _ = fmt.Fprintln(app.Stdout, "    Link remains in the default data directory outside paths.models_dir.")
+				}
 			}
 			_, _ = fmt.Fprintln(app.Stdout, "No changes made. External link targets are kept.")
 		}

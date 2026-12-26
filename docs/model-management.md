@@ -55,7 +55,10 @@ aliases and each file action. `remove` counts the logical size of an owned
 file. `unlink` leaves the external target intact. `keep_shared` identifies
 members another set still needs. `missing` marks an absent member and
 `keep_non_link` marks a replacement found in place of an expected link.
-Both contribute zero bytes. Preview and removal both reject a directory
+`keep_default_link` means a matching import link remains under the default
+`<data>/models` directory after a change to `paths.models_dir`. Removal
+leaves that link and its external target untouched.
+These actions contribute zero bytes. Preview and removal both reject a directory
 in place of a managed weight or projector file, even when it is shared.
 
 For scripts, use `llmmgr rm demo --dry-run --json`. A successful preview

@@ -481,3 +481,21 @@ func TestPreviewCountsLegacyDuplicatePathOnce(t *testing.T) {
 		t.Fatalf("duplicate: %+v %v", plan, err)
 	}
 }
+
+func TestPreviewBeforeModelsDirOverride(t *testing.T) {
+	ms, set, old := importBeforeOverride(t)
+	plan, err := ms.PreviewRemoval(t.Context(), set.SetDigest)
+	if err != nil || plan.ManagedBytes != 0 || len(plan.Files) != 1 || plan.Files[0].Action != "keep_default_link" {
+		t.Fatalf("preview %+v: %v", plan, err)
+	}
+	result, err := ms.Remove(t.Context(), set.SetDigest)
+	if err != nil || len(result.RemovedFiles) != 0 {
+		t.Fatalf("removal %+v: %v", result, err)
+	}
+	if target, err := os.Readlink(old); err != nil || target != set.Members[0].SymlinkTarget {
+		t.Fatalf("original link changed: %q %v", target, err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("external target missing: %v", err)
+	}
+}
