@@ -20,6 +20,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -130,14 +131,18 @@ func newBundleArtifact(t *testing.T, version string, revision int, executable []
 	return a, archive
 }
 
-// bundleInstaller builds an Installer over an isolated root with a nil
-// download client (the air-gapped import path must work without downloads).
-func bundleInstaller(t *testing.T, key bundleTestKey) (*Installer, config.Paths) {
+// bundleInstaller builds an Installer over an isolated root. Downloads is
+// nil unless withDownloads is true (the air-gapped import path must work
+// with a nil download client).
+func bundleInstaller(t *testing.T, key bundleTestKey, withDownloads bool) (*Installer, config.Paths) {
 	t.Helper()
 	paths := config.PathsFromRoot(t.TempDir())
 	stores := store.NewManager(paths)
 	idx := &index.Client{Paths: paths, Stores: stores, TrustedKeys: []index.PublicKey{key.pub}}
 	inst := &Installer{Paths: paths, Stores: stores, Index: idx}
+	if withDownloads {
+		inst.Downloads = &download.Client{AllowInsecureLoopback: true, MaxRetries: -1, BaseBackoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond}
+	}
 	return inst, paths
 }
 
@@ -245,7 +250,7 @@ func captureState(t *testing.T, inst *Installer) string {
 // rejection error and that BOTH persisted state files are untouched.
 func importRejects(t *testing.T, key bundleTestKey, bundlePath string, wantErr error) {
 	t.Helper()
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	before := captureState(t, inst)
 	_, err := inst.ImportBundle(context.Background(), bundlePath, ImportBundleOptions{Activate: true})
 	if err == nil {
@@ -275,7 +280,7 @@ func TestBundleExportImportRoundTripAirGapped(t *testing.T) {
 		now.Add(-time.Hour), now.Add(24*time.Hour), nil, artifact)
 
 	// Exporter: isolated root, NO download client (the archive is local).
-	expInst, expPaths := bundleInstaller(t, key)
+	expInst, expPaths := bundleInstaller(t, key, false)
 	snapPath := writeArchive(t, snapRaw, BundleSnapshotFile)
 	sigPath := writeArchive(t, sigRaw, BundleSignatureFile)
 	archivePath := writeArchive(t, archive, "engine.tar.zst")
@@ -357,7 +362,7 @@ func TestBundleExportImportRoundTripAirGapped(t *testing.T) {
 	}
 
 	// Importer: COLD root, download.Client == nil (air-gapped).
-	impInst, impPaths := bundleInstaller(t, key)
+	impInst, impPaths := bundleInstaller(t, key, false)
 	if impInst.Downloads != nil {
 		t.Fatal("test bug: importer must have no download client")
 	}
@@ -461,7 +466,7 @@ func TestBundleImportPointerRules(t *testing.T) {
 	snap1, sig1 := buildSignedSnapshot(t, key, store.ChannelStable, 1, now.Add(-time.Hour), expires, nil, a1)
 	snap2, sig2 := buildSignedSnapshot(t, key, store.ChannelStable, 2, now.Add(-time.Hour), expires, nil, a1, a2)
 
-	inst, paths := bundleInstaller(t, key)
+	inst, paths := bundleInstaller(t, key, false)
 
 	// Bundle 1: install v1 (auto-activates).
 	b1 := filepath.Join(t.TempDir(), "b1.tar.zst")
@@ -530,7 +535,7 @@ func TestBundleExportRefusesTamperedSnapshot(t *testing.T) {
 		t.Fatal("test bug: tampering did not change the snapshot")
 	}
 
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	snapPath := writeArchive(t, tampered, BundleSnapshotFile)
 	sigPath := writeArchive(t, sigRaw, BundleSignatureFile)
 	archivePath := writeArchive(t, archive, "engine.tar.zst")
@@ -555,7 +560,7 @@ func TestBundleExportRefusesExpiredSnapshot(t *testing.T) {
 	snapRaw, sigRaw := buildSignedSnapshot(t, key, store.ChannelStable, 1,
 		now.Add(-48*time.Hour), now.Add(-time.Hour), nil, artifact)
 
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	snapPath := writeArchive(t, snapRaw, BundleSnapshotFile)
 	sigPath := writeArchive(t, sigRaw, BundleSignatureFile)
 	archivePath := writeArchive(t, archive, "engine.tar.zst")
@@ -576,7 +581,7 @@ func TestBundleExportRequiresArchiveOrDownloads(t *testing.T) {
 	now := time.Now().UTC()
 	snapRaw, sigRaw := buildSignedSnapshot(t, key, store.ChannelStable, 1, now.Add(-time.Hour), now.Add(24*time.Hour), nil, artifact)
 
-	inst, _ := bundleInstaller(t, key) // Downloads == nil
+	inst, _ := bundleInstaller(t, key, false) // Downloads == nil
 	snapPath := writeArchive(t, snapRaw, BundleSnapshotFile)
 	sigPath := writeArchive(t, sigRaw, BundleSignatureFile)
 	_, err := inst.ExportBundle(ctx, ExportOptions{
@@ -599,7 +604,7 @@ func TestBundleExportRefusesUnmatchedFilters(t *testing.T) {
 	now := time.Now().UTC()
 	snapRaw, sigRaw := buildSignedSnapshot(t, key, store.ChannelStable, 1, now.Add(-time.Hour), now.Add(24*time.Hour), nil, artifact)
 
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	snapPath := writeArchive(t, snapRaw, BundleSnapshotFile)
 	sigPath := writeArchive(t, sigRaw, BundleSignatureFile)
 	archivePath := writeArchive(t, archive, "engine.tar.zst")
@@ -674,7 +679,7 @@ func TestBundleImportRejectsRollback(t *testing.T) {
 	snap1, sig1 := buildSignedSnapshot(t, key, store.ChannelStable, 1, now.Add(-2*time.Hour), expires, nil, a1)
 	snap2, sig2 := buildSignedSnapshot(t, key, store.ChannelStable, 2, now.Add(-time.Hour), expires, nil, a2)
 
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	// Accept snapshot 2 first.
 	b2 := filepath.Join(t.TempDir(), "b2.tar.zst")
 	buildBundleFile(t, b2, bundleManifestFor(store.ChannelStable, a2), snap2, sig2,
@@ -710,7 +715,7 @@ func TestBundleImportRejectsEquivocation(t *testing.T) {
 		t.Fatal("test bug: equivocation snapshots must differ")
 	}
 
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	bA := filepath.Join(t.TempDir(), "a.tar.zst")
 	buildBundleFile(t, bA, bundleManifestFor(store.ChannelStable, a1), snapA, sigA,
 		map[string][]byte{bundleArchiveFilename(a1): archive1})
@@ -783,7 +788,7 @@ func TestBundleImportRejectsPersistedRevocation(t *testing.T) {
 	// are preserved across refresh failures and keep applying).
 	snapRaw, sigRaw := buildSignedSnapshot(t, key, store.ChannelStable, 1, now.Add(-time.Hour), now.Add(24*time.Hour), nil, artifact)
 
-	inst, _ := bundleInstaller(t, key)
+	inst, _ := bundleInstaller(t, key, false)
 	err := inst.Stores.EngineList().Update(ctx, func(doc *store.EngineListDoc) error {
 		doc.Channels[store.ChannelStable] = store.ChannelState{
 			KnownRevokedSHA256: []string{artifact.ExecutableSHA256},
