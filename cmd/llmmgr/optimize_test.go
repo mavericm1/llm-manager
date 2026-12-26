@@ -33,6 +33,12 @@ func optimizeTestOptions(t *testing.T, opts adapters.RuntimeOptions) adapters.Ru
 // benchmark cache store (the same shape RunServerBenchmark produces).
 func seedBenchRecord(t *testing.T, app *App, key bench.BenchmarkKey, opts adapters.RuntimeOptions, profileName string, m bench.Metrics, measuredAt string) {
 	t.Helper()
+	snap, err := app.Prober().Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.DriverVersion = snap.CUDA.DriverVersion
+	key.BatchSize = opts.BatchSize
 	key.ProtocolVersion = bench.ProtocolVersion
 	key.Method = bench.MethodServerAPI
 	rec := bench.Record{

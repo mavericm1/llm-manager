@@ -90,6 +90,28 @@ type ServerConfig struct {
 	StopTimeout time.Duration
 }
 
+// benchmarkKey defines the same identity for measurement and cache lookup.
+func (cfg ServerConfig) benchmarkKey(opts adapters.RuntimeOptions) BenchmarkKey {
+	driverVersion := cfg.DriverVersion
+	if driverVersion == "" {
+		driverVersion = cfg.Hardware.CUDA.DriverVersion
+	}
+
+	return BenchmarkKey{
+		ModelSetDigest:      cfg.Workload.ModelSet.SetDigest,
+		EngineDigest:        cfg.Workload.Engine.Digest,
+		ExecutableSHA256:    cfg.Workload.Engine.ExecutableSHA256,
+		ProfileFingerprint:  profiles.Fingerprint(opts),
+		HardwareFingerprint: HardwareFingerprint(cfg.Hardware),
+		DriverVersion:       driverVersion,
+		PromptTokens:        effectiveTokens(cfg.PromptTokens, DefaultPromptTokens),
+		GenTokens:           effectiveTokens(cfg.GenTokens, DefaultGenTokens),
+		BatchSize:           opts.BatchSize,
+		ProtocolVersion:     ProtocolVersion,
+		Method:              MethodServerAPI,
+	}
+}
+
 // RunServerBenchmark measures real end-to-end user-facing performance
 // through the server API of one workload (ARCHITECTURE.md §8: "Use both
 // llama-bench and the real server API to distinguish kernel throughput
@@ -125,14 +147,8 @@ func RunServerBenchmark(ctx context.Context, cfg ServerConfig) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("bench: workload options: %w", err)
 	}
-	promptTokens := cfg.PromptTokens
-	if promptTokens <= 0 {
-		promptTokens = DefaultPromptTokens
-	}
-	genTokens := cfg.GenTokens
-	if genTokens <= 0 {
-		genTokens = DefaultGenTokens
-	}
+	key := cfg.benchmarkKey(opts)
+	promptTokens, genTokens := key.PromptTokens, key.GenTokens
 	runs := cfg.Runs
 	if runs <= 0 {
 		runs = DefaultRuns
@@ -152,24 +168,6 @@ func RunServerBenchmark(ctx context.Context, cfg ServerConfig) (Record, error) {
 	stopTimeout := cfg.StopTimeout
 	if stopTimeout <= 0 {
 		stopTimeout = DefaultStopTimeout
-	}
-	driverVersion := cfg.DriverVersion
-	if driverVersion == "" {
-		driverVersion = cfg.Hardware.CUDA.DriverVersion
-	}
-
-	key := BenchmarkKey{
-		ModelSetDigest:      cfg.Workload.ModelSet.SetDigest,
-		EngineDigest:        cfg.Workload.Engine.Digest,
-		ExecutableSHA256:    cfg.Workload.Engine.ExecutableSHA256,
-		ProfileFingerprint:  profiles.Fingerprint(opts),
-		HardwareFingerprint: HardwareFingerprint(cfg.Hardware),
-		DriverVersion:       driverVersion,
-		PromptTokens:        promptTokens,
-		GenTokens:           genTokens,
-		BatchSize:           opts.BatchSize,
-		ProtocolVersion:     ProtocolVersion,
-		Method:              MethodServerAPI,
 	}
 	if err := key.validate(); err != nil {
 		return Record{}, err

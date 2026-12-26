@@ -349,13 +349,13 @@ func TestRunOptimizeRankingAndCache(t *testing.T) {
 	st := NewStoreAt(t.TempDir())
 
 	cfg := OptimizeConfig{
-		Loader:    loader,
-		Store:     st,
-		Workload:  optimizeTestWorkload(t),
-		Goal:      GoalThroughput,
-		Hardware:  testHardware(),
-		Runs:      2,
-		Warmup:    0,
+		Loader:   loader,
+		Store:    st,
+		Workload: optimizeTestWorkload(t),
+		Goal:     GoalThroughput,
+		Hardware: testHardware(),
+		Runs:     2,
+		Warmup:   0,
 		Candidates: []OptimizeCandidate{
 			{Label: "slow:default", Engine: optimizeTestEngine("engine-slow"), Options: adapters.RuntimeOptions{ContextSize: 512}},
 			{Label: "broken:default", Engine: optimizeTestEngine("broken-engine"), Options: adapters.RuntimeOptions{ContextSize: 512}},
@@ -497,4 +497,30 @@ func TestRankComparableEmpty(t *testing.T) {
 	if ranked := RankComparable([]Record{other}, CompareFilter{HardwareFingerprint: dig("mine")}, GoalBalanced); len(ranked) != 0 {
 		t.Errorf("RankComparable(non-comparable) = %+v, want empty", ranked)
 	}
+}
+
+func TestOptimizeReusesOnlyExactServerKeys(t *testing.T) {
+	loader, err := fake.NewLoader(fake.LoaderConfig{Server: fake.ServerConfig{ModelID: "optimize"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = loader.Close() })
+	candidate := OptimizeCandidate{Engine: optimizeTestEngine("cached"), Options: adapters.RuntimeOptions{ContextSize: 512}}
+	cfg := OptimizeConfig{Loader: loader, Store: NewStoreAt(t.TempDir()), Workload: optimizeTestWorkload(t), Goal: GoalThroughput, Hardware: testHardware(), Runs: 1, Candidates: []OptimizeCandidate{candidate, candidate}}
+	run := func(starts int) {
+		t.Helper()
+		report, err := RunOptimize(t.Context(), cfg)
+		if err != nil || report.Recommended == nil || len(loader.Handles()) != starts {
+			t.Fatalf("starts=%d want=%d err=%v failures=%+v", len(loader.Handles()), starts, err, report.Failures)
+		}
+	}
+	run(1)
+	run(1)
+	cfg.DriverVersion = "different-driver"
+	run(2)
+	for i := range cfg.Candidates {
+		cfg.Candidates[i].Engine.ExecutableSHA256 = dig("new-executable")
+	}
+	run(3)
+	run(3)
 }
