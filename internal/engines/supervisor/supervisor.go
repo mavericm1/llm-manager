@@ -84,7 +84,8 @@ type StartError struct {
 	InstanceID string
 	// Attempt is the 1-based spawn attempt that failed.
 	Attempt int
-	// Exit is the observed exit outcome, when the child exited.
+	// Exit retains the observed wait status. A signal sent to clean up
+	// after a failed probe is intentional and is not a cause of Err.
 	Exit *adapters.ExitResult
 	// Classified is the failure classification of the bounded stderr tail.
 	Classified adapters.ClassifiedError
@@ -126,6 +127,23 @@ type exitOutcome struct {
 	err    error
 	code   int    // process exit code; -1 when signalled or unknown
 	signal string // terminating signal name ("" for a normal exit)
+}
+
+type shutdownSignals struct{ term, kill bool }
+
+// A child may fail independently while a probe is being processed. Preserve
+// its nonzero exit code or unrelated signal even if we also sent SIGTERM.
+func (sent shutdownSignals) matches(outcome exitOutcome) bool {
+	switch outcome.signal {
+	case "SIGTERM":
+		return sent.term
+	case "SIGKILL":
+		return sent.kill
+	case "":
+		return sent.term && outcome.err == nil && outcome.code == 0
+	default:
+		return false
+	}
 }
 
 // Config configures a Supervisor. Zero (or negative) durations and counts
@@ -346,6 +364,7 @@ const (
 type attemptResult struct {
 	handle     *Handle
 	outcome    attemptOutcome
+	stopped    bool // supervisor stopped the child during startup
 	err        error
 	classified adapters.ClassifiedError
 }
@@ -414,9 +433,17 @@ func (s *Supervisor) Start(ctx context.Context, w adapters.Workload) (adapters.P
 				hint := adapters.ModelFileHint(w.Engine.Name, adapter.Capabilities(w.Engine).Formats)
 				res.err = fmt.Errorf("%w. %s", res.err, hint)
 			}
+			state := adapters.StateCrashed
+			if res.stopped {
+				s.emitEvent(adapters.StateEvent{
+					InstanceID: instanceID, State: adapters.StateStopping, At: time.Now(),
+					Message: "stopping engine before readiness",
+				})
+				state = adapters.StateStopped
+			}
 			s.emitEvent(adapters.StateEvent{
 				InstanceID: instanceID,
-				State:      adapters.StateCrashed,
+				State:      state,
 				At:         time.Now(),
 				Message:    res.err.Error(),
 			})
@@ -482,8 +509,7 @@ func (s *Supervisor) startAttempt(
 	pid := child.pid
 
 	if ctx.Err() != nil {
-		s.abortLiveAttempt(child, "")
-		return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err())}
+		return s.abortStart(child, "", fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err()))
 	}
 
 	// Lease persistence (docs/contracts/store-layout.md §3.5): record the
@@ -497,9 +523,8 @@ func (s *Supervisor) startAttempt(
 			// The child already exited before its start identity could be
 			// read; the readiness race below observes the exit.
 		case err != nil:
-			s.abortLiveAttempt(child, "")
-			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: read process start time for pid %d: %w",
-				instanceID, pid, err)}
+			return s.abortStart(child, "", fmt.Errorf("supervisor: instance %q: read process start time for pid %d: %w",
+				instanceID, pid, err))
 		default:
 			lease := store.ProcessLease{
 				LeaseID:        instanceID,
@@ -513,8 +538,7 @@ func (s *Supervisor) startAttempt(
 				CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 			}
 			if err := s.recordLease(ctx, lease, w.ModelSet.BaseDir); err != nil {
-				s.abortLiveAttempt(child, "")
-				return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: record process lease: %w", instanceID, err)}
+				return s.abortStart(child, "", fmt.Errorf("supervisor: instance %q: record process lease: %w", instanceID, err))
 			}
 			leaseRecorded = true
 		}
@@ -568,8 +592,7 @@ func (s *Supervisor) startAttempt(
 					if err != nil {
 						// The engine is ready but its lease cannot be
 						// published: fail loudly and tear it down.
-						s.abortLiveAttempt(child, leaseID)
-						return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: publish ready lease: %w", instanceID, err)}
+						return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: publish ready lease: %w", instanceID, err))
 					}
 				}
 				h := s.newHandle(w, adapter, instanceID, lw, child, pid, endpoint, leaseRecorded)
@@ -578,20 +601,18 @@ func (s *Supervisor) startAttempt(
 					// (starting → ready); fail loudly rather than hand
 					// out an inconsistent handle.
 					s.forget(instanceID)
-					s.abortLiveAttempt(child, leaseID)
-					return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: invalid transition %s → %s",
-						instanceID, h.State(), adapters.StateReady)}
+					return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: invalid transition %s → %s",
+						instanceID, h.State(), adapters.StateReady))
 				}
 				go h.finalize()
 				return attemptResult{outcome: attemptReady, handle: h}
 			case adapters.HealthFailed:
 				if ctx.Err() != nil {
-					s.abortLiveAttempt(child, leaseID)
-					return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err())}
+					return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err()))
 				}
-				outcome := s.abortLiveAttempt(child, leaseID)
+				outcome, stopped := s.abortLiveAttempt(child, leaseID)
 				classified := classifyExit(adapter, lw, false)
-				if classified.Class == adapters.ErrClassNone {
+				if classified.Class == adapters.ErrClassNone || (stopped && classified.Class == adapters.ErrClassUnknown) {
 					classified.Class = adapters.ErrClassUnknown
 					classified.Summary = "engine reported a terminal health failure before readiness"
 				}
@@ -609,11 +630,16 @@ func (s *Supervisor) startAttempt(
 				// Wait reports its status. Keep both observations even when
 				// the probe wins the select.
 				if outcome.err != nil {
-					exit := buildExitResult(outcome, false, classified)
+					exitClass := classified
+					if stopped {
+						exitClass = adapters.ClassifiedError{Class: adapters.ErrClassNone}
+					} else {
+						failure.Err = errors.Join(res.Err, outcome.err)
+					}
+					exit := buildExitResult(outcome, stopped, exitClass)
 					failure.Exit = &exit
-					failure.Err = errors.Join(res.Err, outcome.err)
 				}
-				return attemptResult{outcome: attemptFail, classified: classified, err: failure}
+				return attemptResult{outcome: attemptFail, stopped: stopped, classified: classified, err: failure}
 			}
 		case outcome := <-child.exited:
 			// The child exited before readiness (ARCHITECTURE.md §7 step
@@ -639,24 +665,29 @@ func (s *Supervisor) startAttempt(
 		case <-ctx.Done():
 			// Startup cancellation: terminate the process group cleanly,
 			// reap, release the lease.
-			s.abortLiveAttempt(child, leaseID)
-			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err())}
+			return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err()))
 		case <-timer.C:
-			s.abortLiveAttempt(child, leaseID)
-			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w after %s",
-				instanceID, ErrStartupTimeout, startupTimeout)}
+			return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: %w after %s",
+				instanceID, ErrStartupTimeout, startupTimeout))
 		}
 	}
+}
+
+func (s *Supervisor) abortStart(child *ownedChild, leaseID string, err error) attemptResult {
+	_, stopped := s.abortLiveAttempt(child, leaseID)
+	return attemptResult{outcome: attemptFail, stopped: stopped, err: err}
 }
 
 // abortLiveAttempt terminates a still-live child during startup
 // (cancellation, timeout or terminal health failure): SIGTERM to the process
 // group → grace → SIGKILL, reap, then release the lease. The log writer is
 // closed by the caller (Start closes it on every non-ready outcome).
-func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) exitOutcome {
+// The bool reports whether the wait status matches our shutdown request.
+func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) (exitOutcome, bool) {
 	var outcome exitOutcome
+	var sent shutdownSignals
 	if child != nil && child.pid > 0 {
-		terminateProcessGroup(child.pid, s.shutdownGrace, child.reaped)
+		sent = terminateProcessGroup(child.pid, s.shutdownGrace, child.reaped)
 		// The owner goroutine delivers the terminal outcome before closing
 		// reaped, so this receive never blocks.
 		outcome = <-child.exited
@@ -667,7 +698,7 @@ func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) exitOut
 	if leaseID != "" {
 		s.removeLeaseDetached(leaseID)
 	}
-	return outcome
+	return outcome, sent.matches(outcome)
 }
 
 // cleanupDetached returns a bounded context for lease release during aborts
