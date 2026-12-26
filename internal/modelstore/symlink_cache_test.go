@@ -216,13 +216,13 @@ func TestSymlinkVerifyCacheSkipsRehash(t *testing.T) {
 	if serr != nil {
 		t.Fatalf("stat after chmod: %v", serr)
 	}
-	dev, ino, mtimeNs, ctimeNs, ok := fileidentity.FromInfo(fi)
+	id, ok := fileidentity.FromInfo(fi)
 	if !ok {
 		t.Fatal("stat identity unavailable on this platform")
 	}
 	ms.updateSymlinkCacheEntry(src, symlinkVerifyEntry{
-		Target: src, Size: mem.Size, Dev: dev, Ino: ino,
-		MtimeNs: mtimeNs, CtimeNs: ctimeNs, SHA256: mem.SHA256,
+		Target: src, Size: mem.Size, Dev: id.Dev, Ino: id.Ino,
+		MtimeNs: id.MtimeNs, CtimeNs: id.CtimeNs, SHA256: mem.SHA256,
 	})
 	if _, rerr := ms.ResolveMembers(ctx, set); rerr != nil {
 		t.Fatalf("ResolveMembers with cached large target: %v (want the fast path)", rerr)

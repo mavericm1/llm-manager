@@ -4,6 +4,12 @@ package fileidentity
 
 import "os"
 
+// Identity identifies an on-disk file and the version observed by stat.
+type Identity struct {
+	Dev, Ino         uint64
+	MtimeNs, CtimeNs int64
+}
+
 // SameVersion compares two existing files or directories. On Linux and
 // Darwin the change time also catches writes that restore the original
 // size and modification time. Other platforms use ordinary file metadata.
@@ -12,8 +18,8 @@ func SameVersion(a, b os.FileInfo) bool {
 		a.Mode() != b.Mode() || !a.ModTime().Equal(b.ModTime()) {
 		return false
 	}
-	_, _, _, first, firstOK := FromInfo(a)
-	_, _, _, second, secondOK := FromInfo(b)
+	first, firstOK := FromInfo(a)
+	second, secondOK := FromInfo(b)
 	return firstOK == secondOK && first == second
 }
 

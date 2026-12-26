@@ -7,14 +7,14 @@ import (
 	"syscall"
 )
 
-// FromInfo extracts the cache-relevant on-disk identity of a stat
-// result on Darwin: device, inode and the exact modification/change
-// nanosecond timestamps (Mtimespec / Ctimespec).
-func FromInfo(fi os.FileInfo) (dev, ino uint64, mtimeNs, ctimeNs int64, ok bool) {
+// FromInfo extracts the identity from a Darwin stat result.
+func FromInfo(fi os.FileInfo) (Identity, bool) {
 	st, isStat := fi.Sys().(*syscall.Stat_t)
 	if !isStat {
-		return 0, 0, 0, 0, false
+		return Identity{}, false
 	}
-	return uint64(st.Dev), uint64(st.Ino), st.Mtimespec.Sec*int64(1e9) + int64(st.Mtimespec.Nsec),
-		st.Ctimespec.Sec*int64(1e9) + int64(st.Ctimespec.Nsec), true
+	return Identity{
+		Dev: uint64(st.Dev), Ino: uint64(st.Ino),
+		MtimeNs: st.Mtimespec.Nano(), CtimeNs: st.Ctimespec.Nano(),
+	}, true
 }

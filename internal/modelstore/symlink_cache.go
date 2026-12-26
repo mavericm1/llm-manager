@@ -118,17 +118,17 @@ func symlinkCacheEntryFor(target string, fi os.FileInfo, sha string) (symlinkVer
 	if fi.Size() < symlinkVerifyCacheThreshold {
 		return symlinkVerifyEntry{}, false
 	}
-	dev, ino, mtimeNs, ctimeNs, ok := fileidentity.FromInfo(fi)
+	id, ok := fileidentity.FromInfo(fi)
 	if !ok {
 		return symlinkVerifyEntry{}, false
 	}
 	return symlinkVerifyEntry{
 		Target:  target,
 		Size:    fi.Size(),
-		Dev:     dev,
-		Ino:     ino,
-		MtimeNs: mtimeNs,
-		CtimeNs: ctimeNs,
+		Dev:     id.Dev,
+		Ino:     id.Ino,
+		MtimeNs: id.MtimeNs,
+		CtimeNs: id.CtimeNs,
 		SHA256:  sha,
 	}, true
 }
