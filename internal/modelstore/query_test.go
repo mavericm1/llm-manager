@@ -319,3 +319,18 @@ func TestLookupLocalRefAmbiguousAndNamespaces(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveMembersRejectsTruncatedCopy(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "truncated", "F32", readFixture(t))
+	members, err := ms.ResolveMembers(t.Context(), set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(members[0].AbsPath, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.ResolveMembers(t.Context(), set); err == nil {
+		t.Fatal("truncated copy was accepted for engine startup")
+	}
+}

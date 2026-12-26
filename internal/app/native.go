@@ -107,7 +107,9 @@ func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
 	return reviewedAPIs(a, e)
 }
 
-func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
+type readGGUF func(string) (gguf.Info, error)
+
+func classifyGGUFProjector(w adapters.Workload, read readGGUF) (gguf.Info, bool) {
 	if w.ModelSet.Format != "gguf" {
 		return gguf.Info{}, false
 	}
@@ -115,7 +117,7 @@ func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
 	if !ok {
 		return gguf.Info{}, false
 	}
-	meta, err := gguf.ParseFile(projector)
+	meta, err := read(projector)
 	if err != nil || meta.Architecture != "clip" {
 		return gguf.Info{}, false
 	}
@@ -124,10 +126,10 @@ func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
 
 // resolveAdditionalAPIs runs once per catalog load. Do not trust tags,
 // filenames, or an mmproj member alone as evidence of a model capability.
-func resolveAdditionalAPIs(entry *router.CatalogEntry) {
+func resolveAdditionalAPIs(entry *router.CatalogEntry, read readGGUF) {
 	w := entry.Workload
 	e := w.Engine
-	mm, audioOnly := classifyGGUFProjector(w)
+	mm, audioOnly := classifyGGUFProjector(w, read)
 	if audioOnly {
 		entry.AudioOnlyProjector = true
 	}
@@ -149,7 +151,7 @@ func resolveAdditionalAPIs(entry *router.CatalogEntry) {
 	if err != nil {
 		return
 	}
-	info, err := gguf.ParseFile(path)
+	info, err := read(path)
 	if err != nil || info.Architecture == "" || info.Architecture != w.ModelSet.Metadata.Architecture {
 		return
 	}

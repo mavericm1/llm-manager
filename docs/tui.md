@@ -183,7 +183,7 @@ cluster summary.
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
-| `m` | all client URLs and router metrics (residents, in-flight, queued, requests) |
+| `m` | all client URLs and router metrics, including [mean startup, admission, first body and stream timings](operations.md#find-out-where-a-request-spent-its-time) with sample counts |
 | `n` | start a model run (every `llmmgr run` flag) |
 | `X` | stop the selected instance |
 | `l` | open the logs tab for the selected instance |
@@ -521,8 +521,16 @@ including `auto`, and model settings stay intact.
 | `p` | pull a missing HF model |
 | `r` | run the selected entry **pre-filled** (model ref, engine policy, alias and every persisted runtime option) — `F5` refreshes |
 
-Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
-computed strictly read-only — the catalog view never downloads.
+The first visit checks provisioning locally without downloading anything.
+The TUI keeps display results for the current catalog in memory. Profiles
+sharing a GGUF file reuse its capability metadata. Revisiting the tab
+checks for changes to model files, engine installs, the registry
+and catalog settings. Press `F5` for a full recheck, including hardware.
+Starting a model and reloading the router run their own verification.
+
+Press `t` to save the router flag and update both Catalog and Aliases.
+This keeps the current provisioning results. Press `R` to apply the saved
+catalog to the running router.
 
 In the catalog add/edit form, open **companions** with Enter or a click.
 Choose a drafter, vision projector or LoRA adapter with the arrow keys.

@@ -1,12 +1,10 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"path/filepath"
-	"sort"
+	"io"
 	"strings"
 
 	workloads "github.com/mavericm1/llm-manager/internal/app"
@@ -17,7 +15,6 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
-	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // optimizeCommand implements `llmmgr optimize <model-query>` (workstream
@@ -94,7 +91,7 @@ func optimizeCommand(app *App, args []string) int {
 	}
 
 	// Candidate matrix: engines × runtime profiles.
-	engines, extAdapter, eerr := optimizeEngines(ctx, app, *engine, *engineBin, set)
+	engines, extAdapter, eerr := app.workloads().OptimizeEngines(ctx, *engine, *engineBin, set)
 	if eerr != nil {
 		return fail(app, eerr)
 	}
@@ -188,7 +185,11 @@ func optimizeCommand(app *App, args []string) int {
 		if report.Recommended == nil {
 			return fail(app, fmt.Errorf("no candidate could be measured; --save-profile %q needs a recommendation", name))
 		}
-		if serr := saveOptimizeProfile(app, name, goal, *report.Recommended); serr != nil {
+		confirmation := app.Stdout
+		if *asJSON {
+			confirmation = app.Stderr
+		}
+		if serr := saveOptimizeProfile(app, name, goal, *report.Recommended, confirmation); serr != nil {
 			return fail(app, serr)
 		}
 	}
@@ -211,70 +212,6 @@ type optimizeProfileSet struct {
 	label string
 	// opts is the candidate runtime profile.
 	opts adapters.RuntimeOptions
-}
-
-// optimizeEngines builds the engine side of the candidate matrix: the
-// single --engine-bin external binary, an explicitly selected
-// external:<name> server, or every installed verified managed engine package
-// (optionally restricted to one engine family). External engines are NEVER
-// included under --engine auto.
-func optimizeEngines(ctx context.Context, app *App, family, engineBin string, set store.ModelSet) ([]adapters.EngineRef, *external.Adapter, error) {
-	if bin := strings.TrimSpace(engineBin); bin != "" {
-		ref, err := workloads.ExternalEngineRef(bin)
-		if err != nil {
-			return nil, nil, err
-		}
-		return []adapters.EngineRef{ref}, nil, nil
-	}
-	if extName, isExt := config.ParseExternalEnginePolicy(family); isExt {
-		ref, extAdapter, err := app.workloads().ResolveExternalEngine(ctx, extName)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !extAdapter.ExternalConfig().Capabilities.ChatCompletions {
-			return nil, nil, fmt.Errorf("external engine %q does not declare chat_completions capability (required for optimize benchmarking)", extAdapter.EngineName())
-		}
-		if err := extAdapter.Capabilities(ref).CheckModel(ref.Name, set.Format, set.Metadata.Architecture); err != nil {
-			return nil, nil, err
-		}
-		return []adapters.EngineRef{ref}, extAdapter, nil
-	}
-	inventory, err := app.Stores().EngineInventory().Read(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read engine inventory: %w", err)
-	}
-	digests := make([]string, 0, len(inventory.Installs))
-	for d := range inventory.Installs {
-		digests = append(digests, d)
-	}
-	sort.Strings(digests)
-	var out []adapters.EngineRef
-	for _, d := range digests {
-		in := inventory.Installs[d]
-		if f := strings.TrimSpace(family); f != "" && f != "auto" && in.Name != f {
-			continue
-		}
-		out = append(out, adapters.EngineRef{
-			Digest:           in.Digest,
-			ExecutableSHA256: in.ExecutableSHA256,
-			ExecutablePath:   filepath.Join(in.InstallDir, in.Executable),
-			Name:             in.Name,
-			Variant:          in.Variant,
-			Version:          in.Version,
-			Adapter:          in.Adapter,
-			AdapterVersion:   in.AdapterVersion,
-			Backend:          in.Backend,
-			Linkage:          in.Linkage,
-			Origin:           in.Origin,
-		})
-	}
-	if len(out) == 0 {
-		if f := strings.TrimSpace(family); f != "" && f != "auto" {
-			return nil, nil, fmt.Errorf("no installed engine matches family %q; install one with 'llmmgr engine install' or pass --engine-bin", f)
-		}
-		return nil, nil, errors.New("no engines are installed; install one with 'llmmgr engine install' or pass --engine-bin")
-	}
-	return out, nil, nil
 }
 
 // filterExternalOptimizeProfiles drops candidate profiles that fail the
@@ -345,7 +282,7 @@ func optimizeProfiles(app *App, profilesFlag string) ([]optimizeProfileSet, erro
 // saveOptimizeProfile persists the winning options as a named profile in
 // profiles.toml (atomic write via profiles.SaveProfiles), with a
 // description citing the goal and the measured evidence.
-func saveOptimizeProfile(app *App, name string, goal bench.Goal, rec bench.RankedRecord) error {
+func saveOptimizeProfile(app *App, name string, goal bench.Goal, rec bench.RankedRecord, confirmation io.Writer) error {
 	if err := profiles.ValidateName(name); err != nil {
 		return err
 	}
@@ -368,7 +305,7 @@ func saveOptimizeProfile(app *App, name string, goal bench.Goal, rec bench.Ranke
 		return err
 	}
 	p, _ := profiles.Get(doc, name)
-	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: saved profile %s (fingerprint %s)\n", name, profiles.Fingerprint(p.Options))
+	_, _ = fmt.Fprintf(confirmation, "llmmgr: saved profile %s (fingerprint %s)\n", name, profiles.Fingerprint(p.Options))
 	return nil
 }
 

@@ -154,6 +154,7 @@ prefixed entry because the local offer takes precedence.
 
 The master or mesh node restores the public ID in model fields of successful, uncompressed
 JSON inference responses up to 4 MiB and streaming SSE events up to 2 MiB.
+This includes `parameters.model` for WebUI text-to-image and image-to-image responses.
 Larger payloads pass through unchanged and can show the worker's local ID.
 Generated text and tool arguments keep their original contents.
 

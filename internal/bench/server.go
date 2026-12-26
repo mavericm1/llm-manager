@@ -90,6 +90,28 @@ type ServerConfig struct {
 	StopTimeout time.Duration
 }
 
+// benchmarkKey defines the same identity for measurement and cache lookup.
+func (cfg ServerConfig) benchmarkKey(opts adapters.RuntimeOptions) BenchmarkKey {
+	driverVersion := cfg.DriverVersion
+	if driverVersion == "" {
+		driverVersion = cfg.Hardware.CUDA.DriverVersion
+	}
+
+	return BenchmarkKey{
+		ModelSetDigest:      cfg.Workload.ModelSet.SetDigest,
+		EngineDigest:        cfg.Workload.Engine.Digest,
+		ExecutableSHA256:    cfg.Workload.Engine.ExecutableSHA256,
+		ProfileFingerprint:  profiles.Fingerprint(opts),
+		HardwareFingerprint: HardwareFingerprint(cfg.Hardware),
+		DriverVersion:       driverVersion,
+		PromptTokens:        effectiveTokens(cfg.PromptTokens, DefaultPromptTokens),
+		GenTokens:           effectiveTokens(cfg.GenTokens, DefaultGenTokens),
+		BatchSize:           opts.BatchSize,
+		ProtocolVersion:     ProtocolVersion,
+		Method:              MethodServerAPI,
+	}
+}
+
 // RunServerBenchmark measures real end-to-end user-facing performance
 // through the server API of one workload (ARCHITECTURE.md §8: "Use both
 // llama-bench and the real server API to distinguish kernel throughput
@@ -125,14 +147,8 @@ func RunServerBenchmark(ctx context.Context, cfg ServerConfig) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("bench: workload options: %w", err)
 	}
-	promptTokens := cfg.PromptTokens
-	if promptTokens <= 0 {
-		promptTokens = DefaultPromptTokens
-	}
-	genTokens := cfg.GenTokens
-	if genTokens <= 0 {
-		genTokens = DefaultGenTokens
-	}
+	key := cfg.benchmarkKey(opts)
+	promptTokens, genTokens := key.PromptTokens, key.GenTokens
 	runs := cfg.Runs
 	if runs <= 0 {
 		runs = DefaultRuns
@@ -152,24 +168,6 @@ func RunServerBenchmark(ctx context.Context, cfg ServerConfig) (Record, error) {
 	stopTimeout := cfg.StopTimeout
 	if stopTimeout <= 0 {
 		stopTimeout = DefaultStopTimeout
-	}
-	driverVersion := cfg.DriverVersion
-	if driverVersion == "" {
-		driverVersion = cfg.Hardware.CUDA.DriverVersion
-	}
-
-	key := BenchmarkKey{
-		ModelSetDigest:      cfg.Workload.ModelSet.SetDigest,
-		EngineDigest:        cfg.Workload.Engine.Digest,
-		ExecutableSHA256:    cfg.Workload.Engine.ExecutableSHA256,
-		ProfileFingerprint:  profiles.Fingerprint(opts),
-		HardwareFingerprint: HardwareFingerprint(cfg.Hardware),
-		DriverVersion:       driverVersion,
-		PromptTokens:        promptTokens,
-		GenTokens:           genTokens,
-		BatchSize:           opts.BatchSize,
-		ProtocolVersion:     ProtocolVersion,
-		Method:              MethodServerAPI,
 	}
 	if err := key.validate(); err != nil {
 		return Record{}, err
@@ -324,6 +322,7 @@ func (o streamOutcome) metrics(promptTokens int) Metrics {
 // sseChunk is one llama-server / OpenAI-compatible streaming chunk: the
 // content delta plus the optional llama-server timings object.
 type sseChunk struct {
+	Error   *json.RawMessage `json:"error"`
 	Choices []struct {
 		Delta struct {
 			Content string `json:"content"`
@@ -379,6 +378,9 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 	firstSeen := false
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
+		if event, ok := strings.CutPrefix(line, "event:"); ok && strings.TrimSpace(event) == "error" {
+			return outcome, errors.New("bench: engine reported a streaming error")
+		}
 		if !strings.HasPrefix(line, "data:") {
 			// SSE comments (": ping"), empty keep-alive lines and
 			// non-data fields carry no content.
@@ -395,6 +397,12 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 		var chunk sseChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return outcome, fmt.Errorf("bench: malformed SSE data frame: %w", err)
+		}
+		// A server may signal failure after sending HTTP 200 and some
+		// content. Do not expose the engine's raw diagnostic or rank the
+		// partial response as a successful measurement.
+		if chunk.Error != nil {
+			return outcome, errors.New("bench: engine reported a streaming error")
 		}
 		if chunk.Timings != nil {
 			outcome.timings = chunk.Timings
@@ -414,6 +422,9 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 	}
 	if !done {
 		return outcome, errors.New("bench: completion stream ended without \"data: [DONE]\"")
+	}
+	if !firstSeen {
+		return outcome, errors.New("bench: completion stream produced no content to measure")
 	}
 	outcome.e2eMs = msSince(start)
 	return outcome, nil

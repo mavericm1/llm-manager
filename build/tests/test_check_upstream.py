@@ -43,8 +43,10 @@ import os
 import shutil
 import sys
 import tempfile
+import traceback
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -907,9 +909,11 @@ class TokenHygieneTest(unittest.TestCase):
 
     def _error_transport(self) -> FakeTransport:
         def http_error(url: str) -> urllib.error.HTTPError:
-            return urllib.error.HTTPError(
+            error = urllib.error.HTTPError(
                 url, 403, f"Forbidden: token {TOKEN} was rejected", {}, None
             )
+            self.addCleanup(error.close)
+            return error
 
         return FakeTransport(
             json_routes={
@@ -958,9 +962,50 @@ class TokenHygieneTest(unittest.TestCase):
             "https://objects.githubusercontent.com/x/y",
             "https://gist.githubusercontent.com/x",
             "https://example.com/x",
+            "http://api.github.com/repos/x/y/releases",
+            "https://github.com:8443/x/y",
         ):
             headers = transport.json_headers(host)
             self.assertNotIn("Authorization", headers, host)
+
+    def test_bearer_header_is_not_redirected(self):
+        transport = check_upstream.HttpTransport(token=TOKEN)
+        url = releases_url(LLAMA_OWNER, LLAMA_REPO)
+        with mock.patch.object(urllib.request, "urlopen") as opened:
+            opened.return_value.__enter__.return_value.read.return_value = b"[]"
+            self.assertEqual(transport.get_json(url), [])
+        request = opened.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://cdn.example.invalid/releases"
+        )
+        self.assertFalse(redirected.has_header("Authorization"))
+
+    def test_transport_closes_http_errors_without_exposing_server_diagnostics(self):
+        transport = check_upstream.HttpTransport(token=TOKEN)
+        url = releases_url(LLAMA_OWNER, LLAMA_REPO)
+        for fetch in (transport.get_json, transport.get_text):
+            with self.subTest(fetch=fetch.__name__):
+                failure = urllib.error.HTTPError(url, 403, f"rejected {TOKEN}", {}, io.BytesIO())
+                self.addCleanup(failure.close)
+                with mock.patch.object(urllib.request, "urlopen", side_effect=failure):
+                    with self.assertRaises(check_upstream.CheckError) as caught:
+                        fetch(url)
+                self.assertTrue(failure.closed)
+                self.assertNotIn(TOKEN, "".join(traceback.format_exception(caught.exception)))
+
+    def test_network_errors_redact_the_token_in_tracebacks(self):
+        transport = check_upstream.HttpTransport(token=TOKEN)
+        url = releases_url(LLAMA_OWNER, LLAMA_REPO)
+        for fetch in (transport.get_json, transport.get_text):
+            with self.subTest(fetch=fetch.__name__):
+                failure = urllib.error.URLError(f"request rejected {TOKEN}")
+                with mock.patch.object(urllib.request, "urlopen", side_effect=failure):
+                    with self.assertRaises(check_upstream.CheckError) as caught:
+                        fetch(url)
+                detail = "".join(traceback.format_exception(caught.exception))
+                self.assertIn("[REDACTED]", detail)
+                self.assertNotIn(TOKEN, detail)
 
     def test_no_token_means_no_header(self):
         transport = check_upstream.HttpTransport(token=None)

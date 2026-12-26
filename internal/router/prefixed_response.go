@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultMaxPrefixedJSONBytes     = 4 << 20
+	defaultMaxPrefixedSDJSONBytes   = 64 << 20
 	defaultMaxPrefixedSSEEventBytes = 2 << 20
 )
 
@@ -28,7 +29,7 @@ func (route inferenceRoute) rewritesPrefixedModel() bool {
 		}
 	}
 	switch route.api {
-	case Responses, Messages, Rerank, LlamaCompletion, LlamaInfill, Transcription:
+	case Responses, Messages, Rerank, LlamaCompletion, LlamaInfill, Transcription, Txt2Img, Img2Img:
 		return true
 	default:
 		return false
@@ -47,11 +48,15 @@ func (route inferenceRoute) nestedModelKey() string {
 }
 
 func rewritePrefixedResponse(route inferenceRoute, resp *http.Response, publicID string) error {
+	maxJSON := defaultMaxPrefixedJSONBytes
+	if route.api == Txt2Img || route.api == Img2Img {
+		maxJSON = defaultMaxPrefixedSDJSONBytes
+	}
 	return rewritePrefixedResponseWithLimits(
 		route,
 		resp,
 		publicID,
-		defaultMaxPrefixedJSONBytes,
+		maxJSON,
 		defaultMaxPrefixedSSEEventBytes,
 	)
 }
@@ -73,7 +78,12 @@ func rewritePrefixedResponseWithLimits(route inferenceRoute, resp *http.Response
 	}
 	switch mediaType {
 	case "application/json":
-		return rewritePrefixedJSONResponse(resp, quoted, int64(maxJSONBytes))
+		// WebUI echoes the worker's request selector inside parameters.
+		nestedKey := ""
+		if route.api == Txt2Img || route.api == Img2Img {
+			nestedKey = "parameters"
+		}
+		return rewritePrefixedJSONResponse(resp, quoted, nestedKey, int64(maxJSONBytes))
 	case "text/event-stream":
 		resp.Body = newSSEModelRewriter(resp.Body, quoted, route.nestedModelKey(), maxSSEEventBytes)
 		resp.ContentLength = -1
@@ -89,7 +99,7 @@ type prefixReadCloser struct {
 	io.Closer
 }
 
-func rewritePrefixedJSONResponse(resp *http.Response, quotedPublicID []byte, maxBytes int64) error {
+func rewritePrefixedJSONResponse(resp *http.Response, quotedPublicID []byte, nestedKey string, maxBytes int64) error {
 	if maxBytes <= 0 || resp.ContentLength > maxBytes {
 		return nil
 	}
@@ -107,7 +117,7 @@ func rewritePrefixedJSONResponse(resp *http.Response, quotedPublicID []byte, max
 		return nil
 	}
 	_ = original.Close()
-	rewritten, changed := rewriteModelInJSON(buf, quotedPublicID, "")
+	rewritten, changed := rewriteModelInJSON(buf, quotedPublicID, nestedKey)
 	resp.Body = io.NopCloser(bytes.NewReader(rewritten))
 	if changed {
 		resp.ContentLength = int64(len(rewritten))

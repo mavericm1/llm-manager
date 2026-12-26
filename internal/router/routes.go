@@ -130,16 +130,21 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 		start := time.Now()
 		m.total.Add(1)
 		m.active.Add(1)
-		rec := &statusRecorder{ResponseWriter: w, metrics: m}
+		rec := &statusRecorder{ResponseWriter: w, metrics: m, started: start}
 		completed := false
 		defer func() {
 			m.active.Add(-1)
-			m.duration.Add(uint64(time.Since(start)))
+			end := time.Now()
+			m.duration.Add(uint64(end.Sub(start)))
+			if !rec.streamStarted.IsZero() {
+				m.stream.observe(end.Sub(rec.streamStarted))
+			}
 			canceled := r.Context().Err() != nil
 			if canceled {
 				m.canceled.Add(1)
 			}
-			failed := !completed || canceled || (route.get && rt.shutdown.Err() != nil) || (rec.status < 200 && rec.status != http.StatusSwitchingProtocols) || rec.status >= 400
+			streamFailed := rec.sse != nil && rec.sse.failed
+			failed := !completed || canceled || streamFailed || (route.get && rt.shutdown.Err() != nil) || (rec.status < 200 && rec.status != http.StatusSwitchingProtocols) || rec.status >= 400
 			if failed {
 				m.failed.Add(1)
 			}

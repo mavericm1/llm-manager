@@ -48,6 +48,58 @@ func TestRemoveSharedMember(t *testing.T) {
 		}
 	}
 
+	// Even a shared member must pass the same path and type checks as
+	// actual removal before the preview can promise to keep it.
+	if err := os.Rename(mmPath, mmPath+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := ms.PreviewRemoval(ctx, setA.SetDigest)
+	if err != nil || missing.ManagedBytes != int64(len(q4)) || len(missing.Files) != 2 {
+		t.Fatalf("preview with missing projector: %+v, %v", missing, err)
+	}
+	for _, file := range missing.Files {
+		if file.RelativePath == filepath.Base(mmPath) && file.Action != "missing" {
+			t.Errorf("missing shared projector: %+v", file)
+		}
+	}
+	if err := os.Mkdir(mmPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.PreviewRemoval(ctx, setA.SetDigest); err == nil {
+		t.Error("preview accepted a directory in place of the shared projector")
+	}
+	if _, err := ms.Remove(ctx, setA.SetDigest); err == nil {
+		t.Fatal("removal accepted a directory in place of the shared projector")
+	}
+	if sets, err := ms.List(ctx); err != nil || len(sets) != 2 {
+		t.Fatalf("inventory changed after failed removal: %d sets, %v", len(sets), err)
+	}
+	for _, path := range []string{q4Path, q8Path} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("weight file after failed removal: %v", err)
+		}
+	}
+	if err := os.Remove(mmPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(mmPath+".saved", mmPath); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := ms.PreviewRemoval(ctx, setA.SetDigest)
+	if err != nil || plan.Active || plan.ManagedBytes != int64(len(q4)) || len(plan.Files) != 2 {
+		t.Fatalf("preview of shared set: %+v, %v", plan, err)
+	}
+	for _, file := range plan.Files {
+		want := "remove"
+		if file.RelativePath == filepath.Base(mmPath) {
+			want = "keep_shared"
+		}
+		if file.Action != want {
+			t.Errorf("preview: %+v, want %s", file, want)
+		}
+	}
+
 	// Remove set A (Q4_K_M): its weight file goes, the shared mmproj stays.
 	resA, err := ms.Remove(ctx, "hf:TestOrg/SharedRepo:Q4_K_M")
 	if err != nil {
@@ -163,6 +215,9 @@ func TestRemoveActiveLease(t *testing.T) {
 	}
 	seedLease(t, ms, set.SetDigest, os.Getpid(), startTime)
 
+	if plan, err := ms.PreviewRemoval(ctx, set.SetDigest); err != nil || !plan.Active {
+		t.Fatalf("preview of leased set: %+v, %v", plan, err)
+	}
 	if _, err := ms.Remove(ctx, set.SetDigest); !errors.Is(err, ErrModelSetActive) {
 		t.Fatalf("Remove(active) = %v, want ErrModelSetActive", err)
 	}
@@ -331,5 +386,196 @@ func TestLeaseAndRemovalSerialize(t *testing.T) {
 				t.Fatalf("active=%v, lookup: %v", active, err)
 			}
 		})
+	}
+}
+
+func TestRemoveValidatesNestedMemberBeforeUpdatingInventory(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("nested/model.gguf", readFixture(t))
+	ms, paths := newTestManager(t, srv.URL, nil)
+	set := mustPull(t, ms, "hf:TestOrg/Relocated", PullOptions{})
+	dir, err := paths.ModelDir(set.Org, set.Repo, set.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(dir, "nested")
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(nested, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, nested); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), set.SetDigest); !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := ms.Lookup(t.Context(), set.SetDigest); err != nil {
+		t.Fatalf("inventory changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(moved, "model.gguf")); err != nil {
+		t.Fatalf("relocated member changed: %v", err)
+	}
+}
+
+func TestRemoveRejectsRedirectToAnotherManagedSet(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	a := importLocalGGUF(t, ms, "first", "F32", readFixture(t))
+	b := importLocalGGUF(t, ms, "second", "F32", buildSyntheticGGUF(t, "llama", 0, nil))
+	first, err := ms.baseDirFor(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ms.baseDirFor(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(first, first+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), a.SetDigest); !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("redirected removal: %v", err)
+	}
+	if _, err := ms.ResolveMembers(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreviewLeavesStaleLeaseUntouched(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "stale", "F32", readFixture(t))
+	seedLease(t, ms, set.SetDigest, deadProcessPID(t), 1)
+	plan, err := ms.PreviewRemoval(t.Context(), set.SetDigest)
+	if err != nil || plan.Active {
+		t.Fatalf("preview: %+v %v", plan, err)
+	}
+	engines, err := ms.Stores().EngineInventory().Read(t.Context())
+	if err != nil || len(engines.Leases) != 1 {
+		t.Fatalf("preview changed leases: %+v %v", engines, err)
+	}
+}
+
+func TestPreviewCountsLegacyDuplicatePathOnce(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "duplicate", "F32", readFixture(t))
+	original := set.SetDigest
+	extra := set.Members[0]
+	extra.Role = "mmproj"
+	set.Members = append(set.Members, extra)
+	digest, err := store.ComputeSetDigest(set.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.SetDigest = digest
+	if err := ms.Stores().ModelInventory().Update(t.Context(), func(doc *store.ModelInventoryDoc) error {
+		delete(doc.Sets, original)
+		doc.Sets[digest] = set
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ms.PreviewRemoval(t.Context(), digest)
+	if err != nil || plan.ManagedBytes != extra.Size || len(plan.Files) != 1 {
+		t.Fatalf("duplicate: %+v %v", plan, err)
+	}
+}
+
+func TestPreviewBeforeModelsDirOverride(t *testing.T) {
+	ms, set, old := importBeforeOverride(t)
+	plan, err := ms.PreviewRemoval(t.Context(), set.SetDigest)
+	if err != nil || plan.ManagedBytes != 0 || len(plan.Files) != 1 || plan.Files[0].Action != "keep_default_link" {
+		t.Fatalf("preview %+v: %v", plan, err)
+	}
+	result, err := ms.Remove(t.Context(), set.SetDigest)
+	if err != nil || len(result.RemovedFiles) != 0 {
+		t.Fatalf("removal %+v: %v", result, err)
+	}
+	if target, err := os.Readlink(old); err != nil || target != set.Members[0].SymlinkTarget {
+		t.Fatalf("original link changed: %q %v", target, err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("external target missing: %v", err)
+	}
+}
+
+func TestRemoveMatchesPreviewForMissingAndDuplicateSharedMembers(t *testing.T) {
+	q4 := buildSyntheticGGUF(t, "llama", 3, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 2) })
+	q8 := buildSyntheticGGUF(t, "llama", 4, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 3) })
+	mmproj := buildMMProjGGUF(t)
+
+	hub, srv := newMockHub(t)
+	hub.addFile("model-Q4_K_M.gguf", q4)
+	hub.addFile("model-Q8_0.gguf", q8)
+	hub.addFile("mmproj-model-f16.gguf", mmproj)
+
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ctx := t.Context()
+
+	setA := mustPull(t, ms, "hf:TestOrg/SharedEdge:Q4_K_M", PullOptions{IncludeVision: true})
+	setB := mustPull(t, ms, "hf:TestOrg/SharedEdge:Q8_0", PullOptions{IncludeVision: true})
+
+	modelDir, err := paths.ModelDir("TestOrg", "SharedEdge", hub.commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mmPath := filepath.Join(modelDir, "mmproj-model-f16.gguf")
+
+	// 1. Duplicate legacy shared member path should appear once in KeptSharedFiles.
+	origDigest := setA.SetDigest
+	for _, mem := range setA.Members {
+		if mem.RelativePath == "mmproj-model-f16.gguf" {
+			dup := mem
+			dup.Role = "aux"
+			setA.Members = append(setA.Members, dup)
+			break
+		}
+	}
+	dupDigest, err := store.ComputeSetDigest(setA.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setA.SetDigest = dupDigest
+	if err := ms.Stores().ModelInventory().Update(ctx, func(doc *store.ModelInventoryDoc) error {
+		delete(doc.Sets, origDigest)
+		doc.Sets[dupDigest] = setA
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resA, err := ms.Remove(ctx, dupDigest)
+	if err != nil {
+		t.Fatalf("Remove(dupDigest): %v", err)
+	}
+	if len(resA.KeptSharedFiles) != 1 || resA.KeptSharedFiles[0] != mmPath {
+		t.Fatalf("KeptSharedFiles = %v, want single [%s]", resA.KeptSharedFiles, mmPath)
+	}
+
+	// 2. Re-pull setA, delete the shared mmproj on disk, and verify Remove does
+	// not claim a missing file was kept.
+	setA2 := mustPull(t, ms, "hf:TestOrg/SharedEdge:Q4_K_M", PullOptions{IncludeVision: true})
+	if err := os.Remove(mmPath); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ms.PreviewRemoval(ctx, setA2.SetDigest)
+	if err != nil {
+		t.Fatalf("PreviewRemoval: %v", err)
+	}
+	for _, file := range plan.Files {
+		if file.RelativePath == "mmproj-model-f16.gguf" && file.Action != "missing" {
+			t.Fatalf("preview missing shared member: %+v", file)
+		}
+	}
+	resA2, err := ms.Remove(ctx, setA2.SetDigest)
+	if err != nil {
+		t.Fatalf("Remove(missing shared): %v", err)
+	}
+	if len(resA2.KeptSharedFiles) != 0 {
+		t.Fatalf("KeptSharedFiles = %v, want empty when shared file is missing", resA2.KeptSharedFiles)
+	}
+	if _, err := ms.Lookup(ctx, setB.SetDigest); err != nil {
+		t.Fatalf("setB should remain: %v", err)
 	}
 }

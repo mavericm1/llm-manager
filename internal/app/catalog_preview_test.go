@@ -1,0 +1,289 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mavericm1/llm-manager/internal/bench"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+type previewBackend struct {
+	*testAppBackend
+	verifications int
+}
+
+func (b *previewBackend) Installer() (*installer.Installer, error) {
+	b.verifications++
+	return b.inst, nil
+}
+
+func (b *previewBackend) activate(t *testing.T, version string) string {
+	t.Helper()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(version)))
+	in := store.EngineInstall{
+		Name: "llama.cpp", Variant: "cpu-generic", Digest: digest, Version: version + "-r1", UpstreamVersion: version,
+		RecipeRevision: 1, Adapter: "llama-server", AdapterVersion: 1, Executable: "llama-server",
+		ExecutableSHA256: digest, InstallDir: t.TempDir(), Origin: "registry", Backend: "cpu", Linkage: "fully-static",
+	}
+	path := filepath.Join(in.InstallDir, in.Executable)
+	if err := os.WriteFile(path, []byte(version), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		doc.Installs[digest] = in
+		doc.Pointers[in.Name+"/"+in.Variant] = store.EnginePointer{ActiveDigest: digest, PinnedDigest: digest}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func newPreviewFixture(t *testing.T) (*Service, *previewBackend, []store.DownloadableModel) {
+	t.Helper()
+	svc, base, set := newTestExternalService(t)
+	b := &previewBackend{testAppBackend: base}
+	idx, err := b.IndexClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.idx, b.idxHits = idx, 0
+	b.inst = &installer.Installer{Paths: b.paths, Stores: b.stores, Index: idx}
+	svc.Backend = b
+	ref := store.RefPrefixSetDigest + set.SetDigest
+	return svc, b, []store.DownloadableModel{
+		{ID: "first", HFRef: ref, EnginePolicy: "llama.cpp/cpu-generic", RouterExposed: true},
+		{ID: "second", HFRef: ref, EnginePolicy: "llama.cpp/cpu-generic"},
+	}
+}
+
+func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	var preview CatalogPreview
+	check := func(force bool, wantScans, wantVerifications int) {
+		t.Helper()
+		got, err := preview.Resolve(t.Context(), svc, b.models, items, force)
+		if err != nil || len(got) != len(items) {
+			t.Fatalf("preview: %v, %v", got, err)
+		}
+		for _, row := range got {
+			if !row.Provisioned || row.Version != "b10-r1" || !slices.Contains(row.Endpoints, "/v1/chat/completions") {
+				t.Fatalf("bad preview: %+v", row)
+			}
+		}
+		if len(preview.rows) != len(items) || len(preview.engines) != min(1, len(items)) || b.idxHits != wantScans || b.verifications != wantVerifications {
+			t.Fatalf("rows=%d engines=%d scans=%d verifications=%d", len(preview.rows), len(preview.engines), b.idxHits, b.verifications)
+		}
+	}
+	check(false, 1, 1)
+	header := preview.rows["first"].files[0].header
+	if header == nil || header != preview.rows["second"].files[0].header {
+		t.Fatal("two profiles read the same model header twice")
+	}
+	for i := range 50 {
+		items[0].RouterExposed = !items[0].RouterExposed
+		items[1].Description = fmt.Sprint(i)
+		check(false, 1, 1)
+	}
+	items[1].RuntimeOptions = map[string]any{"context_size": 512}
+	check(false, 2, 1)
+	if header != preview.rows["second"].files[0].header {
+		t.Fatal("runtime settings change reread unchanged model data")
+	}
+	items = items[1:]
+	check(false, 2, 1)
+	check(true, 3, 2)
+	if header == preview.rows["second"].files[0].header {
+		t.Fatal("explicit refresh reused old model data")
+	}
+	if row := svc.ResolveCatalogEntry(t.Context(), b.models, items[0]); !row.Provisioned || b.verifications != 3 {
+		t.Fatalf("normal resolution reused a display result: %+v", row)
+	}
+	items = nil
+	check(false, 4, 3)
+}
+
+func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	path := b.activate(t, "b10")
+	var preview CatalogPreview
+	check := func(version string) {
+		t.Helper()
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, row := range rows {
+			if row.Provisioned != (version != "") || row.Version != version {
+				t.Fatalf("row %d expected version %q, got %+v", i, version, row)
+			}
+		}
+	}
+	check("b10-r1")
+	if err := os.WriteFile(path, []byte("replacement"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	if len(preview.engines) != 0 || len(preview.rows) != 0 {
+		t.Fatal("retained results for a failed verification")
+	}
+	if err := os.WriteFile(path, []byte("b10"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check("b10-r1")
+	b.activate(t, "b11")
+	check("b11-r1")
+	if len(preview.engines) != 1 {
+		t.Fatal("retained the old engine")
+	}
+	header := preview.rows["first"].files[0].header
+	if err := b.stores.EngineList().Update(t.Context(), func(*store.EngineListDoc) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	check("b11-r1")
+	if b.verifications != 5 {
+		t.Fatalf("expected fresh verification after registry update, got %d total checks", b.verifications)
+	}
+	if header == nil || header != preview.rows["first"].files[0].header {
+		t.Fatal("a registry update should not invalidate model file metadata")
+	}
+}
+
+func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	items = items[:1]
+	items[0].EnginePolicy = "external:local"
+	bin := writeFakeExternalBinary(t, t.TempDir(), "bin", filepath.Join(t.TempDir(), "unused"))
+	cfg := config.ExternalEngineConfig{
+		Executable: bin, Formats: []string{"gguf"}, Backend: "cpu",
+		Args:         []string{"--host", "${HOST}", "--port", "${PORT}", "--model", "${MODEL_PATH}"},
+		Capabilities: config.ExternalCapabilitiesConfig{ChatCompletions: true},
+	}
+	svc.ExternalEnginesConfig = &config.ExternalEnginesConfig{Schema: config.ExternalEnginesSchemaVersion, Engines: map[string]config.ExternalEngineConfig{"local": cfg}}
+	var preview CatalogPreview
+	resolve := func() PreviewEntry {
+		t.Helper()
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows[0]
+	}
+	if row := resolve(); !slices.Contains(row.Endpoints, "/v1/chat/completions") {
+		t.Fatalf("initial: %+v", row)
+	}
+	cfg.Capabilities = config.ExternalCapabilitiesConfig{Embeddings: true}
+	svc.ExternalEnginesConfig.Engines["local"] = cfg
+	if row := resolve(); !slices.Contains(row.Endpoints, "/v1/embeddings") || slices.Contains(row.Endpoints, "/v1/chat/completions") {
+		t.Fatalf("after edit: %+v", row)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := preview.Resolve(ctx, svc, b.models, nil, true); !errors.Is(err, context.Canceled) || len(preview.rows) != 1 {
+		t.Fatalf("canceled preview discarded state: %v", err)
+	}
+	files := preview.rows[items[0].ID].files
+	if len(files) < 2 {
+		t.Fatalf("missing model dependency: %+v", files)
+	}
+	if err := os.Remove(files[len(files)-1].path); err != nil {
+		t.Fatal(err)
+	}
+	if row := resolve(); row.Provisioned {
+		t.Fatalf("missing model still usable: %+v", row)
+	}
+}
+
+func TestPreviewHeadersRecheckReplacedFilesAndLimitStrings(t *testing.T) {
+	h := make(previewHeaders)
+	path := endpointFixture(t, map[string]any{"general.architecture": "llama", "general.name": strings.Repeat("x", 4096)})
+	first, err := h.read(path)
+	if err != nil || first.Architecture != "llama" || h[path].header == nil || h[path].header.Name != "" {
+		t.Fatalf("missing header or retained unneeded name: %v", err)
+	}
+	fresh := endpointFixture(t, map[string]any{"general.architecture": "qwen3"})
+	if err := os.Rename(fresh, path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := h.read(path); err != nil || info.Architecture != "qwen3" {
+		t.Fatalf("replaced file still has old header: %v, %v", info, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.read(path); err == nil || len(h) != 0 {
+		t.Fatal("stale header retained after deletion")
+	}
+	unusual := endpointFixture(t, map[string]any{"general.architecture": strings.Repeat("a", 512)})
+	if _, err := h.read(unusual); err != nil || len(h) != 0 {
+		t.Fatalf("large metadata retained or rejected: %v", err)
+	}
+}
+
+func TestCatalogPreviewInvalidatesRetainedVariantAndBenchmarks(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+
+	// Retained registry variants have policy "<family>/<base>-<ver>" while
+	// EngineInstall.Variant stores "<base>" and EngineInventoryDoc.Pointers
+	// keys the retained variant name.
+	inv, err := b.stores.EngineInventory().Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retainedPolicy = "llama.cpp/cpu-generic-b10"
+	before := previewPolicy(svc, inv, retainedPolicy)
+	inv.Pointers[retainedPolicy] = store.EnginePointer{ActiveDigest: "deadbeef"}
+	afterPtr := previewPolicy(svc, inv, retainedPolicy)
+	if before == afterPtr {
+		t.Fatal("previewPolicy ignored retained variant pointer change")
+	}
+
+	// Benchmark file creation/updates must invalidate cached rows without
+	// forcing engine binary re-verification or re-parsing unchanged GGUF headers.
+	var preview CatalogPreview
+	if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil {
+		t.Fatal(err)
+	}
+	header := preview.rows["first"].files[0].header
+	if b.idxHits != 1 || b.verifications != 1 || header == nil {
+		t.Fatalf("initial: scans=%d verifications=%d header=%v", b.idxHits, b.verifications, header)
+	}
+	recordsPath := bench.NewStore(b.paths).RecordsPath()
+	if err := os.MkdirAll(filepath.Dir(recordsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordsPath, []byte(`{"schema":1,"records":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil {
+		t.Fatal(err)
+	}
+	if b.idxHits != 2 || b.verifications != 1 || preview.rows["first"].files[0].header != header {
+		t.Fatalf("after local bench update: scans=%d verifications=%d sameHeader=%v", b.idxHits, b.verifications, preview.rows["first"].files[0].header == header)
+	}
+	commPath := bench.NewCommunityStore(b.paths).Path()
+	if err := os.MkdirAll(filepath.Dir(commPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(commPath, []byte(`{"schema":1,"submissions":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil {
+		t.Fatal(err)
+	}
+	if b.idxHits != 3 || b.verifications != 1 || preview.rows["first"].files[0].header != header {
+		t.Fatalf("after community bench update: scans=%d verifications=%d sameHeader=%v", b.idxHits, b.verifications, preview.rows["first"].files[0].header == header)
+	}
+}

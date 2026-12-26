@@ -37,7 +37,9 @@ type CatalogRow struct {
 	// Model is the frozen catalog record.
 	Model store.DownloadableModel
 	// Engine and Version are resolved locally, never written into the policy.
-	Engine, Version       string
+	Engine, Version string
+	// Available routes are retained while hidden. Only show them for
+	// router-exposed entries, so a toggle needs no additional probe.
 	Endpoints, Operations []string
 	// Provisioned reports whether the model set and engine are locally
 	// available.
@@ -48,17 +50,17 @@ type CatalogRow struct {
 	Status string
 }
 
-// ListCatalog lists the catalog with live provisioning status.
+// ListCatalog explicitly rechecks the catalog with live provisioning status.
 func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
+	return s.listCatalog(ctx, true)
+}
+
+func (s *Service) listCatalog(ctx context.Context, force bool) ([]CatalogRow, error) {
 	doc, err := s.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tui: read downloadableModels: %w", err)
 	}
-	ids := make([]string, 0, len(doc.Models))
-	for id := range doc.Models {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+	ids := sortedCatalogIDs(doc)
 
 	models, err := s.ModelManager()
 	if err != nil {
@@ -69,7 +71,10 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 		items[i] = doc.Models[id]
 	}
 	extSnap, _ := s.ReloadExternalEnginesSnapshot()
-	entries := s.workloadsWithExternal(&extSnap).ResolveCatalogBatch(ctx, models, items)
+	entries, err := s.catalogPreview.Resolve(ctx, s.workloadsWithExternal(&extSnap), models, items, force)
+	if err != nil {
+		return nil, fmt.Errorf("tui: preview catalog: %w", err)
+	}
 	var installed map[string]bool
 	var active map[string]string
 	rows := make([]CatalogRow, 0, len(ids))
@@ -78,13 +83,8 @@ func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
 		entry := entries[i]
 		row.Provisioned = entry.Provisioned
 		if entry.Provisioned {
-			engine := entry.Workload.Engine
-			row.Engine = engine.Name + "/" + engine.Variant
-			row.Version = engine.Version
-			if m.RouterExposed {
-				row.Endpoints = entry.InferenceEndpoints()
-				row.Operations = entry.Operations()
-			}
+			row.Engine, row.Version = entry.Engine, entry.Version
+			row.Endpoints, row.Operations = entry.Endpoints, entry.Operations
 		} else if reason, ok := strings.CutPrefix(entry.ProvisionError, "engine for "+m.ID+": "); ok {
 			if installed == nil {
 				inv, err := s.Stores().EngineInventory().Read(ctx)
@@ -171,9 +171,10 @@ func (s *Service) RemoveCatalogEntry(ctx context.Context, id string) error {
 	})
 }
 
-// ToggleCatalogExposed flips the router-exposed flag of one entry.
-func (s *Service) ToggleCatalogExposed(ctx context.Context, id string) (bool, error) {
-	exposed := false
+// ToggleCatalogExposed flips the stored flag under the catalog lock and
+// returns the committed record, including its actual update timestamp.
+func (s *Service) ToggleCatalogExposed(ctx context.Context, id string) (store.DownloadableModel, error) {
+	var saved store.DownloadableModel
 	err := s.Stores().DownloadableModels().Update(ctx, func(d *store.DownloadableModelsDoc) error {
 		m, ok := d.Models[id]
 		if !ok {
@@ -182,13 +183,13 @@ func (s *Service) ToggleCatalogExposed(ctx context.Context, id string) (bool, er
 		m.RouterExposed = !m.RouterExposed
 		m.UpdatedAt = nowRFC3339()
 		d.Models[id] = m
-		exposed = m.RouterExposed
+		saved = m
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return store.DownloadableModel{}, err
 	}
-	return exposed, nil
+	return saved, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -606,7 +607,7 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 	}
 
 	extSnap, _ := s.ReloadExternalEnginesSnapshot()
-	engines, extAdapter, err := s.optimizeEngines(ctx, opts.Engine, opts.EngineBin, set, extSnap)
+	engines, extAdapter, err := s.workloadsWithExternal(&extSnap).OptimizeEngines(ctx, opts.Engine, opts.EngineBin, set)
 	if err != nil {
 		return bench.OptimizeReport{}, err
 	}
@@ -690,68 +691,6 @@ type optimizeProfileSet struct {
 	opts  adapters.RuntimeOptions
 }
 
-// optimizeEngines builds the engine side of the candidate matrix: one
-// --engine-bin binary, one explicitly selected external:<name> server, or
-// every installed managed engine (filtered by family). External engines are
-// NEVER included under "" / "auto".
-func (s *Service) optimizeEngines(
-	ctx context.Context,
-	engine, engineBin string,
-	set store.ModelSet,
-	extSnap config.ExternalEnginesConfig,
-) ([]adapters.EngineRef, *external.Adapter, error) {
-	if strings.TrimSpace(engineBin) != "" {
-		ref, err := workloads.ExternalEngineRef(strings.TrimSpace(engineBin))
-		if err != nil {
-			return nil, nil, err
-		}
-		return []adapters.EngineRef{ref}, nil, nil
-	}
-	if extName, isExt := config.ParseExternalEnginePolicy(engine); isExt {
-		ref, extAdapter, err := s.workloadsWithExternal(&extSnap).ResolveExternalEngine(ctx, extName)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !extAdapter.ExternalConfig().Capabilities.ChatCompletions {
-			return nil, nil, fmt.Errorf("tui: external engine %q does not declare chat_completions capability (required for optimize benchmarking)", extAdapter.EngineName())
-		}
-		if err := extAdapter.Capabilities(ref).CheckModel(ref.Name, set.Format, set.Metadata.Architecture); err != nil {
-			return nil, nil, err
-		}
-		return []adapters.EngineRef{ref}, extAdapter, nil
-	}
-	installed, err := s.ListInstalledEngines(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	family := strings.TrimSpace(engine)
-	if family == "auto" {
-		family = ""
-	}
-	var out []adapters.EngineRef
-	seen := map[string]bool{}
-	for _, v := range installed {
-		in := v.Install
-		if family != "" && in.Name != family {
-			continue
-		}
-		if seen[in.Name+"/"+in.Variant+"/"+in.Digest] {
-			continue
-		}
-		seen[in.Name+"/"+in.Variant+"/"+in.Digest] = true
-		ref, rerr := s.resolveInstalledExecutable(ctx, in.Digest)
-		if rerr != nil {
-			s.warn("warning: skip engine %s/%s: %v", in.Name, in.Variant, rerr)
-			continue
-		}
-		out = append(out, ref)
-	}
-	if len(out) == 0 {
-		return nil, nil, errors.New("tui: optimize found no eligible installed engine")
-	}
-	return out, nil, nil
-}
-
 // filterExternalOptimizeProfiles drops candidate profiles that request runtime
 // options the external engine's configured templates/optional_args cannot
 // represent, preventing unsupported flags from sweeping into guaranteed failures.
@@ -827,14 +766,6 @@ func externalAdapterSupportsOptions(ext *external.Adapter, opts adapters.Runtime
 		}
 	}
 	return true, ""
-}
-
-func (s *Service) resolveInstalledExecutable(ctx context.Context, digest string) (adapters.EngineRef, error) {
-	inst, err := s.Installer()
-	if err != nil {
-		return adapters.EngineRef{}, err
-	}
-	return inst.ResolveExecutable(ctx, digest)
 }
 
 // optimizeProfiles builds the profile side of the candidate matrix.

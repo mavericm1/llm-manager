@@ -155,7 +155,10 @@ func (s *Store) List(ctx context.Context, filter QueryFilter) ([]Record, error) 
 		return nil, err
 	}
 	out := make([]Record, 0, len(doc.Records))
-	for _, rec := range doc.Records {
+	// Several runs can finish in the same second. Start with the last
+	// append so the stable sort keeps the newest result for equal keys.
+	for i := len(doc.Records) - 1; i >= 0; i-- {
+		rec := doc.Records[i]
 		if filter.matches(rec) {
 			out = append(out, rec)
 		}
