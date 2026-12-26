@@ -189,6 +189,10 @@ func TestStreamOutcomeBoundaries(t *testing.T) {
 		name, body string
 		failed     bool
 	}{
+		{"initial BOM", "\ufeffdata: {\"error\":{}}\n\n", true},
+		{"initial BOM before event", "\ufeffevent: error\r\ndata: {}\r\n\r\n", true},
+		{"later BOM", ": ping\n\n\ufeffdata: {\"error\":{}}\n\n", false},
+		{"double BOM", "\ufeff\ufeffdata: {\"error\":{}}\n\n", false},
 		{"delta", "data: {\"choices\":[{\"delta\":{\"error\":true,\"content\":\"response.failed\"}}],\"error\":null}\n\ndata: [DONE]\n\n", false},
 		{"heartbeat", ": event: error\n\nevent: error\n\ndata: {}\n\n", false},
 		{"multiline", "data: {\r\ndata:  \"error\":{}\r\ndata: }\r\n\r\n", true},
