@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 func TestRemoveRejectsDirectoryInPlaceOfFile(t *testing.T) {
@@ -22,6 +24,18 @@ func TestRemoveRejectsDirectoryInPlaceOfFile(t *testing.T) {
 	}
 	if _, err := ms.Remove(t.Context(), set.SetDigest); err == nil {
 		t.Error("removed a directory in place of a model")
+	}
+	// Only a member with a recorded target qualifies for link-only
+	// cleanup. An origin alone must never authorize removing a directory.
+	if err := ms.stores.ModelInventory().Update(t.Context(), func(doc *store.ModelInventoryDoc) error {
+		set.Origin = store.OriginImportSymlink
+		doc.Sets[set.SetDigest] = set
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), set.SetDigest); err == nil {
+		t.Error("removed a directory for a member without a recorded symlink target")
 	}
 	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
 		t.Errorf("directory lost: %v", err)

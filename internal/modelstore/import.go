@@ -208,7 +208,7 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 	// weight hash alone would let a symlink replace an independent copy.
 	rev := "sha256-" + setDigest[:12]
 
-	doc, unlock, lerr := m.lockImport(ctx, setDigest, repo, rev)
+	doc, unlock, lerr := m.lockSetOwner(ctx, setDigest, ModelLockKey(LocalOrg, repo, rev))
 	if lerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, lerr)
 	}
@@ -567,10 +567,10 @@ func sanitizeRepoName(s string) string {
 	return out
 }
 
-// checkExistingImport validates a repeated import before reusing it.
-// Staging has already hashed each external target, but a managed link
-// may have been removed or redirected independently.
-func (m *Manager) checkExistingImport(ctx context.Context, set store.ModelSet) error {
+// checkPublishedFiles checks the published owner before reuse. A managed
+// copy needs a full hash. Link imports have already hashed each external
+// target during staging, but the managed link can change independently.
+func (m *Manager) checkPublishedFiles(ctx context.Context, set store.ModelSet) error {
 	base, err := m.baseDirFor(set)
 	if err != nil {
 		return err

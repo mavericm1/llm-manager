@@ -97,7 +97,7 @@ func (p PullProgress) OverallPhase() PullPhase {
 	return p.Phase
 }
 
-// withSetProgress is called after metadata probes. pullPlanned serializes
+// withSetProgress is called after metadata probes. pullRevision serializes
 // callbacks from parallel workers. Each file reports an absolute offset,
 // including any resumed prefix, so replace its previous contribution.
 func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) func(PullProgress) {
@@ -120,6 +120,11 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 			offsets[p.RelativePath] = offset
 		}
 		p.SetBytesTransferred = held
+		// Cross-repository reuse verifies a whole set without individual
+		// downloads. Its completion still accounts for every member.
+		if p.Phase == PullPhaseComplete && p.RelativePath == "" && p.MembersDone == len(members) && total > 0 {
+			p.SetBytesTransferred = total
+		}
 		p.SetTotalBytes = total
 		emit(p)
 	}
@@ -454,8 +459,10 @@ func (m *Manager) probeMissingMetadata(ctx context.Context, input string, plan *
 	return firstErr
 }
 
-// pullPlanned runs transaction steps 3–6 under the per-model flock.
-func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.MemberPlan, dests []string, emit func(PullProgress), label string) (store.ModelSet, error) {
+// pullRevision runs transaction steps 3–6 under the per-model flock.
+// A different owner is a candidate only. pullPlanned verifies it after
+// both locks have been released.
+func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.MemberPlan, dests []string, emit func(PullProgress), label string) (store.ModelSet, error) {
 	// Step 1 (cont.): acquire the per-model flock; released on EVERY exit
 	// path. It serializes Pull/Remove mutations of shared members.
 	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(plan.Org, plan.Repo, plan.ResolvedCommit))
@@ -761,6 +768,11 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: read inventory: %w", input, rerr)
 	}
 	if existing, ok := doc.Sets[setDigest]; ok {
+		if existing.BaseDir != set.BaseDir {
+			if err := m.discardDuplicate(doc, set, plan, missing); err != nil {
+				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: clean up duplicate: %w", input, err)
+			}
+		}
 		return existing, nil
 	}
 	emit(PullProgress{Phase: PullPhaseCommitting, MembersDone: done, MembersTotal: total})

@@ -42,11 +42,10 @@ func (m *Manager) lockPublication(ctx context.Context, digest string) (*ModelLoc
 	return acquireModelLock(ctx, m.paths.LocksDir(), "publish:"+digest)
 }
 
-// lockImport returns a snapshot read while holding the published model's
-// lock, or the proposed local lock if the digest is new. Recheck after
+// lockSetOwner returns a snapshot read while holding the published model's
+// lock, or the proposed revision lock if the digest is new. Recheck after
 // every wait: removal can change which revision owns the digest.
-func (m *Manager) lockImport(ctx context.Context, digest, repo, rev string) (*store.ModelInventoryDoc, func(), error) {
-	proposed := ModelLockKey(LocalOrg, repo, rev)
+func (m *Manager) lockSetOwner(ctx context.Context, digest, proposed string) (*store.ModelInventoryDoc, func(), error) {
 	key := proposed
 	for {
 		model, err := acquireModelLock(ctx, m.paths.LocksDir(), key)

@@ -46,6 +46,18 @@ func managedMemberPath(base, rel string) (string, error) {
 	return filepath.Join(dir, filepath.Base(rel)), nil
 }
 
+// otherMemberRefs counts only other sets in the same managed directory.
+// It works both before and after the selected set leaves the inventory.
+func otherMemberRefs(doc *store.ModelInventoryDoc, set store.ModelSet) map[string]int {
+	siblings := store.NewModelInventoryDoc()
+	for digest, other := range doc.Sets {
+		if digest != set.SetDigest && filepath.Clean(other.BaseDir) == filepath.Clean(set.BaseDir) {
+			siblings.Sets[digest] = other
+		}
+	}
+	return siblings.SharedMemberRefCounts()
+}
+
 // Remove deletes a model set lease-safely and shared-member-safely
 // (ARCHITECTURE.md §3: "removing one quant cannot remove a projector still
 // referenced by another. Reject removal of active sets"):
@@ -76,6 +88,11 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
 	}
 	defer lock.Unlock()
+	publication, err := m.lockPublication(ctx, set.SetDigest)
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+	}
+	defer publication.Unlock()
 
 	// Validate every path before changing either inventory. Missing files
 	// are allowed so a damaged installation can still be forgotten.
@@ -95,7 +112,8 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		if err != nil {
 			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
 		}
-		if !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 && set.Origin != store.OriginImportSymlink {
+		linkOnly := set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != ""
+		if !linkOnly && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
 			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %q is not a regular file or symlink", query, mem.RelativePath)
 		}
 	}
@@ -119,15 +137,7 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		}
 		removedSet = current
 		delete(doc.Sets, set.SetDigest)
-		// The store contract counts relative paths. Scope it to the
-		// directory being unlinked so unrelated snapshots never collide.
-		siblings := store.NewModelInventoryDoc()
-		for digest, other := range doc.Sets {
-			if filepath.Clean(other.BaseDir) == filepath.Clean(current.BaseDir) {
-				siblings.Sets[digest] = other
-			}
-		}
-		refCounts = siblings.SharedMemberRefCounts()
+		refCounts = otherMemberRefs(doc, current)
 		return nil
 	}); uerr != nil {
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, uerr)

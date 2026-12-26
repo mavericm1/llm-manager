@@ -26,10 +26,13 @@ where the time goes between accepting a request and delivering a token.
   If staging runs out of space, the importer rules out impossible matches
   using file names, roles and sizes. A repeat import verifies the existing
   copy or link before attaching aliases, even when the content is also
-  present under another name or from the Hub. Concurrent imports under four
-  names produced one copy with all four aliases. A new set still needs room
-  for all its files. A directory in place of a managed weight now blocks
-  removal before the inventory changes.
+  present under another name or from the Hub. With complete Hub metadata,
+  a pull can verify an existing copy before downloading. Two repositories
+  forced to finish the same download together left one usable copy. Cleanup
+  preserves shared projectors and requested companions. Concurrent imports
+  under four names produced one copy with all four aliases. A new set still
+  needs room for all its files. A directory in place of a managed weight now
+  blocks removal before the inventory changes.
 - **Serving.** A truncated request could reach parsing even when its body
   was shorter than the declared length. The router now fails the read and
   releases the reservation. A managed weight file with changed length is
@@ -67,7 +70,7 @@ nix develop --command go test ./internal/app -run '^$' \
 | `feat/catalog-preflight` | Will this public ID resolve locally and expose my client's required operation? | Uses the router resolver. Live inference and remote capacity need separate tests. |
 | `feat/offline-model-verification` | Did the files survive a backup, move or interrupted disk copy? | Compares against recorded local identity. Does no repairs. |
 | `feat/model-removal-preview` | Which aliases, links and files will I lose? | Reports logical bytes and live leases. Actual removal rechecks ownership. |
-| `feat/router-latency-metrics` | How much time goes to engine startup, admission, the first response bytes and streaming? | Prometheus histograms, JSON and dashboard means. First bytes may be SSE heartbeats. |
+| `feat/router-latency-metrics` | How much time goes to engine startup, admission, the first response bytes and streaming? | Prometheus histograms, JSON and dashboard means. Failed starts are separate. First bytes may be SSE heartbeats. |
 
 ## Next experiments, in order
 

@@ -72,7 +72,7 @@ func (m *Manager) reuseImport(ctx context.Context, doc *store.ModelInventoryDoc,
 	if !ok {
 		return store.ModelSet{}, false, mergeImportAliases(doc, &store.ModelSet{SetDigest: digest}, names)
 	}
-	if err := m.checkExistingImport(ctx, set); err != nil {
+	if err := m.checkPublishedFiles(ctx, set); err != nil {
 		return store.ModelSet{}, false, err
 	}
 	if len(names) > 0 {
