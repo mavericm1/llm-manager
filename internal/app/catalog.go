@@ -62,6 +62,7 @@ func (s *Service) PrepareServeCatalog(ctx context.Context) (*PreparedCatalog, er
 	}
 	batched := s.withBatch()
 	batched.batch.cacheOnly = true
+	batched.batch.retryHardware = true
 	rows, provisioned, err := batched.buildServeCatalog(ctx, models)
 	if err != nil {
 		return nil, err

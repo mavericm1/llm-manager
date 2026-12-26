@@ -67,6 +67,12 @@ check runs at most one Vulkan probe across all entries. It allows up to
 eight seconds for device enumeration. If the tool was missing, timed out
 or failed, fix the cause and reload the router to retry immediately.
 
+Reload also retries inconclusive CUDA, ROCm, SYCL or Metal checks when
+the corresponding engine backend is installed. An automatic policy can
+switch from a CPU fallback to the recovered GPU even when the number of
+ready models stays the same. A successful scan that found no devices is
+still a valid result.
+
 Each process reuses its hardware snapshot for ten seconds because it
 includes changing values such as free GPU memory. Expiry triggers no
 background work. The next workload lookup refreshes the snapshot. Reopening

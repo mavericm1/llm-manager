@@ -16,6 +16,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -226,6 +227,88 @@ func TestServeCatalogRetriesFailedVulkanButCachesSuccess(t *testing.T) {
 		}
 		if plan.Provisioned != len(items) || runner.calls != want {
 			t.Fatalf("pass %d: %d provisioned, %d probes, want %d and %d", i, plan.Provisioned, runner.calls, len(items), want)
+		}
+	}
+}
+
+type recoveringCUDARunner struct{ calls int }
+
+func (r *recoveringCUDARunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	if name != "nvidia-smi" {
+		return previewCPURunner{}.Run(ctx, name, args...)
+	}
+	r.calls++
+	if r.calls == 1 {
+		return nil, nil, context.DeadlineExceeded
+	}
+	return []byte("0, NVIDIA RTX 3090, 580.22, 8.6, 24576, 20480, GPU-001\n"), nil, nil
+}
+
+func TestCatalogRetriesAutoAfterCUDATimeout(t *testing.T) {
+	for _, mode := range []string{"preview", "router"} {
+		t.Run(mode, func(t *testing.T) {
+			svc, b, items := newPreviewFixture(t)
+			items[0].EnginePolicy = "auto"
+			b.activate(t, "b10")
+			host, err := svc.Prober.Detect(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.activateBackend(t, "b11", "cuda", "prebuilt-cuda", &store.CompatibilitySummary{
+				OS: host.OS, Arch: host.Arch, Backend: "cuda", Linkage: "fully-static", Formats: []string{"gguf"},
+				CUDA: &store.CudaInfo{ToolkitVersion: "12.8", MinDriverVersion: "570.0", SMTargets: []string{"86"}},
+			})
+			if err := b.stores.DownloadableModels().Update(t.Context(), func(doc *store.DownloadableModelsDoc) error {
+				doc.Models[items[0].ID] = items[0]
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runner := &recoveringCUDARunner{}
+			now := time.Now()
+			svc.Prober = &hwdetect.Prober{Runner: runner, ReadFile: os.ReadFile, Clock: func() time.Time { return now }}
+			var preview CatalogPreview
+			for i, want := range []string{"cpu-generic", "prebuilt-cuda", "prebuilt-cuda"} {
+				if mode == "router" {
+					plan, err := svc.PrepareServeCatalog(t.Context())
+					if err != nil || plan.Provisioned != 1 || plan.Entries[0].Workload.Engine.Variant != want {
+						t.Fatalf("reload %d: want %s, got %+v, %v", i, want, plan, err)
+					}
+				} else {
+					rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+					if err != nil || len(rows) != 2 || rows[0].Engine != "llama.cpp/"+want {
+						t.Fatalf("preview %d: want %s, got %+v, %v", i, want, rows, err)
+					}
+					if preview.FilesUnchanged(t.Context(), svc) != (i > 0) {
+						t.Fatalf("preview %d: only recovered rows should be reusable", i)
+					}
+				}
+				if runner.calls != min(i+1, 2) {
+					t.Fatalf("pass %d: expected one scan and at most one retry, got %d", i, runner.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestCatalogProbeIncompleteOnlyForInstalledBackends(t *testing.T) {
+	var host hwdetect.Snapshot
+	for backend, confidence := range map[string]*hwdetect.Confidence{
+		"cuda": &host.CUDA.Confidence, "rocm": &host.ROCM.Confidence,
+		"sycl": &host.SYCL.Confidence, "metal": &host.Metal.Confidence,
+	} {
+		inv := &store.EngineInventoryDoc{Installs: map[string]store.EngineInstall{"cpu": {Backend: "cpu"}}}
+		*confidence = hwdetect.ConfidenceUnknown
+		if catalogProbeIncomplete(host, inv) {
+			t.Fatalf("missing optional %s tools invalidated a CPU catalog", backend)
+		}
+		inv.Installs["gpu"] = store.EngineInstall{Backend: backend}
+		if !catalogProbeIncomplete(host, inv) {
+			t.Fatalf("ignored unknown %s capability", backend)
+		}
+		*confidence = hwdetect.ConfidenceVerified
+		if catalogProbeIncomplete(host, inv) {
+			t.Fatalf("verified absence of %s devices triggered another scan", backend)
 		}
 	}
 }

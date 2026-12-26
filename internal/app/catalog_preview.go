@@ -26,20 +26,20 @@ import (
 // CatalogPreview holds one TUI session's display results. It cannot supply
 // a workload to the router or a launch. Those always use fresh batches.
 type CatalogPreview struct {
-	mu          sync.Mutex
-	paths       config.Paths
-	channel     string
-	registry    os.FileInfo
-	provenance  map[string]os.FileInfo
-	localBench  os.FileInfo
-	commBench   os.FileInfo
-	inputs      map[string]os.FileInfo
-	catalog     [32]byte
-	selection   [32]byte
-	hardware    [32]byte
-	retryVulkan bool
-	rows        map[string]previewRow
-	engines     map[string]previewEngine
+	mu            sync.Mutex
+	paths         config.Paths
+	channel       string
+	registry      os.FileInfo
+	provenance    map[string]os.FileInfo
+	localBench    os.FileInfo
+	commBench     os.FileInfo
+	inputs        map[string]os.FileInfo
+	catalog       [32]byte
+	selection     [32]byte
+	hardware      [32]byte
+	retryHardware bool
+	rows          map[string]previewRow
+	engines       map[string]previewEngine
 }
 
 // PreviewEntry contains only what the catalog table and detail view show.
@@ -264,7 +264,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	}
 	if len(items) == 0 {
 		p.rows, p.engines, p.provenance, p.inputs = nil, nil, nil, nil
-		p.hardware, p.retryVulkan = [32]byte{}, false
+		p.hardware, p.retryHardware = [32]byte{}, false
 		return nil, nil
 	}
 	b := svc.withBatch()
@@ -301,6 +301,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	}
 	b.batch.inventory = inv
 	b.batch.forceHardware = force
+	b.batch.retryHardware = !cacheOnly && p.retryHardware
 	channel := b.ChannelOrDefault()
 	registry := track(b.Paths.EngineListPath())
 	localBench := track(bench.NewStore(b.Paths).RecordsPath())
@@ -308,19 +309,14 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	sameSession := !force && p.paths == b.Paths
 	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry) && p.provenanceUnchanged()
 	reuseRows := reuseEngines && samePreviewFile(p.localBench, localBench) && samePreviewFile(p.commBench, commBench)
-	if !force && !cacheOnly && p.retryVulkan {
-		b.Prober.InvalidateFailedVulkan()
-	}
 	if reuseRows && p.hardware != [32]byte{} {
 		// Pin the same host for cached and newly resolved rows. A recovered
 		// GPU may change auto selection without changing any file or count.
-		host, err := b.Prober.Detect(ctx)
+		host, err := b.selectionHardware(ctx, inv)
 		if err != nil {
 			return nil, err
 		}
-		b.batch.host = &host
-		b.batch.hwFingerprint = bench.HardwareFingerprint(host)
-		reuseRows = !p.retryVulkan && p.hardware == previewHardware(host)
+		reuseRows = !p.retryHardware && p.hardware == previewHardware(host)
 	}
 	// Separate unchanged executables from this scan's new checks. Those
 	// checks can include a failed verification for a previously cached ID.
@@ -431,11 +427,11 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		}
 	}
 	p.localBench, p.commBench = localBench, commBench
-	p.hardware, p.retryVulkan = [32]byte{}, false
+	p.hardware, p.retryHardware = [32]byte{}, false
 	if host := b.batch.host; host != nil {
 		p.hardware = previewHardware(*host)
-		p.retryVulkan = host.Vulkan.ProbeFailed()
-		if p.retryVulkan || p.hardware == [32]byte{} {
+		p.retryHardware = catalogProbeIncomplete(*host, inv)
+		if p.retryHardware || p.hardware == [32]byte{} {
 			inputs = nil
 		}
 	}

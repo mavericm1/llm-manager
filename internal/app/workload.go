@@ -88,6 +88,7 @@ type resolveBatch struct {
 	// The initial router pass must never wait on a cold imported file.
 	cacheOnly         bool
 	forceHardware     bool // explicit catalog refresh bypasses the shared prober TTL
+	retryHardware     bool // retry inconclusive GPU probes on catalog reload
 	models            *store.ModelInventoryDoc
 	modelsErr         error
 	inventory         *store.EngineInventoryDoc
@@ -781,6 +782,58 @@ func selectionCandidates(ctx context.Context, idx *index.Client, channel string,
 	return view, nil
 }
 
+// A fallback can be provisioned even when a GPU probe failed. Only retry
+// optional drivers for installed backends. Vulkan also supplies the TUI
+// badge, so a failed vulkaninfo is relevant before an engine is installed.
+func catalogProbeIncomplete(host hwdetect.Snapshot, inv *store.EngineInventoryDoc) bool {
+	if host.Vulkan.ProbeFailed() {
+		return true
+	}
+	for _, in := range inv.Installs {
+		var confidence hwdetect.Confidence
+		switch in.Backend {
+		case "cuda":
+			confidence = host.CUDA.Confidence
+		case "sycl":
+			confidence = host.SYCL.Confidence
+		case "rocm":
+			confidence = host.ROCM.Confidence
+		case "metal":
+			confidence = host.Metal.Confidence
+		}
+		if confidence == hwdetect.ConfidenceUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+// Pin one snapshot for the whole batch, including any reused preview rows.
+func (a *Service) selectionHardware(ctx context.Context, inv *store.EngineInventoryDoc) (hwdetect.Snapshot, error) {
+	b := a.batch
+	if b == nil {
+		return a.Prober.Detect(ctx)
+	}
+	if b.host != nil {
+		return *b.host, nil
+	}
+	fresh := b.forceHardware
+	if !fresh && b.retryHardware {
+		previous, ok := a.Prober.Latest()
+		fresh = ok && catalogProbeIncomplete(previous, inv)
+	}
+	detect := a.Prober.Detect
+	if fresh {
+		detect = a.Prober.DetectFresh
+	}
+	host, err := detect(ctx)
+	if err == nil {
+		b.host = &host
+		b.hwFingerprint = bench.HardwareFingerprint(host)
+	}
+	return host, err
+}
+
 func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled bool) (selection, error) {
 	channel := req.Channel
 	if channel == "" {
@@ -789,7 +842,6 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 	var (
 		inventory *store.EngineInventoryDoc
 		view      selectionView
-		host      hwdetect.Snapshot
 		err       error
 	)
 	if a.batch != nil && a.batch.inventory != nil {
@@ -846,22 +898,9 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		}
 	}
 
-	if a.batch != nil && a.batch.host != nil {
-		host = *a.batch.host
-	} else {
-		if a.batch != nil && a.batch.forceHardware {
-			host, err = a.Prober.DetectFresh(ctx)
-		} else {
-			host, err = a.Prober.Detect(ctx)
-		}
-		if err != nil {
-			return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
-		}
-		if a.batch != nil {
-			hcopy := host
-			a.batch.host = &hcopy
-			a.batch.hwFingerprint = bench.HardwareFingerprint(host)
-		}
+	host, err := a.selectionHardware(ctx, inventory)
+	if err != nil {
+		return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
 	}
 
 	family := req.EngineFamily
