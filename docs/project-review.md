@@ -31,8 +31,10 @@ where the time goes between accepting a request and delivering a token.
   forced to finish the same download together left one usable copy. Cleanup
   preserves shared projectors and requested companions. Concurrent imports
   under four names produced one copy with all four aliases. A new set still
-  needs room for all its files. A directory in place of a managed weight now
-  blocks removal before the inventory changes.
+  needs room for all its files. A failed multi-file import now removes
+  newly placed files after checking that no published set needs them.
+  Existing files and external targets survive cleanup. A directory in place
+  of a managed weight now blocks removal before the inventory changes.
 - **Serving.** A truncated request could reach parsing even when its body
   was shorter than the declared length. The router now fails the read and
   releases the reservation. A managed weight file with changed length is

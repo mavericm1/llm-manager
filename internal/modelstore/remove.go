@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -236,8 +237,8 @@ func (m *Manager) pruneEmptyDirs(roots []string) []string {
 	})
 	var pruned []string
 	for _, dir := range dirs {
-		// os.Remove succeeds only for an empty directory.
-		if err := os.Remove(dir); err == nil {
+		// A replaced parent must never be unlinked as a file or symlink.
+		if err := syscall.Rmdir(dir); err == nil {
 			pruned = append(pruned, dir)
 		}
 	}

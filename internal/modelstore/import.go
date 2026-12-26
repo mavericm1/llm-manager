@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/download"
@@ -226,10 +227,6 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, berr)
 	}
 
-	if err := stage.materialize(ctx, baseAbs); err != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, err)
-	}
-
 	now := nowRFC3339()
 	set := store.ModelSet{
 		SetDigest: setDigest,
@@ -248,7 +245,19 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 		CreatedAt:      now,
 		LastUsedAt:     now,
 	}
-	return m.publishImport(ctx, set, names)
+	var published store.ModelSet
+	err := stage.materialize(ctx, baseAbs)
+	if err != nil {
+		err = fmt.Errorf("modelstore: import %q: %w", repo, err)
+	} else {
+		published, err = m.publishImport(ctx, set, names)
+	}
+	if err != nil && len(stage.created) > 0 {
+		if cleanupErr := m.rollbackImport(ctx, set, stage.created); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("modelstore: incomplete import cleanup: %w", cleanupErr))
+		}
+	}
+	return published, err
 }
 
 // importStage records members in canonical order. Copy imports read each
@@ -260,7 +269,8 @@ type importStage struct {
 	origin       string
 	members      []store.FileMember
 	destinations map[string]bool
-	spaceErr     error // insufficient staging space permits verified reuse only
+	created      map[string]os.FileInfo // only files placed by this import
+	spaceErr     error                  // insufficient staging space permits verified reuse only
 	copySizes    map[copyMemberSize]bool
 }
 
@@ -366,6 +376,7 @@ func (s *importStage) add(ctx context.Context, role, rel, src string) error {
 // materialize runs under the model lock once the set digest is known.
 func (s *importStage) materialize(ctx context.Context, base string) error {
 	dirs := make(map[string]bool)
+	s.created = make(map[string]os.FileInfo)
 	for i, mem := range s.members {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -381,13 +392,37 @@ func (s *importStage) materialize(ctx context.Context, base string) error {
 			}
 			dirs[dir] = true
 		}
-		if s.origin == store.OriginImportCopy {
-			if err := promoteStagedCopy(ctx, s.stagedPath(i), dest, mem); err != nil {
-				return err
-			}
-		} else if err := createImportLink(dest, mem); err != nil {
+		exists, err := existingImportMember(ctx, dest, mem)
+		if err != nil {
 			return err
 		}
+		if exists {
+			continue
+		}
+		if s.origin == store.OriginImportCopy {
+			staged := s.stagedPath(i)
+			// Record the inode while it is still in our private directory.
+			fi, err := os.Lstat(staged)
+			if err != nil {
+				return fmt.Errorf("stat staged copy %s: %w", staged, err)
+			}
+			if err := os.Rename(staged, dest); err != nil {
+				return fmt.Errorf("promote staged copy %s: %w", dest, err)
+			}
+			s.created[mem.RelativePath] = fi
+			continue
+		}
+		if err := os.Symlink(mem.SymlinkTarget, dest); err != nil {
+			return fmt.Errorf("create symlink %s: %w", dest, err)
+		}
+		fi, err := os.Lstat(dest)
+		if err != nil {
+			return fmt.Errorf("stat new member %s: %w", dest, err)
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("managed link %s was replaced during import", dest)
+		}
+		s.created[mem.RelativePath] = fi
 	}
 	for dir := range dirs {
 		if err := fsyncDir(dir); err != nil {
@@ -397,22 +432,30 @@ func (s *importStage) materialize(ctx context.Context, base string) error {
 	return nil
 }
 
-func createImportLink(dest string, mem store.FileMember) error {
-	// Symlink mode: create (or refresh) the managed symlink.
-	if fi, serr := os.Lstat(dest); serr == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			if cur, rerr := os.Readlink(dest); rerr == nil && cur == mem.SymlinkTarget {
-				return nil // already the managed link to the canonical target
-			}
+// An earlier import may already have placed an identical file. Reuse it
+// without taking ownership of it for rollback.
+func existingImportMember(ctx context.Context, dest string, mem store.FileMember) (bool, error) {
+	fi, err := os.Lstat(dest)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stat %s: %w", dest, err)
+	}
+	if mem.SymlinkTarget != "" {
+		if target, err := os.Readlink(dest); err == nil && target == mem.SymlinkTarget {
+			return true, nil
 		}
-		return fmt.Errorf("managed path %s already exists with different content", dest)
-	} else if !errors.Is(serr, os.ErrNotExist) {
-		return fmt.Errorf("stat %s: %w", dest, serr)
+	} else if fi.Mode().IsRegular() && fi.Size() == mem.Size {
+		sha, size, err := hashFileCtx(ctx, dest)
+		if err != nil {
+			return false, fmt.Errorf("hash existing %q: %w", dest, err)
+		}
+		if sha == mem.SHA256 && size == mem.Size {
+			return true, nil
+		}
 	}
-	if err := os.Symlink(mem.SymlinkTarget, dest); err != nil {
-		return fmt.Errorf("create symlink %s -> %s: %w", dest, mem.SymlinkTarget, err)
-	}
-	return nil
+	return false, fmt.Errorf("managed path %s already exists with different content", dest)
 }
 
 // stageCopyAndHash streams src into dest (inside a staging directory on the
@@ -480,27 +523,49 @@ func stageCopyAndHash(ctx context.Context, src, dest string) (string, int64, err
 	return hex.EncodeToString(h.Sum(nil)), total, nil
 }
 
-// promoteStagedCopy atomically renames a pre-hashed, fsynced staged file into
-// dest, reusing an identical already-present managed copy idempotently.
-func promoteStagedCopy(ctx context.Context, staged, dest string, mem store.FileMember) error {
-	if fi, serr := os.Lstat(dest); serr == nil {
-		if fi.Mode().IsRegular() {
-			sha, size, herr := hashFileCtx(ctx, dest)
-			if herr != nil {
-				return fmt.Errorf("hash existing %q: %w", dest, herr)
-			}
-			if sha == mem.SHA256 && size == mem.Size {
-				_ = os.Remove(staged)
-				return nil
-			}
+// rollbackImport runs before the revision and publication locks are released.
+// A failed directory fsync can follow a successful inventory rename. Re-read
+// the inventory even after cancellation, and keep the files if in doubt.
+func (m *Manager) rollbackImport(ctx context.Context, set store.ModelSet, created map[string]os.FileInfo) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	doc, err := m.stores.ModelInventory().Read(cleanup)
+	if err != nil {
+		return err
+	}
+	if _, published := doc.Sets[set.SetDigest]; published {
+		return nil
+	}
+	base, err := m.baseDirFor(set)
+	if err != nil {
+		return err
+	}
+	refs := otherMemberRefs(doc, set)
+	var roots []string
+	for rel, original := range created {
+		if refs[rel] > 0 {
+			continue
 		}
-		return fmt.Errorf("managed path %s already exists with different content", dest)
-	} else if !errors.Is(serr, os.ErrNotExist) {
-		return fmt.Errorf("stat %s: %w", dest, serr)
+		path, err := managedMemberPath(base, rel)
+		if err != nil {
+			return err
+		}
+		current, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(original, current) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		roots = append(roots, filepath.Dir(path))
 	}
-	if err := os.Rename(staged, dest); err != nil {
-		return fmt.Errorf("promote staged copy %s -> %s: %w", staged, dest, err)
-	}
+	m.pruneEmptyDirs(roots)
 	return nil
 }
 
