@@ -39,16 +39,7 @@ func (s *streamOutcome) observe(p []byte) {
 				continue
 			}
 		}
-		nl := bytes.IndexByte(p, '\n')
-		seg := p
-		if nl >= 0 {
-			seg = p[:nl]
-		}
-		cr := bytes.IndexByte(seg, '\r')
-		idx := nl
-		if cr >= 0 {
-			idx = cr
-		}
+		idx := bytes.IndexAny(p, "\r\n")
 		if idx < 0 {
 			s.appendLineChunk(p)
 			return

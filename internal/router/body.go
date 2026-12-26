@@ -12,7 +12,17 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
+
+// permissiveJSONOpts matches encoding/json RFC 8259 tolerance (allowing
+// duplicate object keys and escaped unpaired surrogates) and disables
+// jsontext's internal object-namespace tracking so pooled decoders retain no
+// per-object key maps across resets.
+var permissiveJSONOpts = []jsontext.Options{
+	jsontext.AllowDuplicateNames(true),
+	jsontext.AllowInvalidUTF8(true),
+}
 
 type pooledJSONDecoder struct {
 	buf bytes.Buffer
@@ -22,7 +32,7 @@ type pooledJSONDecoder struct {
 var jsonDecoderPool = sync.Pool{
 	New: func() any {
 		p := &pooledJSONDecoder{}
-		p.dec = jsontext.NewDecoder(&p.buf)
+		p.dec = jsontext.NewDecoder(&p.buf, permissiveJSONOpts...)
 		return p
 	},
 }
@@ -32,7 +42,7 @@ func (p *pooledJSONDecoder) reset(data []byte) {
 	// without allocating, enabling jsontext.Decoder's zero-copy *bytes.Buffer
 	// fast path. Calling reset(nil) on release drops all references to data.
 	p.buf = *bytes.NewBuffer(data)
-	p.dec.Reset(&p.buf)
+	p.dec.Reset(&p.buf, permissiveJSONOpts...)
 }
 
 func acquireJSONDecoder(data []byte) *pooledJSONDecoder {
@@ -265,6 +275,9 @@ var ErrModelMissing = errors.New(`router: request body must carry a top-level st
 // missing, empty, or non-string top-level "model" fields return ErrModelMissing;
 // non-object or syntactically invalid JSON returns errInvalidFields.
 func extractModel(body []byte) (modelSpan, error) {
+	if !utf8.Valid(body) {
+		return modelSpan{}, errInvalidFields
+	}
 	p := acquireJSONDecoder(body)
 	defer releaseJSONDecoder(p)
 	dec := p.dec

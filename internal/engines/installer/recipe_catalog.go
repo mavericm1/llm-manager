@@ -185,8 +185,8 @@ func DiscoverRecipes(fsys fs.FS, root string) ([]RecipeEntry, error) {
 	if strings.TrimSpace(root) == "" {
 		root = "."
 	}
-	if efs, ok := fsys.(embed.FS); ok {
-		key := embeddedRecipeCacheKey{fsys: efs, root: path.Clean(root)}
+	if efs, ok := fsys.(embed.FS); ok && fs.ValidPath(root) {
+		key := embeddedRecipeCacheKey{fsys: efs, root: root}
 		embeddedRecipeCacheMu.RLock()
 		cached, hit := embeddedRecipeCache[key]
 		embeddedRecipeCacheMu.RUnlock()

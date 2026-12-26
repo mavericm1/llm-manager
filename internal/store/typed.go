@@ -13,12 +13,17 @@ import (
 	"github.com/mavericm1/llm-manager/internal/config"
 )
 
-var schemaKeyLit = []byte(`"schema"`)
+var (
+	schemaKeyLit     = []byte(`"schema"`)
+	schemaUnicodeEsc = []byte(`\u`)
+	schemaLongSUTF8  = []byte("\xc5\xbf") // U+017F ('ſ'), only non-ASCII rune equal-folding to "schema"
+)
 
 // hasUniqueLeadingSchemaOne reports whether data begins with a JSON object
 // whose first key is literally "schema" with integer value 1, followed by
-// ',' or '}', and contains no subsequent "schema" substring (so no duplicate
-// top-level "schema" key can override it). It does NOT validate the rest of
+// ',' or '}', and whose remainder cannot contain any other key that
+// encoding/json would match to `json:"schema"` (exact, case-insensitive ASCII,
+// Unicode long-s U+017F, or \uXXXX-escaped). It does NOT validate the rest of
 // the JSON document; callers either run json.Valid or full json.Decoder.Decode.
 func hasUniqueLeadingSchemaOne(data []byte) bool {
 	i, n := 0, len(data)
@@ -56,7 +61,24 @@ func hasUniqueLeadingSchemaOne(data []byte) bool {
 	if i >= n || (data[i] != ',' && data[i] != '}') {
 		return false
 	}
-	return !bytes.Contains(data[i:], schemaKeyLit)
+	return !containsPossibleSchemaKey(data[i:])
+}
+
+func containsPossibleSchemaKey(rest []byte) bool {
+	if bytes.Contains(rest, schemaUnicodeEsc) || bytes.Contains(rest, schemaLongSUTF8) {
+		return true
+	}
+	for i := 0; i+6 <= len(rest); i++ {
+		if (rest[i]|0x20) == 's' &&
+			(rest[i+1]|0x20) == 'c' &&
+			(rest[i+2]|0x20) == 'h' &&
+			(rest[i+3]|0x20) == 'e' &&
+			(rest[i+4]|0x20) == 'm' &&
+			(rest[i+5]|0x20) == 'a' {
+			return true
+		}
+	}
+	return false
 }
 
 // Store is the typed, deadlock-free wrapper around one schema-versioned

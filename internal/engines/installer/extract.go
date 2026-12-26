@@ -58,7 +58,14 @@ var (
 			return bufio.NewReaderSize(nil, extractBufSize)
 		},
 	}
-	extractZstdPool sync.Pool
+)
+
+// writerOnly and readerOnly hide *os.File's io.ReaderFrom / io.WriterTo so
+// io.CopyBuffer actually uses the supplied 256 KiB pooled buffer when the
+// opposite endpoint is a non-file stream (tar/zip reader or sha256.Hash).
+type (
+	writerOnly struct{ io.Writer }
+	readerOnly struct{ io.Reader }
 )
 
 func getBufferedReader(r io.Reader) (*bufio.Reader, func()) {
@@ -68,36 +75,6 @@ func getBufferedReader(r io.Reader) (*bufio.Reader, func()) {
 		br.Reset(nil)
 		extractReaderPool.Put(br)
 	}
-}
-
-func acquireZstdDecoder(r io.Reader) (*zstd.Decoder, func(), error) {
-	if pooled := extractZstdPool.Get(); pooled != nil {
-		zr := pooled.(*zstd.Decoder)
-		if err := zr.Reset(r); err != nil {
-			zr.Close()
-			return nil, nil, err
-		}
-		return zr, func() {
-			if err := zr.Reset(nil); err == nil {
-				extractZstdPool.Put(zr)
-			} else {
-				zr.Close()
-			}
-		}, nil
-	}
-	// Single-goroutine decoder avoids allocating GOMAXPROCS decode windows
-	// (~10 MiB on 32-thread CPUs) per archive extraction.
-	zr, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
-	if err != nil {
-		return nil, nil, err
-	}
-	return zr, func() {
-		if err := zr.Reset(nil); err == nil {
-			extractZstdPool.Put(zr)
-		} else {
-			zr.Close()
-		}
-	}, nil
 }
 
 // Archive formats supported by the registry (registry-schema.md §4.4).
@@ -223,11 +200,13 @@ func Extract(ctx context.Context, format, archivePath, destDir, rawTargetName st
 		defer func() { _ = f.Close() }()
 		br, releaseBR := getBufferedReader(f)
 		defer releaseBR()
-		zr, releaseZR, err := acquireZstdDecoder(br)
+		// Single-goroutine decoder avoids allocating GOMAXPROCS decode windows
+		// while releasing the window immediately on Close (no pool retention).
+		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			return fmt.Errorf("installer: zstd reader for %s: %w", archivePath, err)
 		}
-		defer releaseZR()
+		defer zr.Close()
 		return extractTar(ctx, tar.NewReader(zr), destDir, limits)
 	case FormatTarGz:
 		f, err := os.Open(archivePath)
@@ -413,9 +392,7 @@ func extractRaw(archivePath, destDir, rawTargetName string, limits ExtractLimits
 		return fmt.Errorf("installer: create raw target %s: %w", target, err)
 	}
 	defer func() { _ = dst.Close() }()
-	bufp := extractCopyBufPool.Get().(*[]byte)
-	n, err := io.CopyBuffer(dst, io.LimitReader(src, limits.MaxFileBytes+1), *bufp)
-	extractCopyBufPool.Put(bufp)
+	n, err := io.Copy(dst, io.LimitReader(src, limits.MaxFileBytes+1))
 	if err != nil {
 		return fmt.Errorf("installer: copy raw asset: %w", err)
 	}
@@ -552,7 +529,7 @@ func (s *extractState) writeFile(name string, r io.Reader, declaredSize int64) e
 	}
 	defer func() { _ = dst.Close() }()
 	bufp := extractCopyBufPool.Get().(*[]byte)
-	n, err := io.CopyBuffer(dst, io.LimitReader(r, bound+1), *bufp)
+	n, err := io.CopyBuffer(writerOnly{dst}, io.LimitReader(r, bound+1), *bufp)
 	extractCopyBufPool.Put(bufp)
 	if err != nil {
 		_ = dst.Close()

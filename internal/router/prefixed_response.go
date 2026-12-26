@@ -157,20 +157,26 @@ func rewriteModelInJSON(data, quotedPublicID []byte, nestedKey string) ([]byte, 
 	if !bytes.Contains(data, modelKeyNeedle) && !bytes.Contains(data, sseUnicodeEscNeedle) {
 		return data, false
 	}
-	p := acquireJSONDecoder(data)
-	defer releaseJSONDecoder(p)
+	dec := jsontext.NewDecoder(bytes.NewBuffer(data))
 	var spans [][2]int
-	out, _, changed := rewriteModelInJSONWithBuffers(p.dec, data, quotedPublicID, nestedKey, spans, nil)
-	return out, changed
+	out, _, changed := rewriteModelInJSONWithBuffers(dec, data, quotedPublicID, nestedKey, spans, nil)
+	if !changed {
+		return data, false
+	}
+	return out, true
 }
 
+// rewriteModelInJSONWithBuffers rewrites model spans into dst and returns
+// (nextDst, nextSpans, changed). When changed is false, nextDst is always
+// the caller's original dst (never aliasing data) so callers can reuse dst
+// across events without corrupting their input buffer.
 func rewriteModelInJSONWithBuffers(dec *jsontext.Decoder, data, quotedPublicID []byte, nestedKey string, spans [][2]int, dst []byte) ([]byte, [][2]int, bool) {
 	spans = spans[:0]
 	if !modelSpans(dec, nestedKey, &spans) || dec.PeekKind() != 0 || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
-		return data, spans, false
+		return dst, spans, false
 	}
 	if len(spans) == 0 {
-		return data, spans, false
+		return dst, spans, false
 	}
 	changed := false
 	delta := 0
@@ -181,7 +187,7 @@ func rewriteModelInJSONWithBuffers(dec *jsontext.Decoder, data, quotedPublicID [
 		delta += len(quotedPublicID) - (sp[1] - sp[0])
 	}
 	if !changed {
-		return data, spans, false
+		return dst, spans, false
 	}
 	need := len(data) + delta
 	if cap(dst) < need {
@@ -248,15 +254,16 @@ type sseModelRewriter struct {
 	passthrough, partialLine bool
 	closed                   bool
 
-	// Reusable per-stream scratch buffers and JSON decoder to avoid
-	// allocating on every SSE event.
+	// Reusable per-stream scratch buffers and strict JSON decoder to avoid
+	// allocating on every SSE event without retaining decoder state globally.
 	eventBuf     []byte
 	joinedBuf    []byte
 	rewrittenBuf []byte
 	outBuf       []byte
 	fieldsBuf    [][2]int
 	spansBuf     [][2]int
-	dec          *pooledJSONDecoder
+	decBuf       bytes.Buffer
+	dec          *jsontext.Decoder
 }
 
 func newSSEModelRewriter(src io.ReadCloser, quoted []byte, nestedKey string, limit int) *sseModelRewriter {
@@ -280,7 +287,7 @@ func (r *sseModelRewriter) Close() error {
 			r.src = nil
 		}
 		if r.dec != nil {
-			releaseJSONDecoder(r.dec)
+			r.decBuf = bytes.Buffer{}
 			r.dec = nil
 		}
 	}
@@ -382,14 +389,15 @@ func (r *sseModelRewriter) rewriteEvent(event []byte) []byte {
 	if len(fields) == 0 {
 		return event
 	}
+	r.decBuf = *bytes.NewBuffer(joined)
 	if r.dec == nil {
-		r.dec = acquireJSONDecoder(joined)
+		r.dec = jsontext.NewDecoder(&r.decBuf)
 	} else {
-		r.dec.reset(joined)
+		r.dec.Reset(&r.decBuf)
 	}
 	var changed bool
 	r.rewrittenBuf, r.spansBuf, changed = rewriteModelInJSONWithBuffers(
-		r.dec.dec, joined, r.quotedPublicID, r.nestedKey, r.spansBuf, r.rewrittenBuf,
+		r.dec, joined, r.quotedPublicID, r.nestedKey, r.spansBuf, r.rewrittenBuf,
 	)
 	if !changed {
 		return event

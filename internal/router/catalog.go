@@ -9,6 +9,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // ModelStatus is the availability status a catalog entry reports on
@@ -94,10 +95,17 @@ type CatalogEntry struct {
 	HostOverheadBytes uint64
 }
 
+type clusterDigestEntry struct {
+	setDigest string
+	format    string
+	members   []store.FileMember
+	digest    string
+}
+
 type catalogSnapshot struct {
 	entries          map[string]CatalogEntry
 	ordered          []CatalogEntry
-	clusterDigests   map[string]string
+	clusterDigests   map[string]clusterDigestEntry
 	provisionedCount int
 }
 
@@ -141,7 +149,7 @@ func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
 func (c *Catalog) Replace(entries ...CatalogEntry) error {
 	next := make(map[string]CatalogEntry, len(entries))
 	ordered := make([]CatalogEntry, 0, len(entries))
-	digests := make(map[string]string, len(entries))
+	digests := make(map[string]clusterDigestEntry, len(entries))
 	provisioned := 0
 	for i := range entries {
 		e := entries[i]
@@ -154,12 +162,21 @@ func (c *Catalog) Replace(entries ...CatalogEntry) error {
 		if e.Workload.ID == "" {
 			return fmt.Errorf("router: catalog entry %q has no workload", e.PublicID)
 		}
+		// Isolate snapshot Members from caller-side mutations, and retain a
+		// separate private copy for cluster-digest validation so even in-place
+		// edits to Get/List results cannot return a stale cached digest.
+		e.Workload.ModelSet.Members = slices.Clone(e.Workload.ModelSet.Members)
 		next[e.PublicID] = e
 		ordered = append(ordered, e)
 		if e.Provisioned {
 			provisioned++
 		}
-		digests[e.PublicID] = clusterDigest(e.Workload)
+		digests[e.PublicID] = clusterDigestEntry{
+			setDigest: e.Workload.ModelSet.SetDigest,
+			format:    e.Workload.ModelSet.Format,
+			members:   slices.Clone(e.Workload.ModelSet.Members),
+			digest:    clusterDigest(e.Workload),
+		}
 	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].PublicID < ordered[j].PublicID })
 	c.snap.Store(&catalogSnapshot{
@@ -191,16 +208,15 @@ func (c *Catalog) counts() (total, provisioned int) {
 }
 
 // clusterDigestFor returns the precomputed portable content digest for e when
-// it matches the current catalog snapshot, falling back to clusterDigest.
+// its digest inputs match the immutable snapshot copy, falling back to
+// recomputing clusterDigest otherwise.
 func (c *Catalog) clusterDigestFor(e CatalogEntry) string {
 	if snap := c.snap.Load(); snap != nil {
-		if cached, ok := snap.entries[e.PublicID]; ok &&
-			cached.Workload.ModelSet.SetDigest == e.Workload.ModelSet.SetDigest &&
-			cached.Workload.ModelSet.Format == e.Workload.ModelSet.Format &&
-			len(cached.Workload.ModelSet.Members) == len(e.Workload.ModelSet.Members) {
-			if d, ok := snap.clusterDigests[e.PublicID]; ok {
-				return d
-			}
+		if cached, ok := snap.clusterDigests[e.PublicID]; ok &&
+			cached.setDigest == e.Workload.ModelSet.SetDigest &&
+			cached.format == e.Workload.ModelSet.Format &&
+			slices.Equal(cached.members, e.Workload.ModelSet.Members) {
+			return cached.digest
 		}
 	}
 	return clusterDigest(e.Workload)

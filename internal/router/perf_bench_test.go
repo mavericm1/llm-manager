@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -76,6 +77,7 @@ type benchHandle struct {
 	workload adapters.Workload
 	endpoint string
 	waitCh   chan adapters.ExitResult
+	stopOnce sync.Once
 }
 
 func (h *benchHandle) ID() string                       { return h.id }
@@ -87,7 +89,12 @@ func (h *benchHandle) State() adapters.InstanceState    { return adapters.StateR
 func (h *benchHandle) Wait() <-chan adapters.ExitResult { return h.waitCh }
 func (h *benchHandle) LogPath() string                  { return "" }
 func (h *benchHandle) LogTail(int) string               { return "" }
-func (h *benchHandle) Stop(context.Context) error       { return nil }
+func (h *benchHandle) Stop(context.Context) error {
+	h.stopOnce.Do(func() {
+		h.waitCh <- adapters.ExitResult{Intentional: true}
+	})
+	return nil
+}
 
 type benchLoader struct {
 	startFn func(context.Context, adapters.Workload) (adapters.ProcessHandle, error)
@@ -148,14 +155,28 @@ func BenchmarkStreamOutcomeObserve(b *testing.B) {
 
 func BenchmarkSSEModelRewriter(b *testing.B) {
 	var sb strings.Builder
-	for i := range 50 {
+	// Start with an already-prefixed event so unchanged -> changed buffer
+	// reuse is exercised alongside steady-state rewriting.
+	sb.WriteString("data: {\"id\":\"chatcmpl-0\",\"object\":\"chat.completion.chunk\",\"model\":\"worker-a/local-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"init \"}}]}\n\n")
+	for i := 1; i < 50; i++ {
 		fmt.Fprintf(&sb, "data: {\"id\":\"chatcmpl-%d\",\"object\":\"chat.completion.chunk\",\"model\":\"local-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"token %d \"}}]}\n\n", i, i)
 	}
 	sb.WriteString("data: [DONE]\n\n")
 	raw := []byte(sb.String())
 	quoted := []byte(`"worker-a/local-model"`)
-	scratch := make([]byte, 4096)
 
+	// Verify correctness once before timing so corruption fails loudly.
+	checkRW := newSSEModelRewriter(io.NopCloser(bytes.NewReader(raw)), quoted, "", defaultMaxPrefixedSSEEventBytes)
+	verified, err := io.ReadAll(checkRW)
+	_ = checkRW.Close()
+	if err != nil {
+		b.Fatalf("verify SSE rewrite: %v", err)
+	}
+	if bytes.Contains(verified, []byte(`"model":"local-model"`)) || bytes.Count(verified, quoted) != 50 {
+		b.Fatalf("unexpected SSE rewrite output: count=%d", bytes.Count(verified, quoted))
+	}
+
+	scratch := make([]byte, 4096)
 	b.SetBytes(int64(len(raw)))
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -185,7 +206,11 @@ func BenchmarkLocalState50Models(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer func() { _ = rt.Close(context.Background()) }()
+	b.Cleanup(func() {
+		if err := rt.Close(context.Background()); err != nil {
+			b.Errorf("router close: %v", err)
+		}
+	})
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -231,7 +256,11 @@ func BenchmarkProxyChat(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer func() { _ = rt.Close(context.Background()) }()
+	b.Cleanup(func() {
+		if err := rt.Close(context.Background()); err != nil {
+			b.Errorf("router close: %v", err)
+		}
+	})
 
 	payload := []byte(`{"model":"bench-model","messages":[{"role":"user","content":"hi"}]}`)
 	// Warm up cold load before measuring steady-state proxy performance.

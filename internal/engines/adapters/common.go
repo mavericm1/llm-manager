@@ -56,8 +56,7 @@ const (
 )
 
 var (
-	defaultHTTPClient = &http.Client{Timeout: 5 * time.Second}
-	noRedirectPolicy  = func(*http.Request, []*http.Request) error {
+	noRedirectPolicy = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
 	defaultHealthClient = &http.Client{
@@ -71,7 +70,7 @@ func DefaultHTTPClient(client *http.Client) *http.Client {
 	if client != nil {
 		return client
 	}
-	return defaultHTTPClient
+	return &http.Client{Timeout: 5 * time.Second}
 }
 
 // RegisterAdapter validates non-nil receiver/registry and registers a.
@@ -177,7 +176,7 @@ func ProbeHealth(
 		}
 	}
 	var client *http.Client
-	if baseClient == nil || baseClient == defaultHTTPClient {
+	if baseClient == nil {
 		client = defaultHealthClient
 	} else {
 		cp := *baseClient

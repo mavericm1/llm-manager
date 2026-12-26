@@ -408,3 +408,33 @@ func TestHelperProcess(t *testing.T) {
 	// Exit without running the rest of the test binary's tests.
 	os.Exit(0)
 }
+
+func TestCheckSchemaBytesRejectsCaseAndEscapedOverrides(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase_override", `{"schema":1,"SCHEMA":2}`},
+		{"mixedcase_string_override", `{"schema":1,"Schema":"1"}`},
+		{"unicode_escape_null_override", `{"schema":1,"sch\u0065ma":null}`},
+		{"unicode_escape_v2_override", `{"schema":1,"sch\u0065ma":2}`},
+		{"long_s_override", "{\"schema\":1,\"\u017fchema\":2}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckSchemaBytes([]byte(tc.raw)); !errors.Is(err, ErrUnsupportedSchema) {
+				t.Fatalf("CheckSchemaBytes(%s) = %v, want ErrUnsupportedSchema", tc.raw, err)
+			}
+			m, paths := testManager(t)
+			if err := os.MkdirAll(filepath.Dir(paths.ModelInventoryPath()), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths.ModelInventoryPath(), []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.ModelInventory().Read(context.Background()); !errors.Is(err, ErrUnsupportedSchema) {
+				t.Fatalf("Store.Read(%s) = %v, want ErrUnsupportedSchema", tc.raw, err)
+			}
+		})
+	}
+}

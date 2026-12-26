@@ -81,7 +81,7 @@ func hashFileSHA256(path string) (string, error) {
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	bufp := extractCopyBufPool.Get().(*[]byte)
-	_, err = io.CopyBuffer(h, f, *bufp)
+	_, err = io.CopyBuffer(h, readerOnly{f}, *bufp)
 	extractCopyBufPool.Put(bufp)
 	if err != nil {
 		return "", err
