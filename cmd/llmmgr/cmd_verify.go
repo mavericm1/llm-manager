@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -24,7 +25,7 @@ func verifyCommand(app *App, args []string) int {
 		}
 		return 2
 	}
-	if (*all && fs.NArg() != 0) || (!*all && fs.NArg() != 1) {
+	if (*all && fs.NArg() != 0) || (!*all && (fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "")) {
 		fs.Usage()
 		return 2
 	}

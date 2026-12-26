@@ -35,17 +35,18 @@ func (m *Manager) Verify(ctx context.Context, set store.ModelSet) (Verification,
 		return Verification{}, err
 	}
 	defer lock.Unlock()
-	base, err := m.baseDirFor(set)
-	if err != nil {
-		return Verification{}, err
-	}
+	base, baseErr := m.baseDirFor(set)
 	report := Verification{SetDigest: set.SetDigest, OK: true}
 	for _, mem := range set.Members {
 		if err := ctx.Err(); err != nil {
 			return Verification{}, err
 		}
 		row := MemberVerification{RelativePath: mem.RelativePath, ExpectedSize: mem.Size, ExpectedSHA256: mem.SHA256}
-		row.Status = verifyMember(ctx, base, set.Origin, mem, &row)
+		if baseErr != nil {
+			row.Status = "invalid_path"
+		} else {
+			row.Status = verifyMember(ctx, base, set.Origin, mem, &row)
+		}
 		if err := ctx.Err(); err != nil {
 			return Verification{}, err
 		}
@@ -72,7 +73,9 @@ func verifyMember(ctx context.Context, base, origin string, mem store.FileMember
 			return "link_mismatch"
 		}
 		path = target
-		fi, err = os.Lstat(path)
+		// A discovered split GGUF sibling may itself be a symlink.
+		// Follow the recorded target just as launch validation does.
+		fi, err = os.Stat(path)
 		if err != nil {
 			return verificationReadStatus(err)
 		}

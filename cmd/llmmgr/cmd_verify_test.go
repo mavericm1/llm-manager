@@ -63,7 +63,7 @@ func TestVerifyOffline(t *testing.T) {
 }
 
 func TestVerifyArguments(t *testing.T) {
-	for _, args := range [][]string{{"verify"}, {"verify", "--all", "query"}, {"verify", "one", "two"}} {
+	for _, args := range [][]string{{"verify"}, {"verify", " "}, {"verify", "--all", "query"}, {"verify", "one", "two"}} {
 		if code := dispatchCLI(newTestApp(t), args...); code != 2 {
 			t.Errorf("%v: exit %d", args, code)
 		}

@@ -57,3 +57,41 @@ func TestVerifyChecksManagedLink(t *testing.T) {
 		t.Fatalf("%+v, %v", report, err)
 	}
 }
+
+func TestVerifyLinkedShardAndRelocatedBase(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "model-00001-of-00002.gguf")
+	if err := os.WriteFile(first, buildShardGGUF(t, 0, 2, 3), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(dir, "actual.gguf")
+	if err := os.WriteFile(second, buildShardGGUF(t, 1, 2, 4), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, filepath.Join(dir, "model-00002-of-00002.gguf")); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := newTestManager(t, "", nil)
+	set, err := ms.Import(t.Context(), first, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report, err := ms.Verify(t.Context(), set); err != nil || !report.OK {
+		t.Fatalf("linked sibling: %+v %v", report, err)
+	}
+	base, err := ms.baseDirFor(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relocated := filepath.Join(t.TempDir(), "relocated")
+	if err := os.Rename(base, relocated); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relocated, base); err != nil {
+		t.Fatal(err)
+	}
+	report, err := ms.Verify(t.Context(), set)
+	if err != nil || report.OK || len(report.Members) != 2 || report.Members[0].Status != "invalid_path" {
+		t.Fatalf("relocated: %+v %v", report, err)
+	}
+}
