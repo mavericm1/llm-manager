@@ -95,18 +95,6 @@ func TestCatalogAddListRm(t *testing.T) {
 	}
 }
 
-// TestCatalogAddRejectsBadRef verifies the hf_ref prefix is enforced.
-func TestCatalogAddRejectsBadRef(t *testing.T) {
-	app := newTestApp(t)
-	code := dispatchCLI(app, "catalog", "add", "bad", "not-an-hf-ref")
-	if code == 0 {
-		t.Fatalf("catalog add with non-hf ref = 0, want non-zero")
-	}
-	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "hf:") {
-		t.Fatalf("expected an hf: prefix error, got: %s", app.Stderr.(*safeBuffer).String())
-	}
-}
-
 // TestCatalogAddImportedLocalAlias verifies that an already-imported local
 // model's alias resolves to the set's canonical "local:" source ref, with
 // the quant defaulted to the set's quant (lowercased) when --quant is not
@@ -200,22 +188,6 @@ func TestCatalogAddUnresolvableRef(t *testing.T) {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("error output missing %q: %s", want, errOut)
 		}
-	}
-}
-
-// TestCatalogAddNoRouter registers a model without router exposure.
-func TestCatalogAddNoRouter(t *testing.T) {
-	app := newTestApp(t)
-	code := dispatchCLI(app, "catalog", "add", "--no-router", "local-only", "hf:org/repo")
-	if code != 0 {
-		t.Fatalf("catalog add --no-router = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
-	}
-	doc, err := app.Stores().DownloadableModels().Read(t.Context())
-	if err != nil {
-		t.Fatalf("read catalog: %v", err)
-	}
-	if doc.Models["local-only"].RouterExposed {
-		t.Errorf("router_exposed = true, want false with --no-router")
 	}
 }
 

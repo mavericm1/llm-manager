@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestActivityWriterRoundTrip(t *testing.T) {
@@ -83,9 +82,5 @@ func TestActivityWriterRejectsBadArgs(t *testing.T) {
 	}
 	if w, err := NewActivityWriter("x", " ", "", 1, 1); err == nil || w != nil {
 		t.Fatalf("empty ref = %v,%v, want nil,error", w, err)
-	}
-	// Now must be monotonic-ish sane for liveness fallbacks.
-	if time.Now().IsZero() {
-		t.Fatal("clock sanity")
 	}
 }

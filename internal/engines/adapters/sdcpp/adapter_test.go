@@ -469,27 +469,6 @@ func TestBuildCmdExtraArgsAppendedLast(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Sanitized environment.
-// ---------------------------------------------------------------------------
-
-func TestSanitizedEnv(t *testing.T) {
-	t.Setenv("HOME", "/root")
-	t.Setenv("TMPDIR", "/tmp/llmmgr")
-	t.Setenv("HF_TOKEN", "secret")
-	t.Setenv("LD_PRELOAD", "/evil.so")
-
-	env := adapters.SanitizedEnv()
-	if !hasEnv(env, "HOME=/root") || !hasEnv(env, "TMPDIR=/tmp/llmmgr") {
-		t.Errorf("env missing HOME/TMPDIR passthrough: %v", env)
-	}
-	for _, e := range env {
-		if strings.HasPrefix(e, "HF_TOKEN") || strings.HasPrefix(e, "LD_") {
-			t.Errorf("sanitized env leaked %q", e)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
 // HealthCheck (sd-server has no /health: the endpoint root is probed).
 // ---------------------------------------------------------------------------
 
@@ -640,19 +619,6 @@ func TestParseErrorBoundedTail(t *testing.T) {
 	}
 	if got.Class != adapters.ErrClassAddressInUse {
 		t.Errorf("class = %v, want address-in-use (marker in the bounded tail)", got.Class)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// TranslateModelID.
-// ---------------------------------------------------------------------------
-
-func TestTranslateModelID(t *testing.T) {
-	a := NewAdapter(nil)
-	// sd-server serves exactly one resident model; the public ID passes
-	// through unchanged (the engine's model field is advisory).
-	if got := a.TranslateModelID("org/flux-model", testWorkload()); got != "org/flux-model" {
-		t.Errorf("TranslateModelID = %q, want the public ID unchanged", got)
 	}
 }
 

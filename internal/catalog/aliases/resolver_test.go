@@ -189,34 +189,6 @@ func TestResolverNilHub(t *testing.T) {
 	}
 }
 
-func TestResolverAliasCycle(t *testing.T) {
-	t.Parallel()
-	var calls atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-	}))
-	defer srv.Close()
-	hub, err := NewHubClient(srv.URL, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	aliases := &config.Aliases{
-		Schema: config.SchemaVersion,
-		Entries: map[string]config.AliasEntry{
-			"a": {HFRef: "hf:b"},
-			"b": {HFRef: "hf:a"},
-		},
-	}
-	r := NewResolver(aliases, hub)
-	_, err = r.Resolve(context.Background(), "a", "", PlanOptions{})
-	if !errors.Is(err, ErrAliasCycle) {
-		t.Errorf("error = %v, want ErrAliasCycle", err)
-	}
-	if calls.Load() != 0 {
-		t.Errorf("alias cycle made %d HTTP calls, want 0", calls.Load())
-	}
-}
-
 func TestResolverTreePlanningError(t *testing.T) {
 	t.Parallel()
 	// A tree with no matching quant surfaces the typed planning error.

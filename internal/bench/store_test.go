@@ -291,10 +291,4 @@ func TestStoreSaveContextCancellation(t *testing.T) {
 	if err := st.Save(ctx, rec); err == nil {
 		t.Error("Save succeeded on a canceled context")
 	}
-	if _, err := st.List(ctx, QueryFilter{}); err == nil {
-		// The records file does not exist yet, so List short-circuits
-		// before locking; that is legitimate. Only a lock-holding path
-		// must honor cancellation.
-		t.Log("List short-circuited on a missing store (acceptable)")
-	}
 }

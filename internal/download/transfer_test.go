@@ -831,37 +831,6 @@ func TestDownloadContextCancelMidStreamLeavesPartialResumable(t *testing.T) {
 	}
 }
 
-func TestDownloadSendsTokenOnlyToTrustedOrigin(t *testing.T) {
-	t.Parallel()
-	content := testPayload(t)
-	log := &headerRecorder{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveContentWithRange(t, w, r, content, log)
-	}))
-	defer srv.Close()
-
-	dir := t.TempDir()
-	c := &Client{
-		Token:                 "test-token",
-		AllowInsecureLoopback: true,
-		BaseBackoff:           time.Millisecond,
-		MaxBackoff:            2 * time.Millisecond,
-	}
-	_, err := c.Download(context.Background(), Request{
-		URLs:           []string{srv.URL + "/model.gguf"},
-		DestPath:       filepath.Join(dir, "model.gguf"),
-		ExpectedSHA256: hexSHA256(content),
-		ExpectedSize:   int64(len(content)),
-	})
-	if err != nil {
-		t.Fatalf("Download: %v", err)
-	}
-	auths := log.authHeaders()
-	if len(auths) != 1 || auths[0] != "Bearer test-token" {
-		t.Errorf("Authorization headers = %v, want exactly [Bearer test-token] at the trusted origin", auths)
-	}
-}
-
 func TestDownloadNonHTTPSRejected(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

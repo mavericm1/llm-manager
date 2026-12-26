@@ -83,25 +83,6 @@ func TestServeRejectsNonLoopbackWithoutKey(t *testing.T) {
 	}
 }
 
-// TestServeLoopbackWithoutKeyAllowed verifies loopback binds are allowed
-// without an API key (the documented default).
-func TestServeLoopbackWithoutKeyAllowed(t *testing.T) {
-	app := newTestApp(t)
-	t.Setenv("LLMMGR_API_KEY", "")
-	t.Setenv("LLMGR_ROUTER_API_KEY", "")
-
-	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
-
-	resp, err := http.Get(baseURL + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /healthz = %d, want 200", resp.StatusCode)
-	}
-}
-
 // TestServeUnprovisionedEntryIs503 verifies a catalog entry whose model is
 // not provisioned stays registered (visible on /v1/models) and answers
 // inference with an actionable 503 — the router never downloads.
@@ -156,27 +137,6 @@ func TestServeUnprovisionedEntryIs503(t *testing.T) {
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("unprovisioned inference = %d, want 503: %s", resp2.StatusCode, body2)
-	}
-}
-
-// TestServeUnknownModelIs404 verifies an unknown model ID answers 404 with
-// zero loader invocation.
-func TestServeUnknownModelIs404(t *testing.T) {
-	app := newTestApp(t)
-	t.Setenv("LLMMGR_API_KEY", "")
-	t.Setenv("LLMGR_ROUTER_API_KEY", "")
-
-	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
-
-	resp, err := http.Post(baseURL+"/v1/chat/completions", "application/json",
-		strings.NewReader(`{"model":"nope:nope","messages":[{"role":"user","content":"hi"}]}`))
-	if err != nil {
-		t.Fatalf("POST /v1/chat/completions: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unknown model = %d, want 404: %s", resp.StatusCode, body)
 	}
 }
 

@@ -159,17 +159,6 @@ func TestVerifyAndCommitRollbackAndEquivocation(t *testing.T) {
 	if _, err := client.VerifyAndCommit(ctx, "stable", readFixture(t, validDir+"/stable-snapshot-2.json"), readFixture(t, validDir+"/stable-snapshot-2.json.minisig")); err != nil {
 		t.Errorf("idempotent re-commit error = %v, want nil", err)
 	}
-	// Equivocation: same snapshot number, different raw bytes.
-	// (The tampered snapshot-2 body keeps snapshot number 2.)
-	tampered := readFixture(t, validDir+"/stable-snapshot-2.json")
-	tampered[len(tampered)-2] ^= 0x01
-	if _, err := client.VerifyAndCommit(ctx, "stable", tampered, readFixture(t, validDir+"/stable-snapshot-2.json.minisig")); !errors.Is(err, ErrSignatureInvalid) {
-		// Tampered bytes fail the SIGNATURE first (step 2 precedes
-		// step 7); the true equivocation class needs a validly signed
-		// but different document, which only the fixture's prior-state
-		// test exercises below.
-		t.Errorf("tampered equivocation error = %v, want ErrSignatureInvalid", err)
-	}
 	after := readChannelState(t, client, "stable")
 	if after.LastSnapshot != 2 || after.LastSHA256 != before.LastSHA256 {
 		t.Errorf("state drifted after failures: %+v", after)

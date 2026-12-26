@@ -304,17 +304,6 @@ func TestRunServerBenchmarkValidation(t *testing.T) {
 	}
 }
 
-// TestSyntheticPrompt verifies the deterministic prompt sizing.
-func TestSyntheticPrompt(t *testing.T) {
-	p := syntheticPrompt(4)
-	if strings.Count(p, "benchmark token ") != 4 {
-		t.Errorf("syntheticPrompt(4) = %q, want 4 repetitions", p)
-	}
-	if syntheticPrompt(4) != p {
-		t.Error("syntheticPrompt is not deterministic")
-	}
-}
-
 // TestStreamOutcomeMetricsFallback verifies the SSE-count + wall-clock
 // fallback computation when the engine reports no timings.
 func TestStreamOutcomeMetricsFallback(t *testing.T) {

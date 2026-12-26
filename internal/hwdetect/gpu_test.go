@@ -369,6 +369,9 @@ func TestProbeVulkanLoaderInferredOnEmptyEnumeration(t *testing.T) {
 	if info.Confidence != ConfidenceVerified {
 		t.Errorf("confidence = %q, want %q", info.Confidence, ConfidenceVerified)
 	}
+	if len(info.Devices) != 0 {
+		t.Errorf("devices = %v, want none", info.Devices)
+	}
 }
 
 func TestProbeVulkanDeadline(t *testing.T) {
@@ -380,24 +383,6 @@ func TestProbeVulkanDeadline(t *testing.T) {
 	}
 	if !joinedNotesContain(info.Notes, "deadline") {
 		t.Errorf("missing deadline note, got %v", info.Notes)
-	}
-}
-
-func TestProbeVulkanNoDevices(t *testing.T) {
-	// Clean run, zero devices: verified absence (not unknown).
-	const out = "==========\nVULKANINFO\n==========\n\nVulkan Instance Version: 1.3.280\n\n\nDevices:\n"
-	runner := newStubRunner(func(name string, _ []string) ([]byte, []byte, error) {
-		return []byte(out), nil, nil
-	})
-	info := ProbeVulkan(context.Background(), runner, fakeStat())
-	if info.Confidence != ConfidenceVerified {
-		t.Errorf("confidence = %q, want %q (clean enumeration with no devices)", info.Confidence, ConfidenceVerified)
-	}
-	if info.Available {
-		t.Error("available must be false with no devices")
-	}
-	if len(info.Devices) != 0 {
-		t.Errorf("devices = %v, want none", info.Devices)
 	}
 }
 

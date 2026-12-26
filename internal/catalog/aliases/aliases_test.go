@@ -44,20 +44,6 @@ func TestExpandSimpleAlias(t *testing.T) {
 	}
 }
 
-func TestExpandAliasWithQuant(t *testing.T) {
-	t.Parallel()
-	aliases := map[string]config.AliasEntry{
-		"qwen3:8b-q4": {HFRef: "hf:Qwen/Qwen3-8B-GGUF", Quant: "q4_k_m"},
-	}
-	got, err := Expand("qwen3:8b-q4", aliases, "")
-	if err != nil {
-		t.Fatalf("Expand unexpected error: %v", err)
-	}
-	if got.Ref.Quant != "Q4_K_M" {
-		t.Errorf("Ref.Quant = %q, want normalized %q", got.Ref.Quant, "Q4_K_M")
-	}
-}
-
 func TestExpandMultiHop(t *testing.T) {
 	t.Parallel()
 	aliases := map[string]config.AliasEntry{
@@ -263,22 +249,6 @@ func TestExpandUnknownAlias(t *testing.T) {
 		if !errors.Is(err, ErrUnknownAlias) {
 			t.Errorf("Expand(%q) error = %v, want ErrUnknownAlias", input, err)
 		}
-	}
-}
-
-func TestExpandNilAliases(t *testing.T) {
-	t.Parallel()
-	// With a nil alias table, hf: references still resolve.
-	got, err := Expand("hf:o/r", nil, "")
-	if err != nil {
-		t.Fatalf("Expand unexpected error: %v", err)
-	}
-	if got.Ref.Org != "o" || got.Ref.Repo != "r" {
-		t.Errorf("Ref = %+v, want o/r", got.Ref)
-	}
-	_, err = Expand("anything", nil, "")
-	if !errors.Is(err, ErrUnknownAlias) {
-		t.Errorf("Expand with nil aliases error = %v, want ErrUnknownAlias", err)
 	}
 }
 

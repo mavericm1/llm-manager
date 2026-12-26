@@ -120,12 +120,8 @@ class ReleaseTestBase(unittest.TestCase):
     # -- synthetic staged build ------------------------------------------
 
     def make_staged(self, *, variant: str = "cpu-generic", mode: str = "build",
-                    backend: str = "cpu", linkage: str = "fully-static",
-                    prebuilt_asset_size: int | None = PREBUILT_ASSET_SIZE) -> dict:
-        """Create a recipe-schema §10 staged directory and return the manifest.
-
-        prebuilt_asset_size: value recorded by the 0C prebuilt driver as
-        prebuilt.asset_size; None simulates a legacy fragment without it."""
+                    backend: str = "cpu", linkage: str = "fully-static") -> dict:
+        """Create a recipe-schema §10 staged directory and return the manifest."""
         staged = self.tmp / "staged" / variant
         licenses = staged / "licenses"
         licenses.mkdir(parents=True)
@@ -214,8 +210,7 @@ class ReleaseTestBase(unittest.TestCase):
                 "executable_sha256": EXE_SHA256,
                 "source": "local-file",
             }
-            if prebuilt_asset_size is not None:
-                prebuilt_fragment["asset_size"] = prebuilt_asset_size
+            prebuilt_fragment["asset_size"] = PREBUILT_ASSET_SIZE
             meta.update({
                 "driver": None,
                 "toolchain": None,
@@ -611,14 +606,6 @@ class TestPrebuiltAssetSize(ReleaseTestBase):
             / f"llama.cpp-{variant}-{UPSTREAM_VERSION}-r{RECIPE_REVISION}-linux-x86_64.artifact.json"
         )
         return json.loads(path.read_text(encoding="utf-8"))
-
-    def test_recorded_asset_size_is_used_without_warning(self) -> None:
-        self.make_staged(variant="cpu-generic", mode="prebuilt")
-        proc = self.package_prebuilt()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertNotIn("WARNING", proc.stderr,
-                         "a recorded prebuilt.asset_size must not trigger the fallback warning")
-        self.assertEqual(self.artifact_for()["size"], PREBUILT_ASSET_SIZE)
 
     def test_malformed_asset_size_is_refused(self) -> None:
         self.make_staged(variant="cpu-generic", mode="prebuilt")

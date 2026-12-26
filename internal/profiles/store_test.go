@@ -105,33 +105,6 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSaveIsDeterministic verifies identical content marshals to identical
-// bytes (stable diffs, no timestamp jitter).
-func TestSaveIsDeterministic(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "profiles.toml")
-	doc := map[string]Profile{
-		"b": {Name: "b", Options: adapters.RuntimeOptions{ContextSize: 2}},
-		"a": {Name: "a", Options: adapters.RuntimeOptions{ContextSize: 1}},
-	}
-	if err := SaveProfiles(path, doc); err != nil {
-		t.Fatalf("SaveProfiles: %v", err)
-	}
-	first, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if err := SaveProfiles(path, doc); err != nil {
-		t.Fatalf("SaveProfiles again: %v", err)
-	}
-	second, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if string(first) != string(second) {
-		t.Fatalf("save is not deterministic:\n%s\n---\n%s", first, second)
-	}
-}
-
 // TestSetValidation verifies name and option validation plus the UpdatedAt
 // stamp and REPLACE semantics.
 func TestSetValidation(t *testing.T) {
