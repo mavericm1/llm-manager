@@ -137,7 +137,14 @@ func extHelperFixedStatus(args []string, status int, body string) {
 	// Install the signal handler before accepting the first probe. The
 	// supervisor can terminate us immediately after it reads the response.
 	term := make(chan os.Signal, 1)
-	signal.Notify(term, syscall.SIGTERM)
+	switch helperFlag(args, "sigterm", "trap") {
+	case "default":
+		signal.Reset(syscall.SIGTERM)
+	case "ignore":
+		signal.Ignore(syscall.SIGTERM)
+	default:
+		signal.Notify(term, syscall.SIGTERM)
+	}
 	extHelperListen(host, port, mux)
 	<-term
 	os.Exit(helperIntFlag(args, "failure-exit", 0))
@@ -448,7 +455,9 @@ func TestExternalSupervisorPerAdapterStartupTimeout(t *testing.T) {
 }
 
 func TestExternalSupervisorTerminalHealthFailureAbortsPromptly(t *testing.T) {
+	rec := &stateRecorder{}
 	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+		c.OnStateChange = rec.record
 		c.StartupTimeout = 30 * time.Second
 		c.HealthPollInterval = 15 * time.Millisecond
 	})
@@ -481,13 +490,60 @@ func TestExternalSupervisorTerminalHealthFailureAbortsPromptly(t *testing.T) {
 	if startErr.Exit != nil {
 		t.Errorf("clean stop after HTTP 500 reported as a crash: %+v", startErr.Exit)
 	}
+	if got := rec.states(); !equalStates(got, []adapters.InstanceState{adapters.StateStarting, adapters.StateStopping, adapters.StateStopped}) {
+		t.Errorf("clean stop after HTTP 500: %v", got)
+	}
 	if leases := readLeases(t, paths); len(leases) != 0 {
 		t.Errorf("leases after terminal health failure = %+v, want none", leases)
 	}
 }
 
+func TestTerminalHealthFailureIntentionalShutdown(t *testing.T) {
+	for _, tc := range []struct{ disposition, signal string }{
+		{"default", "SIGTERM"},
+		{"ignore", "SIGKILL"},
+	} {
+		t.Run(tc.signal, func(t *testing.T) {
+			rec := &stateRecorder{}
+			sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+				c.OnStateChange = rec.record
+				c.ShutdownGrace = 200 * time.Millisecond
+			})
+			cfg := makeExtConfig("ready-200", config.ExternalHealthConfig{Path: "/readyz"},
+				"--content-length", "100", "--sigterm", tc.disposition)
+			adapter, w := makeExtAdapterAndWorkload(t, "term-signal", cfg, "ext-term-signal")
+			mustRegister(t, reg, adapter)
+			h, err := sup.Start(t.Context(), w)
+			if h != nil {
+				stopHandle(t, h)
+				t.Fatal("terminal health failure reported as ready")
+			}
+			var failure *StartError
+			if !errors.As(err, &failure) || !errors.Is(err, io.ErrUnexpectedEOF) || failure.Classified.Class == adapters.ErrClassNone {
+				t.Fatalf("lost health failure: %v", err)
+			}
+			exit := failure.Exit
+			if exit == nil || exit.Signal != tc.signal || !exit.Intentional || exit.Classified.Class != adapters.ErrClassNone {
+				t.Errorf("want intentional %s during cleanup, got %+v", tc.signal, exit)
+			}
+			var waitErr *exec.ExitError
+			if errors.As(err, &waitErr) {
+				t.Errorf("cleanup signal surfaced as startup cause: %v", waitErr)
+			}
+			if got := rec.states(); !equalStates(got, []adapters.InstanceState{adapters.StateStarting, adapters.StateStopping, adapters.StateStopped}) {
+				t.Errorf("intentional shutdown: %v", got)
+			}
+			if leases := readLeases(t, paths); len(leases) != 0 {
+				t.Errorf("leaked leases: %+v", leases)
+			}
+		})
+	}
+}
+
 func TestTerminalHealthFailurePreservesChildExit(t *testing.T) {
+	rec := &stateRecorder{}
 	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+		c.OnStateChange = rec.record
 		c.HealthPollInterval = 15 * time.Millisecond
 	})
 	// The short body makes the real probe fail before the child reports
@@ -510,6 +566,9 @@ func TestTerminalHealthFailurePreservesChildExit(t *testing.T) {
 	var waitErr *exec.ExitError
 	if !errors.As(failure, &waitErr) || waitErr.ExitCode() != 17 {
 		t.Fatalf("missing underlying wait error: %v", failure.Err)
+	}
+	if got := rec.states(); !equalStates(got, []adapters.InstanceState{adapters.StateStarting, adapters.StateCrashed}) {
+		t.Errorf("unexpected exit 17: %v", got)
 	}
 	if len(readLeases(t, paths)) != 0 {
 		t.Error("terminal failure leaked a lease")
@@ -646,7 +705,9 @@ func TestExternalSupervisorFastExitClassifiedImmediately(t *testing.T) {
 }
 
 func TestExternalSupervisorStartupCancellation(t *testing.T) {
+	rec := &stateRecorder{}
 	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+		c.OnStateChange = rec.record
 		c.StartupTimeout = 30 * time.Second
 		c.HealthPollInterval = 20 * time.Millisecond
 	})
@@ -687,6 +748,9 @@ func TestExternalSupervisorStartupCancellation(t *testing.T) {
 	cancel()
 	select {
 	case out := <-ch:
+		if got := rec.states(); !equalStates(got, []adapters.InstanceState{adapters.StateStarting, adapters.StateStopping, adapters.StateStopped}) {
+			t.Errorf("canceled startup: %v", got)
+		}
 		if out.h != nil {
 			stopHandle(t, out.h)
 			t.Fatal("Start returned a handle after cancellation")

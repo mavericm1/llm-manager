@@ -35,4 +35,6 @@ func terminateProcessGroupUntilGone(_ int, _ time.Duration) {}
 
 // terminateProcessGroup is unreachable on non-Linux: startChild always
 // fails there, so no child process group ever exists.
-func terminateProcessGroup(_ int, _ time.Duration, _ <-chan struct{}) {}
+func terminateProcessGroup(_ int, _ time.Duration, _ <-chan struct{}) shutdownSignals {
+	return shutdownSignals{}
+}
