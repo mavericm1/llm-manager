@@ -605,7 +605,11 @@ func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMembe
 	// Verified: refresh the disposable cache for large targets so the next
 	// validation skips the re-read.
 	if entry, ok := symlinkCacheEntryFor(target, fi, sha); ok {
-		if _, err := m.updateSymlinkCache(ctx, entry); err != nil {
+		_, writeErr := m.updateSymlinkCache(ctx, entry)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if writeErr != nil {
 			m.warnCache(cacheWriteFailed)
 		}
 	}

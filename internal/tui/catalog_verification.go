@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,6 +19,9 @@ func (m *Model) warmCatalog() tea.Cmd {
 		return nil, svc.verifyCatalogImports(ctx, emit, updates)
 	}, func(_ any, err error) tea.Cmd {
 		m.catalog.warming = nil
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		if err != nil {
 			m.setStatusErr("catalog verification: %v", err)
 		}

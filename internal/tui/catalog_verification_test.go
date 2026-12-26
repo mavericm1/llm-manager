@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,37 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestCatalogRefreshesWhenVerificationFinishes(t *testing.T) {
+	for _, msg := range []tea.Msg{tickMsg{}, detachedRefreshedMsg{}} {
+		m := newTestModel(t, TabCatalog)
+		defer m.CancelJobs()
+		m.server.Metrics.CatalogModelsVerifying = 1
+		m.Update(msg)
+		if m.catalog.duringRefresh == nil || m.server.Metrics.CatalogModelsVerifying != 0 {
+			t.Fatalf("%T missed completion of verification", msg)
+		}
+		m.Update(detachedRefreshedMsg{})
+		if m.catalog.refreshPending {
+			t.Fatalf("%T requested a second scan without a status change", msg)
+		}
+	}
+}
+
+func TestCancelCatalogWarmupDoesNotRestartVerification(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	defer m.CancelJobs()
+	cmd := m.warmCatalog()
+	m.CancelJobs()
+	result := cmd().(jobResult)
+	if !errors.Is(result.Err, context.Canceled) {
+		t.Fatalf("canceled startup check returned %v", result.Err)
+	}
+	_, next := m.Update(result)
+	if next != nil || m.catalog.warming != nil || m.statusIsErr || m.statusMsg != "stopped catalog cache" {
+		t.Fatalf("cancel restarted the scan or reported an error: %s", m.statusMsg)
+	}
+}
 
 func TestWarmCatalogOnDashboardWithoutRouter(t *testing.T) {
 	m := newTestModel(t, TabDashboard)

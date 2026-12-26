@@ -393,6 +393,37 @@ func TestImportReportsCacheReplacementAndWriteFailure(t *testing.T) {
 	}
 }
 
+func TestCancelDuringCacheWrite(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	src := filepath.Join(realTempDir(t), "big.gguf")
+	writeFile(t, src, bigSyntheticGGUF(t))
+	set, err := ms.Import(t.Context(), src, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ms.symlinkCachePath()); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireModelLock(t.Context(), ms.Paths().LocksDir(), "symlink-verify-cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	ms.OnCacheWarning = func(reason string) { t.Errorf("spurious warning: %s", reason) }
+	ms.OnVerification = func(_ string, total int64) func(int64) {
+		return func(done int64) {
+			if done == total {
+				t.Error("reported completion after cancellation")
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := ms.ResolveMembers(ctx, set); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("canceled cache write returned %v", err)
+	}
+}
+
 func TestColdChecksShareOneVerification(t *testing.T) {
 	ms, _ := newTestManager(t, "", nil)
 	// A pre-existing symlink import remains a symlink import even when

@@ -207,6 +207,9 @@ func (m *Manager) seedSymlinkCache(ctx context.Context, stage *importStage) {
 		}
 	}
 	reason, err := m.updateSymlinkCache(ctx, entries...)
+	if ctx.Err() != nil {
+		return
+	}
 	if reason != "" && reason != cacheMissing {
 		m.warnCache(reason)
 	}

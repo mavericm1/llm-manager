@@ -260,13 +260,16 @@ func (s ServerStatus) sameListener(other ServerStatus) bool {
 	return s.Running && other.Running && s.Address == other.Address && s.StartedAt.Equal(other.StartedAt)
 }
 
-func (m *Model) refreshServerStatus() {
+// Return whether the catalog needs to reflect a verification transition.
+func (m *Model) refreshServerStatus() bool {
 	current := m.rt.ServerStatus()
+	changed := current.Metrics.CatalogModelsVerifying != m.server.Metrics.CatalogModelsVerifying
 	if !current.sameListener(m.server) {
 		m.dash.probe = ""
 	}
 	m.server = current
 	m.clampClusterCursor()
+	return changed
 }
 
 // detachedRefreshedMsg marks the completion of an async detached-session
@@ -527,9 +530,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detachedRefreshedMsg:
 		m.detachedRefreshing = false
-		previous := m.server.Metrics.CatalogModelsVerifying
-		m.refreshServerStatus()
-		if previous != m.server.Metrics.CatalogModelsVerifying && m.tab == TabCatalog {
+		if m.refreshServerStatus() && m.tab == TabCatalog {
 			return m, m.refreshCatalog()
 		}
 		return m, nil
@@ -543,15 +544,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.drainWarnings()
-		m.refreshServerStatus()
+		verificationChanged := m.refreshServerStatus()
 		m.tickCount++
 		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}
 		select {
 		case <-m.catalog.warming:
-			if m.tab == TabCatalog {
-				cmds = append(cmds, m.refreshCatalog())
-			}
+			verificationChanged = true
 		default:
+		}
+		if verificationChanged && m.tab == TabCatalog {
+			cmds = append(cmds, m.refreshCatalog())
 		}
 		// Pace external-lease/instance store polling (every ~2s when idle,
 		// ~0.8s while a runtime is active) instead of hammering flock+JSON on
