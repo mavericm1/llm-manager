@@ -8,6 +8,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
+	"github.com/mavericm1/llm-manager/internal/engines/resolver"
 )
 
 // TestExternalAdapterName locks in the external binary → adapter mapping
@@ -68,6 +69,7 @@ func TestLocalBenchmarkEvidenceExcludesLegacyServerRuns(t *testing.T) {
 		key := bench.BenchmarkKey{
 			ModelSetDigest: model.SetDigest, HardwareFingerprint: hw,
 			Method: tc.method, ProtocolVersion: tc.version,
+			PromptTokens: 128, GenTokens: 16, BatchSize: 256, DriverVersion: "570.124.04",
 			EngineDigest: tc.method,
 		}
 		record := bench.Record{
@@ -87,6 +89,16 @@ func TestLocalBenchmarkEvidenceExcludesLegacyServerRuns(t *testing.T) {
 		byEngine := make(map[string]float64)
 		for _, ev := range got {
 			byEngine[ev.EngineDigest] = ev.TTFTMs
+			want := resolver.BenchmarkShape{
+				Method: ev.EngineDigest, ProtocolVersion: bench.ProtocolVersion,
+				PromptTokens: 128, GenTokens: 16, BatchSize: 256, DriverVersion: "570.124.04",
+			}
+			if ev.EngineDigest == bench.MethodServerAPI {
+				want.ProtocolVersion = bench.ServerProtocolVersion
+			}
+			if ev.Shape != want {
+				t.Errorf("benchmark shape = %+v, want %+v", ev.Shape, want)
+			}
 		}
 		if len(got) != 2 || len(byEngine) != 2 || byEngine[bench.MethodServerAPI] != 20 {
 			t.Fatalf("unexpected ranking evidence: %+v", got)

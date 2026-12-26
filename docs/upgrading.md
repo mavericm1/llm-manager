@@ -14,6 +14,12 @@ them and `llmmgr optimize` measures those candidates again under protocol 2.
 Existing `llama-bench` results and signed community bundles keep their
 original protocol. No cache removal is needed.
 
+Automatic selection compares local measurements made with the same
+profile, driver, method, protocol, prompt length, generation length and
+batch size. It prefers server API measurements, then the workload covering
+the most eligible engines, then the most recent measurement. Use
+`llmmgr run <model> --explain` to see the workload behind a local ranking.
+
 ## Clusters
 
 Check each node's version and `llmmgr cluster status --json` before and

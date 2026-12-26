@@ -487,6 +487,11 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 
 func benchmarkEvidenceFromRecord(rec bench.Record) resolver.BenchmarkEvidence {
 	return resolver.BenchmarkEvidence{
+		Shape: resolver.BenchmarkShape{
+			Method: rec.Key.Method, ProtocolVersion: rec.Key.ProtocolVersion,
+			PromptTokens: rec.Key.PromptTokens, GenTokens: rec.Key.GenTokens,
+			BatchSize: rec.Key.BatchSize, DriverVersion: rec.Key.DriverVersion,
+		},
 		EngineDigest:        rec.Key.EngineDigest,
 		ExecutableSHA256:    rec.Key.ExecutableSHA256,
 		ModelSetDigest:      rec.Key.ModelSetDigest,
