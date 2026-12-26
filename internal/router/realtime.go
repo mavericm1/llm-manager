@@ -71,7 +71,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		backendID = remote.localID(id)
 	} else {
 		if !entry.Provisioned {
-			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The selected model is unavailable.")
+			route.writeUnprovisioned(w, entry)
 			return
 		}
 		if !route.supported(entry) {

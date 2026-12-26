@@ -156,6 +156,46 @@ func TestPendingCatalogFailureDoesNotBlockNextEntry(t *testing.T) {
 	clusterChat(t, srv, "b", http.StatusOK)
 }
 
+func TestClusterLocalFailureStaysVisibleWithoutOfferingIt(t *testing.T) {
+	for _, mismatch := range []bool{false, true} {
+		local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		entry := pendingEntry(t, "shared")
+		rt, master := testRouter(t, masterConfig(), local, entry)
+		rt.VerifyPending(func(_ context.Context, _ string) CatalogEntry {
+			entry.Verifying = false
+			entry.ModelMismatch = mismatch
+			entry.ProvisionError = "private/path: model check failed"
+			return entry
+		}, nil)
+		waitVerification(t, rt)
+		if _, ok := rt.localState(rt.catalog.List()).Models["shared"]; ok {
+			t.Fatal("failed model became a peer offer")
+		}
+		list := clusterList(t, master)
+		if len(list) != 1 || list[0].ID != "shared" || list[0].Status != StatusFailed || list[0].Verifying ||
+			len(list[0].Endpoints) != 0 || len(list[0].Operations) != 0 {
+			t.Fatalf("local failure disappeared or advertised routes: %+v", list)
+		}
+		body := clusterChat(t, master, "shared", http.StatusServiceUnavailable)
+		if strings.Contains(body, "private/path") || !strings.Contains(body, "catalog check shared") || local.startCount() != 0 {
+			t.Fatalf("unsafe or misleading local error: %s", body)
+		}
+		remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		other := provisionedEntry(t, "shared")
+		other.Workload.ModelSet.SetDigest = strings.Repeat("f", 64)
+		worker, peer := testRouter(t, workerConfig(master), remote, other)
+		joinWorker(t, worker, peer)
+		clusterChat(t, master, "shared", http.StatusServiceUnavailable)
+		good, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		match, alternate := testRouter(t, workerConfig(master), good, provisionedEntry(t, "shared"))
+		joinWorker(t, match, alternate)
+		clusterChat(t, master, "shared", http.StatusOK)
+		if local.startCount() != 0 || remote.startCount() != 0 || good.startCount() != 1 {
+			t.Fatal("expected only the matching peer to start")
+		}
+	}
+}
+
 func TestPendingCatalogUsesVerifiedPeer(t *testing.T) {
 	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	remote, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "from-peer"}})

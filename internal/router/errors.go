@@ -64,6 +64,17 @@ func WriteOpenAIError(w http.ResponseWriter, status int, errType, code, param, m
 	_, _ = w.Write(buf)
 }
 
+// ProvisionError can contain private paths and process details. Only refer
+// to the public catalog ID in the client response.
+func (route inferenceRoute) writeUnprovisioned(w http.ResponseWriter, entry CatalogEntry) {
+	check := "Run llmmgr catalog check " + entry.PublicID + " on the serving host for details."
+	detail := check + " For missing weights, use llmmgr pull " + entry.PublicID + " for a matching Hub alias or llmmgr import for local files."
+	if entry.ModelMismatch {
+		detail = "The model is incompatible with its engine or runtime settings. " + check
+	}
+	route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_unavailable", "model", detail)
+}
+
 func (route inferenceRoute) writeError(w http.ResponseWriter, status int, kind, code, param, message string) {
 	if !route.anthropic() {
 		WriteOpenAIError(w, status, kind, code, param, message)

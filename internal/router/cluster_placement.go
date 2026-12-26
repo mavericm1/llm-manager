@@ -56,8 +56,8 @@ type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
 	resident map[string]bool
-	// A local import awaiting or failing verification can constrain replica
-	// identity without ever being offered as a provider on the wire.
+	// A pending or incompatible local model can constrain replica identity
+	// without ever being offered as a provider on the wire.
 	expected    map[string]string
 	MaxLoaded   int              `json:"max_loaded"`
 	Queued      int              `json:"queued"`
@@ -313,12 +313,12 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	peers := maps.Clone(c.peers)
 	c.mu.Unlock()
 	ids := map[string]bool{}
-	// Expose pending IDs to local clients, never as offers to peers.
-	// A verified replica with the same ID remains available.
-	pending := make(map[string]CatalogEntry)
+	// Keep the status of a known local model visible through verification
+	// and failure. A matching usable replica still takes precedence.
+	unavailable := make(map[string]CatalogEntry, len(local.expected))
 	for _, e := range entries {
-		if e.Verifying {
-			pending[e.PublicID] = e
+		if _, known := local.expected[e.PublicID]; known && (e.Verifying || e.ProvisionError != "") {
+			unavailable[e.PublicID] = e
 			ids[e.PublicID] = true
 		}
 	}
@@ -334,7 +334,7 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		providers := providers(peers, local, id)
 		if len(providers) == 0 {
-			if e, ok := pending[id]; ok {
+			if e, ok := unavailable[id]; ok {
 				out = append(out, rt.modelEntryJSONFor(e, time.Now().Unix()))
 			}
 			continue
@@ -500,6 +500,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		if entry.Verifying {
 			route.writeVerifying(w)
 			return
+		}
+		if _, known := local.expected[id]; known && entry.ProvisionError != "" {
+			// Use the local provisioning error path without admission.
+			return entry, nil, nil, true
 		}
 		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
