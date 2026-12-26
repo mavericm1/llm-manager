@@ -27,6 +27,11 @@ router settings. It never starts an engine, downloads a model or queries
 cluster peers. Startup, runtime capacity and live inference still need a
 running server.
 
+For Vulkan, run `vulkaninfo --summary` in the same environment as the
+router. On NixOS, `nix run .#llmmgr -- catalog check` supplies vulkan-tools.
+The portable `result/bin/llmmgr` relies on the caller’s PATH. A missing
+probe leaves Vulkan capability unverified.
+
 Use `llmmgr catalog check --json` for an array of results in ID order.
 A row can be `provisioned` and still have a `problem` when its required
 route is unavailable. Exit 0 means all selected checks passed. Exit 1
