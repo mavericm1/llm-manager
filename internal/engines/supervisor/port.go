@@ -1,8 +1,19 @@
 package supervisor
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http/httptrace"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
 
 // loopbackHost is the only host engines are spawned on in v1: one compiled
@@ -16,8 +27,7 @@ const loopbackHost = "127.0.0.1"
 // 127.0.0.1 port, release it just before spawn, and retry boundedly on a
 // confirmed bind race. The gap is a TOCTOU window"). The caller must treat
 // the returned port as reserved only until the child binds it; a confirmed
-// bind race is detected by the adapter's error classification and retried
-// with a fresh port.
+// bind race is retried with a fresh port.
 func ReserveLoopbackPort() (int, error) {
 	l, err := net.Listen("tcp", loopbackHost+":0")
 	if err != nil {
@@ -42,4 +52,85 @@ func ReserveLoopbackPort() (int, error) {
 // "http://127.0.0.1:34567" (the frozen ProcessHandle.Endpoint form).
 func endpointURL(port int) string {
 	return fmt.Sprintf("http://%s:%d", loopbackHost, port)
+}
+
+var errForeignListener = errors.New("assigned port is listening outside the engine process group")
+
+// Check the first connection before the adapter sends its HTTP request.
+// The child might still be loading when another process binds the port.
+// Recheck before publishing readiness, even for a custom HTTP transport
+// that does not implement tracing. Keep both checks in the probe goroutine
+// so a child exit or startup deadline can interrupt them.
+func pollHealth(ctx context.Context, adapter adapters.Adapter, pid, port int, interval time.Duration) adapters.HealthResult {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var first sync.Once
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) {
+			first.Do(func() {
+				if err := verifyListener(ctx, pid, port); err != nil {
+					cancel(err)
+				}
+			})
+		},
+	})
+	endpoint := endpointURL(port)
+	for {
+		res := adapter.HealthCheck(ctx, endpoint)
+		err := context.Cause(ctx)
+		if err == nil && res.State == adapters.HealthReady {
+			err = verifyListener(ctx, pid, port)
+		}
+		if err != nil {
+			return adapters.HealthResult{State: adapters.HealthFailed, Message: err.Error(), Err: err}
+		}
+		if res.State != adapters.HealthLoading {
+			return res
+		}
+		select {
+		case <-ctx.Done():
+			return adapters.HealthResult{State: adapters.HealthFailed, Err: ctx.Err()}
+		case <-time.After(interval):
+		}
+	}
+}
+
+var bindPort = regexp.MustCompile(`(?i)(?:127\.0\.0\.1:|\bport[ :=]+)([0-9]+)\b`)
+
+// A bind failure may reach stderr before a health connection succeeds.
+// Only retry a diagnostic naming the assigned port or a port that is
+// still occupied after reaping. Strip unrelated warnings from the error
+// classification without discarding the original diagnostic tail.
+func classifyStartFailure(adapter adapters.Adapter, lw *LogWriter, port int, probeErr error) adapters.ClassifiedError {
+	tail := lw.StderrTail(stderrTailBytes)
+	if errors.Is(probeErr, errForeignListener) {
+		return adapters.ClassifiedError{
+			Class: adapters.ErrClassAddressInUse, Retryable: true,
+			Summary: "engine port already in use", StderrTail: tail,
+		}
+	}
+	classified := adapter.ParseError(tail)
+	if classified.Class != adapters.ErrClassAddressInUse {
+		return classified
+	}
+	ln, err := net.Listen("tcp4", net.JoinHostPort(loopbackHost, strconv.Itoa(port)))
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return classified
+	}
+	if err == nil {
+		_ = ln.Close()
+	}
+	var filtered strings.Builder
+	for line := range strings.SplitAfterSeq(tail, "\n") {
+		if adapter.ParseError(line).Class != adapters.ErrClassAddressInUse {
+			filtered.WriteString(line)
+			continue
+		}
+		if match := bindPort.FindStringSubmatch(line); match != nil && match[1] == strconv.Itoa(port) {
+			return classified
+		}
+	}
+	classified = adapter.ParseError(filtered.String())
+	classified.StderrTail = tail
+	return classified
 }

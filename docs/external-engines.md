@@ -299,6 +299,13 @@ Because `PATH` is not inherited from your shell, Python-based servers that invok
 
 ## Health checks
 
+The engine or a worker in its process group must own the assigned listener
+before the supervisor reports readiness. Keep the server in the foreground
+and its workers in the same process group. On Linux the supervisor reads
+the TCP socket tables and process descriptors under `/proc`. On macOS it
+uses `/usr/sbin/lsof`. Startup fails if it cannot verify ownership. If a
+different process takes the port, the supervisor retries with a fresh port.
+
 The supervisor polls the external server for readiness using HTTP **`GET`** against `http://<loopback-host>:<port><health.path>`:
 
 - **Loopback only:** Non-loopback endpoints are rejected.

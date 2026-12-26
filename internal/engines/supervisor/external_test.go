@@ -49,6 +49,15 @@ func TestExternalSupervisorHelperProcess(t *testing.T) {
 		extHelperFixedStatus(args, http.StatusServiceUnavailable, "still loading")
 	case "ready-200":
 		extHelperFixedStatus(args, http.StatusOK, "ready")
+	case "worker-listens":
+		worker := exec.Command(helperExePath, append([]string{"-test.run=^TestExternalSupervisorHelperProcess$", "--", "ready-200"}, args...)...)
+		worker.Env = []string{extHelperEnv + "=1"}
+		// Wait for the group signal to stop the serving worker, then reap it.
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		if err := worker.Run(); err != nil {
+			t.Fatal(err)
+		}
 	case "terminal-500":
 		_, _ = fmt.Fprintln(os.Stderr, "external-server: fatal: failed to load model weights")
 		extHelperFixedStatus(args, http.StatusInternalServerError, "fatal init error")
@@ -56,6 +65,10 @@ func TestExternalSupervisorHelperProcess(t *testing.T) {
 		extHelperAddrInUseOnce(args)
 	case "fast-crash":
 		time.Sleep(15 * time.Millisecond)
+		_, _ = fmt.Fprintln(os.Stderr, "torch.cuda.OutOfMemoryError: CUDA out of memory")
+		os.Exit(1)
+	case "unrelated-bind-warning":
+		_, _ = fmt.Fprintln(os.Stderr, "warning: metrics disabled: EADDRINUSE on 127.0.0.1:9100")
 		_, _ = fmt.Fprintln(os.Stderr, "torch.cuda.OutOfMemoryError: CUDA out of memory")
 		os.Exit(1)
 	case "spawn-worker-child":
@@ -94,6 +107,7 @@ func extHelperListen(host string, port int, handler http.Handler) {
 }
 
 func extHelperReadyzTransitions(args []string) {
+	_, _ = fmt.Fprintln(os.Stderr, "warning: optional metrics disabled: EADDRINUSE on alternate port")
 	host := helperFlag(args, "host", "127.0.0.1")
 	port := helperIntFlag(args, "port", 0)
 	path := helperFlag(args, "path", "/readyz")
@@ -163,16 +177,7 @@ func extHelperAddrInUseOnce(args []string) {
 			os.Exit(1)
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "OSError: [Errno 98] Address already in use (%s:%d)\n", host, port)
-		// Model a probe reaching a different listener while the child
-		// is still shutting down after its bind failure.
-		if status := helperIntFlag(args, "probe-after-bind", 0); status != 0 {
-			extHelperFixedStatus(args, status, "unrelated listener")
-		}
 		os.Exit(1)
-	}
-	if helperFlag(args, "fail-next", "0") == "1" {
-		_, _ = fmt.Fprintln(os.Stderr, "torch.cuda.OutOfMemoryError: CUDA out of memory")
-		extHelperFixedStatus(args, http.StatusInternalServerError, "out of memory")
 	}
 	extHelperFixedStatus(args, http.StatusOK, `{"status":"ok"}`)
 }
@@ -609,32 +614,106 @@ func TestExternalSupervisorPortCollisionRetry(t *testing.T) {
 	}
 }
 
+func TestExternalSupervisorWorkerOwnsListener(t *testing.T) {
+	sup, reg, _ := newTestSupervisor(t, nil)
+	cfg := makeExtConfig("worker-listens", config.ExternalHealthConfig{Path: "/health"})
+	adapter, w := makeExtAdapterAndWorkload(t, "worker-owner", cfg, "ext-worker-listens")
+	mustRegister(t, reg, adapter)
+	h, err := sup.Start(t.Context(), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopHandle(t, h)
+}
+
+type competingListener struct {
+	adapters.Adapter
+	t        *testing.T
+	port     int
+	status   int
+	untraced bool
+}
+
+func (a *competingListener) HealthCheck(ctx context.Context, endpoint string) adapters.HealthResult {
+	if a.untraced && endpoint == endpointURL(a.port) {
+		// A custom transport can report readiness without a GotConn callback.
+		return adapters.HealthResult{State: adapters.HealthReady}
+	}
+	return a.Adapter.HealthCheck(ctx, endpoint)
+}
+
+func (a *competingListener) BuildCmd(w adapters.Workload, host string, port int) (adapters.CmdSpec, error) {
+	spec, err := a.Adapter.BuildCmd(w, host, port)
+	if err != nil || a.port != 0 {
+		return spec, err
+	}
+	// The test process wins the bind while the supervised child has yet to
+	// start. No stderr diagnostic is needed to identify this listener.
+	ln, err := net.Listen("tcp4", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return adapters.CmdSpec{}, err
+	}
+	a.port = port
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(a.status)
+		_, _ = io.WriteString(w, "unrelated listener")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	a.t.Cleanup(func() { _ = srv.Close() })
+	// The launcher is still loading when the unrelated listener responds.
+	spec.Args = []string{"-test.run=^TestExternalSupervisorHelperProcess$", "--", "worker-sleep"}
+	return spec, nil
+}
+
+func TestExternalSupervisorIgnoresUnrelatedBindWarningOnExit(t *testing.T) {
+	sup, reg, _ := newTestSupervisor(t, nil)
+	cfg := makeExtConfig("unrelated-bind-warning", config.ExternalHealthConfig{Path: "/health"})
+	adapter, w := makeExtAdapterAndWorkload(t, "other-port", cfg, "ext-other-port")
+	mustRegister(t, reg, adapter)
+	h, err := sup.Start(t.Context(), w)
+	if h != nil {
+		stopHandle(t, h)
+		t.Fatal("crashing engine reported ready")
+	}
+	var failure *StartError
+	if !errors.As(err, &failure) || failure.Attempt != 1 || failure.Classified.Class != adapters.ErrClassInsufficientMemory ||
+		!strings.Contains(failure.StderrTail, "EADDRINUSE") {
+		t.Fatalf("expected original failure without retry, got %v", err)
+	}
+}
+
 func TestExternalSupervisorProbeBeforeBindExit(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		status, attempts int
-		failNext         bool
+		name               string
+		status, attempts   int
+		failNext, untraced bool
 	}{
-		{"failed-probe", 404, 3, false},
-		{"unrelated-ready", 200, 3, false},
-		{"bounded", 404, 1, false},
-		{"new-error", 404, 3, true},
+		{"failed-probe", 404, 3, false, false},
+		{"unrelated-ready", 200, 3, false, false},
+		{"unrelated-loading", 503, 3, false, false},
+		{"untraced-ready", 200, 3, false, true},
+		{"bounded", 404, 1, false, false},
+		{"new-error", 404, 3, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sup, reg, paths := newTestSupervisor(t, func(c *Config) {
 				c.MaxPortRetries = tc.attempts
 				c.HealthPollInterval = 15 * time.Millisecond
 			})
-			extra := []string{"--marker", filepath.Join(t.TempDir(), "seen"), "--probe-after-bind", strconv.Itoa(tc.status)}
+			mode := "ready-200"
 			if tc.failNext {
-				extra = append(extra, "--fail-next", "1")
+				mode = "fast-crash"
 			}
-			cfg := makeExtConfig("addr-in-use-once", config.ExternalHealthConfig{Path: "/health"}, extra...)
+			cfg := makeExtConfig(mode, config.ExternalHealthConfig{Path: "/health"})
 			adapter, w := makeExtAdapterAndWorkload(t, "bind-probe", cfg, "ext-bind-probe")
-			mustRegister(t, reg, adapter)
+			competing := &competingListener{Adapter: adapter, t: t, status: tc.status, untraced: tc.untraced}
+			mustRegister(t, reg, competing)
 			h, err := sup.Start(t.Context(), w)
 			if h != nil {
 				t.Cleanup(func() { stopHandle(t, h) })
+				if h.Endpoint() == endpointURL(competing.port) {
+					t.Fatal("accepted unrelated listener as the engine")
+				}
 			}
 			if tc.attempts == 1 || tc.failNext {
 				var failure *StartError

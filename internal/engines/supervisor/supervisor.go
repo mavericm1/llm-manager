@@ -561,18 +561,7 @@ func (s *Supervisor) startAttempt(
 	probeResults := make(chan adapters.HealthResult, 1)
 	probeCtx, cancelProbe := context.WithCancel(ctx)
 	go func() {
-		for {
-			res := adapter.HealthCheck(probeCtx, endpoint)
-			if res.State != adapters.HealthLoading {
-				probeResults <- res
-				return
-			}
-			select {
-			case <-probeCtx.Done():
-				return
-			case <-time.After(s.healthPollInterval):
-			}
-		}
+		probeResults <- pollHealth(probeCtx, adapter, pid, port, s.healthPollInterval)
 	}()
 	startupTimeout := s.effectiveStartupTimeoutForAdapter(w, adapter)
 	timer := time.NewTimer(startupTimeout)
@@ -587,12 +576,6 @@ func (s *Supervisor) startAttempt(
 	for {
 		select {
 		case res := <-probeResults:
-			// A different listener can answer the probe after winning the
-			// port. A confirmed bind failure overrides even a healthy reply.
-			if res.State == adapters.HealthReady && classifyExit(adapter, lw, false).Class == adapters.ErrClassAddressInUse {
-				res.State = adapters.HealthFailed
-				res.Message = "listener responded after engine reported a bind conflict"
-			}
 			switch res.State {
 			case adapters.HealthReady:
 				if leaseRecorded {
@@ -621,7 +604,7 @@ func (s *Supervisor) startAttempt(
 					return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err()))
 				}
 				outcome, stopped := s.abortLiveAttempt(child, leaseID)
-				classified := classifyExit(adapter, lw, false)
+				classified := classifyStartFailure(adapter, lw, port, res.Err)
 				if classified.Class == adapters.ErrClassNone || (stopped && classified.Class == adapters.ErrClassUnknown) {
 					classified.Class = adapters.ErrClassUnknown
 					classified.Summary = "engine reported a terminal health failure before readiness"
@@ -655,7 +638,7 @@ func (s *Supervisor) startAttempt(
 			// The child exited before readiness (ARCHITECTURE.md §7 step
 			// 4: return its exit status and classified stderr tail
 			// immediately).
-			classified := classifyExit(adapter, lw, false)
+			classified := classifyStartFailure(adapter, lw, port, nil)
 			exit := buildExitResult(outcome, false, classified)
 			if leaseRecorded {
 				s.removeLeaseDetached(instanceID)
