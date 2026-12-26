@@ -22,7 +22,7 @@ func realtimeRequest(target string) *http.Request {
 }
 
 func TestRealtimeUpgrade(t *testing.T) {
-	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked"} {
+	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost"} {
 		t.Run(mode, func(t *testing.T) {
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.URL.Path != "/v1/realtime" || r.URL.Query().Get("model") != "org/voice" {
@@ -130,6 +130,18 @@ func TestRealtimeUpgrade(t *testing.T) {
 					t.Fatal(p, err)
 				}
 			}
+			failed := rt.MetricsSnapshot().RequestsFailed
+			if mode == "lost" {
+				// Lose the listener mid-session. A ping unblocks the backend
+				// read and it exits without sending a close frame.
+				_ = up.Listener.Close()
+				if _, err := io.WriteString(resp.Body.(io.Writer), "\x89\x80abcd"); err != nil {
+					t.Fatal(err)
+				}
+				if b, err := io.ReadAll(resp.Body); err != nil || len(b) != 0 {
+					t.Fatalf("expected EOF, got %q, %v", b, err)
+				}
+			}
 			if mode == "shutdown" || mode == "blocked" {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
@@ -145,6 +157,16 @@ func TestRealtimeUpgrade(t *testing.T) {
 			ep := endpointTiming(t, ended, "/v1/realtime")
 			if ep.Admission == nil || ep.Stream.Count != 1 || ep.FirstBody != nil {
 				t.Fatalf("WebSocket timing: %+v", ep)
+			}
+			switch mode {
+			case "lost":
+				if rt.sched.statusFor(entry) != StatusFailed || ended.RequestsFailed != failed+1 || l.startCount() != 1 {
+					t.Fatalf("lost session: model = %s, new failures = %d, starts = %d", rt.sched.statusFor(entry), ended.RequestsFailed-failed, l.startCount())
+				}
+			case "close", "half-close":
+				if rt.sched.statusFor(entry) != StatusReady || ended.RequestsFailed != failed {
+					t.Fatal("clean WebSocket close treated as engine failure")
+				}
 			}
 		})
 	}

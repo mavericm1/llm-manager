@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -191,21 +192,31 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	w.beginStream()
 	// A peer can half-close after its Close frame. Give the other direction
 	// a bounded opportunity to return the final frame before closing both.
-	relay := func(dst io.Writer, src io.Reader) {
-		if _, err := io.Copy(dst, src); err == nil {
+	relay := func(dst io.Writer, src io.Reader) error {
+		_, err := io.Copy(dst, src)
+		if err == nil {
 			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
 				time.AfterFunc(time.Second, closeBoth)
-				return
+				return nil
 			}
 		}
 		closeBoth()
+		return err
 	}
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	// Drain only the bytes buffered by net/http, then read the hijacked
 	// connection directly. Its HTTP reader cancels the request on read EOF,
 	// which would discard the engine's reply to a TCP half-close.
 	incoming := io.MultiReader(io.LimitReader(buffer.Reader, int64(buffer.Reader.Buffered())), client)
-	go func() { defer close(done); relay(backend, incoming) }()
-	relay(client, backend)
-	<-done
+	go func() { done <- relay(backend, incoming) }()
+	readErr := relay(client, backend)
+	writeErr := <-done
+	// io.Copy reports backend EOF as success even when the process died.
+	// If the other relay closed our socket first, use its error instead.
+	if readErr == nil {
+		readErr = io.EOF
+	} else if errors.Is(readErr, net.ErrClosed) {
+		readErr = writeErr
+	}
+	w.lostEngine = target.checkDisconnect(ctx, readErr)
 }

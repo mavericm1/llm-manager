@@ -143,7 +143,7 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 			if canceled {
 				m.canceled.Add(1)
 			}
-			streamFailed := rec.sse != nil && rec.sse.failed
+			streamFailed := rec.lostEngine || (rec.sse != nil && rec.sse.failed)
 			failed := !completed || canceled || streamFailed || (route.get && rt.shutdown.Err() != nil) || (rec.status < 200 && rec.status != http.StatusSwitchingProtocols) || rec.status >= 400
 			if failed {
 				m.failed.Add(1)

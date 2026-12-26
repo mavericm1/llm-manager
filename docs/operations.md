@@ -191,6 +191,13 @@ with a 16 KiB limit on line and joined data inspection. Clients should
 check their protocol’s completion marker too. A clean close alone cannot
 confirm that generation finished.
 
+HTTP 101 confirms a WebSocket upgrade. If a Realtime session ends and
+the local engine refuses connections, the serving router counts the
+session as a failure and stops sending new work to that engine. Check
+the serving node’s metrics for forwarded sessions. The router can start
+a replacement for queued requests, but it cannot replay a session that
+was already open.
+
 This PromQL query estimates the 95th percentile of time to the first body
 write for each route over five minutes.
 

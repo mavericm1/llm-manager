@@ -115,27 +115,30 @@ func connectionClosed(err error) bool {
 
 // A single broken connection doesn't establish that the engine died.
 // Drain only when the resident's own listener refuses a TCP connection.
+// Report a confirmed loss to callers that already sent response headers.
 // Never resend the request, probe peers, or act on a client cancellation.
-func (t proxyTarget) checkDisconnect(ctx context.Context, err error) {
+func (t proxyTarget) checkDisconnect(ctx context.Context, err error) bool {
 	if t.resident == nil || ctx.Err() != nil {
-		return
+		return false
 	}
 	if connectionClosed(err) {
 		u, parseErr := url.Parse(t.address)
 		if parseErr != nil {
-			return
+			return false
 		}
 		dialer := net.Dialer{Timeout: 250 * time.Millisecond}
 		conn, dialErr := dialer.DialContext(ctx, "tcp", u.Host)
 		if dialErr == nil {
 			_ = conn.Close()
-			return
+			return false
 		}
 		err = dialErr
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		t.resident.markUnreachable()
+	if !errors.Is(err, syscall.ECONNREFUSED) || ctx.Err() != nil {
+		return false
 	}
+	t.resident.markUnreachable()
+	return true
 }
 
 func (p *peer) target(id string) proxyTarget {

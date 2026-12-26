@@ -234,6 +234,7 @@ type statusRecorder struct {
 	streamStarted time.Time
 	wroteBody     bool
 	sse           *streamOutcome
+	lostEngine    bool // lost the local engine after a successful upgrade
 }
 
 func (r *statusRecorder) beginStream() {
