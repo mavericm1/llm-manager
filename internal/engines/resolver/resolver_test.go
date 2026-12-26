@@ -913,3 +913,17 @@ func TestPreferInstalledKeepsInstallGuidance(t *testing.T) {
 	req.Candidates[1].Formats = []string{"safetensors"}
 	check(avx, true)
 }
+
+func TestVulkanMissingToolDiagnostic(t *testing.T) {
+	host := baseSnapshot()
+	host.Vulkan = hwdetect.VulkanInfo{ToolMissing: true, Confidence: hwdetect.ConfidenceUnknown}
+	note, ok := checkVulkanBackend(store.RegistryArtifact{}, host)
+	if ok || !strings.Contains(note, "vulkaninfo") || !strings.Contains(note, "PATH") || !strings.Contains(note, "vulkan-tools") {
+		t.Fatalf("missing tool: %q, ok=%t", note, ok)
+	}
+	host.Vulkan.ToolMissing = false
+	note, ok = checkVulkanBackend(store.RegistryArtifact{}, host)
+	if ok || strings.Contains(note, "not found on PATH") {
+		t.Fatalf("failed probe: %q, ok=%t", note, ok)
+	}
+}

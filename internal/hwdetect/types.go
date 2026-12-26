@@ -237,6 +237,8 @@ type VulkanDevice struct {
 
 // VulkanInfo is the Vulkan loader / device capability section.
 type VulkanInfo struct {
+	// ToolMissing distinguishes PATH problems from a failed device probe.
+	ToolMissing bool `json:"tool_missing,omitempty"`
 	// Available reports verified Vulkan device availability. It is false
 	// both for verified absence (vulkaninfo ran cleanly, no devices) and
 	// for unknown capability — check Confidence to distinguish.

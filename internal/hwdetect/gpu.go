@@ -272,6 +272,7 @@ func ProbeVulkan(ctx context.Context, runner CommandRunner, stat StatFunc) Vulka
 	if err != nil {
 		switch {
 		case errors.Is(err, exec.ErrNotFound):
+			info.ToolMissing = true
 			info.Notes = append(info.Notes, "vulkaninfo not found: Vulkan device capability unknown (a missing tool does not prove absent hardware)")
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), ctx.Err() != nil:
 			info.Notes = append(info.Notes, fmt.Sprintf("vulkaninfo probe deadline exceeded: %v", err))

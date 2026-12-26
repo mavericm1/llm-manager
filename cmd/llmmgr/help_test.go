@@ -24,7 +24,7 @@ type parentHelpCase struct {
 
 var parentHelpCases = []parentHelpCase{
 	{"engine", []string{"list", "recipes", "install", "install-prebuilt", "update", "activate", "deactivate", "rm", "pin", "unpin", "rollback", "prune", "build", "export", "import", "external"}},
-	{"catalog", []string{"add", "list", "rm"}},
+	{"catalog", []string{"add", "list", "check", "rm"}},
 	{"profile", []string{"list", "show", "set", "rm"}},
 	{"bench", []string{"list", "import-community"}},
 }
@@ -166,6 +166,7 @@ func TestCLIReference(t *testing.T) {
 		{"optimize"},
 		{"catalog", "add"},
 		{"catalog", "list"},
+		{"catalog", "check"},
 		{"profile", "set"},
 		{"engine", "recipes"},
 		{"engine", "install"},
