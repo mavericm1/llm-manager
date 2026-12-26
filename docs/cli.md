@@ -379,6 +379,10 @@ Usage of inspect:
 
 ```text
 Usage of rm:
+  -dry-run
+    preview managed bytes, shared files and links without removing anything
+  -json
+    print the removal preview as JSON (requires --dry-run)
   -yes
     skip the confirmation prompt
 ```

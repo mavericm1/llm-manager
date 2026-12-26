@@ -605,6 +605,8 @@ func inspectCommand(app *App, args []string) int {
 func rmCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
+	dryRun := fs.Bool("dry-run", false, "preview managed bytes, shared files and links without removing anything")
+	asJSON := fs.Bool("json", false, "print the removal preview as JSON (requires --dry-run)")
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
@@ -614,13 +616,38 @@ func rmCommand(app *App, args []string) int {
 		fs.Usage()
 		return 2
 	}
+	if (*asJSON && !*dryRun) || (*dryRun && *yes) {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr rm: use --dry-run [--json] or --yes separately")
+		return 2
+	}
 	query := fs.Arg(0)
 
 	ctx, cancel := app.commandContext()
 	defer cancel()
-	models, err := app.ModelManager()
-	if err != nil {
-		return fail(app, err)
+	models := modelstore.NewManager(app.Paths, app.Stores(), nil, nil)
+	if *dryRun {
+		plan, err := models.PreviewRemoval(ctx, query)
+		if err != nil {
+			return fail(app, err)
+		}
+		if *asJSON {
+			if err := writeJSON(app.Stdout, plan); err != nil {
+				return fail(app, err)
+			}
+		} else {
+			_, _ = fmt.Fprintf(app.Stdout, "Removal preview for %s (%s in managed files)\n", shortDigest(plan.SetDigest), formatBytes(plan.ManagedBytes))
+			if plan.Active {
+				_, _ = fmt.Fprintln(app.Stdout, "Blocked by an active process. Stop the workload before removal.")
+			}
+			if len(plan.Aliases) > 0 {
+				_, _ = fmt.Fprintf(app.Stdout, "Aliases to remove: %s\n", strings.Join(plan.Aliases, ", "))
+			}
+			for _, file := range plan.Files {
+				_, _ = fmt.Fprintf(app.Stdout, "  %-16s %s\n", file.Action, file.RelativePath)
+			}
+			_, _ = fmt.Fprintln(app.Stdout, "No changes made. External link targets are kept.")
+		}
+		return 0
 	}
 	// Resolve first so the confirmation names the exact set.
 	set, err := models.Lookup(ctx, query)

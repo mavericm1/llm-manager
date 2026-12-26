@@ -48,6 +48,20 @@ func TestRemoveSharedMember(t *testing.T) {
 		}
 	}
 
+	plan, err := ms.PreviewRemoval(ctx, setA.SetDigest)
+	if err != nil || plan.Active || plan.ManagedBytes != int64(len(q4)) || len(plan.Files) != 2 {
+		t.Fatalf("preview of shared set: %+v, %v", plan, err)
+	}
+	for _, file := range plan.Files {
+		want := "remove"
+		if file.RelativePath == filepath.Base(mmPath) {
+			want = "keep_shared"
+		}
+		if file.Action != want {
+			t.Errorf("preview: %+v, want %s", file, want)
+		}
+	}
+
 	// Remove set A (Q4_K_M): its weight file goes, the shared mmproj stays.
 	resA, err := ms.Remove(ctx, "hf:TestOrg/SharedRepo:Q4_K_M")
 	if err != nil {
@@ -163,6 +177,9 @@ func TestRemoveActiveLease(t *testing.T) {
 	}
 	seedLease(t, ms, set.SetDigest, os.Getpid(), startTime)
 
+	if plan, err := ms.PreviewRemoval(ctx, set.SetDigest); err != nil || !plan.Active {
+		t.Fatalf("preview of leased set: %+v, %v", plan, err)
+	}
 	if _, err := ms.Remove(ctx, set.SetDigest); !errors.Is(err, ErrModelSetActive) {
 		t.Fatalf("Remove(active) = %v, want ErrModelSetActive", err)
 	}
@@ -385,5 +402,19 @@ func TestRemoveRejectsRedirectToAnotherManagedSet(t *testing.T) {
 	}
 	if _, err := ms.ResolveMembers(t.Context(), b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPreviewLeavesStaleLeaseUntouched(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "stale", "F32", readFixture(t))
+	seedLease(t, ms, set.SetDigest, deadProcessPID(t), 1)
+	plan, err := ms.PreviewRemoval(t.Context(), set.SetDigest)
+	if err != nil || plan.Active {
+		t.Fatalf("preview: %+v %v", plan, err)
+	}
+	engines, err := ms.Stores().EngineInventory().Read(t.Context())
+	if err != nil || len(engines.Leases) != 1 {
+		t.Fatalf("preview changed leases: %+v %v", engines, err)
 	}
 }

@@ -59,6 +59,83 @@ func otherMemberRefs(doc *store.ModelInventoryDoc, set store.ModelSet) map[strin
 	return siblings.SharedMemberRefCounts()
 }
 
+// RemovalPreview is advisory. Remove always rechecks leases and shared
+// references under its own locks before applying any changes.
+type RemovalPreview struct {
+	SetDigest    string        `json:"set_digest"`
+	Aliases      []string      `json:"aliases,omitempty"`
+	Active       bool          `json:"active"`
+	ManagedBytes int64         `json:"managed_bytes"`
+	Files        []RemovalFile `json:"files"`
+}
+
+type RemovalFile struct {
+	RelativePath string `json:"relative_path"`
+	Action       string `json:"action"`
+}
+
+// PreviewRemoval computes logical file sizes, excluding external targets,
+// shared members and missing files. Stale leases are filtered in memory only.
+func (m *Manager) PreviewRemoval(ctx context.Context, query string) (RemovalPreview, error) {
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	set, err := LookupInDoc(*doc, query)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	base, err := m.baseDirFor(set)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	engines, err := m.stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	if _, err := store.ReconcileStaleLeases(engines); err != nil {
+		return RemovalPreview{}, err
+	}
+	plan := RemovalPreview{SetDigest: set.SetDigest, Aliases: set.Aliases}
+	for _, lease := range engines.Leases {
+		if lease.ModelSetDigest == set.SetDigest {
+			plan.Active = true
+			break
+		}
+	}
+	refs := otherMemberRefs(doc, set)
+	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return RemovalPreview{}, err
+		}
+		path, err := managedMemberPath(base, mem.RelativePath)
+		if err != nil {
+			return RemovalPreview{}, err
+		}
+		file := RemovalFile{RelativePath: mem.RelativePath}
+		fi, err := os.Lstat(path)
+		switch {
+		case refs[mem.RelativePath] > 0:
+			file.Action = "keep_shared"
+		case errors.Is(err, os.ErrNotExist):
+			file.Action = "missing"
+		case err != nil:
+			return RemovalPreview{}, fmt.Errorf("preview removal: %w", err)
+		case fi.Mode()&os.ModeSymlink != 0:
+			file.Action = "unlink"
+		case set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "":
+			file.Action = "keep_non_link"
+		case !fi.Mode().IsRegular():
+			return RemovalPreview{}, fmt.Errorf("preview removal: %q is not a regular file", mem.RelativePath)
+		default:
+			file.Action = "remove"
+			plan.ManagedBytes += fi.Size()
+		}
+		plan.Files = append(plan.Files, file)
+	}
+	return plan, nil
+}
+
 // Remove deletes a model set lease-safely and shared-member-safely
 // (ARCHITECTURE.md §3: "removing one quant cannot remove a projector still
 // referenced by another. Reject removal of active sets"):
