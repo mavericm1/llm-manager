@@ -323,20 +323,31 @@ func (m *Model) reloadServerCatalog() tea.Cmd {
 		return nil
 	}
 	rt := m.rt
+	svc := m.svc
+	onCatalog := m.tab == TabCatalog
 	return m.startJob("catalog reload", func(ctx context.Context, _ jobEmitter) (any, error) {
 		total, prov, err := rt.ReloadServerCatalog(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return fmt.Sprintf("%d model(s), %d provisioned", total, prov), nil
+		result := catalogReloadResult{total: total, provisioned: prov}
+		if onCatalog {
+			// A missing snapshot forces a normal recheck which surfaces the
+			// read error without misreporting the outcome of the reload.
+			result.saved, _ = svc.Stores().DownloadableModels().Read(ctx)
+		}
+		return result, nil
 	}, func(value any, err error) tea.Cmd {
 		if err != nil {
 			m.setStatusErr("reload: %v", err)
 			return nil
 		}
-		m.setStatus("catalog reloaded: %v", value)
+		result := value.(catalogReloadResult)
+		m.setStatus("catalog reloaded: %d model(s), %d provisioned", result.total, result.provisioned)
 		m.refreshServerStatus()
-		if m.tab == TabCatalog {
+		// The router already checked hardware. Only repeat the local
+		// preview when the displayed catalog needs to change.
+		if m.tab == TabCatalog && !m.catalog.matchesReload(result, m.server.Metrics.CatalogModelsVerifying) {
 			return m.recheckTab()
 		}
 		return nil

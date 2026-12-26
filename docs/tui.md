@@ -550,6 +550,9 @@ catalog to the running router. For a detached router, the TUI waits for
 the router's reload counters before showing the new counts. If it cannot
 confirm the result within 20 seconds or cannot read `/metrics`, check the
 server log in the Logs tab. A rejected reload keeps the previous catalog.
+When the saved entries and their provisioning and verification counts still
+match the displayed catalog, `R` skips the extra local hardware check.
+Use `F5` for an explicit local hardware refresh.
 
 In the catalog add/edit form, open **companions** with Enter or a click.
 Choose a drafter, vision projector or LoRA adapter with the arrow keys.

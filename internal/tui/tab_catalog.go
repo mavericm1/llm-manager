@@ -76,6 +76,37 @@ type presetOptions struct {
 	ExtraArgs   []string
 }
 
+type catalogReloadResult struct {
+	total, provisioned int
+	saved              *store.DownloadableModelsDoc
+}
+
+// Compare all saved rows, including ones hidden by the current filter.
+// A reload can include a CLI edit without changing the number of models.
+func (c catalogState) matchesReload(result catalogReloadResult, verifying int) bool {
+	if result.saved == nil || len(result.saved.Models) != len(c.rows) {
+		return false
+	}
+	var exposed, ready, pending int
+	for _, row := range c.rows {
+		saved, ok := result.saved.Models[row.Model.ID]
+		if !ok || !reflect.DeepEqual(saved, row.Model) {
+			return false
+		}
+		if !saved.RouterExposed {
+			continue
+		}
+		exposed++
+		if row.Provisioned {
+			ready++
+		}
+		if row.Verifying {
+			pending++
+		}
+	}
+	return exposed == result.total && ready == result.provisioned && pending == verifying
+}
+
 // Edits during a slow scan need only one follow-up with the latest inputs.
 func (m *Model) refreshCatalog() tea.Cmd {
 	if m.catalog.duringRefresh != nil {
