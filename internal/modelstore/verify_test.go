@@ -95,3 +95,42 @@ func TestVerifyLinkedShardAndRelocatedBase(t *testing.T) {
 		t.Fatalf("relocated: %+v %v", report, err)
 	}
 }
+
+func TestVerifyBeforeModelsDirOverride(t *testing.T) {
+	ms, set, old := importBeforeOverride(t)
+	check := func(want string) {
+		t.Helper()
+		report, err := ms.Verify(t.Context(), set)
+		if err != nil || report.OK != (want == "ok") || len(report.Members) != 1 || report.Members[0].Status != want || report.Members[0].DefaultLink != (want == "ok" || want == "digest_mismatch") {
+			t.Fatalf("want %s, got %+v: %v", want, report, err)
+		}
+	}
+	check("ok")
+	// A replacement in the configured tree must win over a good old link.
+	current, err := ms.baseDirFor(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(current, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(current, set.Members[0].RelativePath)
+	if err := os.Symlink(old, path); err != nil {
+		t.Fatal(err)
+	}
+	check("link_mismatch")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// The alternate location cannot bypass the content check.
+	data := readFixture(t)
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(old, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("digest_mismatch")
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	check("missing")
+}
