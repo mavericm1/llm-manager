@@ -386,6 +386,9 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 		leaseOwners[id] = len(out)
 		out = append(out, info)
 	}
+	// In-process runs report their own live handle state. Detached runs
+	// use the readiness observed at launch until a matching lease is read.
+	firstDetached := len(out)
 	for id, ds := range r.detachedRuns {
 		leaseOwners[id] = len(out)
 		if ds.InstanceID != "" {
@@ -397,7 +400,7 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 			Source:      "tui-run",
 			ModelLabel:  ds.ModelLabel,
 			EngineLabel: ds.EngineLabel,
-			State:       "ready",
+			State:       string(adapters.StateReady),
 			PID:         ds.PID,
 			Endpoint:    ds.Address,
 			CreatedAt:   ds.StartedAt,
@@ -453,6 +456,9 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 				if owner, ok := leaseOwners[l.LeaseID]; ok {
 					if out[owner].ModelSetDigest == "" {
 						out[owner].ModelSetDigest = l.ModelSetDigest
+					}
+					if owner >= firstDetached && l.State != "" {
+						out[owner].State = l.State
 					}
 					continue
 				}

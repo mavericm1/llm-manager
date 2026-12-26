@@ -410,9 +410,9 @@ func (m *Model) recheckTab() tea.Cmd {
 func (m *Model) refreshTab() tea.Cmd {
 	switch m.tab {
 	case TabDashboard:
-		return m.refreshDetachedCmd()
+		return tea.Batch(m.refreshDetachedCmd(), m.refreshInstances())
 	case TabModels:
-		return m.refreshModels()
+		return tea.Batch(m.refreshModels(), m.refreshInstances())
 	case TabHub:
 		return m.refreshHub()
 	case TabInfer:

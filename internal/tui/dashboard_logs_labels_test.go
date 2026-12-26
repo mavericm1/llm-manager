@@ -123,10 +123,31 @@ func TestExternalLeaseResolvesModelAndEngineNames(t *testing.T) {
 	if view := m.viewModels(); !strings.Contains(view, "loaded demo/one") {
 		t.Errorf("missing direct run in inventory:\n%s", view)
 	}
-	instances[0].State = "stopping"
-	m.Update(instancesMsg{instances: instances})
+	if err := svc.stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		doc.Leases[0].State = "starting"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(instancesMsg{instances: rt.ListInstances(ctx)})
+	if len(m.readyDirectRuns()) != 0 {
+		t.Error("non-ready detached lease appeared in cluster ready models")
+	}
 	if view := m.viewModels(); strings.Contains(view, "loaded demo/one") {
 		t.Errorf("stale inventory residency:\n%s", view)
+	}
+}
+
+func TestManualRefreshClearsExitedRuns(t *testing.T) {
+	for _, tab := range []Tab{TabDashboard, TabModels} {
+		m := newTestModel(t, tab)
+		m.dash.cluster = tab == TabDashboard
+		m.instances = []InstanceInfo{{Source: "tui-run", State: "ready", ModelSetDigest: "exited"}}
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyF5})
+		drainTUICmds(t, m, cmd)
+		if len(m.instances) != 0 {
+			t.Errorf("tab %v kept an exited run after F5", tab)
+		}
 	}
 }
 
