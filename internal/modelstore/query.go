@@ -413,7 +413,7 @@ func (m *Manager) TouchLastUsed(ctx context.Context, setDigest string) error {
 //   - every member path is validated to stay inside the set's base directory
 //     within the models directory — except explicit import-symlink targets,
 //     which are the sanctioned exception to managed-file ownership;
-//   - every member file must exist and be a regular file;
+//   - every member file must be regular and match its recorded size;
 //   - import-symlink members are REVALIDATED before use: the external target
 //     must still exist, be a regular file, and match the recorded size and
 //     SHA-256 exactly — a moved, changed or broken target fails with the
@@ -508,6 +508,9 @@ func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem
 	}
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", abs)
+	}
+	if fi.Size() != mem.Size {
+		return "", fmt.Errorf("member size changed: got %d bytes, recorded %d", fi.Size(), mem.Size)
 	}
 	return abs, nil
 }
