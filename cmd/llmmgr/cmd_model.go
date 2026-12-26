@@ -593,6 +593,9 @@ func inspectCommand(app *App, args []string) int {
 	for _, m := range report.Members {
 		_, _ = fmt.Fprintf(app.Stdout, "  %-10s %-40s %10d bytes  %s  [%s]\n",
 			m.Role, m.RelativePath, m.Size, m.SHA256, m.Status)
+		if m.DefaultLink {
+			_, _ = fmt.Fprintln(app.Stdout, "              Managed link remains under the default data directory (outside paths.models_dir).")
+		}
 		if m.SymlinkTarget != "" {
 			_, _ = fmt.Fprintf(app.Stdout, "  %s-> %s\n", strings.Repeat(" ", 12), m.SymlinkTarget)
 		}
@@ -651,6 +654,9 @@ func rmCommand(app *App, args []string) int {
 			}
 			for _, file := range plan.Files {
 				_, _ = fmt.Fprintf(app.Stdout, "  %-16s %s\n", file.Action, file.RelativePath)
+				if file.Action == "keep_default_link" {
+					_, _ = fmt.Fprintln(app.Stdout, "    Link remains in the default data directory outside paths.models_dir.")
+				}
 			}
 			_, _ = fmt.Fprintln(app.Stdout, "No changes made. External link targets are kept.")
 		}

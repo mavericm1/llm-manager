@@ -141,6 +141,8 @@ func (m *Manager) PreviewRemoval(ctx context.Context, query string) (RemovalPrev
 		seen[mem.RelativePath] = true
 		file := RemovalFile{RelativePath: mem.RelativePath}
 		switch {
+		case fi == nil && m.hasDefaultLink(set, mem):
+			file.Action = "keep_default_link"
 		case fi == nil:
 			file.Action = "missing"
 		case refs[mem.RelativePath] > 0:
