@@ -23,7 +23,7 @@ const (
 	// DefaultLoadTimeout bounds waits for engine readiness or a free
 	// parallel slot before a 504 (generous enough for large cold models on
 	// first disk read).
-	DefaultLoadTimeout = 3 * time.Minute
+	DefaultLoadTimeout = 7 * time.Minute
 	// DefaultOrphanLoadGrace keeps an in-flight cold load alive briefly
 	// after its last waiter disconnects or times out (provided no other
 	// workload group is waiting for the slot), so a retrying client joins

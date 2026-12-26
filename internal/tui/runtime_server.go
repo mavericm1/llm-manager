@@ -134,13 +134,8 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		return err
 	}
 
-	effectiveStartupTimeout := resolvedOpts.StartupTimeout
+	effectiveStartupTimeout := internalapp.ServeStartupTimeout(resolvedOpts.LoadTimeout, resolvedOpts.StartupTimeout)
 	explicitStartupTimeout := resolvedOpts.StartupTimeout > 0
-	if resolvedOpts.LoadTimeout > 0 && (effectiveStartupTimeout == 0 || resolvedOpts.LoadTimeout > effectiveStartupTimeout) {
-		if resolvedOpts.LoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
-			effectiveStartupTimeout = resolvedOpts.LoadTimeout
-		}
-	}
 	extReg := r.svc.AdapterRegistryForExternal(extSnap)
 	var sup *supervisor.Supervisor
 	if effectiveStartupTimeout > 0 {

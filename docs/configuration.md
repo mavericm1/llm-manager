@@ -61,12 +61,17 @@ The timeout and capacity overrides below use zero to select defaults.
 
 | Router field | Effective default | Purpose |
 | --- | --- | --- |
-| `load_timeout_seconds` | 180 s | Client wait for engine readiness or a free parallel slot |
+| `load_timeout_seconds` | 420 s | Client wait for engine readiness or a free parallel slot |
 | `startup_timeout_seconds` | Larger of 300 s and load timeout | Engine readiness deadline |
 | `orphan_load_grace_seconds` | 30 s | Allow a client to retry an abandoned load. Negative disables the grace period. |
 | `min_residency_seconds` | 10 s | Minimum residence before switching workloads |
 | `max_queue` | 32 | Waiting requests |
 | `max_body_mb` | 16 MiB | Individual request limit |
+
+With both timeouts at zero, the router and managed engine supervisor allow
+seven minutes for a cold start. An explicit startup timeout can shorten
+the engine deadline. Setting a longer load timeout explicitly extends it.
+Direct runs and benchmarks keep their own startup deadlines.
 
 For [external engines](external-engines.md#health-checks), `llmmgr serve` uses
 `health.startup_timeout` (default `180s`) unless you pass a positive

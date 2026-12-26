@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
@@ -186,7 +187,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
 			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
 			newTextField("router.api_key_env", cfg.Router.APIKeyEnv, "environment variable holding the router API key"),
-			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), "engine readiness or free slot timeout in seconds (0 = default 180s)"),
+			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), fmt.Sprintf("engine readiness or free slot timeout in seconds (0 = default %ds)", router.DefaultLoadTimeout/time.Second)),
 			newTextField("router.startup_timeout_seconds", fmt.Sprintf("%d", cfg.Router.StartupTimeoutSeconds), "engine startup readiness timeout in seconds (0 = default max(300s, load_timeout))"),
 			newTextField("router.orphan_load_grace_seconds", fmt.Sprintf("%d", cfg.Router.OrphanLoadGraceSeconds), "keep orphaned cold load alive in seconds (0 = default 30s; <0 disables)"),
 			newTextField("router.min_residency_seconds", fmt.Sprintf("%d", cfg.Router.MinResidencySeconds), "minimum resident time before switch in seconds (0 = default 10s)"),
@@ -411,7 +412,7 @@ func (m *Model) viewConfig() string {
 	fmt.Fprintf(&b, "  router.max_loaded:                %d\n", cfg.Router.MaxLoaded)
 	fmt.Fprintf(&b, "  router.idle_ttl_seconds:          %d\n", cfg.Router.IdleTTLSeconds)
 	fmt.Fprintf(&b, "  router.api_key_env:               %s\n", cfg.Router.APIKeyEnv)
-	fmt.Fprintf(&b, "  router.load_timeout_seconds:      %s\n", optIntVal(cfg.Router.LoadTimeoutSeconds, "180s"))
+	fmt.Fprintf(&b, "  router.load_timeout_seconds:      %s\n", optIntVal(cfg.Router.LoadTimeoutSeconds, fmt.Sprintf("%ds", router.DefaultLoadTimeout/time.Second)))
 	fmt.Fprintf(&b, "  router.startup_timeout_seconds:   %s\n", optIntVal(cfg.Router.StartupTimeoutSeconds, "max(300s, load_timeout)"))
 	fmt.Fprintf(&b, "  router.orphan_load_grace_seconds: %s\n", optGraceVal(cfg.Router.OrphanLoadGraceSeconds))
 	fmt.Fprintf(&b, "  router.min_residency_seconds:     %s\n", optIntVal(cfg.Router.MinResidencySeconds, "10s"))

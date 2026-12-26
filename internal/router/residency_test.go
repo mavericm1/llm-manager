@@ -16,6 +16,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("withDefaults: %v", err)
 	}
+	if cfg.LoadTimeout != 7*time.Minute {
+		t.Fatalf("default load timeout = %v, want 7m", cfg.LoadTimeout)
+	}
 	if cfg.MaxLoaded != 1 || cfg.MaxQueueDepth != DefaultMaxQueueDepth ||
 		cfg.LoadTimeout != DefaultLoadTimeout || cfg.MinResidency != DefaultMinResidency ||
 		cfg.IdleTTL != DefaultIdleTTL || cfg.ShutdownTimeout != DefaultShutdownTimeout ||

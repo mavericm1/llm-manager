@@ -72,7 +72,7 @@ type RouterConfig struct {
 	MaxLoaded              int    `toml:"max_loaded"`                          // default 1 (v1)
 	IdleTTLSeconds         int    `toml:"idle_ttl_seconds"`                    // default 300 (5 minutes)
 	APIKeyEnv              string `toml:"api_key_env"`                         // default LLMGR_ROUTER_API_KEY
-	LoadTimeoutSeconds     int    `toml:"load_timeout_seconds,omitempty"`      // 0 = default (180s / 3m)
+	LoadTimeoutSeconds     int    `toml:"load_timeout_seconds,omitempty"`      // 0 = default (420s / 7m)
 	StartupTimeoutSeconds  int    `toml:"startup_timeout_seconds,omitempty"`   // 0 = default (max(5m, load_timeout))
 	OrphanLoadGraceSeconds int    `toml:"orphan_load_grace_seconds,omitempty"` // 0 = default (30s); <0 disables
 	MinResidencySeconds    int    `toml:"min_residency_seconds,omitempty"`     // 0 = default (10s)

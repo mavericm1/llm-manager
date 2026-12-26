@@ -41,6 +41,34 @@ func newTestRuntime(t *testing.T) (*Service, *RuntimeManager) {
 // Router server lifecycle.
 // ---------------------------------------------------------------------------
 
+func TestRouterStartupDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		load, startup, want time.Duration
+	}{
+		{"large cold models", 0, 0, 7 * time.Minute},
+		{"short request", 10 * time.Second, 0, 5 * time.Minute},
+		{"explicit startup", 0, 30 * time.Second, 30 * time.Second},
+		{"long request", 9 * time.Minute, time.Minute, 9 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rt := newTestRuntime(t)
+			zero := 0
+			opts := ServerStartOpts{Host: "127.0.0.1", Port: &zero, LoadTimeout: tc.load, StartupTimeout: tc.startup}
+			if err := rt.StartServer(t.Context(), opts); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rt.StopServer(t.Context()) }()
+			rt.mu.Lock()
+			sup := rt.serverSup
+			rt.mu.Unlock()
+			if got := sup.EffectiveStartupTimeout(adapters.Workload{}); got != tc.want {
+				t.Fatalf("supervisor readiness deadline = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestServerStartStopEphemeralPort(t *testing.T) {
 	_, rt := newTestRuntime(t)
 	t.Setenv("LLMMGR_API_KEY", "") // hermetic: no ambient key

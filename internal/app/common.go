@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	llmmanager "github.com/mavericm1/llm-manager"
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -19,8 +20,26 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/vllm"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
+	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+// ServeStartupTimeout keeps the managed engine alive for the router's
+// cold-load wait. Only an explicitly configured longer wait can extend an
+// explicit startup deadline. Zero lets the supervisor use its own default.
+func ServeStartupTimeout(load, startup time.Duration) time.Duration {
+	if startup > 0 {
+		return max(startup, load)
+	}
+	if load <= 0 {
+		load = router.DefaultLoadTimeout
+	}
+	if load > supervisor.DefaultStartupTimeout {
+		return load
+	}
+	return 0
+}
 
 // EmbeddedTrustedKeysPattern selects every trusted Minisign Ed25519 public
 // key embedded in llmmanager.EmbeddedRegistryKeys.
