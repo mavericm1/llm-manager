@@ -439,10 +439,14 @@ llmmgr bench mymodel --engine external:my-llama --ctx 8192 --json
 llmmgr optimize mymodel --engine external:my-llama --goal throughput --force --json
 ```
 
-Check workload warnings before parsing benchmark JSON. For example, a
-context size above the trained length can produce a warning line on stdout
-before the record. Preview the same settings with `engine external explain`
-and correct any unintended overrides.
+With `bench --json`, read the record from stdout and check stderr for
+warnings such as a context size above the trained length. Preview the same
+settings with `engine external explain` and correct any unintended overrides.
+
+A measured response must contain a nonempty `choices[].delta.content` and
+end with `data: [DONE]`. Heartbeats and role updates do not start the token
+measurement. If the server reports an error inside a stream, the benchmark
+rejects the sample even when the HTTP status was 200.
 
 The optimizer tests one external definition at a time. By default it tries
 engine defaults and a flash-attention candidate. The quickstart definition

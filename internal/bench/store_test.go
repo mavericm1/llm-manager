@@ -127,6 +127,23 @@ func TestStoreSaveListRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStoreSameSecondPrefersLastMeasurement(t *testing.T) {
+	st := NewStoreAt(t.TempDir())
+	first := sampleRecord(t, strings.Repeat("a", 64), strings.Repeat("e", 64), strings.Repeat("d", 64), MethodServerAPI, time.Unix(100, 0))
+	second := first
+	second.Metrics.GenTokensPerSec = 20
+	for _, rec := range []Record{first, second} {
+		if err := st.Save(t.Context(), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := first.Key
+	got, ok, err := st.LatestMatching(t.Context(), key.ModelSetDigest, key.HardwareFingerprint, key.ProfileFingerprint)
+	if err != nil || !ok || got.Metrics.GenTokensPerSec != second.Metrics.GenTokensPerSec {
+		t.Fatalf("wanted latest measurement, got %g tokens/s, found=%t, err=%v", got.Metrics.GenTokensPerSec, ok, err)
+	}
+}
+
 func TestStoreListFilters(t *testing.T) {
 	st := NewStoreAt(t.TempDir())
 	ctx := context.Background()

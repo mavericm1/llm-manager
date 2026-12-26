@@ -168,7 +168,11 @@
               vulkan-tools # vulkaninfo for engine compatibility checks
               nix.verifyElf
             ];
-            shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            # Match the release binary in ordinary development. Race tests
+            # explicitly enable CGO for the test process only.
+            shellHook = ''
+              export CGO_ENABLED="''${CGO_ENABLED:-0}"
+            '' + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.stdenv.cc.cc.lib}/lib}"
               export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
               export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"

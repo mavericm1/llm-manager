@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // Default body bounds (ARCHITECTURE.md §9: "enforce a configurable request
@@ -92,7 +93,7 @@ func (bl *BodyLimiter) Read(r *http.Request) ([]byte, func(), error) {
 		// byte after ContentLength to reject bodies that exceed the declared
 		// size (e.g. forged requests without net/http server capping).
 		buf := make([]byte, r.ContentLength)
-		n, err := io.ReadFull(r.Body, buf)
+		_, err := io.ReadFull(r.Body, buf)
 		switch {
 		case err == nil:
 			// Check for trailing bytes beyond ContentLength.
@@ -100,11 +101,11 @@ func (bl *BodyLimiter) Read(r *http.Request) ([]byte, func(), error) {
 			en, eerr := r.Body.Read(extra[:])
 			if en > 0 {
 				// Body exceeded declared Content-Length; enforce limits.
-				buf = append(buf, extra[:en]...)
-				if int64(len(buf)) > bl.perRequest || !bl.reserve(int64(en)) {
+				if reserved+int64(en) > bl.perRequest || !bl.reserve(int64(en)) {
 					bl.release(reserved)
 					return nil, nil, ErrBodyTooLarge
 				}
+				buf = append(buf, extra[:en]...)
 				reserved += int64(en)
 				return bl.readChunkedTail(r.Body, buf, reserved)
 			}
@@ -114,16 +115,15 @@ func (bl *BodyLimiter) Read(r *http.Request) ([]byte, func(), error) {
 			}
 			return buf, bl.makeRelease(reserved), nil
 		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-			buf = buf[:n]
-			return buf, bl.makeRelease(reserved), nil
+			bl.release(reserved)
+			return nil, nil, io.ErrUnexpectedEOF
 		default:
 			bl.release(reserved)
 			return nil, nil, err
 		}
 	}
 
-	buf := make([]byte, 0, bodyChunkSize)
-	return bl.readChunkedTail(r.Body, buf, reserved)
+	return bl.readChunkedTail(r.Body, nil, reserved)
 }
 
 func (bl *BodyLimiter) readChunkedTail(body io.Reader, buf []byte, reserved int64) ([]byte, func(), error) {
@@ -175,7 +175,7 @@ func (bl *BodyLimiter) makeRelease(reserved int64) func() {
 func (bl *BodyLimiter) reserve(n int64) bool {
 	bl.mu.Lock()
 	defer bl.mu.Unlock()
-	if bl.current+n > bl.global {
+	if n > bl.global-bl.current {
 		return false
 	}
 	bl.current += n
@@ -234,8 +234,10 @@ var ErrModelMissing = errors.New(`router: request body must carry a top-level st
 func extractModel(body []byte) (modelSpan, error) {
 	i, n := 0, len(body)
 	skipJSONSpace(body, &i)
-	if i >= n || body[i] != '{' {
-		return modelSpan{}, ErrModelMissing
+	// The selector walk stops at the closing brace. Validate the complete
+	// document first, without materializing vision payloads or other fields.
+	if i >= n || body[i] != '{' || !utf8.Valid(body) || !json.Valid(body) {
+		return modelSpan{}, errInvalidFields
 	}
 	i++
 	var found modelSpan

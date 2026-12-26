@@ -690,3 +690,42 @@ func TestValidateSafetensorsSetIndexCrossCheck(t *testing.T) {
 		t.Errorf("error = %v, want an unplanned-shard failure", err)
 	}
 }
+
+func TestSnapshotCopyCancellationCleansStage(t *testing.T) {
+	ms, paths := newTestManager(t, "", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ms.ImportSnapshotDir(ctx, writeSnapshotDir(t), ImportOptions{Copy: true}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled import: %v", err)
+	}
+	entries, err := os.ReadDir(paths.ModelsDir())
+	if len(entries) != 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
+		t.Fatalf("staged files survived cancellation: %v, %v", entries, err)
+	}
+}
+
+func TestSnapshotStagedCopyIndependentOfSource(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	stage, err := ms.newImportStage(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stage.cleanup()
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source")
+	if err := os.WriteFile(src, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.add(t.Context(), aliases.RoleModel, "nested/weights", src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := stage.materialize(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "nested/weights")); err != nil || string(got) != "original" {
+		t.Fatalf("staged copy: %q, %v", got, err)
+	}
+}

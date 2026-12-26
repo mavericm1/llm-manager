@@ -974,3 +974,167 @@ func TestUnpinnedSizeProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadRecoverAfterInterruptedVerification(t *testing.T) {
+	content := testPayload(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := Request{
+		URLs: []string{srv.URL}, DestPath: filepath.Join(dir, "weights"),
+		BookkeepingDir: dir, ExpectedSize: int64(len(content)), ExpectedSHA256: hexSHA256(content),
+		OnProgress: func(ev ProgressEvent) {
+			if ev.Phase == PhaseVerifying {
+				cancel()
+			}
+		},
+	}
+	c := newTestClient()
+	if _, err := c.Download(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted verification: %v", err)
+	}
+	req.OnProgress = nil
+	res, err := c.Download(context.Background(), req)
+	if err != nil || hits.Load() != 1 || res.Attempts != 0 || res.ResumedFrom != req.ExpectedSize || res.SHA256 != req.ExpectedSHA256 {
+		t.Fatalf("recovery = %+v, %v, hits=%d", res, err, hits.Load())
+	}
+	if data, err := os.ReadFile(req.DestPath); err != nil || hexSHA256(data) != req.ExpectedSHA256 {
+		t.Fatalf("wrong promoted file: %v", err)
+	}
+}
+
+func TestDownloadBoundsChunkedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		_, _ = w.Write(testPayload(t))
+	}))
+	defer srv.Close()
+	req := Request{URLs: []string{srv.URL}, DestPath: filepath.Join(t.TempDir(), "file"), ExpectedSize: 16}
+	req.OnProgress = func(ev ProgressEvent) {
+		if ev.BytesTransferred > req.ExpectedSize || ev.Phase == PhaseVerifying {
+			t.Fatalf("oversized body reached disk or verification: %+v", ev)
+		}
+	}
+	if _, err := newTestClient().Download(context.Background(), req); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("oversized transfer: %v", err)
+	}
+	if _, err := os.Stat(req.DestPath + ".partial"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial survived: %v", err)
+	}
+}
+
+func TestDownloadRecoveredShardHonorsPause(t *testing.T) {
+	const label = "queued"
+	c := newTestClient()
+	c.Tracker = NewTracker()
+	prior := c.Tracker.Register(TransferMeta{Label: label})
+	c.Tracker.SetLabelPaused(label, true)
+	c.Tracker.Unregister(prior)
+	content := testPayload(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("recovered file requested from network")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "queued.gguf")
+	if err := os.WriteFile(dest+".partial", content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bk := bookkeeping{ExpectedSHA256: hexSHA256(content), ExpectedSize: int64(len(content)), DestPath: dest}
+	if err := writeJSONFile(bookkeepingPath(dir, dest), bk); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{URLs: []string{srv.URL}, Label: label, DestPath: dest, BookkeepingDir: dir, ExpectedSHA256: bk.ExpectedSHA256, ExpectedSize: bk.ExpectedSize}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req.OnProgress = func(ev ProgressEvent) { t.Errorf("progress while paused: %s", ev.Phase) }
+	if _, err := c.Download(ctx, req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("paused recovery: %v", err)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("promoted while paused: %v", err)
+	}
+	c.Tracker.SetLabelPaused(label, false)
+	req.OnProgress = nil
+	if res, err := c.Download(t.Context(), req); err != nil || res.Attempts != 0 || res.SHA256 != bk.ExpectedSHA256 {
+		t.Fatalf("resume: %+v %v", res, err)
+	}
+}
+
+func TestDownloadMirrorAfterBadSize(t *testing.T) {
+	for _, mode := range []string{"header", "chunked", "range"} {
+		t.Run(mode, func(t *testing.T) {
+			content := testPayload(t)
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "model.gguf")
+			bk := bookkeeping{ExpectedSHA256: hexSHA256(content), ExpectedSize: int64(len(content)), DestPath: dest}
+			if err := writeJSONFile(bookkeepingPath(dir, dest), bk); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dest+".partial", content[:5], 0600); err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/good" {
+					if r.Header.Get("Range") != "" {
+						t.Error("resumed a discarded partial")
+					}
+					if saved, err := readBookkeeping(dir, dest); err != nil || saved != bk {
+						t.Errorf("missing resume identity: %+v %v", saved, err)
+					}
+					serveContentWithRange(t, w, r, content, nil)
+					return
+				}
+				switch mode {
+				case "header":
+					w.Header().Set("Content-Length", "3")
+					_, _ = w.Write([]byte("bad"))
+				case "chunked":
+					w.(http.Flusher).Flush()
+					_, _ = w.Write(content)
+					_, _ = w.Write([]byte("extra"))
+				case "range":
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes 5-9/%d", len(content)))
+					w.WriteHeader(http.StatusPartialContent)
+					_, _ = w.Write(content[5:12])
+				}
+			}))
+			defer srv.Close()
+			req := Request{URLs: []string{srv.URL + "/bad", srv.URL + "/good"}, DestPath: dest, BookkeepingDir: dir, ExpectedSize: bk.ExpectedSize, ExpectedSHA256: bk.ExpectedSHA256}
+			got, err := newTestClient().Download(t.Context(), req)
+			if err != nil || got.Attempts != 2 || got.ResumedFrom != 0 || got.SHA256 != bk.ExpectedSHA256 {
+				t.Fatalf("mirror: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestDownloadDigestMismatchDoesNotFallThroughToMirror(t *testing.T) {
+	content := testPayload(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	req := Request{
+		URLs: []string{srv.URL + "/first", srv.URL + "/other"}, DestPath: filepath.Join(dir, "model"),
+		BookkeepingDir: dir, ExpectedSize: int64(len(content)), ExpectedSHA256: strings.Repeat("0", 64),
+	}
+	if _, err := newTestClient().Download(t.Context(), req); !errors.Is(err, ErrDigestMismatch) || hits.Load() != 1 {
+		t.Fatalf("digest mismatch: %v after %d requests", err, hits.Load())
+	}
+	for _, path := range []string{req.DestPath, req.DestPath + ".partial", bookkeepingPath(dir, req.DestPath)} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("unexpected file at %q: %v", path, err)
+		}
+	}
+}

@@ -133,7 +133,7 @@ type transferState struct {
 	bookkeepingPath string
 	urlOverride     string
 	emit            func(ProgressEvent)
-	// gate, when non-nil, blocks between chunk writes while the transfer is
+	// gate, when non-nil, blocks between writes or hash reads when the transfer is
 	// paused in the Tracker (nil when no Tracker is attached).
 	gate    func() error
 	lastErr error
@@ -188,7 +188,7 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 
 	// Resume decision: keep an existing .partial ONLY when its recorded
 	// identity matches the current expectation exactly (and the partial is
-	// strictly smaller than the expected size); otherwise discard it and
+	// no larger than the expected size); otherwise discard it and
 	// restart from byte 0.
 	offset, err := resolveResume(req, dest, partialPath, expectedSHA)
 	if err != nil {
@@ -214,12 +214,16 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 
 	// Record the transfer identity so a later run can resume safely.
 	var bkPath string
-	if req.BookkeepingDir != "" {
+	recordIdentity := func() error {
+		if req.BookkeepingDir == "" {
+			return nil
+		}
 		bkPath = bookkeepingPath(req.BookkeepingDir, dest)
 		bk := bookkeeping{ExpectedSHA256: expectedSHA, ExpectedSize: req.ExpectedSize, DestPath: dest}
-		if err := writeJSONFile(bkPath, bk); err != nil {
-			return Result{}, err
-		}
+		return writeJSONFile(bkPath, bk)
+	}
+	if err := recordIdentity(); err != nil {
+		return Result{}, err
 	}
 
 	ts := &transferState{
@@ -263,6 +267,16 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 		ts.gate = func() error { return waitTransfer(tr, ctx) }
 	}
 
+	// A stop during verification leaves a complete, identity-matched file.
+	// Recheck every byte locally before making any HTTP request.
+	if offset > 0 && offset == req.ExpectedSize {
+		res, out, err := verifyAndPromote(ctx, ts, req.URLs[0])
+		if out == outcomeRetry {
+			return Result{}, ts.lastErr
+		}
+		return res, err
+	}
+
 	for mi := 0; mi < len(req.URLs); mi++ {
 		current := req.URLs[mi]
 	attemptLoop:
@@ -285,8 +299,21 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 			case outcomeDone:
 				return res, nil
 			case outcomeFatal:
+				// A bad size has already discarded this mirror's bytes and
+				// bookkeeping. Start the next pinned URL at zero with the
+				// original trusted identity. A digest mismatch stays fatal.
+				if errors.Is(err, ErrSizeMismatch) && mi+1 < len(req.URLs) {
+					ts.offset, ts.resumedFrom = 0, 0
+					if err := recordIdentity(); err != nil {
+						return Result{}, err
+					}
+					break attemptLoop
+				}
 				return Result{}, err
 			case outcomeRetry:
+				if attempt == c.maxRetries() {
+					break attemptLoop
+				}
 				if serr := c.sleep(ctx, attempt); serr != nil {
 					return Result{}, serr
 				}
@@ -369,6 +396,10 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 			truncate = true
 			ts.offset = 0
 			ts.resumedFrom = 0
+			if ts.req.ExpectedSize > 0 && resp.ContentLength >= 0 && resp.ContentLength != ts.req.ExpectedSize {
+				ts.discard()
+				return Result{}, outcomeFatal, fmt.Errorf("%w: %s: expected %d bytes, server declared %d", ErrSizeMismatch, RedactURL(rawURL), ts.req.ExpectedSize, resp.ContentLength)
+			}
 			if resp.ContentLength > 0 {
 				claimed = resp.ContentLength
 				if progressTotal <= 0 {
@@ -377,6 +408,10 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 			}
 		}
 		if err := streamToFile(ctx, resp, ts.partial, ts.offset, truncate, claimed, rawURL, progressTotal, ts.emit, ts.gate); err != nil {
+			if errors.Is(err, ErrSizeMismatch) {
+				ts.discard()
+				return Result{}, outcomeFatal, err
+			}
 			ts.lastErr = err
 			if ctx.Err() != nil {
 				return Result{}, outcomeFatal, ctx.Err()
@@ -430,6 +465,13 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 // and bookkeeping entry are deleted, DestPath is never touched, and the
 // typed ErrDigestMismatch / ErrSizeMismatch is returned.
 func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Result, outcome, error) {
+	// A complete recovered shard can enter verification without passing
+	// through the HTTP attempt loop, including while its pull is paused.
+	if ts.gate != nil {
+		if err := ts.gate(); err != nil {
+			return Result{}, outcomeFatal, err
+		}
+	}
 	sizeNow := partialSize(ts.partial)
 	progressTotal := ts.req.ExpectedSize
 	if progressTotal <= 0 {
@@ -443,7 +485,7 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 		TotalBytes:       progressTotal,
 	})
 
-	hash, size, err := hashFileCtx(ctx, ts.partial)
+	hash, size, err := hashFileCtx(ctx, ts.partial, ts.gate)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, outcomeFatal, ctx.Err()
@@ -490,8 +532,8 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 // streamToFile copies the response body into the .partial file. For a 206 it
 // appends at offset (after truncating any bytes beyond offset); for a 200 it
 // writes from byte 0. When claimed >= 0 the exact number of body bytes is
-// enforced: a mismatched stream resyncs the file to the declared length and
-// fails so the attempt can retry. Progress is emitted throttled. The optional
+// enforced. Short streams can retry, oversized streams are discarded.
+// Progress is throttled. The optional
 // gate blocks between chunk writes while the transfer is paused (Tracker);
 // a gate error aborts the attempt — the bytes already written to the
 // .partial remain valid for the resume.
@@ -536,6 +578,11 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 					return err
 				}
 			}
+			// Bound disk use even when the response is chunked or a range
+			// contains more bytes than its declared segment.
+			if (totalBytes > 0 && int64(n) > totalBytes-offset-written) || (claimed >= 0 && int64(n) > claimed-written) {
+				return fmt.Errorf("%w: %s: response exceeds declared size", ErrSizeMismatch, redacted)
+			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				return fmt.Errorf("download: write %s: %w", partialPath, werr)
 			}
@@ -559,14 +606,6 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 		}
 	}
 	if claimed >= 0 && written != claimed {
-		// The server sent fewer or more bytes than the declared Content-Range
-		// segment. Drop any overshoot and fail so the attempt retries from
-		// the resynced offset.
-		if cur := offset + written; cur > offset+claimed {
-			if terr := f.Truncate(offset + claimed); terr != nil {
-				return fmt.Errorf("download: resync %s: %w", partialPath, terr)
-			}
-		}
 		return fmt.Errorf("download: %s: response declared %d bytes but the stream carried %d", redacted, claimed, written)
 	}
 	emit(ProgressEvent{
@@ -582,22 +621,25 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 // resolveResume decides the resume offset for an existing .partial. It
 // returns the offset when the recorded identity matches the current
 // expectation exactly (ExpectedSHA256, and ExpectedSize when known) and the
-// partial is strictly smaller than ExpectedSize; otherwise it discards the
+// partial is no larger than ExpectedSize; otherwise it discards the
 // stale .partial and returns 0.
 func resolveResume(req Request, dest, partialPath, expectedSHA string) (int64, error) {
-	fi, err := os.Stat(partialPath)
+	fi, err := os.Lstat(partialPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, nil
 		}
 		return 0, fmt.Errorf("download: stat %s: %w", partialPath, err)
 	}
+	if !fi.Mode().IsRegular() {
+		return 0, fmt.Errorf("download: partial %s is not a regular file", partialPath)
+	}
 	offset := fi.Size()
 	if offset == 0 {
 		return 0, nil
 	}
-	// Resume requires a known identity AND a known, strictly larger total.
-	if req.BookkeepingDir == "" || expectedSHA == "" || req.ExpectedSize <= 0 || offset >= req.ExpectedSize {
+	// Resume requires a known identity AND a known total at least this large.
+	if req.BookkeepingDir == "" || expectedSHA == "" || req.ExpectedSize <= 0 || offset > req.ExpectedSize {
 		if err := os.Remove(partialPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return 0, fmt.Errorf("download: discard stale partial %s: %w", partialPath, err)
 		}
@@ -656,9 +698,9 @@ func redirectedCrossOrigin(requestedURL string, resp *http.Response) bool {
 }
 
 // hashFileCtx SHA-256 hashes the ENTIRE file at path from byte 0 with a
-// 256 KiB read buffer while checking ctx cancellation between chunks, and
+// 256 KiB read buffer while checking cancellation and pause between chunks, and
 // returns the lowercase hex digest and the exact byte count.
-func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
+func hashFileCtx(ctx context.Context, path string, gate func() error) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
@@ -670,6 +712,11 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", 0, err
+		}
+		if gate != nil {
+			if err := gate(); err != nil {
+				return "", 0, err
+			}
 		}
 		n, rerr := f.Read(buf)
 		if n > 0 {

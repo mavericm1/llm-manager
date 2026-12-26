@@ -114,6 +114,25 @@ func RefCarriesQuantSuffix(ref string) bool {
 	return strings.Contains(trimmed, ":")
 }
 
+// A refresh sees a single inventory snapshot, including a consistent read
+// error if the inventory cannot be loaded. A new batch always reads afresh.
+func (a *Service) lookupCatalogModel(ctx context.Context, models *modelstore.Manager, ref string) (store.ModelSet, error) {
+	if err := ctx.Err(); err != nil {
+		return store.ModelSet{}, err
+	}
+	b := a.batch
+	if b == nil {
+		return models.Lookup(ctx, ref)
+	}
+	if b.models == nil && b.modelsErr == nil {
+		b.models, b.modelsErr = models.Stores().ModelInventory().Read(ctx)
+	}
+	if b.modelsErr != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: lookup %q: %w", ref, b.modelsErr)
+	}
+	return modelstore.LookupInDoc(*b.models, ref)
+}
+
 // ResolveCatalogEntry resolves one catalog entry without ever downloading:
 // the model set must already be local and the engine must already be
 // installed.
@@ -131,7 +150,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	}
 
 	ref := CatalogModelRef(m)
-	set, err := models.Lookup(ctx, ref)
+	set, err := a.lookupCatalogModel(ctx, models, ref)
 	if err != nil {
 		if errors.Is(err, modelstore.ErrModelNotFound) {
 			// Local imports are never "pulled": point at 'llmmgr import'

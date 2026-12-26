@@ -606,7 +606,7 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 	}
 
 	extSnap, _ := s.ReloadExternalEnginesSnapshot()
-	engines, extAdapter, err := s.optimizeEngines(ctx, opts.Engine, opts.EngineBin, set, extSnap)
+	engines, extAdapter, err := s.workloadsWithExternal(&extSnap).OptimizeEngines(ctx, opts.Engine, opts.EngineBin, set)
 	if err != nil {
 		return bench.OptimizeReport{}, err
 	}
@@ -690,68 +690,6 @@ type optimizeProfileSet struct {
 	opts  adapters.RuntimeOptions
 }
 
-// optimizeEngines builds the engine side of the candidate matrix: one
-// --engine-bin binary, one explicitly selected external:<name> server, or
-// every installed managed engine (filtered by family). External engines are
-// NEVER included under "" / "auto".
-func (s *Service) optimizeEngines(
-	ctx context.Context,
-	engine, engineBin string,
-	set store.ModelSet,
-	extSnap config.ExternalEnginesConfig,
-) ([]adapters.EngineRef, *external.Adapter, error) {
-	if strings.TrimSpace(engineBin) != "" {
-		ref, err := workloads.ExternalEngineRef(strings.TrimSpace(engineBin))
-		if err != nil {
-			return nil, nil, err
-		}
-		return []adapters.EngineRef{ref}, nil, nil
-	}
-	if extName, isExt := config.ParseExternalEnginePolicy(engine); isExt {
-		ref, extAdapter, err := s.workloadsWithExternal(&extSnap).ResolveExternalEngine(ctx, extName)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !extAdapter.ExternalConfig().Capabilities.ChatCompletions {
-			return nil, nil, fmt.Errorf("tui: external engine %q does not declare chat_completions capability (required for optimize benchmarking)", extAdapter.EngineName())
-		}
-		if err := extAdapter.Capabilities(ref).CheckModel(ref.Name, set.Format, set.Metadata.Architecture); err != nil {
-			return nil, nil, err
-		}
-		return []adapters.EngineRef{ref}, extAdapter, nil
-	}
-	installed, err := s.ListInstalledEngines(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	family := strings.TrimSpace(engine)
-	if family == "auto" {
-		family = ""
-	}
-	var out []adapters.EngineRef
-	seen := map[string]bool{}
-	for _, v := range installed {
-		in := v.Install
-		if family != "" && in.Name != family {
-			continue
-		}
-		if seen[in.Name+"/"+in.Variant+"/"+in.Digest] {
-			continue
-		}
-		seen[in.Name+"/"+in.Variant+"/"+in.Digest] = true
-		ref, rerr := s.resolveInstalledExecutable(ctx, in.Digest)
-		if rerr != nil {
-			s.warn("warning: skip engine %s/%s: %v", in.Name, in.Variant, rerr)
-			continue
-		}
-		out = append(out, ref)
-	}
-	if len(out) == 0 {
-		return nil, nil, errors.New("tui: optimize found no eligible installed engine")
-	}
-	return out, nil, nil
-}
-
 // filterExternalOptimizeProfiles drops candidate profiles that request runtime
 // options the external engine's configured templates/optional_args cannot
 // represent, preventing unsupported flags from sweeping into guaranteed failures.
@@ -827,14 +765,6 @@ func externalAdapterSupportsOptions(ext *external.Adapter, opts adapters.Runtime
 		}
 	}
 	return true, ""
-}
-
-func (s *Service) resolveInstalledExecutable(ctx context.Context, digest string) (adapters.EngineRef, error) {
-	inst, err := s.Installer()
-	if err != nil {
-		return adapters.EngineRef{}, err
-	}
-	return inst.ResolveExecutable(ctx, digest)
 }
 
 // optimizeProfiles builds the profile side of the candidate matrix.

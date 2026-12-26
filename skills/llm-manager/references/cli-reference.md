@@ -5,10 +5,9 @@ Check `llmmgr <command> [subcommand] --help` against the installed version.
 - Flags may appear **before or after** positional arguments; `--` ends flag
   parsing. Boolean flags never consume the next token (`--flag=false` to
   disable explicitly).
-- Read `--json` on stdout and keep stderr separate. Check for profile
-  warnings before the JSON when using `bench`. Avoid combining
-  `optimize --json` with `--save-profile` because the confirmation precedes
-  the JSON on stdout.
+- Read `--json` on stdout and keep stderr separate. With `--json`, `bench`
+  sends profile warnings to stderr and `optimize --save-profile` sends
+  the save confirmation there too.
 - Exit codes: `0` success, `1` runtime failure, `2` usage/flag error.
 - Global: `llmmgr --version` / `llmmgr version`, `llmmgr help`.
 

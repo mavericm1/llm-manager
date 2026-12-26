@@ -333,3 +333,57 @@ func TestLeaseAndRemovalSerialize(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveValidatesNestedMemberBeforeUpdatingInventory(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("nested/model.gguf", readFixture(t))
+	ms, paths := newTestManager(t, srv.URL, nil)
+	set := mustPull(t, ms, "hf:TestOrg/Relocated", PullOptions{})
+	dir, err := paths.ModelDir(set.Org, set.Repo, set.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(dir, "nested")
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(nested, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, nested); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), set.SetDigest); !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := ms.Lookup(t.Context(), set.SetDigest); err != nil {
+		t.Fatalf("inventory changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(moved, "model.gguf")); err != nil {
+		t.Fatalf("relocated member changed: %v", err)
+	}
+}
+
+func TestRemoveRejectsRedirectToAnotherManagedSet(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	a := importLocalGGUF(t, ms, "first", "F32", readFixture(t))
+	b := importLocalGGUF(t, ms, "second", "F32", buildSyntheticGGUF(t, "llama", 0, nil))
+	first, err := ms.baseDirFor(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ms.baseDirFor(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(first, first+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), a.SetDigest); !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("redirected removal: %v", err)
+	}
+	if _, err := ms.ResolveMembers(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+}

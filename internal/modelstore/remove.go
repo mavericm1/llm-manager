@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
+	"unicode"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -28,6 +31,32 @@ type RemoveResult struct {
 	// PrunedDirs lists empty parent directories pruned up to (but never
 	// including) the models directory.
 	PrunedDirs []string
+}
+
+// managedMemberPath validates the parent before any unlink. The final
+// component may itself be a managed import link pointing outside the store.
+func managedMemberPath(base, rel string) (string, error) {
+	if !fs.ValidPath(rel) || rel == "." || strings.ContainsAny(rel, "\\\x00") || strings.IndexFunc(rel, unicode.IsControl) >= 0 {
+		return "", fmt.Errorf("%w: invalid member path %q", config.ErrPathEscape, rel)
+	}
+	dir, err := managedDirectory(base, filepath.Dir(rel))
+	if err != nil {
+		return "", err
+	}
+	// Local GGUF imports preserve spaces in their original basename.
+	return filepath.Join(dir, filepath.Base(rel)), nil
+}
+
+// otherMemberRefs counts only other sets in the same managed directory.
+// It works both before and after the selected set leaves the inventory.
+func otherMemberRefs(doc *store.ModelInventoryDoc, set store.ModelSet) map[string]int {
+	siblings := store.NewModelInventoryDoc()
+	for digest, other := range doc.Sets {
+		if digest != set.SetDigest && filepath.Clean(other.BaseDir) == filepath.Clean(set.BaseDir) {
+			siblings.Sets[digest] = other
+		}
+	}
+	return siblings.SharedMemberRefCounts()
 }
 
 // Remove deletes a model set lease-safely and shared-member-safely
@@ -53,12 +82,6 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	if err != nil {
 		return RemoveResult{}, err
 	}
-	// Resolve the base directory BEFORE touching any state: an invalid base
-	// directory must not half-remove the set.
-	absBase, err := m.baseDirFor(set)
-	if err != nil {
-		return RemoveResult{}, err
-	}
 
 	// 2. Per-model flock; released on EVERY exit path.
 	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(set.Org, set.Repo, set.Revision))
@@ -66,6 +89,35 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
 	}
 	defer lock.Unlock()
+	publication, err := m.lockPublication(ctx, set.SetDigest)
+	if err != nil {
+		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+	}
+	defer publication.Unlock()
+
+	// Validate every path before changing either inventory. Missing files
+	// are allowed so a damaged installation can still be forgotten.
+	absBase, err := m.baseDirFor(set)
+	if err != nil {
+		return RemoveResult{}, err
+	}
+	for _, mem := range set.Members {
+		path, err := managedMemberPath(absBase, mem.RelativePath)
+		if err != nil {
+			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+		}
+		fi, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+		}
+		linkOnly := set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != ""
+		if !linkOnly && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %q is not a regular file or symlink", query, mem.RelativePath)
+		}
+	}
 
 	// 3. Reconcile stale leases (PID + process start identity), then refuse
 	//    active sets without touching state or disk.
@@ -86,15 +138,7 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		}
 		removedSet = current
 		delete(doc.Sets, set.SetDigest)
-		// The store contract counts relative paths. Scope it to the
-		// directory being unlinked so unrelated snapshots never collide.
-		siblings := store.NewModelInventoryDoc()
-		for digest, other := range doc.Sets {
-			if filepath.Clean(other.BaseDir) == filepath.Clean(current.BaseDir) {
-				siblings.Sets[digest] = other
-			}
-		}
-		refCounts = siblings.SharedMemberRefCounts()
+		refCounts = otherMemberRefs(doc, current)
 		return nil
 	}); uerr != nil {
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, uerr)
@@ -118,6 +162,7 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, linkPath, rerr)
 				}
 				result.RemovedFiles = append(result.RemovedFiles, linkPath)
+				pruneRoots = append(pruneRoots, filepath.Dir(linkPath))
 			}
 			continue
 		}
@@ -192,8 +237,8 @@ func (m *Manager) pruneEmptyDirs(roots []string) []string {
 	})
 	var pruned []string
 	for _, dir := range dirs {
-		// os.Remove succeeds only for an empty directory.
-		if err := os.Remove(dir); err == nil {
+		// A replaced parent must never be unlinked as a file or symlink.
+		if err := syscall.Rmdir(dir); err == nil {
 			pruned = append(pruned, dir)
 		}
 	}
