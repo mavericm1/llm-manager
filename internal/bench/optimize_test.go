@@ -138,7 +138,7 @@ func TestRankComparableMemory(t *testing.T) {
 	if ranked[0].Record.Key.EngineDigest != slim.Key.EngineDigest {
 		t.Errorf("top = %s, want the 1 GiB engine", ranked[0].Record.Key.EngineDigest[:12])
 	}
-	if !strings.Contains(ranked[0].Reason, "1024.0") && !strings.Contains(ranked[0].Reason, "peak RSS 1024.0 MiB") {
+	if !strings.Contains(ranked[0].Reason, "peak RSS 1024.0 MiB") {
 		t.Errorf("reason %q must cite the peak RSS in MiB", ranked[0].Reason)
 	}
 }

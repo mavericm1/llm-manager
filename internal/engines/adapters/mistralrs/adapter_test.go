@@ -156,6 +156,15 @@ func TestCapabilities(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildCmdGGUF(t *testing.T) {
+	// Poison the parent environment with loader overrides, secrets, and PATH
+	// so the assertions below genuinely verify that BuildCmd strips them.
+	t.Setenv("HOME", "/home/tester")
+	t.Setenv("TMPDIR", "/tmp/tester")
+	t.Setenv("LD_PRELOAD", "/evil/preload.so")
+	t.Setenv("LD_LIBRARY_PATH", "/evil/libs")
+	t.Setenv("HF_TOKEN", "hf_super_secret_token")
+	t.Setenv("PATH", "/evil/bin:/usr/bin")
+
 	a := NewAdapter(nil)
 	w := testWorkload()
 	w.Options = adapters.RuntimeOptions{
@@ -195,13 +204,23 @@ func TestBuildCmdGGUF(t *testing.T) {
 	if strings.Contains(joined, "-nt") || strings.Contains(joined, "--threads") {
 		t.Errorf("argv must not contain a threads flag: %q", joined)
 	}
-	// Sanitized environment: HF_HUB_OFFLINE always, no inherited junk.
+	// Sanitized environment: HF_HUB_OFFLINE plus HOME/TMPDIR passthrough;
+	// poisoned loader overrides, secrets, and PATH must be stripped.
 	if !hasEnv(spec.Env, "HF_HUB_OFFLINE=1") {
 		t.Errorf("sanitized env missing HF_HUB_OFFLINE=1: %v", spec.Env)
+	}
+	if !hasEnv(spec.Env, "HOME=/home/tester") {
+		t.Errorf("sanitized env missing HOME passthrough: %v", spec.Env)
+	}
+	if !hasEnv(spec.Env, "TMPDIR=/tmp/tester") {
+		t.Errorf("sanitized env missing TMPDIR passthrough: %v", spec.Env)
 	}
 	for _, e := range spec.Env {
 		if strings.HasPrefix(e, "LD_") || strings.HasPrefix(e, "HF_TOKEN") || strings.HasPrefix(e, "PATH=") {
 			t.Errorf("sanitized env leaked %q", e)
+		}
+		if strings.Contains(e, "super_secret") || strings.Contains(e, "/evil/") {
+			t.Errorf("sanitized env leaked poisoned value %q", e)
 		}
 	}
 }

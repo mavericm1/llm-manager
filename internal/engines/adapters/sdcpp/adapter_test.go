@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,6 +134,15 @@ func TestCapabilities(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildCmdGGUF(t *testing.T) {
+	// Poison the parent environment with loader overrides, secrets, and PATH
+	// so the assertions below genuinely verify that BuildCmd strips them.
+	t.Setenv("HOME", "/home/tester")
+	t.Setenv("TMPDIR", "/tmp/tester")
+	t.Setenv("LD_PRELOAD", "/evil/preload.so")
+	t.Setenv("LD_LIBRARY_PATH", "/evil/libs")
+	t.Setenv("HF_TOKEN", "hf_super_secret_token")
+	t.Setenv("PATH", "/evil/bin:/usr/bin")
+
 	a := NewAdapter(nil)
 	w := testWorkload()
 	w.Options = adapters.RuntimeOptions{Threads: 4}
@@ -163,10 +173,20 @@ func TestBuildCmdGGUF(t *testing.T) {
 	if hasArg(spec.Args, "--model") {
 		t.Errorf("argv must not use --model for a GGUF primary: %v", spec.Args)
 	}
-	// Sanitized environment: no inherited junk.
+	// Sanitized environment: HOME/TMPDIR passthrough only; poisoned loader
+	// overrides, secrets, and PATH must be stripped.
+	if !slices.Contains(spec.Env, "HOME=/home/tester") {
+		t.Errorf("sanitized env missing HOME passthrough: %v", spec.Env)
+	}
+	if !slices.Contains(spec.Env, "TMPDIR=/tmp/tester") {
+		t.Errorf("sanitized env missing TMPDIR passthrough: %v", spec.Env)
+	}
 	for _, e := range spec.Env {
 		if strings.HasPrefix(e, "LD_") || strings.HasPrefix(e, "HF_TOKEN") || strings.HasPrefix(e, "PATH=") {
 			t.Errorf("sanitized env leaked %q", e)
+		}
+		if strings.Contains(e, "super_secret") || strings.Contains(e, "/evil/") {
+			t.Errorf("sanitized env leaked poisoned value %q", e)
 		}
 	}
 }

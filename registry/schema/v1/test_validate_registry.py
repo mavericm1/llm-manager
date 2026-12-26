@@ -51,6 +51,9 @@ VALID_DIR = REGISTRY_DATA / "valid"
 INVALID_DIR = REGISTRY_DATA / "invalid"
 PUB_TRUSTED = REGISTRY_DATA / "test-signing.pub"
 PUB_UNTRUSTED = REGISTRY_DATA / "test-untrusted.pub"
+# Committed fixtures were published on 2026-12-17 and expire on 2027-01-17;
+# pin a deterministic --now so the suite stays time-invariant forever.
+FIXED_NOW = "2026-12-18T00:00:00Z"
 
 
 def run_validator(*args: str) -> subprocess.CompletedProcess:
@@ -64,12 +67,15 @@ def run_validator(*args: str) -> subprocess.CompletedProcess:
 def trusted_args(index: Path, sig: Path | None = None, *extra: str) -> list[str]:
     if sig is None:
         sig = Path(str(index) + ".minisig")
-    return [
+    args = [
         "--index", str(index),
         "--sig", str(sig),
         "--pubkey", str(PUB_TRUSTED),
-        *extra,
     ]
+    if not any(arg == "--now" or arg.startswith("--now=") for arg in extra):
+        args.extend(["--now", FIXED_NOW])
+    args.extend(extra)
+    return args
 
 
 def parse_summary(stdout: str) -> dict:
@@ -278,6 +284,8 @@ class TestKeyRotation(unittest.TestCase):
             str(INVALID_DIR / "untrusted-key" / "snapshot.json.minisig"),
             "--pubkey",
             str(PUB_UNTRUSTED),
+            "--now",
+            FIXED_NOW,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -292,8 +300,6 @@ class TestPrebuiltUpstream(unittest.TestCase):
     repository (unlike the committed fixtures, which were signed with the
     repo's TEST-ONLY public keys whose private halves no longer exist).
     """
-
-    FIXED_NOW = "2026-12-18T00:00:00Z"
 
     # Synthetic digests (sha256 of labels), same style as fixture_digests().
     def _digest(self, label: str) -> str:
@@ -400,7 +406,7 @@ class TestPrebuiltUpstream(unittest.TestCase):
                 "--index", str(index),
                 "--sig", str(sig),
                 "--pubkey", str(pub),
-                "--now", self.FIXED_NOW,
+                "--now", FIXED_NOW,
             )
 
     # -- valid cases ---------------------------------------------------------
