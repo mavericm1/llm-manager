@@ -577,7 +577,6 @@ func validateNativeRoute(route inferenceRoute, r *http.Request, body []byte) (au
 // placement-impossible, 504 wait/load timeout.
 func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry CatalogEntry, err error) {
 	publicID := entry.PublicID
-	var classified interface{ ErrorClass() adapters.ErrorClass }
 	switch {
 	case errors.Is(err, errNotLoaded):
 		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_not_loaded", "model", "The requested model is not ready and autoload is disabled.")
@@ -606,17 +605,20 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		// The client disconnected; there is nobody left to answer.
 		return
-	case errors.As(err, &classified) && classified.ErrorClass() == adapters.ErrClassIncompatibleWeights:
-		// Only use catalog metadata. Stderr may include local paths or secrets.
-		hint := adapters.ModelFileHint(entry.Workload.Engine.Name, entry.Capabilities.Formats)
-		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "engine_start_failed", "model",
-			"The engine could not load the weights for "+publicID+". Check that all model files are complete. "+hint)
 	default:
-		// Engine startup failure (spawn/readiness): actionable 503. The
-		// loader error text may contain filesystem paths, so it stays in
-		// the manager logs and never reaches the client.
-		route.writeError(w, http.StatusServiceUnavailable, errTypeServer,
-			"engine_start_failed", "model",
-			"the engine for model "+publicID+" failed to start; consult the manager logs for details")
+		// Use only the classification and public catalog metadata. The
+		// loader error, summary and stderr may include paths or secrets.
+		message := "the engine for model " + publicID + " failed to start; consult the manager logs for details"
+		var classified interface{ ErrorClass() adapters.ErrorClass }
+		if errors.As(err, &classified) {
+			switch classified.ErrorClass() {
+			case adapters.ErrClassIncompatibleWeights:
+				hint := adapters.ModelFileHint(entry.Workload.Engine.Name, entry.Capabilities.Formats)
+				message = "The engine could not load the weights for " + publicID + ". Check that all model files are complete. " + hint
+			case adapters.ErrClassInsufficientMemory:
+				message = "The engine ran out of memory while loading " + publicID + ". Free RAM or VRAM, choose a smaller model, or reduce the context size for text models."
+			}
+		}
+		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "engine_start_failed", "model", message)
 	}
 }

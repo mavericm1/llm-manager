@@ -399,21 +399,32 @@ func TestUnprovisionedEntryIs503(t *testing.T) {
 	}
 }
 
-func TestIncompatibleWeightsClientGuidance(t *testing.T) {
+func TestEngineStartClientGuidance(t *testing.T) {
 	t.Parallel()
-	for _, class := range []adapters.ErrorClass{adapters.ErrClassIncompatibleWeights, adapters.ErrClassInsufficientMemory} {
+	for class, hint := range map[adapters.ErrorClass]string{
+		adapters.ErrClassIncompatibleWeights: "compatible GGUF model",
+		adapters.ErrClassInsufficientMemory:  "ran out of memory",
+		adapters.ErrClassUnknown:             "consult the manager logs",
+	} {
 		t.Run(string(class), func(t *testing.T) {
 			const private = "/private/path/to/worker"
 			boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: class, Summary: private}, StderrTail: private}
 			loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartErr: boom})
-			w := newTestWorkload(t, "model", "model")
-			w.Engine.Name = "llama.cpp"
-			_, srv := testRouter(t, Config{}, loader, CatalogEntry{PublicID: "model", Workload: w, Capabilities: fake.DefaultCapabilities(), Provisioned: true})
-			res := postJSON(t, srv, "/v1/chat/completions", chatBody("model", false))
-			body, _ := io.ReadAll(res.Body)
-			_ = res.Body.Close()
-			if res.StatusCode != 503 || strings.Contains(string(body), private) || strings.Contains(string(body), "compatible GGUF model") != (class == adapters.ErrClassIncompatibleWeights) {
-				t.Errorf("unexpected %d: %s", res.StatusCode, body)
+			entry := nativeEntry(t, "model", Messages)
+			entry.Workload.Engine.Name = "llama.cpp"
+			_, srv := testRouter(t, Config{}, loader, entry)
+			for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+				res := postJSON(t, srv, path, chatBody("model", false))
+				body, _ := io.ReadAll(res.Body)
+				_ = res.Body.Close()
+				if res.StatusCode != http.StatusServiceUnavailable || strings.Contains(string(body), private) || !strings.Contains(string(body), hint) {
+					t.Errorf("%s: unexpected %d: %s", path, res.StatusCode, body)
+				}
+				if path == "/v1/chat/completions" {
+					if code := decodeError(t, body).Error.Code; code == nil || *code != "engine_start_failed" {
+						t.Errorf("unexpected error code: %s", body)
+					}
+				}
 			}
 		})
 	}

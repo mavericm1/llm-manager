@@ -16,6 +16,7 @@
 | Client receives 404 at `/v1/v1/messages` | Set the Anthropic base URL to the router root. OpenAI SDKs use the base URL ending in `/v1`. |
 | Stream stops or a response ID disappears | Check engine exit logs and eviction metrics. Resume with explicit history when possible. Check for completed tool side effects before retrying. |
 | Router returns 503 | Check provisioning, hardware fit and startup logs. Serving never downloads a missing engine or model. |
+| Engine ran out of memory while loading a model | Check free RAM and VRAM on the serving host. For text models, try a shorter context or fewer parallel slots. A draft model also needs memory. The router keeps the saved settings and returns HTTP 503 with a memory hint when the engine reports an allocation failure. |
 | Router returns 429 | Check queue pressure. Retry after current streams finish. |
 | Router returns `504 queue_timeout` | All parallel slots stayed busy until the request deadline. Check the serving node’s active and queued counts with `llmmgr cluster status`. |
 | Router returns `504 load_timeout` | Compare cold-load duration with the [request and startup deadlines](configuration.md#configtoml). |
