@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -118,7 +120,7 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 func TestForcedCatalogPreviewProbesHardwareOncePerBatch(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	b.activate(t, "b10")
-	t.Setenv("PATH", t.TempDir()) // avoid invoking host GPU tools
+	svc.Prober.Runner = previewCPURunner{}
 	now := time.Now()
 	svc.Prober.Clock = func() time.Time { return now }
 	probes := 0
@@ -183,6 +185,82 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	}
 	if header == nil || header != preview.rows["first"].files[0].header {
 		t.Fatal("a registry update should not invalidate model file metadata")
+	}
+}
+
+type previewCPURunner struct{}
+
+func (previewCPURunner) Run(_ context.Context, name string, _ ...string) ([]byte, []byte, error) {
+	if name == "ldd" {
+		return []byte("ldd (GNU libc) 2.39"), nil, nil
+	}
+	return nil, nil, os.ErrNotExist
+}
+
+func TestCatalogPreviewRechecksManagedPythonRuntime(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	svc.Prober.ReadFile, svc.Prober.Runner = os.ReadFile, previewCPURunner{}
+	host, err := svc.Prober.Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(root, name string, data []byte) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := t.TempDir()
+	header := []byte(`{"weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}`)
+	buf := binary.LittleEndian.AppendUint64(nil, uint64(len(header)))
+	write(model, "model.safetensors", append(append(buf, header...), 0, 0, 0, 0))
+	write(model, "config.json", []byte(`{"model_type":"llama"}`))
+	write(model, "tokenizer.json", []byte("{}"))
+	set, err := b.models.ImportSnapshotDir(t.Context(), model, modelstore.ImportOptions{Copy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The interpreter, vLLM entry point and package lock are verified together.
+	const exe = "python/bin/python3.12"
+	const entry = "python/lib/python3.12/site-packages/vllm/entrypoints/cli/main.py"
+	root := t.TempDir()
+	sum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	write(root, exe, []byte(exe))
+	write(root, "requirements.txt", []byte("requirements"))
+	in := store.EngineInstall{
+		Name: "vllm", Variant: "prebuilt-cpu", Version: "v0.35.0-r1", Digest: sum("install"),
+		Adapter: "vllm", AdapterVersion: 1, Executable: "python3.12", ExecutablePath: exe,
+		ExecutableSHA256: sum(exe), PythonRuntimeSHA256: sum(sum(exe) + sum(entry) + sum("requirements")), InstallDir: root,
+		Backend: "cpu", Linkage: store.LinkageManagedPython, Origin: store.OriginRegistry,
+		Compatibility: &store.CompatibilitySummary{OS: host.OS, Arch: host.Arch, GlibcMin: "2.35",
+			Backend: "cpu", Linkage: store.LinkageManagedPython, Formats: []string{"safetensors"}},
+	}
+	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		doc.Installs[in.Digest] = in
+		doc.Pointers["vllm/prebuilt-cpu"] = store.EnginePointer{ActiveDigest: in.Digest}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range items {
+		items[i].HFRef, items[i].EnginePolicy = store.RefPrefixSetDigest+set.SetDigest, "vllm/prebuilt-cpu"
+	}
+	var preview CatalogPreview
+	for i, contents := range []string{entry, "changed", entry} {
+		write(root, entry, []byte(contents))
+		want := contents == entry
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want || b.verifications != i+1 {
+			t.Fatalf("scan %d, %d verifications, want provisioned=%t: %+v", i, b.verifications, want, rows)
+		}
 	}
 }
 
