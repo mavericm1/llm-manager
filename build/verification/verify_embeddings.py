@@ -6,6 +6,7 @@ edits the reviewed pins. Run before adding an executable to llama_embeddings.jso
 
 import argparse
 import base64
+import http.client
 import json
 import math
 from pathlib import Path
@@ -73,6 +74,7 @@ def verify(executable: Path, model: Path) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         proc = subprocess.Popen(command, cwd=tmp, env={"HOME": tmp, "PATH": "/nonexistent"},
                                 stdout=subprocess.DEVNULL)
+        succeeded = False
         try:
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
@@ -80,10 +82,12 @@ def verify(executable: Path, model: Path) -> dict:
                     raise RuntimeError(f"llama-server exited with status {proc.returncode}")
                 try:
                     ready = http_request(url + "/health", timeout=2)[0] == 200
-                except (URLError, TimeoutError):
+                except (URLError, TimeoutError, http.client.HTTPException, OSError):
                     ready = False
                 if ready:
-                    return {"executable_sha256": digest, "model_sha256": BGE_SHA256, **probe(url)}
+                    result = {"executable_sha256": digest, "model_sha256": BGE_SHA256, **probe(url)}
+                    succeeded = True
+                    return result
                 time.sleep(0.1)
             raise TimeoutError("llama-server was not ready within 60 seconds")
         finally:
@@ -93,7 +97,8 @@ def verify(executable: Path, model: Path) -> dict:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-                raise
+                if succeeded:
+                    raise
 
 
 if __name__ == "__main__":
