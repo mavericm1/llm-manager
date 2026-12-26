@@ -144,6 +144,52 @@ func TestPaletteOpensFiltersAndCloses(t *testing.T) {
 	}
 }
 
+func TestDashboardServerActionsBeforeNextTick(t *testing.T) {
+	for _, detached := range []bool{false, true} {
+		name := "embedded"
+		if detached {
+			name = "detached"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := newTestModel(t, TabDashboard)
+			if detached {
+				exe, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(fakeHelperEnv, "1")
+				m.svc.cfg.SelfBinary = exe
+			}
+			defer func() { _ = m.rt.ShutdownAll(t.Context()) }()
+			zero := 0
+			opts := ServerStartOpts{Host: "127.0.0.1", Port: &zero}
+			for range 2 {
+				start := m.startServer(opts)
+				if start == nil {
+					t.Fatalf("start refused: %s", m.statusMsg)
+				}
+				if duplicate := m.startServer(opts); duplicate != nil {
+					t.Error("scheduled a second listener before the first start completed")
+				}
+				drainTUICmds(t, m, start)
+				if !m.server.sameListener(m.rt.ServerStatus()) || m.statusIsErr {
+					t.Fatalf("dashboard missed startup: %s", m.statusMsg)
+				}
+				_, reload := m.Update(key('R'))
+				drainTUICmds(t, m, reload)
+				if m.statusIsErr || m.server.Metrics.CatalogReloadsTotal != 1 {
+					t.Fatalf("immediate reload: %s", m.statusMsg)
+				}
+				_, stop := m.Update(key('x'))
+				drainTUICmds(t, m, stop)
+				if m.server.Running || m.rt.ServerStatus().Running || m.statusIsErr {
+					t.Fatalf("dashboard missed stop: %s", m.statusMsg)
+				}
+			}
+		})
+	}
+}
+
 func TestViewerGotoTopBottom(t *testing.T) {
 	long := strings.Repeat("line\n", 500)
 	m := newTestModel(t, TabDashboard)

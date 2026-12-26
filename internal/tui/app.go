@@ -297,6 +297,15 @@ func (m *Model) refreshServerStatus() bool {
 	return changed
 }
 
+// Publish listener changes before accepting another key. A server event
+// can also carry a catalog change while the user is on the Catalog tab.
+func (m *Model) refreshServerView() tea.Cmd {
+	if m.refreshServerStatus() && m.tab == TabCatalog {
+		return m.refreshCatalog()
+	}
+	return nil
+}
+
 // detachedRefreshedMsg marks the completion of an async detached-session
 // liveness + /metrics poll.
 type detachedRefreshedMsg struct{}
@@ -501,7 +510,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Re-arm the (single) event subscription; lifecycle events
 		// also refresh the instance table.
 		cmd := m.watchEvents()
-		if msg.event.Kind == EventServer || msg.event.Kind == EventRun {
+		if msg.event.Kind == EventServer {
+			return m, tea.Batch(cmd, m.refreshInstances(), m.refreshServerView())
+		}
+		if msg.event.Kind == EventRun {
 			return m, tea.Batch(cmd, m.refreshInstances())
 		}
 		return m, cmd
@@ -570,10 +582,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detachedRefreshedMsg:
 		m.detachedRefreshing = false
-		if m.refreshServerStatus() && m.tab == TabCatalog {
-			return m, m.refreshCatalog()
-		}
-		return m, nil
+		return m, m.refreshServerView()
 
 	case inferModelsMsg:
 		m.handleInferModelsMsg(msg)

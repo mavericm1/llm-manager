@@ -21,6 +21,7 @@ import (
 // dashboardState is the dashboard tab state.
 type dashboardState struct {
 	ips             []interfaceIP
+	starting        bool
 	cluster, models bool
 	clusterCursor   int
 	cursor          int
@@ -116,22 +117,30 @@ func (m *Model) selectedInstance() (InstanceInfo, bool) {
 
 // startServer starts the router server as a job.
 func (m *Model) startServer(opts ServerStartOpts) tea.Cmd {
+	if m.dash.starting {
+		m.setStatus("router server is starting")
+		return nil
+	}
 	if m.server.Running {
 		m.setStatusErr("the router server is already running")
 		return nil
 	}
 	rt := m.rt
+	m.dash.starting = true
 	return m.startJob("serve", func(ctx context.Context, emit jobEmitter) (any, error) {
 		emit("starting", "resolving catalog", -1, 0, 0)
 		return nil, rt.StartServer(ctx, opts)
 	}, func(_ any, err error) tea.Cmd {
+		m.dash.starting = false
+		refresh := m.refreshServerView()
 		if err != nil {
 			m.setStatusErr("serve: %v", err)
-			return nil
+			return refresh
 		}
-		st := rt.ServerStatus()
-		m.setStatus("server running · Bind: %s (auth %s)", st.Address, yesNo(st.AuthEnabled))
-		return m.refreshInstances()
+		if m.server.Running {
+			m.setStatus("server running · Bind: %s (auth %s)", m.server.Address, yesNo(m.server.AuthEnabled))
+		}
+		return tea.Batch(m.refreshInstances(), refresh)
 	})
 }
 
@@ -307,12 +316,15 @@ func (m *Model) stopServer() tea.Cmd {
 	return m.startJob("stop server", func(ctx context.Context, _ jobEmitter) (any, error) {
 		return nil, rt.StopServer(ctx)
 	}, func(_ any, err error) tea.Cmd {
+		refresh := m.refreshServerView()
 		if err != nil {
 			m.setStatusErr("stop: %v", err)
-			return nil
+			return refresh
 		}
-		m.setStatus("server stopped")
-		return m.refreshInstances()
+		if !m.server.Running {
+			m.setStatus("server stopped")
+		}
+		return tea.Batch(m.refreshInstances(), refresh)
 	})
 }
 
@@ -404,10 +416,7 @@ func (m *Model) probeServer() tea.Cmd {
 		}
 		return strings.Join(parts, "\n"), nil
 	}, func(value any, err error) tea.Cmd {
-		var refresh tea.Cmd
-		if m.refreshServerStatus() && m.tab == TabCatalog {
-			refresh = m.refreshCatalog()
-		}
+		refresh := m.refreshServerView()
 		if !listener.sameListener(m.server) {
 			return refresh
 		}
