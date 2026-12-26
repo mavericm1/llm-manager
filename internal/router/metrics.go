@@ -53,7 +53,8 @@ type routerMetrics struct {
 	// was full (HTTP 429).
 	queueRejects atomic.Uint64
 	// catalogReloads counts successful atomic catalog hot-reloads.
-	catalogReloads atomic.Uint64
+	catalogReloads        atomic.Uint64
+	catalogReloadFailures atomic.Uint64
 }
 
 type routeMetrics struct {
@@ -120,6 +121,9 @@ type MetricsSnapshot struct {
 	QueueRejectsTotal uint64 `json:"queue_rejects_total"`
 	// CatalogReloadsTotal is the total successful catalog hot-reloads.
 	CatalogReloadsTotal uint64 `json:"catalog_reloads_total"`
+	// CatalogReloadFailuresTotal counts rejected reloads, including errors
+	// reading the catalog or external engine configuration before the swap.
+	CatalogReloadFailuresTotal uint64 `json:"catalog_reload_failures_total"`
 
 	// MaxLoaded is the configured resident-slot limit.
 	MaxLoaded int `json:"max_loaded"`
@@ -150,18 +154,19 @@ type MetricsSnapshot struct {
 // MetricsSnapshot returns one consistent telemetry view of the router.
 func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 	snap := MetricsSnapshot{
-		RequestsTotal:       rt.metrics.requestsTotal.Load(),
-		RequestsSucceeded:   rt.metrics.requestsSucceeded.Load(),
-		RequestsFailed:      rt.metrics.requestsFailed.Load(),
-		ColdLoadsTotal:      rt.metrics.coldLoads.Load(),
-		ColdLoad:            rt.metrics.coldLoad.snapshot(),
-		FailedLoad:          rt.metrics.failedLoad.snapshot(),
-		LoadFailuresTotal:   rt.metrics.loadFailures.Load(),
-		EvictionsTotal:      rt.metrics.evictions.Load(),
-		QueueRejectsTotal:   rt.metrics.queueRejects.Load(),
-		CatalogReloadsTotal: rt.metrics.catalogReloads.Load(),
-		Endpoints:           make([]EndpointMetrics, 0, len(inferenceRoutes)),
-		Devices:             []DeviceMetrics{},
+		RequestsTotal:              rt.metrics.requestsTotal.Load(),
+		RequestsSucceeded:          rt.metrics.requestsSucceeded.Load(),
+		RequestsFailed:             rt.metrics.requestsFailed.Load(),
+		ColdLoadsTotal:             rt.metrics.coldLoads.Load(),
+		ColdLoad:                   rt.metrics.coldLoad.snapshot(),
+		FailedLoad:                 rt.metrics.failedLoad.snapshot(),
+		LoadFailuresTotal:          rt.metrics.loadFailures.Load(),
+		EvictionsTotal:             rt.metrics.evictions.Load(),
+		QueueRejectsTotal:          rt.metrics.queueRejects.Load(),
+		CatalogReloadsTotal:        rt.metrics.catalogReloads.Load(),
+		CatalogReloadFailuresTotal: rt.metrics.catalogReloadFailures.Load(),
+		Endpoints:                  make([]EndpointMetrics, 0, len(inferenceRoutes)),
+		Devices:                    []DeviceMetrics{},
 	}
 
 	for i, route := range inferenceRoutes {
@@ -327,6 +332,7 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 	writeCounter("llmmgr_router_evictions_total", "Total scheduler-initiated resident stops (eviction, drain, idle TTL).", s.EvictionsTotal)
 	writeCounter("llmmgr_router_queue_rejects_total", "Total admissions rejected because the queue was full.", s.QueueRejectsTotal)
 	writeCounter("llmmgr_router_catalog_reloads_total", "Total successful catalog hot-reloads.", s.CatalogReloadsTotal)
+	writeCounter("llmmgr_router_catalog_reload_failures_total", "Total failed catalog hot-reloads.", s.CatalogReloadFailuresTotal)
 
 	writeGauge("llmmgr_router_max_loaded", "Configured resident-slot limit.", s.MaxLoaded)
 	writeGauge("llmmgr_router_active_residents", "Number of ready resident slots.", s.ActiveResidents)

@@ -151,6 +151,7 @@ func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
 	rt.verifyMu.Lock()
 	defer rt.verifyMu.Unlock()
 	if err := rt.catalog.Replace(entries...); err != nil {
+		rt.RecordCatalogReloadFailure()
 		return err
 	}
 	if rt.cancelVerification != nil {
@@ -159,6 +160,13 @@ func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
 	rt.metrics.catalogReloads.Add(1)
 	rt.sched.notifyChange()
 	return nil
+}
+
+// RecordCatalogReloadFailure reports a rejected hot reload. Callers that
+// fail while preparing entries must report it here. ReloadCatalog records
+// its own validation errors.
+func (rt *Router) RecordCatalogReloadFailure() {
+	rt.metrics.catalogReloadFailures.Add(1)
 }
 
 // modelEntryJSON is one GET /v1/models data entry: the OpenAI list shape

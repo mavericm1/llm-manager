@@ -511,46 +511,65 @@ func (r *RuntimeManager) stopDetachedServer(ctx context.Context, sess DetachedSe
 }
 
 func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess DetachedSession, key string) (int, int, error) {
+	// Read the live counters before signalling. The last dashboard poll can
+	// predate a reload by another client, and SIGHUP carries no reply.
+	before, available := fetchMetricsSnapshot(ctx, sess.Address, key)
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	if !isSessionAlive(sess) {
 		return 0, 0, fmt.Errorf("tui: detached server pid %d is no longer alive (or was recycled)", sess.PID)
 	}
 	if err := signalProcess(sess.PID, syscall.SIGHUP); err != nil {
 		return 0, 0, fmt.Errorf("tui: reload server (SIGHUP pid %d): %w", sess.PID, err)
 	}
-	// Give watchCatalogReload a short moment to complete its atomic swap.
-	select {
-	case <-time.After(250 * time.Millisecond):
-	case <-ctx.Done():
-		return 0, 0, ctx.Err()
+	if !available {
+		return 0, 0, errors.New("reload signalled but unconfirmed. Check access to /metrics and the server log")
 	}
-	if snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key); ok {
-		r.mu.Lock()
-		if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
-			r.detachedMetrics = snap
-			r.metricsUnavailable = false
-			r.provisionedCount = snap.CatalogModelsProvisioned
-			r.catalogCount = snap.CatalogModelsTotal
-		}
-		r.mu.Unlock()
-		r.emit(EventServer, fmt.Sprintf("catalog reloaded: %d model(s), %d provisioned",
-			snap.CatalogModelsTotal, snap.CatalogModelsProvisioned), "")
-		return snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, nil
-	}
-	// Fallback when /metrics is auth-protected and no ambient key is set.
-	plan, err := r.svc.workloads().PrepareServeCatalog(ctx)
+	snap, err := waitForCatalogReload(ctx, sess, key, before)
 	if err != nil {
-		return 0, 0, fmt.Errorf("tui: reload signalled but catalog status is unavailable: %w", err)
+		return 0, 0, err
 	}
-	entries, prov := plan.Entries, plan.Provisioned
 	r.mu.Lock()
-	if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
-		r.provisionedCount = prov
-		r.catalogCount = len(entries)
+	if r.detachedServer == nil || r.detachedServer.ID != sess.ID {
+		r.mu.Unlock()
+		return 0, 0, errors.New("server changed while waiting for the catalog reload")
 	}
+	r.detachedMetrics = snap
+	r.metricsUnavailable = false
+	r.provisionedCount = snap.CatalogModelsProvisioned
+	r.catalogCount = snap.CatalogModelsTotal
 	r.mu.Unlock()
-	r.emit(EventServer, fmt.Sprintf("catalog reload signalled (SIGHUP pid %d): %d model(s), %d provisioned",
-		sess.PID, len(entries), prov), "")
-	return len(entries), prov, nil
+	r.emit(EventServer, fmt.Sprintf("catalog reloaded: %d model(s), %d provisioned",
+		snap.CatalogModelsTotal, snap.CatalogModelsProvisioned), "")
+	return snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, nil
+}
+
+func waitForCatalogReload(ctx context.Context, sess DetachedSession, key string, before router.MetricsSnapshot) (router.MetricsSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return router.MetricsSnapshot{}, fmt.Errorf("reload signalled but unconfirmed. Check the server log (%w)", ctx.Err())
+		case <-ticker.C:
+			if !isSessionAlive(sess) {
+				return router.MetricsSnapshot{}, errors.New("server exited while reloading the catalog")
+			}
+			snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key)
+			if !ok {
+				continue
+			}
+			if snap.CatalogReloadFailuresTotal > before.CatalogReloadFailuresTotal {
+				return router.MetricsSnapshot{}, errors.New("catalog reload failed. Previous catalog kept. Check the server log")
+			}
+			if snap.CatalogReloadsTotal > before.CatalogReloadsTotal {
+				return snap, nil
+			}
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

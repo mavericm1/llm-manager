@@ -322,6 +322,18 @@ func TestServeSIGHUPBadReloadKeepsPreviousCatalog(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz after failed reload = %d, want 200: %s", resp.StatusCode, respBody)
 	}
+	resp, err = http.Get(baseURL + "/metrics?format=json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var snap router.MetricsSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.CatalogReloadFailuresTotal != 1 || snap.CatalogReloadsTotal != 0 {
+		t.Fatalf("reload counters: %d rejected, %d successful", snap.CatalogReloadFailuresTotal, snap.CatalogReloadsTotal)
+	}
 }
 
 func TestServeClusterMembership(t *testing.T) {

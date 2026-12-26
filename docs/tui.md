@@ -546,7 +546,10 @@ Starting a model and reloading the router run their own verification.
 
 Press `t` to save the router flag and update both Catalog and Aliases.
 This keeps the current provisioning results. Press `R` to apply the saved
-catalog to the running router.
+catalog to the running router. For a detached router, the TUI waits for
+the router's reload counters before showing the new counts. If it cannot
+confirm the result within 20 seconds or cannot read `/metrics`, check the
+server log in the Logs tab. A rejected reload keeps the previous catalog.
 
 In the catalog add/edit form, open **companions** with Enter or a click.
 Choose a drafter, vision projector or LoRA adapter with the arrow keys.

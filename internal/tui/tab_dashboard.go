@@ -335,6 +335,10 @@ func (m *Model) reloadServerCatalog() tea.Cmd {
 			return nil
 		}
 		m.setStatus("catalog reloaded: %v", value)
+		m.refreshServerStatus()
+		if m.tab == TabCatalog {
+			return m.recheckTab()
+		}
 		return nil
 	})
 }

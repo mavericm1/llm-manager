@@ -26,6 +26,9 @@ checks pass. You don't need to reload or change its router toggle.
   available copy, the local router returns HTTP 503 with `Retry-After` and
   leaves the inference queue free.
 - A rejected reload keeps the current catalog and verification work active.
+  The JSON metrics fields `catalog_reloads_total` and
+  `catalog_reload_failures_total` count successful and rejected reloads
+  separately. Failures include unreadable catalog or external engine files.
   A successful reload supersedes the previous checks. A failed check leaves
   the affected model unavailable and logs the reason for the operator.
 - A linked file can change after its catalog entry becomes available.

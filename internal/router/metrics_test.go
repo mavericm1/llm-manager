@@ -85,6 +85,7 @@ func TestMetricsPrometheusExpositionFormat(t *testing.T) {
 		{"llmmgr_router_evictions_total", "counter"},
 		{"llmmgr_router_queue_rejects_total", "counter"},
 		{"llmmgr_router_catalog_reloads_total", "counter"},
+		{"llmmgr_router_catalog_reload_failures_total", "counter"},
 		{"llmmgr_router_max_loaded", "gauge"},
 		{"llmmgr_router_active_residents", "gauge"},
 		{"llmmgr_router_loading_slots", "gauge"},

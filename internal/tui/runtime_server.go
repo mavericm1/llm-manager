@@ -394,6 +394,13 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 // digest-pinned external adapters, and hot-swaps the catalog into the running
 // router without dropping active streams.
 func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, error) {
+	// Serialize detached signals too. Each request needs a fresh baseline
+	// and must observe its own outcome before the next signal is sent.
+	r.catalogMu.Lock()
+	defer r.catalogMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	r.mu.Lock()
 	rt := r.rt
 	sup := r.serverSup
@@ -410,10 +417,9 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	if rt == nil {
 		return 0, 0, errors.New("tui: the router server is not running")
 	}
-	r.catalogMu.Lock()
-	defer r.catalogMu.Unlock()
 	extSnap, err := r.svc.ReloadExternalEnginesSnapshot()
 	if err != nil {
+		rt.RecordCatalogReloadFailure()
 		msg := fmt.Sprintf("external-engines.toml reload failed (keeping previous valid config): %v", err)
 		r.svc.warn("warning: %s", msg)
 		r.emitErr(EventServer, msg, "")
@@ -421,6 +427,7 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	}
 	plan, err := r.svc.workloadsWithExternal(&extSnap).PrepareServeCatalog(ctx)
 	if err != nil {
+		rt.RecordCatalogReloadFailure()
 		return 0, 0, err
 	}
 	entries := plan.Entries

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -54,7 +55,7 @@ func runFakeServeHelper(args []string) int {
 		_, _ = fmt.Fprintf(os.Stderr, "listen: %v\n", err)
 		return 1
 	}
-	var reloads atomic.Uint64
+	var reloads, rejections atomic.Uint64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -78,11 +79,16 @@ func runFakeServeHelper(args []string) int {
 		if !checkAuth(w, r) {
 			return
 		}
+		count := reloads.Load()
 		snap := router.MetricsSnapshot{
-			CatalogModelsTotal:       2,
-			CatalogModelsProvisioned: 2,
-			CatalogReloadsTotal:      reloads.Load(),
-			MaxLoaded:                1,
+			CatalogModelsTotal:         2,
+			CatalogModelsProvisioned:   1,
+			CatalogReloadsTotal:        count,
+			CatalogReloadFailuresTotal: rejections.Load(),
+			MaxLoaded:                  1,
+		}
+		if count > 0 {
+			snap.CatalogModelsProvisioned = 2
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(snap)
@@ -94,11 +100,17 @@ func runFakeServeHelper(args []string) int {
 	signal.Notify(hupCh, syscall.SIGHUP)
 	go func() {
 		for range hupCh {
+			if reloads.Load() > 0 {
+				rejections.Add(1)
+				continue
+			}
+			// Keep serving old counts during a slow hardware probe.
+			time.Sleep(400 * time.Millisecond)
 			reloads.Add(1)
 		}
 	}()
 
-	_, _ = fmt.Fprintf(os.Stdout, "llmmgr: serving 2 catalog model(s) (2 provisioned) on http://%s\n", ln.Addr().String())
+	_, _ = fmt.Fprintf(os.Stdout, "llmmgr: serving 2 catalog model(s) (1 provisioned) on http://%s\n", ln.Addr().String())
 	_ = os.Stdout.Sync()
 
 	sigCh := make(chan os.Signal, 2)
@@ -266,6 +278,22 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 	rt2.RefreshDetached(ctx)
 	if got := rt2.ServerStatus().Metrics.CatalogReloadsTotal; got < 1 {
 		t.Errorf("CatalogReloadsTotal after SIGHUP = %d, want >= 1", got)
+	}
+	if _, _, err := rt2.ReloadServerCatalog(ctx); err == nil || !strings.Contains(err.Error(), "reload failed") {
+		t.Fatalf("rejected reload did not report failure: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if _, err := waitForCatalogReload(short, *summary.Server, secretKey, router.MetricsSnapshot{
+		CatalogReloadsTotal: 1, CatalogReloadFailuresTotal: 1,
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unchanged counters should time out: %v", err)
+	}
+	// Without access to metrics a local catalog scan cannot establish
+	// whether the detached process accepted the new configuration.
+	if _, _, err := rt2.reloadDetachedServer(ctx, *summary.Server, "unavailable-key"); err == nil ||
+		!strings.Contains(err.Error(), "unconfirmed") || strings.Contains(err.Error(), "unavailable-key") {
+		t.Fatalf("reload without metrics access: %v", err)
 	}
 
 	// Authenticated /v1/models probe works on the reattached server.

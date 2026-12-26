@@ -457,12 +457,14 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 		case <-sighupCh:
 			snap, err := config.LoadExternalEngines(app.BasePaths().ExternalEnginesFile())
 			if err != nil {
+				rt.RecordCatalogReloadFailure()
 				app.recordExternalEnginesError(err)
 				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external-engines.toml reload failed (%v); keeping the previous catalog and external engine configuration active\n", err)
 				continue
 			}
 			plan, err := app.prepareServeCatalog(ctx, &snap)
 			if err != nil {
+				rt.RecordCatalogReloadFailure()
 				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
 				continue
 			}
