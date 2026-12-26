@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -306,6 +308,47 @@ func TestHTTPErrorMapping(t *testing.T) {
 	env := decodeError(t, body)
 	if env.Error.Code == nil || *env.Error.Code != "load_timeout" {
 		t.Errorf("error code = %v, want load_timeout", env.Error.Code)
+	}
+}
+
+func TestProxyFailuresAreVisibleWithoutPrivateDetails(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "private backend response")
+	}))
+	defer backend.Close()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"unreachable", &net.OpError{Op: "dial", Err: errors.New("private address")}, "could not connect to the resident engine"},
+		{"upstream canceled", context.Canceled, "resident engine request was canceled"},
+		{"disconnected", io.EOF, "resident engine closed the connection"},
+		{"invalid response", nil, "resident engine returned an invalid response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newProxyTransport()
+			defer tr.CloseIdleConnections()
+			if tc.err != nil {
+				tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
+					return nil, tc.err
+				}
+			}
+			rt := Router{transport: tr}
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			rt.proxyTo(inferenceRoutes[0], w, req, proxyTarget{address: backend.URL}, strings.NewReader("{}"), 2, nil,
+				func(*http.Response) error { return errors.New("private parser error") })
+			if w.Code != http.StatusBadGateway {
+				t.Fatalf("status %d, want 502: %s", w.Code, w.Body)
+			}
+			got := decodeError(t, w.Body.Bytes()).Error
+			if got.Code == nil || *got.Code != "upstream_error" || !strings.Contains(got.Message, tc.want) ||
+				strings.Contains(got.Message, "private") || strings.Contains(got.Message, backend.URL) {
+				t.Fatalf("unexpected upstream diagnostic: %s", w.Body)
+			}
+		})
 	}
 }
 

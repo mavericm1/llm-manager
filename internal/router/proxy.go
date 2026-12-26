@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -223,6 +224,7 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	outReq.ContentLength = contentLength
 
+	var receivedResponse bool
 	proxy := &httputil.ReverseProxy{
 		Transport: rt.transport,
 		// FlushInterval -1: unbuffered SSE streaming — every engine flush
@@ -235,6 +237,7 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		},
 		ErrorLog: proxyDiscardLogger, // transport errors can contain private URLs
 		ModifyResponse: func(resp *http.Response) error {
+			receivedResponse = true
 			stopHeaderTimer()
 			if dest.session != "" && releaseBody != nil {
 				releaseBody()
@@ -273,26 +276,41 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 					"serving node timed out before responding")
 				return
 			}
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-			// A failed TCP dial is the only unambiguous pre-delivery error.
-			// Never retry timeouts or disconnects after a request was sent.
-			var op *net.OpError
-			if dest.worker != nil {
+			message, failedToConnect := dest.proxyFailure(err, receivedResponse)
+			if dest.worker != nil && !errors.Is(err, context.Canceled) {
 				rt.cluster.drop(dest.worker)
-				if errors.As(err, &op) && op.Op == "dial" {
+				if failedToConnect {
 					dialFailed = true
 					return
 				}
 			}
-			// Reached only when the failure happened before any response
-			// byte was written (mid-stream failures terminate the stream
-			// without replay). Avoid leaking internal loopback addresses.
-			route.writeError(rw, http.StatusBadGateway, errTypeServer, "upstream_error", "",
-				"resident engine request failed; consult the manager logs for details")
+			// The client is still connected. Even an upstream cancellation
+			// needs an error response or HTTP defaults to an empty 200.
+			route.writeError(rw, http.StatusBadGateway, errTypeServer, "upstream_error", "", message)
 		},
 	}
 	proxy.ServeHTTP(w, outReq)
 	return dialFailed
+}
+
+// Never include private addresses or body data in a diagnostic. Only a
+// failed TCP dial before delivery permits trying another provider.
+func (t proxyTarget) proxyFailure(err error, receivedResponse bool) (message string, failedToConnect bool) {
+	source := "resident engine"
+	if t.worker != nil {
+		source = "serving node"
+	}
+	var op *net.OpError
+	switch {
+	case receivedResponse:
+		return source + " returned an invalid response", false
+	case errors.Is(err, context.Canceled):
+		return source + " request was canceled", false
+	case errors.As(err, &op) && op.Op == "dial":
+		return "could not connect to the " + source, true
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+		return source + " closed the connection before responding", false
+	default:
+		return source + " request failed before a response was available", false
+	}
 }

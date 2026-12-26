@@ -421,7 +421,10 @@ func TestClusterNoReplayAfterDelivery(t *testing.T) {
 	master.cluster.mu.Lock()
 	master.cluster.peers[broken.URL] = &peer{address: broken.URL, session: "test", state: state, expires: time.Now().Add(peerLifetime)}
 	master.cluster.mu.Unlock()
-	clusterChat(t, front, "same", 502)
+	body := clusterChat(t, front, "same", 502)
+	if !strings.Contains(body, "serving node closed the connection") || strings.Contains(body, broken.URL) {
+		t.Fatalf("unexpected peer disconnect diagnostic: %s", body)
+	}
 	if len(received) != 1 || local.startCount() != 0 {
 		t.Fatal("request replayed or misrouted")
 	}
