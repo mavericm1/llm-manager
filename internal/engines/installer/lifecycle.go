@@ -459,8 +459,8 @@ func CheckLaunchRevocations(ctx context.Context, stores *store.Manager, engine a
 		return fmt.Errorf("installer: revocation check: %w", err)
 	}
 	// Bootstrap dependencies and the package root are not in EngineRef.
-	if engine.Linkage == store.LinkageManagedPython || (len(revoked.Digests) > 0 &&
-		(engine.Origin == store.OriginPrebuiltUpstream || engine.Linkage == store.LinkagePrebuiltUpstream)) {
+	inputs, _ := ProvenanceFiles(install)
+	if engine.Linkage == store.LinkageManagedPython || (len(revoked.Digests) > 0 && inputs != "") {
 		doc, err := stores.EngineInventory().Read(ctx)
 		if err != nil {
 			return fmt.Errorf("installer: read engineInventory before launch: %w", err)

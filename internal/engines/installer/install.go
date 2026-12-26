@@ -590,11 +590,11 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 		}
 		execSHA = compatRec.PatchedExecutableSHA256
 	}
-	if len(artifact.Companions) > 0 {
-		if err := writeRegistryCompanions(staged, artifact, execSHA); err != nil {
-			_ = os.RemoveAll(staged)
-			return "", "", err
-		}
+	// An explicit empty list distinguishes a new standalone install from
+	// an older package of the same archive with unknown companion inputs.
+	if err := writeRegistryCompanions(staged, artifact, execSHA); err != nil {
+		_ = os.RemoveAll(staged)
+		return "", "", err
 	}
 	return staged, execSHA, nil
 }

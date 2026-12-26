@@ -13,12 +13,17 @@ a backup. The manager uses them to check the original upstream archive,
 executable and companion libraries even after an index update or a NixOS
 loader patch.
 
-New native registry installs with separate runtime archives record their
-digests in `registry-companions.json` inside the package. For older installs
-without this file, the manager checks the signed listings it still has.
-If the original listing is gone, it cannot recover the companion digests.
-For an affected installation, switch to a freshly installed, verified build
-before resuming service.
+New native registry installs record their companion archive digests in
+`registry-companions.json` inside the package. An empty list means the
+package used no separate runtime archives.
+
+For older installs without this file, the manager checks the signed
+listings it still has. If a refresh revokes a companion, the manager keeps
+the affected listing for these checks even after the package leaves the
+catalog. If the original listing disappeared before the revocation and
+no other channel retains it, the manager cannot recover those digests.
+Switch such installations to a freshly installed, verified build before
+resuming service.
 
 ## Local benchmark history
 

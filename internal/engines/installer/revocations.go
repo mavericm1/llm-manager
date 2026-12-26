@@ -30,7 +30,10 @@ func writeRegistryCompanions(staged string, a store.RegistryArtifact, executable
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("installer: reserved package path %s is unavailable", path)
 	}
-	rec := registryCompanions{Schema: 1, ArchiveSHA256: a.SHA256, ExecutableSHA256: executable}
+	rec := registryCompanions{
+		Schema: 1, ArchiveSHA256: a.SHA256, ExecutableSHA256: executable,
+		CompanionSHA256: make([]string, 0, len(a.Companions)),
+	}
 	for _, c := range a.Companions {
 		rec.CompanionSHA256 = append(rec.CompanionSHA256, c.SHA256)
 	}
@@ -38,6 +41,26 @@ func writeRegistryCompanions(staged string, a store.RegistryArtifact, executable
 		return fmt.Errorf("installer: record registry companions: %w", err)
 	}
 	return nil
+}
+
+// ProvenanceFiles names the package records used by revocation checks.
+// Empty names mean the corresponding inputs are covered by the inventory
+// or do not apply. A missing optional record can appear between scans.
+func ProvenanceFiles(in store.EngineInstall) (inputs, loader string) {
+	if in.Linkage == store.LinkageManagedPython {
+		return "", ""
+	}
+	switch in.Origin {
+	case store.OriginPrebuiltUpstream:
+		return PrebuiltRecipeProvenanceName, NixOSCompatFileName
+	case store.OriginRegistry:
+		if in.Linkage == store.LinkagePrebuiltUpstream {
+			return RegistryCompanionsName, NixOSCompatFileName
+		}
+		return RegistryCompanionsName, ""
+	default:
+		return "", ""
+	}
 }
 
 // CheckInstalledInputs includes the upstream identities retained in an
@@ -52,13 +75,11 @@ func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, set index
 	if release.InstallRevoked(in, revoked) {
 		return fmt.Errorf("%w: %s or one of its inputs", ErrArtifactRevoked, in.Digest)
 	}
-	if in.Linkage == store.LinkageManagedPython {
-		// The inventory already carries the bootstrap and interpreter inputs.
-		return nil
-	}
+	inputs, loader := ProvenanceFiles(in)
 	patchRequired := false
 	var companions []string
-	if in.Origin == store.OriginPrebuiltUpstream {
+	switch inputs {
+	case PrebuiltRecipeProvenanceName:
 		prov, err := ReadPrebuiltRecipeProvenance(in.InstallDir)
 		if err != nil {
 			return err
@@ -73,24 +94,23 @@ func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, set index
 		}
 		companions = prov.CompanionSHA256
 		patchRequired = prov.NixOSPatched
-	} else if in.Origin == store.OriginRegistry && in.Linkage == store.LinkagePrebuiltUpstream {
+	case RegistryCompanionsName:
 		var rec registryCompanions
-		err := readProvenance(in.InstallDir, RegistryCompanionsName, &rec)
+		err := readProvenance(in.InstallDir, inputs, &rec)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			// Older registry packages have no companion record. Check the
-			// signed artifact as long as any channel still lists it.
+			// Older registry packages rely on retained signed listings.
 			if set.RegistryPackages[in.Digest] {
 				return fmt.Errorf("%w: registry package %s contains a revoked input", ErrArtifactRevoked, in.Digest)
 			}
 		case err != nil:
 			return err
-		case rec.Schema != 1 || rec.ArchiveSHA256 != in.Digest || rec.ExecutableSHA256 != in.ExecutableSHA256 || len(rec.CompanionSHA256) == 0:
+		case rec.Schema != 1 || rec.ArchiveSHA256 != in.Digest || rec.ExecutableSHA256 != in.ExecutableSHA256 || rec.CompanionSHA256 == nil:
 			return fmt.Errorf("installer: registry companion provenance does not match install %s", in.Digest)
 		default:
 			companions = rec.CompanionSHA256
 		}
-	} else {
+	default:
 		return nil
 	}
 	for _, digest := range companions {
@@ -103,6 +123,9 @@ func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, set index
 	}
 	// Registry installs also retain the unpatched digest when the NixOS
 	// compatibility step ran. Unpatched packages have no such record.
+	if loader == "" {
+		return nil
+	}
 	rec, err := ReadNixOSCompatRecord(in.InstallDir)
 	if errors.Is(err, os.ErrNotExist) && !patchRequired {
 		return nil

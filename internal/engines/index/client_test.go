@@ -138,6 +138,47 @@ func TestVerifyAndCommitFailureLeavesStateUntouched(t *testing.T) {
 	}
 }
 
+func TestVerifyAndCommitChecksHistoryAtCommit(t *testing.T) {
+	client, _ := newTestClient(t)
+	ctx := t.Context()
+	// Complete a second refresh while the first is in progress. The
+	// verification clock gives a deterministic interleaving without sleeps.
+	older := *client
+	older.Clock = func() time.Time {
+		older.Clock = client.Clock
+		if _, err := client.VerifyAndCommit(ctx, "stable", readFixture(t, validDir+"/stable-snapshot-2.json"), readFixture(t, validDir+"/stable-snapshot-2.json.minisig")); err != nil {
+			t.Fatal(err)
+		}
+		return frozenNow()
+	}
+	if _, err := older.VerifyAndCommit(ctx, "stable", readFixture(t, snapshot1Path), readFixture(t, snapshot1SigPath)); !errors.Is(err, ErrRollback) {
+		t.Fatalf("late commit did not reject snapshot 1: %v", err)
+	}
+	if ch := readChannelState(t, client, "stable"); ch.LastSnapshot != 2 || len(ch.KnownRevokedSHA256) == 0 {
+		t.Fatalf("late commit lost newer trust history: %+v", ch)
+	}
+}
+
+func TestChannelArtifactsRetainsOnlyRevokedCompanions(t *testing.T) {
+	const library = "revoked-library"
+	affected := store.RegistryArtifact{SHA256: "archive", Companions: []store.CompanionArchive{{SHA256: library}}}
+	other := store.RegistryArtifact{SHA256: "retired", Companions: []store.CompanionArchive{{SHA256: "safe"}}}
+	doc := &store.EngineListDoc{Channels: map[string]store.ChannelState{
+		store.ChannelStable: {Artifacts: []store.RegistryArtifact{affected, other}},
+	}}
+	// The revoking snapshot also drops both packages. Only the affected
+	// archive needs to survive, and only for the legacy revocation check.
+	next := VerifiedResult{Channel: store.ChannelStable, MergedRevokedSHA256: []string{library}}
+	for range 2 {
+		got := channelArtifacts(doc, next)
+		if len(got) != 1 || got[0].SHA256 != affected.SHA256 {
+			t.Fatalf("retained the wrong listings: %+v", got)
+		}
+		doc.Channels[store.ChannelStable] = store.ChannelState{Artifacts: got, KnownRevokedSHA256: next.MergedRevokedSHA256}
+		next.RevokedArtifacts = []store.RegistryArtifact{affected}
+	}
+}
+
 func TestVerifyAndCommitRollbackAndEquivocation(t *testing.T) {
 	client, _ := newTestClient(t)
 	ctx := context.Background()

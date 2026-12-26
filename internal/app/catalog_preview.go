@@ -114,19 +114,11 @@ func (r previewRow) unchanged() bool {
 func previewProvenance(inv *store.EngineInventoryDoc) map[string]os.FileInfo {
 	files := make(map[string]os.FileInfo)
 	for _, in := range inv.Installs {
-		if in.Linkage == store.LinkageManagedPython {
-			continue
-		}
-		var name string
-		switch {
-		case in.Origin == store.OriginPrebuiltUpstream:
-			name = installer.PrebuiltRecipeProvenanceName
-		case in.Origin == store.OriginRegistry && in.Linkage == store.LinkagePrebuiltUpstream:
-			name = installer.RegistryCompanionsName
-		default:
-			continue
-		}
-		for _, file := range []string{name, installer.NixOSCompatFileName} {
+		inputs, loader := installer.ProvenanceFiles(in)
+		for _, file := range []string{inputs, loader} {
+			if file == "" {
+				continue
+			}
 			path := filepath.Join(in.InstallDir, file)
 			files[path], _ = os.Lstat(path)
 		}

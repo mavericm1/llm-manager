@@ -403,10 +403,14 @@ func TestCheckLaunchRevocationsCachedReference(t *testing.T) {
 	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err != nil {
 		t.Fatalf("external binary: %v", err)
 	}
-	ref.Origin = adapters.OriginRegistry
+	ref.Origin = store.OriginLocalBuild
 	ref.Digest, ref.ExecutableSHA256 = sha256Hex([]byte("other archive")), sha256Hex([]byte("other executable"))
 	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err != nil {
-		t.Fatalf("unrelated workload without an inventory record: %v", err)
+		t.Fatalf("unrelated local build: %v", err)
+	}
+	ref.Origin = adapters.OriginRegistry
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("missing inventory record for registry inputs: %v", err)
 	}
 	ref.Linkage = store.LinkageManagedPython
 	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrNotInstalled) {

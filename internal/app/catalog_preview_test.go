@@ -207,12 +207,20 @@ func (previewCPURunner) Run(_ context.Context, name string, _ ...string) ([]byte
 }
 
 func TestCatalogPreviewRechecksPackageProvenance(t *testing.T) {
+	for _, linkage := range []string{store.LinkagePrebuiltUpstream, store.LinkageFullyStatic, store.LinkageDriverDependent} {
+		t.Run(linkage, func(t *testing.T) {
+			testCatalogPreviewProvenance(t, linkage)
+		})
+	}
+}
+
+func testCatalogPreviewProvenance(t *testing.T, linkage string) {
 	svc, b, items := newPreviewFixture(t)
 	svc.Prober.Runner = previewCPURunner{}
 	path := b.activate(t, "b10")
 	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
 		for digest, in := range doc.Installs {
-			in.Linkage = store.LinkagePrebuiltUpstream
+			in.Linkage = linkage
 			doc.Installs[digest] = in
 		}
 		return nil
@@ -244,7 +252,8 @@ func TestCatalogPreviewRechecksPackageProvenance(t *testing.T) {
 		if err := os.WriteFile(record, []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		check(false)
+		// Loader patch metadata only applies to prebuilt-upstream.
+		check(name == installer.NixOSCompatFileName && linkage != store.LinkagePrebuiltUpstream)
 		if err := os.Remove(record); err != nil {
 			t.Fatal(err)
 		}
