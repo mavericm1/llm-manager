@@ -23,12 +23,13 @@ Usage:
 Subcommands:
   add                Register one router-allowed downloadable model
   list               List the configured catalog entries
+  check              Check local provisioning and required routes before serving
   rm                 Remove one catalog entry
 
 Run "llmmgr catalog <subcommand> --help" for subcommand-specific options.
 `
 
-// catalogCommand implements `llmmgr catalog <add|list|rm>`: management of
+// catalogCommand implements `llmmgr catalog <add|list|check|rm>`: management of
 // the downloadable-model catalog (downloadableModels.json, ARCHITECTURE.md
 // §3/§9) — the router-allowed model definitions, distinct from CLI aliases.
 func catalogCommand(app *App, args []string) int {
@@ -37,7 +38,7 @@ func catalogCommand(app *App, args []string) int {
 		return 0
 	}
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(app.Stderr, "llmmgr catalog: a subcommand is required (add, list, rm)")
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr catalog: a subcommand is required (add, list, check, rm)")
 		return 2
 	}
 	switch args[0] {
@@ -45,6 +46,8 @@ func catalogCommand(app *App, args []string) int {
 		return catalogAddCommand(app, args[1:])
 	case "list":
 		return catalogListCommand(app, args[1:])
+	case "check":
+		return catalogCheckCommand(app, args[1:])
 	case "rm":
 		return catalogRmCommand(app, args[1:])
 	default:

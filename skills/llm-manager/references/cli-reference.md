@@ -197,6 +197,13 @@ replaces the entry. A later profile edit requires re-adding the entry with
 the full intended settings. Send SIGHUP to the target `llmmgr serve` process
 to load changes.
 
+### `llmmgr catalog check [id] [--require route] [--json]`
+
+Check exposed local IDs using the router resolver without starting an engine.
+Use `llmmgr catalog check chat --require /v1/chat/completions --json` to
+gate a single deployment. Inspect `problem` on exit 1. An empty exposed
+catalog fails the check. Cluster peers and live readiness are separate.
+
 ### `llmmgr catalog list [--endpoints | --operations] [--json]` / `llmmgr catalog rm <id>`
 
 `list --json` prints the entries as a JSON array (id, hf_ref, quant,
