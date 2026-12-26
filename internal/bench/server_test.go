@@ -24,6 +24,11 @@ func TestStreamingBenchmarkRequiresGeneratedContent(t *testing.T) {
 	const failure = "data: {\"error\":{\"message\":\"private engine diagnostic\"}}\n\n"
 	for _, tc := range []struct{ name, frames, wantError string }{
 		{"heartbeat followed by content", ": ping\n\n" + role + content, ""},
+		{"opening BOM before content", "\ufeff" + content, ""},
+		{"opening BOM before error", "\ufeff" + failure + content, "streaming error"},
+		{"opening BOM before named error", "\ufeffevent: error\ndata: {}\n\n" + content, "streaming error"},
+		{"later BOM", role + "\ufeff" + failure + content, ""},
+		{"double BOM", "\ufeff\ufeff" + failure + content, ""},
 		{"role alone", role, "no content"},
 		{"empty stream", "", "no content"},
 		{"error object", failure, "error"},

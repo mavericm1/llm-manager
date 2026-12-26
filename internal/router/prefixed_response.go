@@ -217,6 +217,7 @@ type sseModelRewriter struct {
 	maxEventBytes            int
 	pending                  []byte
 	err                      error
+	started                  bool
 	passthrough, partialLine bool
 }
 
@@ -225,6 +226,20 @@ func newSSEModelRewriter(src io.ReadCloser, quoted []byte, nestedKey string, lim
 }
 
 func (r *sseModelRewriter) Read(p []byte) (int, error) {
+	if !r.started {
+		r.started = true
+		// Forward the optional opening BOM separately so the event parser
+		// sees the first field name exactly as an SSE client would.
+		first, _, err := r.src.ReadRune()
+		if err != nil {
+			return 0, err
+		}
+		if first == '\ufeff' {
+			r.pending = []byte("\ufeff")
+		} else if err := r.src.UnreadRune(); err != nil {
+			return 0, err
+		}
+	}
 	for len(r.pending) == 0 {
 		if r.err != nil {
 			return 0, r.err
