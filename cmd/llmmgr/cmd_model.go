@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -257,7 +259,7 @@ func importCommand(app *App, args []string) int {
 		})
 	}
 	if err != nil {
-		return fail(app, fmt.Errorf("import %s: %w", src, err))
+		return fail(app, fmt.Errorf("import %s: %s", src, importErrorMessage(err)))
 	}
 	mode := "symlink"
 	if *copyMode {
@@ -297,6 +299,15 @@ func importCommand(app *App, args []string) int {
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported %s %s (%s mode, %d member(s), digest %s)\n",
 		kind, modelDisplayID(set), mode, len(set.Members), shortDigest(set.SetDigest))
 	return 0
+}
+
+func importErrorMessage(err error) string {
+	var space *download.DiskSpaceError
+	if errors.As(err, &space) {
+		return fmt.Sprintf("insufficient disk space in %q. This file needs %s more (%s required, %s available). Free space or use --symlink if the source will stay in place.",
+			space.Path, formatBytes(space.Required-space.Available), formatBytes(space.Required), formatBytes(space.Available))
+	}
+	return err.Error()
 }
 
 // scanImportOptions configures one `llmmgr import --scan` run.
@@ -374,7 +385,7 @@ func scanImportCommand(app *App, ctx context.Context, dir string, opts scanImpor
 		}
 		if ierr != nil {
 			failed++
-			results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Error: ierr.Error()})
+			results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Error: importErrorMessage(ierr)})
 			continue
 		}
 		status := "imported"
@@ -582,6 +593,9 @@ func inspectCommand(app *App, args []string) int {
 	for _, m := range report.Members {
 		_, _ = fmt.Fprintf(app.Stdout, "  %-10s %-40s %10d bytes  %s  [%s]\n",
 			m.Role, m.RelativePath, m.Size, m.SHA256, m.Status)
+		if m.DefaultLink {
+			_, _ = fmt.Fprintln(app.Stdout, "              Managed link remains under the default data directory (outside paths.models_dir).")
+		}
 		if m.SymlinkTarget != "" {
 			_, _ = fmt.Fprintf(app.Stdout, "  %s-> %s\n", strings.Repeat(" ", 12), m.SymlinkTarget)
 		}
@@ -594,22 +608,59 @@ func inspectCommand(app *App, args []string) int {
 func rmCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
+	dryRun := fs.Bool("dry-run", false, "preview managed bytes, shared files and links without removing anything")
+	asJSON := fs.Bool("json", false, "print the removal preview as JSON (requires --dry-run)")
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: llmmgr rm <query> [--dry-run [--json] | --yes]")
+		fs.PrintDefaults()
+	}
 	if _, err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr rm: exactly one model query is required")
 		fs.Usage()
+		return 2
+	}
+	if (*asJSON && !*dryRun) || (*dryRun && *yes) {
+		_, _ = fmt.Fprintln(app.Stderr, "llmmgr rm: use --dry-run [--json] or --yes separately")
 		return 2
 	}
 	query := fs.Arg(0)
 
 	ctx, cancel := app.commandContext()
 	defer cancel()
-	models, err := app.ModelManager()
-	if err != nil {
-		return fail(app, err)
+	models := modelstore.NewManager(app.Paths, app.Stores(), nil, nil)
+	if *dryRun {
+		plan, err := models.PreviewRemoval(ctx, query)
+		if err != nil {
+			return fail(app, err)
+		}
+		if *asJSON {
+			if err := writeJSON(app.Stdout, plan); err != nil {
+				return fail(app, err)
+			}
+		} else {
+			_, _ = fmt.Fprintf(app.Stdout, "Removal preview for %s (%s in managed files)\n", shortDigest(plan.SetDigest), formatBytes(plan.ManagedBytes))
+			if plan.Active {
+				_, _ = fmt.Fprintln(app.Stdout, "Blocked by an active process. Stop the workload before removal.")
+			}
+			if len(plan.Aliases) > 0 {
+				_, _ = fmt.Fprintf(app.Stdout, "Aliases to remove: %s\n", strings.Join(plan.Aliases, ", "))
+			}
+			for _, file := range plan.Files {
+				_, _ = fmt.Fprintf(app.Stdout, "  %-16s %s\n", file.Action, file.RelativePath)
+				if file.Action == "keep_default_link" {
+					_, _ = fmt.Fprintln(app.Stdout, "    Link remains in the default data directory outside paths.models_dir.")
+				}
+			}
+			_, _ = fmt.Fprintln(app.Stdout, "No changes made. External link targets are kept.")
+		}
+		return 0
 	}
 	// Resolve first so the confirmation names the exact set.
 	set, err := models.Lookup(ctx, query)

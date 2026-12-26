@@ -246,6 +246,45 @@ func TestSupervisorPortBindRaceRetry(t *testing.T) {
 	}
 }
 
+func TestSupervisorRechecksRevocationsBeforeEverySpawn(t *testing.T) {
+	for _, revokedAt := range []int{1, 2} {
+		t.Run(fmt.Sprintf("attempt-%d", revokedAt), func(t *testing.T) {
+			w := helperWorkload("cached-engine")
+			revoked := errors.New("engine revoked after catalog resolution")
+			checks := 0
+			sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+				c.CheckLaunchRevocations = func(ctx context.Context, mgr *store.Manager, engine adapters.EngineRef) error {
+					if ctx != t.Context() || mgr != c.Store || engine.Digest != w.Engine.Digest {
+						t.Fatal("wrong launch identity or context")
+					}
+					checks++
+					if checks == revokedAt {
+						return revoked
+					}
+					return nil
+				}
+			})
+			marker := filepath.Join(t.TempDir(), "spawned")
+			mustRegister(t, reg, helperAdapterFor("crash-addr-in-use-once", "--marker", marker))
+			h, err := sup.Start(t.Context(), w)
+			if h != nil {
+				stopHandle(t, h)
+				t.Fatal("started a revoked engine")
+			}
+			if !errors.Is(err, revoked) || checks != revokedAt || len(readLeases(t, paths)) != 0 {
+				t.Fatalf("checks=%d, expected rejection on attempt %d without leases: %v", checks, revokedAt, err)
+			}
+			log, err := sup.ReadLogFile("cached-engine-1", 0)
+			if err != nil || !strings.Contains(log, revoked.Error()) {
+				t.Fatalf("missing pre-launch diagnostic: %q, %v", log, err)
+			}
+			if _, err := os.Stat(marker); (revokedAt == 1 && !os.IsNotExist(err)) || (revokedAt == 2 && err != nil) {
+				t.Fatalf("unexpected spawn marker on attempt %d: %v", revokedAt, err)
+			}
+		})
+	}
+}
+
 // Test 4 — stubborn child SIGKILL escalation: the child ignores SIGTERM;
 // with ShutdownGrace = 150ms, Stop must escalate to SIGKILL on the process
 // group, reap cleanly and remove the lease.
@@ -656,11 +695,28 @@ func TestStopIdempotentAndConcurrent(t *testing.T) {
 	}
 }
 
+func TestShutdownSignalsPreserveIndependentExits(t *testing.T) {
+	for _, tc := range []struct {
+		sent   shutdownSignals
+		signal string
+	}{
+		{shutdownSignals{}, "SIGTERM"},           // already reaped
+		{shutdownSignals{term: true}, "SIGKILL"}, // e.g. the OOM killer
+		{shutdownSignals{term: true, kill: true}, "SIGSEGV"},
+	} {
+		if tc.sent.matches(exitOutcome{code: -1, signal: tc.signal}) {
+			t.Errorf("treated %s as intentional after sending %+v", tc.signal, tc.sent)
+		}
+	}
+}
+
 // TestStartTimeoutAbortsCleanly verifies the startup deadline path: a child
 // that never becomes ready is terminated, reaped and its lease removed when
 // the startup timeout expires.
 func TestStartTimeoutAbortsCleanly(t *testing.T) {
+	rec := &stateRecorder{}
 	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+		c.OnStateChange = rec.record
 		c.StartupTimeout = 700 * time.Millisecond
 	})
 	mustRegister(t, reg, helperAdapterFor("ready-after-ticks", "--ticks", "100000"))
@@ -675,6 +731,9 @@ func TestStartTimeoutAbortsCleanly(t *testing.T) {
 	}
 	if leases := readLeases(t, paths); len(leases) != 0 {
 		t.Errorf("leases after timeout abort = %+v, want none", leases)
+	}
+	if got := rec.states(); !equalStates(got, []adapters.InstanceState{adapters.StateStarting, adapters.StateStopping, adapters.StateStopped}) {
+		t.Errorf("timed out startup: %v", got)
 	}
 }
 

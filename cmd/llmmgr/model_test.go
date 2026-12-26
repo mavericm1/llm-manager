@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +158,55 @@ func TestInspectSizeMismatch(t *testing.T) {
 	}
 	if dispatchCLI(app, "inspect", "sample") != 0 || !strings.Contains(app.Stdout.(*safeBuffer).String(), "[mismatch]") {
 		t.Fatal("expected size mismatch")
+	}
+}
+
+func TestRemovalHelpDescribesPreview(t *testing.T) {
+	for _, flag := range []string{"-h", "--help"} {
+		app := newTestApp(t)
+		code := dispatchCLI(app, "rm", flag)
+		help := app.Stderr.(*safeBuffer).String()
+		if code != 0 || !strings.Contains(help, "llmmgr rm <query> [--dry-run [--json] | --yes]") {
+			t.Fatalf("rm %s: exit %d, %q", flag, code, help)
+		}
+	}
+}
+
+func TestRemovalPreviewLeavesLinkAndInventoryIntact(t *testing.T) {
+	app := newTestApp(t)
+	source := copyModelFixture(t)
+	if code := dispatchCLI(app, "import", source, "--alias", "tiny"); code != 0 {
+		t.Fatalf("import: %d %s", code, app.Stderr)
+	}
+	for _, args := range [][]string{{"--json"}, {"--dry-run", "--yes"}} {
+		if code := dispatchCLI(app, append([]string{"rm", "tiny"}, args...)...); code != 2 {
+			t.Fatalf("rm tiny %v: %d", args, code)
+		}
+	}
+	app.Stdout = &safeBuffer{}
+	if code := dispatchCLI(app, "rm", "tiny", "--dry-run", "--json"); code != 0 {
+		t.Fatalf("preview: %d %s", code, app.Stderr)
+	}
+	var preview struct {
+		ManagedBytes int64 `json:"managed_bytes"`
+		Files        []struct {
+			Action string `json:"action"`
+		} `json:"files"`
+		Aliases []string `json:"aliases"`
+	}
+	out := app.Stdout.(*safeBuffer).String()
+	if err := json.Unmarshal([]byte(out), &preview); err != nil || strings.Contains(out, source) || len(preview.Files) != 1 || preview.Files[0].Action != "unlink" || preview.ManagedBytes != 0 || len(preview.Aliases) != 1 || preview.Aliases[0] != "tiny" {
+		t.Fatalf("preview: %s (%v)", out, err)
+	}
+	report, err := mustModelManager(t, app).Inspect(t.Context(), "tiny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := os.Readlink(filepath.Join(report.BaseDir, report.Members[0].RelativePath))
+	if err != nil || target != report.Members[0].SymlinkTarget {
+		t.Fatalf("managed link: %q, %v", target, err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("source modified: %v", err)
 	}
 }

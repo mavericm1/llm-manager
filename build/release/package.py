@@ -74,6 +74,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NoReturn
 
+from engine_features import artifact_features
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PUBLISH_STATUS = REPO_ROOT / "docs" / "licensing" / "publish-status.json"
 DEFAULT_NOTICES_DIR = REPO_ROOT / "docs" / "licensing" / "notices"
@@ -88,11 +90,8 @@ SPDX_LICENSE_LIST_VERSION = "3.26.0"
 SPDX_CREATOR = "Organization: llm-manager (0H release job)"
 SPDX_DATA_LICENSE = "CC0-1.0"
 
-# 0B registry artifact capability metadata (registry-schema.md §4.3): the
-# llama-server adapter contract v1 exposes chat + completions.
 # supported_architectures stays explicit null (compatibility UNKNOWN —
 # resolver must not assume anything; never conflate with []).
-ADAPTER_FEATURES = ["chat", "completions"]
 SUPPORTED_ARCHITECTURES = None
 
 # 0F §8.1: toolchain/runtime notice files (docs/licensing/notices/) that must
@@ -717,7 +716,6 @@ def package(staged: Path, gate_report: Path, out_dir: Path,
         "cpu_features": list(manifest["cpu_features"]),
         "formats": list(manifest["formats"]),
         "supported_architectures": SUPPORTED_ARCHITECTURES,
-        "features": list(ADAPTER_FEATURES),
         "executable_sha256": exe_sha,
         "provenance": {"recipe_sha256": str(meta.get("recipe_sha256")), "sbom_sha256": sbom_sha},
     }
@@ -797,6 +795,7 @@ def package(staged: Path, gate_report: Path, out_dir: Path,
             )
             artifact["size"] = int(manifest["executable_size"])
 
+    artifact["features"] = artifact_features(artifact)
     atomic_write_bytes(outputs["spdx"], sbom_bytes)
     atomic_write_bytes(outputs["artifact"], canonical_bytes(artifact))
     return artifact

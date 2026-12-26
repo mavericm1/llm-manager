@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -22,12 +23,19 @@ import (
 
 // catalogState is the catalog tab state.
 type catalogState struct {
-	refreshID uint64
-	savedID   string // show a one-time mismatch warning after the save refresh
-	rows      []CatalogRow
-	cursor    int
-	filter    string
-	loaded    bool
+	refreshPending bool
+	refreshForced  bool
+	forcePending   bool
+	// Only the current refresh needs to remember intervening commits.
+	duringRefresh map[string]store.DownloadableModel
+	// One write per ID at a time. An odd number of additional keypresses
+	// requires one more write when the first completes.
+	toggling map[string]bool
+	savedID  string // show a one-time mismatch warning after the save refresh
+	rows     []CatalogRow
+	cursor   int
+	filter   string
+	loaded   bool
 }
 
 // catalogPrefill seeds the catalog add/edit form.
@@ -67,30 +75,49 @@ type presetOptions struct {
 	ExtraArgs   []string
 }
 
-// refreshCatalog reloads the catalog with live provisioning status.
+// Edits during a slow scan need only one follow-up with the latest inputs.
 func (m *Model) refreshCatalog() tea.Cmd {
-	// A slow hardware probe started before an edit or engine change must
-	// not overwrite a later catalog refresh.
-	m.catalog.refreshID++
-	id := m.catalog.refreshID
+	if m.catalog.duringRefresh != nil {
+		m.catalog.refreshPending = true
+		return nil
+	}
+	return m.loadCatalog(false)
+}
+
+func (m *Model) loadCatalog(force bool) tea.Cmd {
+	m.catalog.duringRefresh = make(map[string]store.DownloadableModel)
+	m.catalog.refreshForced = force
 	svc := m.svc
 	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
-		return svc.ListCatalog(ctx)
+		return svc.listCatalog(ctx, force)
 	}, func(value any, err error) tea.Cmd {
-		if id != m.catalog.refreshID {
-			return nil
+		saved := m.catalog.duringRefresh
+		m.catalog.duringRefresh = nil
+		m.catalog.refreshForced = false
+		if m.catalog.refreshPending {
+			forceNext := m.catalog.forcePending
+			m.catalog.refreshPending = false
+			m.catalog.forcePending = false
+			return m.loadCatalog(forceNext)
 		}
 		if err != nil {
 			m.setStatusErr("catalog: %v", err)
 			return nil
 		}
 		m.catalog.rows, _ = value.([]CatalogRow)
+		for i := range m.catalog.rows {
+			row := &m.catalog.rows[i]
+			if change, ok := saved[row.Model.ID]; ok {
+				row.Model.RouterExposed = change.RouterExposed
+				row.Model.UpdatedAt = change.UpdatedAt
+			}
+		}
 		m.catalog.loaded = true
 		savedID := m.catalog.savedID
 		m.catalog.savedID = ""
 
-		if m.catalog.cursor >= len(m.catalog.rows) {
-			m.catalog.cursor = max(0, len(m.catalog.rows)-1)
+		if n := len(m.catalog.filteredRows()); m.catalog.cursor >= n {
+			m.catalog.cursor = max(0, n-1)
 		}
 		if savedID != "" {
 			for _, row := range m.catalog.rows {
@@ -104,6 +131,63 @@ func (m *Model) refreshCatalog() tea.Cmd {
 			}
 		}
 		return nil
+	})
+}
+
+// The catalog tab and the aliases tab edit the same record. A visibility
+// change affects neither the selected engine nor the model's capabilities.
+func (m *Model) toggleCatalogExposedJob(id string) tea.Cmd {
+	if m.catalog.toggling == nil {
+		m.catalog.toggling = make(map[string]bool)
+	}
+	if again, busy := m.catalog.toggling[id]; busy {
+		m.catalog.toggling[id] = !again
+		return nil
+	}
+	m.catalog.toggling[id] = false
+	svc := m.svc
+	return m.startJob("toggle", func(ctx context.Context, _ jobEmitter) (any, error) {
+		return svc.ToggleCatalogExposed(ctx, id)
+	}, func(value any, err error) tea.Cmd {
+		again := m.catalog.toggling[id]
+		delete(m.catalog.toggling, id)
+		if err != nil {
+			m.setStatusErr("toggle: %v", err)
+			return nil
+		}
+		saved := value.(store.DownloadableModel)
+		if m.catalog.duringRefresh != nil {
+			m.catalog.duringRefresh[id] = saved
+		}
+		var refresh tea.Cmd
+		for i := range m.catalog.rows {
+			row := &m.catalog.rows[i]
+			if row.Model.ID == id {
+				// A concurrent CLI edit can change more than visibility.
+				if CatalogModelRef(row.Model) != CatalogModelRef(saved) || row.Model.EnginePolicy != saved.EnginePolicy ||
+					!reflect.DeepEqual(row.Model.RuntimeOptions, saved.RuntimeOptions) {
+					*row = CatalogRow{Status: "checking"}
+					refresh = m.refreshCatalog()
+				}
+				row.Model = saved
+				break
+			}
+		}
+		st := &m.aliasesProfiles
+		for i, row := range st.unified {
+			if row.HasModel && row.Model.ID == id {
+				st.unified[i] = unifiedCatalogRow(saved)
+				if st.view == 0 && st.filter != "" {
+					st.cursor = min(st.cursor, max(0, len(st.filteredUnified())-1))
+				}
+				break
+			}
+		}
+		m.setStatus("%s router-exposed: %v", id, saved.RouterExposed)
+		if again {
+			return tea.Batch(refresh, m.toggleCatalogExposedJob(id))
+		}
+		return refresh
 	})
 }
 
@@ -222,10 +306,10 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		detail := formatCatalogEntryDetail(row.Model, strings.Join(wrapModalLines(row.Status, m.width-24), "\n                "))
-		if len(row.Endpoints) > 0 {
+		if row.Model.RouterExposed && len(row.Endpoints) > 0 {
 			detail += "\nPOST routes\n  " + strings.Join(row.Endpoints, "\n  ") + "\n"
 		}
-		if len(row.Operations) > 0 {
+		if row.Model.RouterExposed && len(row.Operations) > 0 {
 			detail += "\nOther operations\n  " + strings.Join(row.Operations, "\n  ") + "\n"
 		}
 		if row.Engine != "" {
@@ -250,19 +334,7 @@ func (m *Model) updateCatalog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "c": // clone into a new entry (prefilled, non-colliding ID)
 		return m, m.openCatalogForm(m.cloneCatalogPrefill(row.Model))
 	case "t": // toggle router-exposed
-		svc := m.svc
-		id := row.Model.ID
-		return m, m.startJob("toggle", func(ctx context.Context, _ jobEmitter) (any, error) {
-			return svc.ToggleCatalogExposed(ctx, id)
-		}, func(value any, err error) tea.Cmd {
-			if err != nil {
-				m.setStatusErr("toggle: %v", err)
-				return nil
-			}
-			exposed, _ := value.(bool)
-			m.setStatus("%s router-exposed: %v", id, exposed)
-			return m.refreshCatalog()
-		})
+		return m, m.toggleCatalogExposedJob(row.Model.ID)
 	case "d": // remove
 		svc := m.svc
 		id := row.Model.ID

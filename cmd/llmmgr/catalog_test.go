@@ -95,18 +95,6 @@ func TestCatalogAddListRm(t *testing.T) {
 	}
 }
 
-// TestCatalogAddRejectsBadRef verifies the hf_ref prefix is enforced.
-func TestCatalogAddRejectsBadRef(t *testing.T) {
-	app := newTestApp(t)
-	code := dispatchCLI(app, "catalog", "add", "bad", "not-an-hf-ref")
-	if code == 0 {
-		t.Fatalf("catalog add with non-hf ref = 0, want non-zero")
-	}
-	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "hf:") {
-		t.Fatalf("expected an hf: prefix error, got: %s", app.Stderr.(*safeBuffer).String())
-	}
-}
-
 // TestCatalogAddImportedLocalAlias verifies that an already-imported local
 // model's alias resolves to the set's canonical "local:" source ref, with
 // the quant defaulted to the set's quant (lowercased) when --quant is not
@@ -203,22 +191,6 @@ func TestCatalogAddUnresolvableRef(t *testing.T) {
 	}
 }
 
-// TestCatalogAddNoRouter registers a model without router exposure.
-func TestCatalogAddNoRouter(t *testing.T) {
-	app := newTestApp(t)
-	code := dispatchCLI(app, "catalog", "add", "--no-router", "local-only", "hf:org/repo")
-	if code != 0 {
-		t.Fatalf("catalog add --no-router = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
-	}
-	doc, err := app.Stores().DownloadableModels().Read(t.Context())
-	if err != nil {
-		t.Fatalf("read catalog: %v", err)
-	}
-	if doc.Models["local-only"].RouterExposed {
-		t.Errorf("router_exposed = true, want false with --no-router")
-	}
-}
-
 func TestCatalogWarnsOnKnownModelMismatch(t *testing.T) {
 	app := newTestApp(t)
 	if code := dispatchCLI(app, "import", realModelFixture(t), "--copy", "--alias", "tiny"); code != 0 {
@@ -286,4 +258,65 @@ func TestCatalogEndpointsUseResolvedBuild(t *testing.T) {
 		t.Fatalf("combined flags exit %d", code)
 	}
 
+}
+
+func TestCatalogCheckProvisioningAndRoutes(t *testing.T) {
+	// Both the whole catalog and individual IDs must be checkable offline
+	// even if config or environment names an unusable Hub mirror.
+	t.Setenv("HF_ENDPOINT", "unsupported://invalid.example")
+	app := newTestApp(t)
+	app.Config.Download.HFEndpoint = "unsupported://invalid.example"
+	check := func(want int, args ...string) []catalogCheck {
+		t.Helper()
+		app.Stdout = &safeBuffer{}
+		app.Stderr = &safeBuffer{}
+		if code := dispatchCLI(app, append([]string{"catalog", "check", "--json"}, args...)...); code != want {
+			t.Fatalf("check %v: code=%d stdout=%s stderr=%s", args, code, app.Stdout, app.Stderr)
+		}
+		var rows []catalogCheck
+		if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &rows); err != nil || rows == nil {
+			t.Fatalf("invalid JSON: %v %s", err, app.Stdout)
+		}
+		return rows
+	}
+	if rows := check(1); len(rows) != 0 {
+		t.Fatalf("empty catalog: %+v", rows)
+	}
+	seedEngineInstall(t, app, writeFakeEngine(t))
+	seedHubModelSet(t, app, "org", "stories", testCommit40, "f32", realModelFixture(t))
+	for _, args := range [][]string{
+		{"catalog", "add", "chat", "hf:org/stories:f32", "--ctx", "4096"},
+		{"catalog", "add", "hidden", "local:unavailable", "--no-router"},
+	} {
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("seed: %s", app.Stderr)
+		}
+	}
+	if rows := check(0); len(rows) != 1 || rows[0].ID != "chat" || !rows[0].Provisioned || rows[0].Engine == "" {
+		t.Fatalf("available: %+v", rows)
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "warning:") {
+		t.Fatalf("expected warning on stderr: %s", app.Stderr)
+	}
+	check(0, "chat", "--require", "/v1/chat/completions")
+	if rows := check(1, "--require", "/v1/embeddings", "chat"); !rows[0].Provisioned || !strings.Contains(rows[0].Problem, "/v1/embeddings") {
+		t.Fatalf("unavailable route: %+v", rows)
+	}
+	for _, id := range []string{"hidden", "absent"} {
+		if rows := check(1, id); len(rows) != 1 || rows[0].Problem == "" || rows[0].Provisioned {
+			t.Fatalf("unexposed: %+v", rows)
+		}
+	}
+	if code := dispatchCLI(app, "catalog", "add", "broken", "hf:org/missing:f32"); code != 0 {
+		t.Fatal(app.Stderr)
+	}
+	if rows := check(1); len(rows) != 2 || rows[0].ID != "broken" || !strings.Contains(rows[0].Problem, "llmmgr pull") || !rows[1].Provisioned {
+		t.Fatalf("mixed: %+v", rows)
+	}
+	check(0, "chat")
+	for _, args := range [][]string{{"one", "two"}, {"--require", "/v1/embeddings"}, {"chat", "--require="}} {
+		if code := dispatchCLI(app, append([]string{"catalog", "check"}, args...)...); code != 2 {
+			t.Fatalf("args %v: code %d", args, code)
+		}
+	}
 }

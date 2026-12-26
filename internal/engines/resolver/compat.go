@@ -67,7 +67,7 @@ func buildPool(req Request) []candidate {
 		in := req.Inventory.Installs[d]
 		install := in
 		pool = append(pool, candidate{
-			artifact:  synthesizedArtifact(in),
+			artifact:  synthesizedArtifact(in, req.Revoked),
 			install:   &install,
 			synthetic: in.Compatibility == nil,
 		})
@@ -75,12 +75,9 @@ func buildPool(req Request) []candidate {
 	return pool
 }
 
-// synthesizedArtifact projects an install record onto the registry
-// artifact shape. Fields the install record does not carry (formats,
-// supported architectures, features, CPU features, glibc, CUDA/Vulkan/SYCL/
-// ROCm blocks, OS/arch) stay empty; stage 1 skips the checks that need them
-// and records the caveat.
-func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
+// synthesizedArtifact projects an unlisted install onto a registry artifact.
+// Keep unknown features absent unless the exact installed build is reviewed.
+func synthesizedArtifact(in store.EngineInstall, revoked map[string]bool) store.RegistryArtifact {
 	a := store.RegistryArtifact{
 		Name:             in.Name,
 		Variant:          in.Variant,
@@ -99,6 +96,9 @@ func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
 	if c := in.Compatibility; c != nil {
 		a.OS, a.Arch, a.CPUFeatures, a.GlibcMin, a.Formats, a.CUDA, a.Vulkan = c.OS, c.Arch, c.CPUFeatures, c.GlibcMin, c.Formats, c.CUDA, c.Vulkan
 		a.SYCL, a.ROCM = c.SYCL, c.ROCM
+	}
+	if release.OfflineEmbeddings(in, revoked) {
+		a.Features = []string{"embeddings"}
 	}
 	return a
 }
@@ -142,8 +142,11 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 
 	// Trust policy: revocation applies EVEN to pinned and installed
 	// digests (ARCHITECTURE.md §6 step 3, registry-schema.md §8 step 7).
-	if a.Revoked(req.Revoked) || (c.install != nil && c.install.Revoked(req.Revoked)) {
+	if a.Revoked(req.Revoked) || (c.install != nil && release.InstallRevoked(*c.install, req.Revoked)) {
 		return fail(StagePolicy, "digest is revoked; revocations reject pinned and installed engines too")
+	}
+	if reason := req.InstallInputFailures[a.SHA256]; c.install != nil && reason != "" {
+		return fail(StagePolicy, "%s", reason)
 	}
 
 	// Explicit user filters (ARCHITECTURE.md §2: an explicit engine
@@ -381,6 +384,9 @@ func checkCUDABackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note st
 // snapshot.
 func checkVulkanBackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note string, ok bool) {
 	if host.Vulkan.Confidence != hwdetect.ConfidenceVerified {
+		if host.Vulkan.ToolMissing {
+			return "Vulkan capability unverified (vulkaninfo not found on PATH). Add vulkan-tools to this shell or use the Nix app wrapper.", false
+		}
 		return "Vulkan capability unverified (vulkaninfo missing, failed or timed out); device availability cannot be confirmed", false
 	}
 	if !host.Vulkan.Available || len(host.Vulkan.Devices) == 0 {

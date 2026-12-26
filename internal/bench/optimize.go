@@ -89,7 +89,7 @@ type RankedRecord struct {
 
 // RankComparable ranks benchmark records that are strictly comparable:
 // identical ModelSetDigest and HardwareFingerprint (when the filter pins
-// them), protocol version ProtocolVersion, and one single measurement
+// them), current protocol for their method, and one single measurement
 // method (server-api preferred when present; records from different hosts,
 // models or methods are NEVER mixed). Records are deduplicated by
 // (EngineDigest, ProfileFingerprint), keeping the latest MeasuredAt.
@@ -110,7 +110,7 @@ func RankComparable(records []Record, filter CompareFilter, goal Goal) []RankedR
 	// 1. Strict comparability filter.
 	kept := make([]Record, 0, len(records))
 	for _, rec := range records {
-		if rec.Key.ProtocolVersion != ProtocolVersion {
+		if !rec.rankable() {
 			continue
 		}
 		if filter.ModelSetDigest != "" && rec.Key.ModelSetDigest != filter.ModelSetDigest {
@@ -540,12 +540,29 @@ func RunOptimize(ctx context.Context, cfg OptimizeConfig) (OptimizeReport, error
 		HardwareFingerprint: hwFingerprint,
 		ModelSetDigest:      cfg.Workload.ModelSet.SetDigest,
 	}
+	// Load the cache once per sweep. List returns newest first.
+	var cached map[BenchmarkKey]Record
+	if !cfg.Force {
+		previous, err := cfg.Store.List(ctx, QueryFilter{
+			ForRanking: true, ModelSetDigest: report.ModelSetDigest,
+			HardwareFingerprint: hwFingerprint, Method: MethodServerAPI,
+		})
+		if err != nil {
+			return report, fmt.Errorf("read benchmark cache: %w", err)
+		}
+		cached = make(map[BenchmarkKey]Record, len(previous))
+		for _, r := range previous {
+			if _, ok := cached[r.Key]; !ok {
+				cached[r.Key] = r
+			}
+		}
+	}
 	var records []Record
 	for _, cand := range cfg.Candidates {
 		if cerr := ctx.Err(); cerr != nil {
 			return report, cerr
 		}
-		rec, hardErr, softErr := evaluateCandidate(ctx, cfg, cand, hwFingerprint)
+		rec, hardErr, softErr := evaluateCandidate(ctx, cfg, cand, cached)
 		if hardErr != nil {
 			report.Failures = append(report.Failures, OptimizeFailure{
 				Label:        cand.Label,
@@ -565,7 +582,13 @@ func RunOptimize(ctx context.Context, cfg OptimizeConfig) (OptimizeReport, error
 				Reason:       softErr.Error(),
 			})
 		}
+		if cached != nil {
+			cached[rec.Key] = rec
+		}
 		records = append(records, rec)
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
 	}
 
 	report.Ranked = RankComparable(records, CompareFilter{
@@ -585,7 +608,7 @@ func RunOptimize(ctx context.Context, cfg OptimizeConfig) (OptimizeReport, error
 // and its record must be skipped; softErr means the measurement completed
 // but a bookkeeping step (persisting the record) failed — the record still
 // joins the ranking in that case.
-func evaluateCandidate(ctx context.Context, cfg OptimizeConfig, cand OptimizeCandidate, hwFingerprint string) (rec Record, hardErr, softErr error) {
+func evaluateCandidate(ctx context.Context, cfg OptimizeConfig, cand OptimizeCandidate, cached map[BenchmarkKey]Record) (rec Record, hardErr, softErr error) {
 	opts, nerr := profiles.NormalizeOptions(cand.Options)
 	if nerr != nil {
 		return Record{}, fmt.Errorf("candidate options: %w", nerr), nil
@@ -596,24 +619,7 @@ func evaluateCandidate(ctx context.Context, cfg OptimizeConfig, cand OptimizeCan
 	if verr := w.Validate(); verr != nil {
 		return Record{}, fmt.Errorf("invalid candidate workload: %w", verr), nil
 	}
-	profileFingerprint := profiles.Fingerprint(opts)
-
-	// Cache reuse: the newest cached record with the exact comparability
-	// identity (model set, host, engine, profile, prompt shape, method).
-	if !cfg.Force {
-		cached, found, lerr := lookupCachedRecord(ctx, cfg.Store, cfg.Workload.ModelSet.SetDigest,
-			hwFingerprint, cand.Engine.Digest, profileFingerprint,
-			effectiveTokens(cfg.PromptTokens, DefaultPromptTokens),
-			effectiveTokens(cfg.GenTokens, DefaultGenTokens))
-		if lerr != nil {
-			return Record{}, fmt.Errorf("read benchmark cache: %w", lerr), nil
-		}
-		if found {
-			return cached, nil, nil
-		}
-	}
-
-	rec, err := RunServerBenchmark(ctx, ServerConfig{
+	server := ServerConfig{
 		Loader:         cfg.Loader,
 		Workload:       w,
 		ProfileName:    cand.ProfileName,
@@ -626,7 +632,13 @@ func evaluateCandidate(ctx context.Context, cfg OptimizeConfig, cand OptimizeCan
 		StartupTimeout: cfg.StartupTimeout,
 		RequestTimeout: cfg.RequestTimeout,
 		StopTimeout:    cfg.StopTimeout,
-	})
+	}
+	if cached != nil {
+		if hit, found := cached[server.benchmarkKey(opts)]; found {
+			return hit, nil, nil
+		}
+	}
+	rec, err := RunServerBenchmark(ctx, server)
 	if err != nil {
 		return Record{}, err, nil
 	}
@@ -637,29 +649,6 @@ func evaluateCandidate(ctx context.Context, cfg OptimizeConfig, cand OptimizeCan
 		return rec, nil, fmt.Errorf("save benchmark record: %w", serr)
 	}
 	return rec, nil, nil
-}
-
-// lookupCachedRecord returns the newest cached server-API record with the
-// exact comparability identity: model set digest, hardware fingerprint,
-// engine digest, profile fingerprint and prompt shape. found is false when
-// no record matches.
-func lookupCachedRecord(ctx context.Context, st *Store, modelSetDigest, hwFingerprint, engineDigest, profileFingerprint string, promptTokens, genTokens int) (rec Record, found bool, err error) {
-	records, err := st.List(ctx, QueryFilter{
-		ModelSetDigest:      modelSetDigest,
-		HardwareFingerprint: hwFingerprint,
-		EngineDigest:        engineDigest,
-		ProfileFingerprint:  profileFingerprint,
-		Method:              MethodServerAPI,
-	})
-	if err != nil {
-		return Record{}, false, err
-	}
-	for _, r := range records {
-		if r.Key.PromptTokens == promptTokens && r.Key.GenTokens == genTokens {
-			return r, true, nil
-		}
-	}
-	return Record{}, false, nil
 }
 
 // effectiveTokens applies the benchmark default to a non-positive size,

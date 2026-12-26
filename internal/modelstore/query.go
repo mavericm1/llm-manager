@@ -321,6 +321,7 @@ type InspectMember struct {
 	Size          int64               `json:"size"`
 	SHA256        string              `json:"sha256"`
 	SymlinkTarget string              `json:"symlink_target,omitempty"`
+	DefaultLink   bool                `json:"default_link,omitempty"`
 	Exists        bool                `json:"exists"`
 	Status        InspectMemberStatus `json:"status"`
 }
@@ -367,14 +368,23 @@ func (m *Manager) InspectMembers(set store.ModelSet) (string, []InspectMember, e
 			SHA256:        mem.SHA256,
 			SymlinkTarget: mem.SymlinkTarget,
 		}
-		probePath := filepath.Join(absBase, mem.RelativePath)
+		var fi os.FileInfo
+		var serr error
 		if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
+			if path, err := managedMemberPath(absBase, mem.RelativePath); err == nil {
+				if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+					im.DefaultLink = m.hasDefaultLink(set, mem)
+				}
+			}
 			im.AbsPath = mem.SymlinkTarget
-			probePath = mem.SymlinkTarget
+			fi, serr = os.Stat(im.AbsPath)
 		} else {
-			im.AbsPath = probePath
+			im.AbsPath, fi, serr = statManagedFile(absBase, mem.RelativePath)
+			if errors.Is(serr, config.ErrPathEscape) {
+				return "", nil, serr
+			}
 		}
-		if fi, serr := os.Stat(probePath); serr == nil && fi.Mode().IsRegular() {
+		if serr == nil && fi.Mode().IsRegular() {
 			im.Exists = true
 			if fi.Size() != mem.Size {
 				im.Status = InspectStatusMismatch
@@ -413,7 +423,7 @@ func (m *Manager) TouchLastUsed(ctx context.Context, setDigest string) error {
 //   - every member path is validated to stay inside the set's base directory
 //     within the models directory — except explicit import-symlink targets,
 //     which are the sanctioned exception to managed-file ownership;
-//   - every member file must exist and be a regular file;
+//   - every member file must be regular and match its recorded size;
 //   - import-symlink members are REVALIDATED before use: the external target
 //     must still exist, be a regular file, and match the recorded size and
 //     SHA-256 exactly — a moved, changed or broken target fails with the
@@ -447,7 +457,7 @@ func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]ada
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj|config|tokenizer",
 				set.SetDigest, mem.RelativePath, mem.Role)
 		}
-		absPath, rerr := m.resolveMemberPath(set, mem, absBase)
+		absPath, rerr := m.resolveMemberPath(ctx, set, mem, absBase)
 		if rerr != nil {
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q: %w", set.SetDigest, mem.RelativePath, rerr)
 		}
@@ -488,18 +498,11 @@ func mapStoreRole(storeRole string, modelCount int) (string, bool) {
 
 // resolveMemberPath resolves and validates one member to its absolute path,
 // revalidating import-symlink targets before use.
-func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, absBase string) (string, error) {
+func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem store.FileMember, absBase string) (string, error) {
 	if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
-		return m.validateSymlinkTarget(mem)
+		return m.validateSymlinkTarget(ctx, mem)
 	}
-	abs := filepath.Join(absBase, mem.RelativePath)
-	abs, err := config.EnsureWithinRoot(absBase, abs)
-	if err != nil {
-		return "", fmt.Errorf("path escape: %w", err)
-	}
-	// Stat follows symlinks; EnsureWithinRoot above already rejected any
-	// path whose resolved form escapes the base directory.
-	fi, err := os.Stat(abs)
+	abs, fi, err := statManagedFile(absBase, mem.RelativePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s", ErrMemberMissing, abs)
@@ -508,6 +511,9 @@ func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, ab
 	}
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("%s is not a regular file", abs)
+	}
+	if fi.Size() != mem.Size {
+		return "", fmt.Errorf("member size changed: got %d bytes, recorded %d", fi.Size(), mem.Size)
 	}
 	return abs, nil
 }
@@ -529,7 +535,7 @@ func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, ab
 // mismatch runs the full byte-for-byte SHA-256 re-hash; a matching re-hash
 // refreshes the cache entry, a mutated target fails with
 // ErrSymlinkTargetChanged.
-func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
+func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMember) (string, error) {
 	target := mem.SymlinkTarget
 	if !filepath.IsAbs(target) {
 		return "", fmt.Errorf("%w: symlink target %q is not absolute", ErrSymlinkTargetChanged, target)
@@ -549,21 +555,15 @@ func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
 	}
 	// Fast path: a large target whose exact on-disk identity was verified
 	// against this very digest skips the full re-read (sub-millisecond).
-	if fi.Size() >= symlinkVerifyCacheThreshold {
-		if dev, ino, mtimeNs, ctimeNs, ok := statIdentity(fi); ok {
-			if entry, hit := m.lookupSymlinkCacheEntry(target); hit &&
-				entry.Target == target &&
-				entry.Size == mem.Size &&
-				entry.Dev == dev &&
-				entry.Ino == ino &&
-				entry.MtimeNs == mtimeNs &&
-				entry.CtimeNs == ctimeNs &&
-				entry.SHA256 == mem.SHA256 {
-				return target, nil
-			}
+	if current, ok := symlinkCacheEntryFor(target, fi, mem.SHA256); ok {
+		if entry, hit := m.lookupSymlinkCacheEntry(target); hit && entry == current {
+			return target, nil
 		}
 	}
-	sha, _, err := hashFile(target)
+	sha, fi, err := hashSymlinkTarget(ctx, target)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
 	}

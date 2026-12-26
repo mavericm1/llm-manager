@@ -35,6 +35,56 @@ func (m *Manager) LockModel(ctx context.Context, org, repo, rev string) (*ModelL
 	return acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(org, repo, rev))
 }
 
+// Different repositories can publish the same inventory key. Always lock
+// the revision first, then this digest, then the short store transaction.
+// Neither lock is held while choosing a different revision.
+func (m *Manager) lockPublication(ctx context.Context, digest string) (*ModelLock, error) {
+	return acquireModelLock(ctx, m.paths.LocksDir(), "publish:"+digest)
+}
+
+// A link import can refer to a file in any other revision. Serialize only
+// its final target check and publication with duplicate cleanup. Acquire
+// after revision and digest locks and before a store transaction.
+func (m *Manager) lockSymlinkTargets(ctx context.Context) (*ModelLock, error) {
+	return acquireModelLock(ctx, m.paths.LocksDir(), "symlink-targets")
+}
+
+// lockSetOwner returns a snapshot read while holding the published model's
+// lock, or the proposed revision lock if the digest is new. Recheck after
+// every wait: removal can change which revision owns the digest.
+func (m *Manager) lockSetOwner(ctx context.Context, digest, proposed string) (*store.ModelInventoryDoc, func(), error) {
+	key := proposed
+	for {
+		model, err := acquireModelLock(ctx, m.paths.LocksDir(), key)
+		if err != nil {
+			return nil, nil, err
+		}
+		publication, err := m.lockPublication(ctx, digest)
+		if err != nil {
+			model.Unlock()
+			return nil, nil, err
+		}
+		release := func() {
+			publication.Unlock()
+			model.Unlock()
+		}
+		doc, err := m.stores.ModelInventory().Read(ctx)
+		if err != nil {
+			release()
+			return nil, nil, err
+		}
+		want := proposed
+		if existing, ok := doc.Sets[digest]; ok {
+			want = ModelLockKey(existing.Org, existing.Repo, existing.Revision)
+		}
+		if key == want {
+			return doc, release, nil
+		}
+		release()
+		key = want
+	}
+}
+
 // acquireModelLock acquires the exclusive per-model flock for key. The lock
 // file is <locksDir>/model-<sha256(key)>.lock; the key is hashed so any
 // safe or long identity maps to a fixed-size, filename-safe lock name.

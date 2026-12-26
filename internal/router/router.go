@@ -371,10 +371,6 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    and ZERO loader invocation. JSON bodies carry "model" as a
 	//    top-level field; multipart/form-data bodies (OpenAI image
 	//    edits) carry it as a form field.
-	if route.api != 0 && route.api != Transcription && (isMultipartRequest(r) || !json.Valid(body) || len(r.Header.Values("Content-Encoding")) != 0) {
-		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
-		return
-	}
 	var m modelSpan
 	if route.api == Transcription {
 		m.id, err = transcriptionModel(r, body)
@@ -382,8 +378,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			route.writeError(rec, 400, errTypeInvalidRequest, "invalid_body", "", "Expected one model and one file in a multipart transcription request.")
 			return
 		}
+	} else if route.api != 0 && (isMultipartRequest(r) || len(r.Header.Values("Content-Encoding")) != 0) {
+		err = errInvalidFields
 	} else {
 		m, err = extractModelForRequest(r, body)
+	}
+	if errors.Is(err, errInvalidFields) {
+		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
+		return
 	}
 	if err != nil {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest,
@@ -489,11 +491,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
+	started := time.Now()
 	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded, origin: r.Header.Get(originHeader)})
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return
 	}
+	rec.metrics.admission.observe(time.Since(started))
 	defer lease.Release()
 	if (route.api == LlamaCompletion || route.api == LlamaInfill) && lease.workload.PublicModelID != entry.PublicID {
 		route.writeError(rec, http.StatusConflict, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")

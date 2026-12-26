@@ -97,6 +97,13 @@ func (r *RingBuffer) Len() int {
 // Cap returns the buffer capacity in bytes.
 func (r *RingBuffer) Cap() int { return len(r.buf) }
 
+// reset starts a fresh diagnostic tail after the old child is reaped.
+func (r *RingBuffer) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.n, r.w = 0, 0
+}
+
 // LogWriter drains an instance's stdout and stderr pipes concurrently into
 // the per-instance log file under paths.LogsDir() and into bounded
 // diagnostic rings (ARCHITECTURE.md §7 step 4: "Drain stdout and stderr

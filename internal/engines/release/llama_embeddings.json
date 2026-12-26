@@ -1,0 +1,29 @@
+[
+  {
+    "variant": "cpu-avx2",
+    "upstream_version": "b13449",
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "recipe_revision": 1,
+    "linkage": "fully-static",
+    "executable_sha256": "b938a4ab845481794a22bbef17f2133d282f1b6cd878a304defb73beab246837"
+  },
+  {
+    "variant": "cpu-generic",
+    "upstream_version": "b13449",
+    "commit": "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e",
+    "recipe_revision": 1,
+    "linkage": "fully-static",
+    "executable_sha256": "e6af94f9b966b89505f3e70738b7c887f0960ae7464209aebbbe6772eca2748f"
+  },
+  {
+    "variant": "prebuilt-cpu",
+    "upstream_version": "b13710",
+    "commit": "5090ef2882aa8c665218b633b840ef48afd186c0",
+    "recipe_revision": 1,
+    "linkage": "prebuilt-upstream",
+    "executable_sha256": "3e55051c1d6539f06faafa62a947056a7c7198e4cde6d1ae99651a01d86fb50f",
+    "archive_sha256": "6ba5cdcfdaba4168a839c376a87619314eaa0fa2722d8e2653572556d8387c1c",
+    "recipe_install_sha256": "14c306c750c68d000deaa140371b23a38d2a2a25d25e1cb0f44a136ea349e2af",
+    "nixos_executable_sha256": "ae73401397f559171ad0b9b247d5268c5ae9e7d855428067f28f6a634217f2e7"
+  }
+]

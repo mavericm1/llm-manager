@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -226,15 +227,15 @@ func TestDownloadRegistersInTracker(t *testing.T) {
 func TestDownloadTrackerLabelDefaultsToBaseName(t *testing.T) {
 	content := testPayload(t)
 	tr := NewTracker()
+	var (
+		mu       sync.Mutex
+		observed []TransferInfo
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, info := range tr.Snapshot() {
-			if info.Label != "" {
-				// The empty Request.Label defaults to the dest base name.
-				if info.Label != "model.gguf" {
-					t.Errorf("tracker label = %q, want model.gguf", info.Label)
-				}
-			}
-		}
+		snap := tr.Snapshot()
+		mu.Lock()
+		observed = append(observed, snap...)
+		mu.Unlock()
 		serveContentWithRange(t, w, r, content, nil)
 	}))
 	defer srv.Close()
@@ -242,7 +243,7 @@ func TestDownloadTrackerLabelDefaultsToBaseName(t *testing.T) {
 	c := newTestClient()
 	c.Tracker = tr
 	_, err := c.Download(context.Background(), Request{
-		URLs:           []string{srv.URL + "/model.gguf"},
+		URLs:           []string{srv.URL + "/remote-weights.bin"},
 		DestPath:       filepath.Join(t.TempDir(), "model.gguf"),
 		ExpectedSHA256: hexSHA256(content),
 		ExpectedSize:   int64(len(content)),
@@ -250,31 +251,17 @@ func TestDownloadTrackerLabelDefaultsToBaseName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Download: %v", err)
 	}
-}
 
-func TestDownloadWithoutTrackerIsUnchanged(t *testing.T) {
-	// A Client without a Tracker behaves exactly as before (nil-safe).
-	content := testPayload(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveContentWithRange(t, w, r, content, nil)
-	}))
-	defer srv.Close()
-
-	c := newTestClient()
-	res, err := c.Download(context.Background(), Request{
-		URLs:           []string{srv.URL + "/model.gguf"},
-		DestPath:       filepath.Join(t.TempDir(), "model.gguf"),
-		ExpectedSHA256: hexSHA256(content),
-		ExpectedSize:   int64(len(content)),
-	})
-	if err != nil {
-		t.Fatalf("Download: %v", err)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(observed) == 0 {
+		t.Fatal("tracker never observed active transfer during download")
 	}
-	if res.Size != int64(len(content)) {
-		t.Errorf("result size = %d, want %d", res.Size, len(content))
-	}
-	if got := c.Transfers(); got != nil {
-		t.Errorf("Transfers = %v, want nil without a tracker", got)
+	for _, info := range observed {
+		// The empty Request.Label defaults to the dest base name.
+		if info.Label != "model.gguf" {
+			t.Errorf("tracker label = %q, want model.gguf", info.Label)
+		}
 	}
 }
 

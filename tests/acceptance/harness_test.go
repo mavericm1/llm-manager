@@ -763,14 +763,12 @@ type mockRegistry struct {
 	rawIndex []byte
 	rawSig   []byte
 	archives map[string][]byte // served path → bytes
-	tampered map[string][]byte // path → tamper transformation
 }
 
 func newMockRegistry(t *testing.T, ca *testCA) *mockRegistry {
 	r := &mockRegistry{
 		key:      newMinisignKey(t),
 		archives: map[string][]byte{},
-		tampered: map[string][]byte{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", r.handle)

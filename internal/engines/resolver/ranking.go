@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -82,6 +83,82 @@ func matchEvidence(f feasible, req Request, ev BenchmarkEvidence) bool {
 		return true
 	}
 	return ev.ExecutableSHA256 != "" && ev.ExecutableSHA256 == f.artifact.ExecutableSHA256
+}
+
+// A request can omit its profile filter. Even then, compare only measurements
+// that used the same profile, method, protocol and workload size.
+type localWorkload struct {
+	BenchmarkShape
+	profile string
+}
+
+type localMeasurements struct {
+	localWorkload
+	engines map[string]bool
+	latest  time.Time
+	records []BenchmarkEvidence
+}
+
+// Prefer end-to-end measurements, then the workload covering the most
+// eligible engines. Break ties by recency, then by stable workload fields.
+// Throughput must never decide which workloads are comparable.
+func (a *localMeasurements) preferredTo(b *localMeasurements) bool {
+	const server = "server-api"
+	if (a.Method == server) != (b.Method == server) {
+		return a.Method == server
+	}
+	return cmp.Or(
+		cmp.Compare(len(b.engines), len(a.engines)),
+		b.latest.Compare(a.latest),
+		cmp.Compare(a.PromptTokens, b.PromptTokens),
+		cmp.Compare(a.GenTokens, b.GenTokens),
+		cmp.Compare(a.BatchSize, b.BatchSize),
+		cmp.Compare(a.profile, b.profile),
+		cmp.Compare(a.DriverVersion, b.DriverVersion),
+		cmp.Compare(a.Method, b.Method),
+		cmp.Compare(a.ProtocolVersion, b.ProtocolVersion),
+	) < 0
+}
+
+// Choose one workload after policy and feasibility filtering. Restrict both
+// ranking and its explanation without changing the caller's cached records.
+func comparableLocalBenchmarks(list []feasible, req Request) []BenchmarkEvidence {
+	groups := make(map[localWorkload]*localMeasurements)
+	for _, ev := range req.LocalBenchmarks {
+		// Ignore revoked builds even if another package shares the executable.
+		if req.Revoked[ev.EngineDigest] || req.Revoked[ev.ExecutableSHA256] || req.InstallInputFailures[ev.EngineDigest] != "" {
+			continue
+		}
+		var group *localMeasurements
+		for _, f := range list {
+			if !matchEvidence(f, req, ev) {
+				continue
+			}
+			key := localWorkload{ev.Shape, ev.ProfileFingerprint}
+			group = groups[key]
+			if group == nil {
+				group = &localMeasurements{localWorkload: key, engines: make(map[string]bool)}
+				groups[key] = group
+			}
+			group.engines[f.artifact.SHA256] = true
+		}
+		if group != nil {
+			group.records = append(group.records, ev)
+			if when, ok := parseRFC3339(ev.MeasuredAt); ok && when.After(group.latest) {
+				group.latest = when
+			}
+		}
+	}
+	var best *localMeasurements
+	for _, group := range groups {
+		if best == nil || group.preferredTo(best) {
+			best = group
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return best.records
 }
 
 // bestEvidence returns the candidate's most relevant matching LOCAL
@@ -332,10 +409,14 @@ func benchmarkRankReason(top feasible, req Request) (reason string, ok bool) {
 		if goal == "" {
 			goal = OptimizeGoalBalanced
 		}
-		return fmt.Sprintf("ranked by matching local benchmark (goal=%s: %.1f gen tok/s, %.1f prefill tok/s, TTFT %.1f ms, e2e %.1f ms, RSS %.1f MiB, hw=%s, profile=%s; measured %s): measured candidates outrank the v1 static preference heuristic (ARCHITECTURE.md §8 step 3); compatibility, feasibility, pins and revocations still apply.",
+		shape := ""
+		if s := ev.Shape; s.Method != "" {
+			shape = fmt.Sprintf(", method=%s, protocol=%d, prompt=%d, gen=%d, batch=%d", s.Method, s.ProtocolVersion, s.PromptTokens, s.GenTokens, s.BatchSize)
+		}
+		return fmt.Sprintf("ranked by matching local benchmark (goal=%s: %.1f gen tok/s, %.1f prefill tok/s, TTFT %.1f ms, e2e %.1f ms, RSS %.1f MiB, hw=%s, profile=%s%s; measured %s): measured candidates outrank the v1 static preference heuristic (ARCHITECTURE.md §8 step 3); compatibility, feasibility, pins and revocations still apply.",
 			goal, ev.GenTokensPerSec, ev.PrefillTokensPerSec, ev.TTFTMs, ev.EndToEndMs,
 			float64(ev.PeakRSSBytes)/(1024*1024),
-			shortDigest(req.HostFingerprint), shortDigest(ev.ProfileFingerprint), ev.MeasuredAt), true
+			shortDigest(req.HostFingerprint), shortDigest(ev.ProfileFingerprint), shape, ev.MeasuredAt), true
 	}
 	if ev, found := bestCommunityEvidence(top, req); found {
 		goal := req.OptimizeGoal

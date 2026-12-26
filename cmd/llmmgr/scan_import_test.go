@@ -4,15 +4,30 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	workloads "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestImportErrorExplainsDiskShortfall(t *testing.T) {
+	err := fmt.Errorf("copy shard: %w", &download.DiskSpaceError{Path: "/data/models", Required: 4 << 30, Available: 3 << 30})
+	msg := importErrorMessage(err)
+	for _, fragment := range []string{"/data/models", "1.00 GiB more", "4.00 GiB required", "3.00 GiB available", "--symlink"} {
+		if !strings.Contains(msg, fragment) {
+			t.Fatalf("missing %q in %q", fragment, msg)
+		}
+	}
+	if got := importErrorMessage(os.ErrNotExist); got != os.ErrNotExist.Error() {
+		t.Fatalf("unrelated error changed: %q", got)
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Synthetic GGUF builder (test-local; the CLI tests own their fixtures).

@@ -38,7 +38,7 @@ changed mid-session (Config tab, `R`).
 ## Interface layout
 
 ```text
-llmmgr 0.6.2  [GPU: …]  ○ SERVE stopped  ● 0 model runs
+llmmgr 0.6.3  [GPU: …]  ○ SERVE stopped  ● 0 model runs
 [1] Dashboard [2] Models [3] Hub [4] Infer [5] Engines [6] Catalog [7] Aliases/Profiles [8] Logs [9] Bench [0] Config
 [s Start] [S Configure] [c Cluster] [n Run] [X Stop Inst] [l Logs]        ← clickable action bar
 … active tab body …
@@ -183,7 +183,7 @@ cluster summary.
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
-| `m` | all client URLs and router metrics (residents, in-flight, queued, requests) |
+| `m` | all client URLs and router metrics, including [mean startup, admission, first body and stream timings](operations.md#find-out-where-a-request-spent-its-time) with sample counts |
 | `n` | start a model run (every `llmmgr run` flag) |
 | `X` | stop the selected instance |
 | `l` | open the logs tab for the selected instance |
@@ -210,6 +210,11 @@ In the cluster monitor, press `v` to switch between nodes and models. Select
 a row with the mouse or `j` and `k`. Press Enter for details and Esc to go back.
 The master shows heartbeat age, occupied slots, requests, queues and model
 placement. A worker shows its own state and whether registration succeeded.
+The local node's **ready models** column also shows direct runs started or
+reattached by the TUI. These appear first in the cluster Models view as
+**local (direct)**. They use separate endpoints and leave router slot counts
+and mesh availability unchanged. The corresponding catalog entry can still
+show **unloaded**.
 See [cluster setup](cluster.md) for network and credential requirements.
 
 The serve form includes cluster role, join URL, host, **tri-state port**
@@ -237,6 +242,10 @@ each file exists at its configured location and matches its recorded size.
 It flags unavailable models and keeps their inventory entries. Press Enter
 to inspect the expected paths. Restore the files or correct the storage
 path in Config, then press F5 to recheck.
+
+The **loaded** badge marks a model set with a ready local engine, including
+direct runs and router residents. It follows the model set digest even when
+the engine uses a different alias.
 
 | Key | Action |
 | --- | --- |
@@ -521,8 +530,16 @@ including `auto`, and model settings stay intact.
 | `p` | pull a missing HF model |
 | `r` | run the selected entry **pre-filled** (model ref, engine policy, alias and every persisted runtime option) — `F5` refreshes |
 
-Entries carry live provisioning status (`provisioned` / `missing: <reason>`)
-computed strictly read-only — the catalog view never downloads.
+The first visit checks provisioning locally without downloading anything.
+The TUI keeps display results for the current catalog in memory. Profiles
+sharing a GGUF file reuse its capability metadata. Revisiting the tab
+checks for changes to model files, engine installs, the registry
+and catalog settings. Press `F5` for a full recheck, including hardware.
+Starting a model and reloading the router run their own verification.
+
+Press `t` to save the router flag and update both Catalog and Aliases.
+This keeps the current provisioning results. Press `R` to apply the saved
+catalog to the running router.
 
 In the catalog add/edit form, open **companions** with Enter or a click.
 Choose a drafter, vision projector or LoRA adapter with the arrow keys.

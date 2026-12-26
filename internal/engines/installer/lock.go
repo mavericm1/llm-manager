@@ -38,6 +38,12 @@ func acquireInstallLock(ctx context.Context, locksDir, name, variant string) (fu
 	if err != nil {
 		return nil, fmt.Errorf("installer: open install lock %s: %w", path, err)
 	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -51,11 +57,16 @@ func acquireInstallLock(ctx context.Context, locksDir, name, variant string) (fu
 			return nil, fmt.Errorf("installer: flock %s: %w", path, err)
 		}
 		// Lock contended: wait briefly and re-check cancellation.
+		if timer == nil {
+			timer = time.NewTimer(lockRetryInterval)
+		} else {
+			timer.Reset(lockRetryInterval)
+		}
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
 			return nil, fmt.Errorf("installer: acquire install lock %s: %w", path, ctx.Err())
-		case <-time.After(lockRetryInterval):
+		case <-timer.C:
 		}
 	}
 }
@@ -69,7 +80,10 @@ func hashFileSHA256(path string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	bufp := extractCopyBufPool.Get().(*[]byte)
+	_, err = io.CopyBuffer(h, readerOnly{f}, *bufp)
+	extractCopyBufPool.Put(bufp)
+	if err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

@@ -266,7 +266,7 @@ func (m *Model) refreshServerStatus() {
 		m.dash.probe = ""
 	}
 	m.server = current
-	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
+	m.clampClusterCursor()
 }
 
 // detachedRefreshedMsg marks the completion of an async detached-session
@@ -355,10 +355,11 @@ func (m *Model) setStatusErr(format string, args ...any) {
 
 // addActivity appends one event to the bounded activity feed.
 func (m *Model) addActivity(text string) {
-	m.activity = append([]string{text}, m.activity...)
-	if len(m.activity) > 200 {
-		m.activity = m.activity[:200]
+	if len(m.activity) < 200 {
+		m.activity = append(m.activity, "")
 	}
+	copy(m.activity[1:], m.activity[:len(m.activity)-1])
+	m.activity[0] = text
 }
 
 // openModal opens one modal.
@@ -391,13 +392,28 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 	return m.refreshTab()
 }
 
+// Only an explicit refresh asks for another full provisioning check.
+func (m *Model) recheckTab() tea.Cmd {
+	if m.tab == TabCatalog {
+		if m.catalog.duringRefresh != nil {
+			if !m.catalog.refreshForced || m.catalog.refreshPending {
+				m.catalog.refreshPending = true
+				m.catalog.forcePending = true
+			}
+			return nil
+		}
+		return m.loadCatalog(true)
+	}
+	return m.refreshTab()
+}
+
 // refreshTab reloads the active tab's data.
 func (m *Model) refreshTab() tea.Cmd {
 	switch m.tab {
 	case TabDashboard:
-		return m.refreshDetachedCmd()
+		return tea.Batch(m.refreshDetachedCmd(), m.refreshInstances())
 	case TabModels:
-		return m.refreshModels()
+		return tea.Batch(m.refreshModels(), m.refreshInstances())
 	case TabHub:
 		return m.refreshHub()
 	case TabInfer:
@@ -405,6 +421,9 @@ func (m *Model) refreshTab() tea.Cmd {
 	case TabEngines:
 		return m.refreshEngines()
 	case TabCatalog:
+		if m.catalog.duringRefresh != nil {
+			return nil
+		}
 		return m.refreshCatalog()
 	case TabAliasesProfiles:
 		return m.refreshAliasesProfiles()
@@ -468,6 +487,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case instancesMsg:
 		m.instancesRefreshing = false
 		m.instances = msg.instances
+		m.clampClusterCursor()
 		m.dash.ips = msg.ips
 		return m, nil
 
@@ -624,7 +644,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			prev := (int(m.tab) - 1 + len(tabNames)) % len(tabNames)
 			return m, m.setTab(Tab(prev))
 		case keyMsg.Type == tea.KeyF5:
-			return m, m.refreshTab()
+			return m, m.recheckTab()
 		case (keyMsg.Type == tea.KeyPgUp || keyMsg.Type == tea.KeyPgDown) && m.tab != TabInfer:
 			dir := 1
 			if keyMsg.Type == tea.KeyPgUp {
@@ -697,7 +717,7 @@ func (m *Model) paletteActions() []paletteAction {
 		})
 	}
 	actions = append(actions,
-		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.refreshTab() }},
+		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.recheckTab() }},
 		paletteAction{Title: "Start router server (defaults)", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.startServer(ServerStartOpts{}) }},
 		paletteAction{Title: "Monitor cluster", Hint: "Dashboard c", Run: func(m *Model) tea.Cmd { return m.openClusterMonitor() }},
 		paletteAction{Title: "Edit router & cluster defaults", Hint: "Config C", Run: func(m *Model) tea.Cmd { return m.routerConfigForm(true) }},

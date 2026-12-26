@@ -571,6 +571,104 @@ func TestClusterPrefixedResponseStreamingFlushAndCancel(t *testing.T) {
 	}
 }
 
+func TestClusterPrefixedWebUIModels(t *testing.T) {
+	const localID = "org/image"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(body, []byte(`"model":"org/image"`)) {
+			t.Errorf("worker did not receive its local selector: %s (%v)", body, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"images":["%s"],"parameters":%s,"info":"{}"}`, sdTestPNG, body)
+	}))
+	defer upstream.Close()
+
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, cfg, local)
+	remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := nativeEntry(t, localID, Txt2Img|Img2Img)
+	worker, back := testRouter(t, workerConfig(front), nativeLoader{remote, upstream.URL}, entry)
+	joinWorker(t, worker, back)
+	publicID := prefixedWorkerModelID(t, back, localID)
+	for path, extra := range map[string]string{
+		"/sdapi/v1/txt2img": "",
+		"/sdapi/v1/img2img": `,"init_images":["` + sdTestPNG + `"]`,
+	} {
+		// The prompt resembles the selector but must remain byte-for-byte intact.
+		body := fmt.Sprintf(`{"model":%q,"prompt":"org/image","seed":9007199254740993%s}`, publicID, extra)
+		code, raw := nativePost(t, front, path, body, nil)
+		want := fmt.Sprintf(`{"images":["%s"],"parameters":%s,"info":"{}"}`, sdTestPNG, body)
+		if code != http.StatusOK || raw != want {
+			t.Errorf("%s returned %d %s, want 200 %s", path, code, raw, want)
+		}
+	}
+}
+
+func TestPrefixedWebUILargeResponse(t *testing.T) {
+	t.Parallel()
+	const pubID = "gpu-12345678/org/image"
+	// Exceeds defaultMaxPrefixedJSONBytes (4 MiB) while staying well under the
+	// 64 MiB WebUI response budget used by scrubSDResponse.
+	bigImage := strings.Repeat("A", defaultMaxPrefixedJSONBytes+1024)
+	payload := fmt.Sprintf(`{"images":["%s"],"parameters":{"model":"org/image","prompt":"big"},"info":"{}"}`, bigImage)
+	resp := &http.Response{
+		StatusCode:    http.StatusOK,
+		Header:        http.Header{"Content-Type": {"application/json"}},
+		ContentLength: int64(len(payload)),
+		Body:          io.NopCloser(strings.NewReader(payload)),
+	}
+	if err := rewritePrefixedResponse(inferenceRoute{path: "/sdapi/v1/txt2img", api: Txt2Img}, resp, pubID); err != nil {
+		t.Fatalf("rewritePrefixedResponse: %v", err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte(fmt.Sprintf(`"parameters":{"model":%q,"prompt":"big"}`, pubID))) {
+		t.Fatalf("large WebUI response did not rewrite parameters.model (len=%d)", len(got))
+	}
+}
+
+func TestLocalAliasSharedWebUIRewritesModel(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"images":["%s"],"parameters":{"model":"sd-primary","prompt":"cat"},"info":"{\"prompt\":\"cat\",\"model_path\":\"/secret/model.safetensors\"}"}`, sdTestPNG)
+	}))
+	defer upstream.Close()
+
+	primary := nativeEntry(t, "sd-primary", Txt2Img|Img2Img)
+	alias := primary
+	alias.PublicID, alias.Workload.PublicModelID = "sd-alias", "sd-alias"
+	if primary.Workload.ResidencyKey() != alias.Workload.ResidencyKey() {
+		t.Fatal("test setup requires shared ResidencyKey across primary and alias")
+	}
+
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, srv := testRouter(t, Config{}, nativeLoader{loader, upstream.URL}, primary, alias)
+
+	code, _ := nativePost(t, srv, "/sdapi/v1/txt2img", `{"model":"sd-primary","prompt":"cat"}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("primary status = %d", code)
+	}
+	code, raw := nativePost(t, srv, "/sdapi/v1/txt2img", `{"model":"sd-alias","prompt":"cat"}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("alias status = %d body=%s", code, raw)
+	}
+	if strings.Contains(raw, "/secret/model.safetensors") {
+		t.Fatalf("SD response was not scrubbed: %s", raw)
+	}
+	var out struct {
+		Parameters struct {
+			Model string `json:"model"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out.Parameters.Model != "sd-alias" {
+		t.Fatalf("alias parameters.model = %q, want sd-alias (err=%v raw=%s)", out.Parameters.Model, err, raw)
+	}
+}
+
 func TestClusterPrefixedResponseUntouchedCases(t *testing.T) {
 	const rawModel = "upstream-raw-id"
 	binaryPayload := append([]byte{0x52, 0x49, 0x46, 0x46, 0x00, 0xff}, []byte(`{"model":"org/model"}`)...)
@@ -820,6 +918,32 @@ func TestPrefixedResponseBoundedMemoryAndEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("sse_opening_bom", func(t *testing.T) {
+		const local = "data: {\"model\":\"local\",\"text\":\"local\"}\r\n\r\n"
+		public := fmt.Sprintf("data: {\"model\":%s,\"text\":\"local\"}\r\n\r\n", quoted)
+		for _, tc := range []struct{ input, want string }{
+			{"\ufeff" + local, "\ufeff" + public},
+			{"\ufeff\ufeff" + local, "\ufeff\ufeff" + local},
+			{": ping\n\n\ufeff" + local, ": ping\n\n\ufeff" + local},
+		} {
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body: &chunkedReader{chunks: [][]byte{
+					[]byte(tc.input[:1]), []byte(tc.input[1:2]), []byte(tc.input[2:] + local),
+				}},
+			}
+			if err := rewritePrefixedResponse(chatRoute, resp, pubID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || string(got) != tc.want+public {
+				t.Errorf("got %q, %v, want %q", got, err, tc.want+public)
+			}
+		}
+	})
+
 	t.Run("sse_multiline_and_crlf_and_no_space", func(t *testing.T) {
 		input := strings.Join([]string{
 			": keepalive\n",
@@ -942,4 +1066,51 @@ func TestPrefixedResponseBoundedMemoryAndEdgeCases(t *testing.T) {
 		_ = pw.Close()
 		_ = resp.Body.Close()
 	})
+}
+
+func TestSSEModelRewriterBufferReuseNoAliasing(t *testing.T) {
+	t.Parallel()
+	quoted := []byte(`"node/m"`)
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "unchanged_then_expanded",
+			in: "data: {\"model\":\"node/m\",\"text\":\"padding\"}\n\n" +
+				"data: {\"model\":\"m\",\"text\":\"ok\"}\n\n",
+			want: "data: {\"model\":\"node/m\",\"text\":\"padding\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"ok\"}\n\n",
+		},
+		{
+			name: "malformed_then_valid",
+			in: "data: {not-valid-json-padding}\n\n" +
+				"data: {\"model\":\"m\",\"text\":\"ok\"}\n\n",
+			want: "data: {not-valid-json-padding}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"ok\"}\n\n",
+		},
+		{
+			name: "escaped_key_then_unchanged_then_changed",
+			in: "data: {\"m\\u006fdel\":\"m\",\"text\":\"first\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"second-with-longer-padding\"}\n\n" +
+				"data: {\"model\":\"m\",\"text\":\"third\"}\n\n",
+			want: "data: {\"m\\u006fdel\":\"node/m\",\"text\":\"first\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"second-with-longer-padding\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"third\"}\n\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rw := newSSEModelRewriter(io.NopCloser(strings.NewReader(tc.in)), quoted, "", defaultMaxPrefixedSSEEventBytes)
+			got, err := io.ReadAll(rw)
+			_ = rw.Close()
+			if err != nil {
+				t.Fatalf("ReadAll: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
 }

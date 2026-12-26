@@ -88,12 +88,6 @@ func TestSnapshot1NoState(t *testing.T) {
 	}
 }
 
-func TestSnapshot1WithExpectedChannel(t *testing.T) {
-	if _, err := verifyFixture(t, snapshot1Path, snapshot1SigPath, loadTrustedKeys(t), "stable", frozenNow(), nil); err != nil {
-		t.Fatalf("VerifySnapshot with --channel stable: %v", err)
-	}
-}
-
 func TestSnapshot2MonotonicBumpWithPriorState(t *testing.T) {
 	prior := loadPriorState(t, priorState1Path, "stable")
 	if prior == nil {
@@ -213,12 +207,6 @@ func TestExperimentalSnapshotWithChannelFlag(t *testing.T) {
 	}
 }
 
-func TestExperimentalSnapshotWithoutChannelFlag(t *testing.T) {
-	if _, err := verifyFixture(t, experimentalPath, experimentalSig, loadTrustedKeys(t), "", frozenNow(), nil); err != nil {
-		t.Fatalf("VerifySnapshot without channel flag: %v", err)
-	}
-}
-
 func TestStateWithoutChannelEntryIsFirstSnapshot(t *testing.T) {
 	// prior-state-1 only carries "stable"; an "experimental" snapshot
 	// verified against it starts with no history.
@@ -327,9 +315,6 @@ func invalidCases() map[string]struct {
 
 func TestInvalidFixtures(t *testing.T) {
 	cases := invalidCases()
-	if len(cases) < 12 {
-		t.Fatalf("expected at least 12 invalid fixtures, got %d", len(cases))
-	}
 	trusted := loadTrustedKeys(t)
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

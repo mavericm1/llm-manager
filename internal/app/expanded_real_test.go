@@ -73,7 +73,7 @@ func TestExpandedReal(t *testing.T) {
 				timeout = 5 * time.Minute // large code models, cold CPU loads
 			}
 			e := router.CatalogEntry{PublicID: mode, Workload: w, Adapter: a, Provisioned: true, Capabilities: a.Capabilities(w.Engine), NativeAPIs: nativeAPIs(a, w)}
-			resolveAdditionalAPIs(&e)
+			resolveAdditionalAPIs(&e, gguf.ParseFile)
 			t.Log(e.InferenceEndpoints(), e.Operations())
 			alias := e
 			alias.PublicID, alias.Workload.PublicModelID = "alternate", "alternate"
@@ -103,7 +103,8 @@ func TestExpandedReal(t *testing.T) {
 			srv := httptest.NewServer(rt.Handler())
 			defer srv.Close()
 			client := &http.Client{Timeout: timeout}
-			post := func(path, media string, body io.Reader, marker string) {
+			post := func(path, media string, body io.Reader, marker string) []byte {
+				t.Helper()
 				resp, err := client.Post(srv.URL+path, media, body)
 				if err != nil {
 					t.Fatal(err)
@@ -113,6 +114,7 @@ func TestExpandedReal(t *testing.T) {
 				if err != nil || resp.StatusCode != 200 || !bytes.Contains(data, []byte(marker)) {
 					t.Errorf("%s status %d err %v body %.300q", path, resp.StatusCode, err, data)
 				}
+				return data
 			}
 			switch mode {
 			case "fim":
@@ -139,7 +141,13 @@ func TestExpandedReal(t *testing.T) {
 				_, _ = part.Write(make([]byte, 32000))
 				_ = mw.Close()
 				post("/v1/audio/transcriptions", mw.FormDataContentType(), &form, `"text"`)
-				post("/v1/audio/speech", "application/json", strings.NewReader(`{"model":"audio","input":"Test.","voice":"female","response_format":"wav"}`), "RIFF")
+				// The pinned llama-server emits a 44-byte PCM header. A saved
+				// file must have final sizes, unlike a live audio stream.
+				wav := post("/v1/audio/speech", "application/json", strings.NewReader(`{"model":"audio","input":"Test.","voice":"female","response_format":"wav"}`), "RIFF")
+				if len(wav) <= 44 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" || string(wav[36:40]) != "data" ||
+					int(binary.LittleEndian.Uint32(wav[4:8])) != len(wav)-8 || int(binary.LittleEndian.Uint32(wav[40:44])) != len(wav)-44 {
+					t.Errorf("speech response has an invalid WAV header or length (%d bytes)", len(wav))
+				}
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v1/realtime?model=audio", nil)

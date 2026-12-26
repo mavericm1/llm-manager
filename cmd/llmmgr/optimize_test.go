@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,7 +33,13 @@ func optimizeTestOptions(t *testing.T, opts adapters.RuntimeOptions) adapters.Ru
 // benchmark cache store (the same shape RunServerBenchmark produces).
 func seedBenchRecord(t *testing.T, app *App, key bench.BenchmarkKey, opts adapters.RuntimeOptions, profileName string, m bench.Metrics, measuredAt string) {
 	t.Helper()
-	key.ProtocolVersion = bench.ProtocolVersion
+	snap, err := app.Prober().Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.DriverVersion = snap.CUDA.DriverVersion
+	key.BatchSize = opts.BatchSize
+	key.ProtocolVersion = bench.ServerProtocolVersion
 	key.Method = bench.MethodServerAPI
 	rec := bench.Record{
 		Schema:      bench.SchemaVersion,
@@ -180,9 +188,13 @@ func TestCLIOptimizeJSONAndFailures(t *testing.T) {
 		"--goal", "balanced",
 		"--prompt-tokens", "16", "--gen-tokens", "8",
 		"--runs", "1", "--warmup", "0",
+		"--save-profile", "saved-json",
 		"--json")
 	if code != 0 {
 		t.Fatalf("optimize --json = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "saved profile saved-json") {
+		t.Fatalf("expected save confirmation on stderr: %s", app.Stderr)
 	}
 	var report bench.OptimizeReport
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &report); err != nil {
@@ -282,5 +294,25 @@ func TestCLIRunExplainCitesLocalBenchmarks(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("explain output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestOptimizeChecksManagedExecutableBeforeRanking(t *testing.T) {
+	app := newTestApp(t)
+	set := importBenchModel(t, app)
+	in := seedEngineInstall(t, app, writeFakeEngine(t))
+	svc := app.workloads()
+	refs, _, err := svc.OptimizeEngines(t.Context(), "auto", "", set)
+	if err != nil || len(refs) != 1 || refs[0].Digest != in.Digest {
+		t.Fatalf("valid install: %v %v", refs, err)
+	}
+	if err := os.Remove(filepath.Join(in.InstallDir, in.Executable)); err != nil {
+		t.Fatal(err)
+	}
+	if refs, _, err := svc.OptimizeEngines(t.Context(), in.Name, "", set); err == nil || len(refs) > 0 {
+		t.Fatalf("missing executable qualified: %v %v", refs, err)
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "skip engine") {
+		t.Fatalf("no skip reason: %s", app.Stderr)
 	}
 }

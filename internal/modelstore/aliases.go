@@ -63,18 +63,23 @@ func (m *Manager) SetAliases(ctx context.Context, setDigest string, newAliases [
 }
 
 // reuseImport handles repeated imports without rewriting the model files.
-// Check for conflicts before copying large files, then check again at commit.
-func (m *Manager) reuseImport(ctx context.Context, digest string, names []string) (store.ModelSet, bool, error) {
-	doc, err := m.stores.ModelInventory().Read(ctx)
-	if err != nil {
-		return store.ModelSet{}, false, err
-	}
+// A failed staging space check permits reuse of an intact managed copy only.
+func (m *Manager) reuseImport(ctx context.Context, doc *store.ModelInventoryDoc, digest string, names []string, stage *importStage) (store.ModelSet, bool, error) {
 	set, ok := doc.Sets[digest]
+	if stage.spaceErr != nil && (!ok || set.Origin == store.OriginImportSymlink) {
+		return store.ModelSet{}, false, stage.spaceErr
+	}
 	if !ok {
 		return store.ModelSet{}, false, mergeImportAliases(doc, &store.ModelSet{SetDigest: digest}, names)
 	}
+	if err := m.checkPublishedFiles(ctx, set); err != nil {
+		return store.ModelSet{}, false, err
+	}
+	if err := stage.checkTargets(ctx); err != nil {
+		return store.ModelSet{}, false, err
+	}
 	if len(names) > 0 {
-		err = m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
+		err := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
 			var found bool
 			set, found = d.Sets[digest]
 			if !found {
@@ -86,18 +91,28 @@ func (m *Manager) reuseImport(ctx context.Context, digest string, names []string
 			d.Sets[digest] = set
 			return nil
 		})
+		if err != nil {
+			return store.ModelSet{}, false, err
+		}
 	}
-	if err != nil {
-		return store.ModelSet{}, false, err
-	}
-	m.seedSymlinkCache(set)
+	m.seedSymlinkCache(stage)
 	return set, true, nil
 }
 
-func (m *Manager) publishImport(ctx context.Context, set store.ModelSet, names []string) (store.ModelSet, error) {
+func (m *Manager) publishImport(ctx context.Context, set store.ModelSet, names []string, stage *importStage) (store.ModelSet, error) {
+	if stage.origin == store.OriginImportSymlink {
+		lock, err := m.lockSymlinkTargets(ctx)
+		if err != nil {
+			return store.ModelSet{}, err
+		}
+		defer lock.Unlock()
+		if err := stage.checkTargets(ctx); err != nil {
+			return store.ModelSet{}, err
+		}
+	}
 	err := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
-		if existing, ok := d.Sets[set.SetDigest]; ok {
-			set = existing
+		if _, ok := d.Sets[set.SetDigest]; ok {
+			return fmt.Errorf("modelstore: set %s appeared during import", set.SetDigest)
 		}
 		if err := mergeImportAliases(d, &set, names); err != nil {
 			return err
@@ -108,7 +123,6 @@ func (m *Manager) publishImport(ctx context.Context, set store.ModelSet, names [
 	if err != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: commit import: %w", err)
 	}
-	m.seedSymlinkCache(set)
 	return set, nil
 }
 

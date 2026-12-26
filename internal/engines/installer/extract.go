@@ -27,6 +27,7 @@ package installer
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -35,12 +36,46 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 )
+
+const extractBufSize = 256 << 10
+
+var (
+	extractCopyBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, extractBufSize)
+			return &b
+		},
+	}
+	extractReaderPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReaderSize(nil, extractBufSize)
+		},
+	}
+)
+
+// writerOnly and readerOnly hide *os.File's io.ReaderFrom / io.WriterTo so
+// io.CopyBuffer actually uses the supplied 256 KiB pooled buffer when the
+// opposite endpoint is a non-file stream (tar/zip reader or sha256.Hash).
+type (
+	writerOnly struct{ io.Writer }
+	readerOnly struct{ io.Reader }
+)
+
+func getBufferedReader(r io.Reader) (*bufio.Reader, func()) {
+	br := extractReaderPool.Get().(*bufio.Reader)
+	br.Reset(r)
+	return br, func() {
+		br.Reset(nil)
+		extractReaderPool.Put(br)
+	}
+}
 
 // Archive formats supported by the registry (registry-schema.md §4.4).
 // "tar.xz" is in the registry vocabulary but is NOT an installable format
@@ -154,14 +189,20 @@ func Extract(ctx context.Context, format, archivePath, destDir, rawTargetName st
 			return fmt.Errorf("installer: open %s: %w", archivePath, err)
 		}
 		defer func() { _ = f.Close() }()
-		return extractTar(ctx, tar.NewReader(f), destDir, limits)
+		br, releaseBR := getBufferedReader(f)
+		defer releaseBR()
+		return extractTar(ctx, tar.NewReader(br), destDir, limits)
 	case FormatTarZst:
 		f, err := os.Open(archivePath)
 		if err != nil {
 			return fmt.Errorf("installer: open %s: %w", archivePath, err)
 		}
 		defer func() { _ = f.Close() }()
-		zr, err := zstd.NewReader(f)
+		br, releaseBR := getBufferedReader(f)
+		defer releaseBR()
+		// Single-goroutine decoder avoids allocating GOMAXPROCS decode windows
+		// while releasing the window immediately on Close (no pool retention).
+		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			return fmt.Errorf("installer: zstd reader for %s: %w", archivePath, err)
 		}
@@ -173,7 +214,9 @@ func Extract(ctx context.Context, format, archivePath, destDir, rawTargetName st
 			return fmt.Errorf("installer: open %s: %w", archivePath, err)
 		}
 		defer func() { _ = f.Close() }()
-		gz, err := gzip.NewReader(f)
+		br, releaseBR := getBufferedReader(f)
+		defer releaseBR()
+		gz, err := gzip.NewReader(br)
 		if err != nil {
 			return fmt.Errorf("installer: gzip reader for %s: %w", archivePath, err)
 		}
@@ -425,14 +468,13 @@ func validateEntryPath(name string) (string, error) {
 		return "", fmt.Errorf("%w: entry %q is an absolute path", ErrUnsafeEntry, name)
 	}
 	// Clean first, but reject any traversal component explicitly: Clean
-	// alone would silently collapse "a/../b" into "b".
+	// alone would silently collapse "a/../b" into "b" and only leaves
+	// ".." segments at the prefix of a cleaned relative path.
 	cleaned := filepath.Clean(name)
-	for _, seg := range strings.Split(cleaned, string(os.PathSeparator)) {
+	for seg := range strings.SplitSeq(cleaned, string(os.PathSeparator)) {
 		if seg == ".." {
 			return "", fmt.Errorf("%w: entry %q contains traversal", ErrUnsafeEntry, name)
 		}
-	}
-	for _, seg := range strings.Split(cleaned, string(os.PathSeparator)) {
 		if seg == "" || seg == "." {
 			continue // trailing separators and "./" prefixes are harmless
 		}
@@ -486,7 +528,9 @@ func (s *extractState) writeFile(name string, r io.Reader, declaredSize int64) e
 		return fmt.Errorf("installer: create %s: %w", target, err)
 	}
 	defer func() { _ = dst.Close() }()
-	n, err := io.Copy(dst, io.LimitReader(r, bound+1))
+	bufp := extractCopyBufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(writerOnly{dst}, io.LimitReader(r, bound+1), *bufp)
+	extractCopyBufPool.Put(bufp)
 	if err != nil {
 		_ = dst.Close()
 		_ = os.Remove(target)

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
@@ -39,7 +40,18 @@ var flashAttentionOptions = []string{"engine default", "on", "off"}
 const (
 	tableMinColWidth      = 6
 	tableMinColWidthTight = 4
+	spaces64              = "                                                                "
 )
+
+func writeSpaces(b *strings.Builder, n int) {
+	for n > len(spaces64) {
+		b.WriteString(spaces64)
+		n -= len(spaces64)
+	}
+	if n > 0 {
+		b.WriteString(spaces64[:n])
+	}
+}
 
 // renderTable renders a fixed-column table with a selection cursor. Rows
 // are rendered with at most maxRows entries (the cursor is always kept
@@ -64,7 +76,8 @@ func renderTable(headers []string, rows [][]string, cursor, maxRows, maxWidth in
 	start, end := tableScrollWindow(cursor, len(rows), maxRows)
 	visible := rows[start:end]
 
-	// Shared column widths (header + visible rows).
+	// Shared column widths (header + visible rows), caching each cell's
+	// measured display width so cells are measured once instead of 3x.
 	cols := len(headers)
 	for _, row := range visible {
 		if len(row) > cols {
@@ -72,55 +85,81 @@ func renderTable(headers []string, rows [][]string, cursor, maxRows, maxWidth in
 		}
 	}
 	widths := make([]int, cols)
-	measure := func(cells []string) {
-		for i, c := range cells {
-			if l := lipglossWidth(c); l > widths[i] {
+	hasHeaders := len(headers) > 0
+	rowCount := len(visible)
+	if hasHeaders {
+		rowCount++
+	}
+	cellWidths := make([]int, rowCount*cols)
+	offset := 0
+	if hasHeaders {
+		for i, c := range headers {
+			l := lipglossWidth(c)
+			cellWidths[i] = l
+			if l > widths[i] {
+				widths[i] = l
+			}
+		}
+		offset = cols
+	}
+	for r, row := range visible {
+		base := offset + r*cols
+		for i, c := range row {
+			l := lipglossWidth(c)
+			cellWidths[base+i] = l
+			if l > widths[i] {
 				widths[i] = l
 			}
 		}
 	}
-	if len(headers) > 0 {
-		measure(headers)
-	}
-	for _, row := range visible {
-		measure(row)
-	}
 	clampColumnWidths(widths, maxWidth)
 
-	// formatCells pads every cell to the shared widths (clipping
-	// over-long cells), so header and rows align exactly.
-	formatCells := func(cells []string) string {
-		var b strings.Builder
-		for i := range widths {
+	writeCells := func(dst *strings.Builder, cells []string, measured []int) {
+		for i, colW := range widths {
 			cell := ""
+			cw := 0
 			if i < len(cells) {
-				cell = clipCellANSI(cells[i], widths[i])
+				cell, cw = clipCellANSIWidth(cells[i], measured[i], colW)
 			}
-			b.WriteString(cell)
-			if pad := widths[i] - lipglossWidth(cell); pad > 0 && i < cols-1 {
-				b.WriteString(strings.Repeat(" ", pad))
-			}
+			dst.WriteString(cell)
 			if i < cols-1 {
-				b.WriteString("  ")
+				if pad := colW - cw; pad > 0 {
+					writeSpaces(dst, pad)
+				}
+				dst.WriteString("  ")
 			}
 		}
-		return b.String()
 	}
 
+	totalW := tableTotalWidth(widths)
 	var b strings.Builder
-	if len(headers) > 0 {
-		b.WriteString(tableHeaderStyle.Render("  "+formatCells(headers)) + "\n")
+	b.Grow((rowCount + 1) * (totalW + 16))
+	var lineBuf strings.Builder
+	lineBuf.Grow(totalW + 32)
+
+	if hasHeaders {
+		lineBuf.WriteString("  ")
+		writeCells(&lineBuf, headers, cellWidths[:cols])
+		b.WriteString(tableHeaderStyle.Render(lineBuf.String()))
+		b.WriteByte('\n')
 	}
 	for i, row := range visible {
-		line := formatCells(row)
+		measured := cellWidths[offset+i*cols : offset+(i+1)*cols]
 		if start+i == cursor {
-			b.WriteString(selectedRowStyle.Render("› "+strings.TrimPrefix(line, "  ")) + "\n")
+			lineBuf.Reset()
+			writeCells(&lineBuf, row, measured)
+			line := lineBuf.String()
+			b.WriteString(selectedRowStyle.Render("› " + strings.TrimPrefix(line, "  ")))
+			b.WriteByte('\n')
 		} else {
-			b.WriteString("  " + line + "\n")
+			b.WriteString("  ")
+			writeCells(&b, row, measured)
+			b.WriteByte('\n')
 		}
 	}
 	if start > 0 || end < len(rows) {
-		b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d", start+1, end, len(rows))) + "\n")
+		b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d", start+1, end, len(rows))))
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -145,9 +184,14 @@ func clampColumnWidths(widths []int, maxWidth int) {
 	if maxWidth <= 0 || len(widths) == 0 {
 		return
 	}
+	total := tableTotalWidth(widths)
+	if total <= maxWidth {
+		return
+	}
 	// First pass at the readable floor, then the tight floor.
-	for _, floor := range []int{tableMinColWidth, tableMinColWidthTight} {
-		for tableTotalWidth(widths) > maxWidth {
+	floors := [2]int{tableMinColWidth, tableMinColWidthTight}
+	for _, floor := range floors {
+		for total > maxWidth {
 			widest, widestAt := -1, -1
 			for i, w := range widths {
 				if w > floor && w > widest {
@@ -158,8 +202,9 @@ func clampColumnWidths(widths []int, maxWidth int) {
 				break // every column is at the floor: stop shrinking
 			}
 			widths[widestAt]--
+			total--
 		}
-		if tableTotalWidth(widths) <= maxWidth {
+		if total <= maxWidth {
 			return
 		}
 	}
@@ -182,35 +227,52 @@ func (m *Model) paneTableWidth() int {
 // SGR state ("\x1b[0m" after "…") so the styling never bleeds into the
 // adjacent columns.
 func clipCellANSI(s string, width int) string {
-	if width <= 0 || lipglossWidth(s) <= width {
-		return s
+	clipped, _ := clipCellANSIWidth(s, lipglossWidth(s), width)
+	return clipped
+}
+
+func clipCellANSIWidth(s string, cellWidth, width int) (string, int) {
+	if width <= 0 || cellWidth <= width {
+		return s, cellWidth
+	}
+	if plainASCII(s) {
+		if width == 1 {
+			return "…", 1
+		}
+		return s[:width-1] + "…", width
 	}
 	var b strings.Builder
+	b.Grow(len(s))
 	col := 0
-	runes := []rune(s)
 	styled := strings.Contains(s, "\x1b[")
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == 0x1b { // ANSI escape: consume through the terminating byte.
-			b.WriteRune(r)
-			for i++; i < len(runes); i++ {
-				b.WriteRune(runes[i])
-				if runes[i] == 'm' {
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b { // ANSI escape: consume through the terminating byte.
+			start := i
+			i++
+			for i < len(s) {
+				c := s[i]
+				i++
+				if c == 'm' {
 					break
 				}
 			}
+			b.WriteString(s[start:i])
 			continue
 		}
 		if col >= width-1 {
 			break
 		}
-		b.WriteRune(r)
+		_, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteString(s[i : i+size])
+		i += size
 		col++
 	}
+	b.WriteString("…")
 	if styled {
-		return b.String() + "…" + "\x1b[0m"
+		b.WriteString("\x1b[0m")
 	}
-	return b.String() + "…"
+	out := b.String()
+	return out, lipglossWidth(out)
 }
 
 // parseCSV splits a comma-separated form value into trimmed non-empty

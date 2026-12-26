@@ -390,8 +390,9 @@ as a profile:
 Choose `balanced` (default), `throughput`, `latency` or `memory`. Use
 `--force` to remeasure cached candidates. A saved profile holds runtime
 options only. Pass the winning engine separately when you run the model.
-Use `--json` alone for machine-readable output. Adding `--save-profile`
-prints a confirmation before the JSON.
+Combine `--json` and `--save-profile` to save the winner and capture the
+report in one run. The confirmation goes to stderr and stdout contains the
+JSON report.
 
 The default optimizer compares installed managed engines. For an external
 server that declares `chat_completions = true` and supports streaming, run

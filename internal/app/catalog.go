@@ -11,6 +11,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -114,37 +115,65 @@ func RefCarriesQuantSuffix(ref string) bool {
 	return strings.Contains(trimmed, ":")
 }
 
+// A refresh sees a single inventory snapshot, including a consistent read
+// error if the inventory cannot be loaded. A new batch always reads afresh.
+func (a *Service) lookupCatalogModel(ctx context.Context, models *modelstore.Manager, ref string) (store.ModelSet, error) {
+	if err := ctx.Err(); err != nil {
+		return store.ModelSet{}, err
+	}
+	b := a.batch
+	if b == nil {
+		return models.Lookup(ctx, ref)
+	}
+	if b.models == nil && b.modelsErr == nil {
+		b.models, b.modelsErr = models.Stores().ModelInventory().Read(ctx)
+	}
+	if b.modelsErr != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: lookup %q: %w", ref, b.modelsErr)
+	}
+	return modelstore.LookupInDoc(*b.models, ref)
+}
+
 // ResolveCatalogEntry resolves one catalog entry without ever downloading:
 // the model set must already be local and the engine must already be
 // installed.
 func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Manager, m store.DownloadableModel) router.CatalogEntry {
-	unprovisioned := func(reason string) router.CatalogEntry {
-		return router.CatalogEntry{
-			PublicID: m.ID,
-			// The stub workload only needs an identity: the router never
-			// loads unprovisioned entries. No adapter is attached (the
-			// entry has no resolved engine to translate for).
-			Workload:       adapters.Workload{ID: "catalog-" + m.ID, PublicModelID: m.ID},
-			Provisioned:    false,
-			ProvisionError: reason,
-		}
-	}
-
 	ref := CatalogModelRef(m)
-	set, err := models.Lookup(ctx, ref)
+	set, err := a.lookupCatalogModel(ctx, models, ref)
 	if err != nil {
-		if errors.Is(err, modelstore.ErrModelNotFound) {
-			// Local imports are never "pulled": point at 'llmmgr import'
-			// for local:/sha256: entries instead of the Hub pull flow.
-			hint := fmt.Sprintf("run 'llmmgr pull %s'", ref)
-			if strings.HasPrefix(m.HFRef, store.RefPrefixLocal) || strings.HasPrefix(m.HFRef, store.RefPrefixSetDigest) {
-				hint = "run 'llmmgr import <path>' to provision this local model set"
-			}
-			return unprovisioned(fmt.Sprintf("model %s is not available locally; %s", m.ID, hint))
-		}
-		return unprovisioned(fmt.Sprintf("model %s: %v", m.ID, err))
+		return catalogLookupError(m, ref, err)
 	}
+	return a.resolveCatalogSet(ctx, m, set, gguf.ParseFile)
+}
 
+func unprovisionedCatalogEntry(id, reason string) router.CatalogEntry {
+	return router.CatalogEntry{
+		PublicID: id,
+		// The stub workload only needs an identity: the router never
+		// loads unprovisioned entries. No adapter is attached (the
+		// entry has no resolved engine to translate for).
+		Workload:       adapters.Workload{ID: "catalog-" + id, PublicModelID: id},
+		Provisioned:    false,
+		ProvisionError: reason,
+	}
+}
+
+func catalogLookupError(m store.DownloadableModel, ref string, err error) router.CatalogEntry {
+	if errors.Is(err, modelstore.ErrModelNotFound) {
+		// Local imports are never "pulled": point at 'llmmgr import'
+		// for local:/sha256: entries instead of the Hub pull flow.
+		hint := fmt.Sprintf("run 'llmmgr pull %s'", ref)
+		if strings.HasPrefix(m.HFRef, store.RefPrefixLocal) || strings.HasPrefix(m.HFRef, store.RefPrefixSetDigest) {
+			hint = "run 'llmmgr import <path>' to provision this local model set"
+		}
+		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("model %s is not available locally; %s", m.ID, hint))
+	}
+	return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("model %s: %v", m.ID, err))
+}
+
+// resolveCatalogSet runs the same provisioning checks for a standalone
+// lookup or a model found in a catalog preview snapshot.
+func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableModel, set store.ModelSet, read readGGUF) router.CatalogEntry {
 	family, variant := ParseEnginePolicy(m.EnginePolicy)
 	// Persisted runtime profile (2A): downloadableModels.json carries the
 	// normalized options (plus the fingerprint metadata key). A malformed
@@ -154,7 +183,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	if m.RuntimeOptions != nil {
 		parsed, perr := profiles.FromMap(m.RuntimeOptions)
 		if perr != nil {
-			return unprovisioned(fmt.Sprintf("runtime_options for %s: %v", m.ID, perr))
+			return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("runtime_options for %s: %v", m.ID, perr))
 		}
 		opts = parsed
 	}
@@ -171,7 +200,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 		// instead of listing unrelated variants rejected by the filter.
 		var mismatch *adapters.ModelMismatchError
 		if errors.As(err, &mismatch) {
-			entry := unprovisioned(fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason))
+			entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason))
 			entry.ModelMismatch = true
 			return entry
 		}
@@ -192,12 +221,12 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 				match = r
 			}
 			if match != nil {
-				entry := unprovisioned(fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason))
+				entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason))
 				entry.ModelMismatch = match.ModelMismatch
 				return entry
 			}
 		}
-		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, err))
+		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %v", m.ID, err))
 	}
 	// Dynamic multi-engine adapter lookup: the entry is driven by the
 	// adapter the RESOLVED engine declares (llama-server, ik-llama-server
@@ -206,7 +235,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	// the catalog gets its real adapter and Capabilities(engine).
 	adapter, aerr := a.LookupAdapter(w)
 	if aerr != nil {
-		return unprovisioned(fmt.Sprintf("engine for %s: %v", m.ID, aerr))
+		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %v", m.ID, aerr))
 	}
 	entry := router.CatalogEntry{
 		PublicID:      m.ID,
@@ -227,7 +256,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 		entry.HostOverheadBytes = sched.HostOverheadBytes
 		entry.EmbeddingMode = embeddingMode(w) || extAdapter.EmbeddingsOnly()
 	}
-	resolveAdditionalAPIs(&entry)
+	resolveAdditionalAPIs(&entry, read)
 	return entry
 }
 

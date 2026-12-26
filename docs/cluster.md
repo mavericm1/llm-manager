@@ -152,10 +152,17 @@ its entries disappear. Master-local models and direct worker requests keep
 their original IDs. Avoid assigning a local model the same full ID as a
 prefixed entry because the local offer takes precedence.
 
-The master or mesh node restores the public ID in model fields of successful, uncompressed
-JSON inference responses up to 4 MiB and streaming SSE events up to 2 MiB.
-Larger payloads pass through unchanged and can show the worker's local ID.
-Generated text and tool arguments keep their original contents.
+The master or mesh node restores the public ID in model fields of
+uncompressed HTTP 200 responses. It buffers up to 4 MiB per JSON response
+or 2 MiB per streaming SSE event for this rewrite. WebUI text-to-image
+and image-to-image responses have a higher limit of 64 MiB per JSON
+response so the router can restore `parameters.model` alongside large
+images. Allow for this buffering on each concurrent image request.
+
+Payloads above the rewrite limits can show the worker's local ID if
+forwarded unchanged. The [WebUI metadata scrubber](native-apis.md#webui-client-examples)
+rejects upstream replies over 64 MiB before forwarding. Generated text
+and tool arguments keep their original contents.
 
 The prefix exposes the worker's short hostname to clients. Older workers
 without a hostname use `worker`. The eight hex digits come from the verified

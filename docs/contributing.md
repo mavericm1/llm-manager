@@ -59,7 +59,7 @@ and release checks remain supported on `x86_64-linux` only.
 docker compose run --rm dev go test ./...
 docker compose run --rm dev golangci-lint run
 docker compose run --rm dev nix flake check
-docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.6.2
+docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.6.3
 docker compose run --rm dev python3 -m unittest discover -s build/tests -v
 docker compose run --rm dev nix build .#llmmgr
 docker compose run --rm dev nix run .#llmmgr -- --version
@@ -132,6 +132,10 @@ nix build .#llmmgr                            # → ./result/bin/llmmgr (fully s
 nix run .#llmmgr -- --help                    # run straight from the flake
 nix flake check                               # the full verification gate
 ```
+
+The development shell defaults to `CGO_ENABLED=0` to match release builds.
+The race detector needs CGO, so the [verification checklist](#5-pr-verification-checklist)
+enables it for that test command alone.
 
 Native Nix runs with the **full sandbox** — this is the authoritative
 verification path (and what CI runs).

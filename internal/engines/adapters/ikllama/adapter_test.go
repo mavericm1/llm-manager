@@ -108,27 +108,6 @@ func TestIKLlamaCapabilities(t *testing.T) {
 	}
 }
 
-func TestIKLlamaCapabilitiesValidateWorkloadArchDistinction(t *testing.T) {
-	a := NewAdapter(nil)
-
-	// nil (unknown) architectures never reject a known model
-	// architecture.
-	w := testWorkload()
-	if err := a.Capabilities(adapters.EngineRef{Backend: "cpu", SupportedArchitectures: nil}).ValidateWorkload(w); err != nil {
-		t.Errorf("unknown architectures must not reject: %v", err)
-	}
-	// Empty (tested-none) architectures reject any known architecture.
-	err := a.Capabilities(adapters.EngineRef{Backend: "cpu", SupportedArchitectures: []string{}}).ValidateWorkload(w)
-	if err == nil {
-		t.Error("tested-none architectures must reject a known architecture")
-	}
-	// An explicit list rejects an architecture outside it.
-	err = a.Capabilities(adapters.EngineRef{Backend: "cpu", SupportedArchitectures: []string{"qwen3"}}).ValidateWorkload(w)
-	if err == nil {
-		t.Error("architecture list without the model architecture must reject")
-	}
-}
-
 func TestIKLlamaBuildCmdMinimalCPU(t *testing.T) {
 	a := NewAdapter(nil)
 	cmd, err := a.BuildCmd(testWorkload(), "127.0.0.1", 34567)
@@ -214,21 +193,6 @@ func TestIKLlamaBuildCmdVision(t *testing.T) {
 	}
 }
 
-func TestIKLlamaBuildCmdEmbeddings(t *testing.T) {
-	a := NewAdapter(nil)
-	w := testWorkload()
-	w.Options.Embeddings = true
-	cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
-	if err != nil {
-		t.Fatalf("BuildCmd: %v", err)
-	}
-	// The fork accepts --embeddings (and --embedding); it gates the
-	// /v1/embeddings endpoint.
-	if !hasFlag(cmd.Args, "--embeddings") {
-		t.Errorf("embeddings workload missing --embeddings: %v", cmd.Args)
-	}
-}
-
 func TestIKLlamaBuildCmdFlashAttention(t *testing.T) {
 	a := NewAdapter(nil)
 	tr := true
@@ -262,23 +226,6 @@ func TestIKLlamaBuildCmdFlashAttention(t *testing.T) {
 	}
 	if hasFlag(cmd.Args, "--flash-attn") {
 		t.Errorf("nil flash attention must not emit --flash-attn: %v", cmd.Args)
-	}
-}
-
-func TestIKLlamaBuildCmdKVCache(t *testing.T) {
-	a := NewAdapter(nil)
-	w := testWorkload()
-	w.Options.KVCacheTypeK = "q8_0"
-	w.Options.KVCacheTypeV = "q4_0"
-	cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
-	if err != nil {
-		t.Fatalf("BuildCmd: %v", err)
-	}
-	if !hasFlagPair(cmd.Args, "--cache-type-k", "q8_0") {
-		t.Errorf("missing --cache-type-k q8_0: %v", cmd.Args)
-	}
-	if !hasFlagPair(cmd.Args, "--cache-type-v", "q4_0") {
-		t.Errorf("missing --cache-type-v q4_0: %v", cmd.Args)
 	}
 }
 

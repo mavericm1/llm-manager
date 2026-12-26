@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,59 +76,153 @@ func TestBenchmarkRanksMeasuredCandidateOverStatic(t *testing.T) {
 	}
 }
 
-// TestBenchmarkBalancedAndLatencyGoals verifies the balanced and latency
-// goals pick the measured winner accordingly.
+func TestBenchmarkRanksOneLocalWorkload(t *testing.T) {
+	avx2, generic := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.Candidates = []store.RegistryArtifact{avx2, generic}
+	req.HostFingerprint, req.OptimizeGoal = dig("host"), OptimizeGoalThroughput
+	const older, newer = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+	server := BenchmarkShape{Method: "server-api", ProtocolVersion: 2, PromptTokens: 64, GenTokens: 32}
+	kernel := BenchmarkShape{Method: "llama-bench", ProtocolVersion: 1, PromptTokens: 64, GenTokens: 32}
+	sample := func(a store.RegistryArtifact, shape BenchmarkShape, speed float64, date string) BenchmarkEvidence {
+		ev := withIdentity(evidenceFor(a, speed, date), req.Model, req.HostFingerprint)
+		ev.Shape = shape
+		return ev
+	}
+	winner := sample(generic, server, 200, older)
+	check := func(t *testing.T, r Request, records ...BenchmarkEvidence) {
+		t.Helper()
+		for range 2 {
+			r.LocalBenchmarks = records
+			dec, err := Resolve(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec.Selected.Artifact.SHA256 != generic.SHA256 || !strings.Contains(dec.RankReason, "200.0 gen tok/s") {
+				t.Fatalf("want the generic engine and its comparable sample, got %s: %s", dec.Selected.Artifact.Variant, dec.RankReason)
+			}
+			if !strings.Contains(dec.RankReason, "prompt=64, gen=32") {
+				t.Errorf("missing measured prompt and generation sizes: %s", dec.RankReason)
+			}
+			slices.Reverse(records)
+		}
+	}
+	t.Run("server beats newer kernel measurements", func(t *testing.T) {
+		check(t, req, winner, sample(avx2, kernel, 9000, newer), sample(generic, kernel, 8000, newer))
+	})
+	t.Run("ineligible server does not hide kernel results", func(t *testing.T) {
+		r := req
+		r.PreferInstalled = true
+		r.Inventory = store.NewEngineInventoryDoc()
+		r.Inventory.Installs[generic.SHA256] = installRecord(generic)
+		check(t, r, sample(generic, kernel, 200, older), sample(avx2, server, 9000, newer))
+	})
+	t.Run("revoked package with the same executable", func(t *testing.T) {
+		r := req
+		stale := sample(avx2, server, 9000, newer)
+		stale.EngineDigest = dig("revoked-release")
+		r.Revoked = map[string]bool{stale.EngineDigest: true}
+		check(t, r, sample(generic, kernel, 200, older), stale)
+	})
+	t.Run("latest measurement within the chosen workload", func(t *testing.T) {
+		check(t, req, winner, sample(avx2, server, 9000, older), sample(avx2, server, 100, newer))
+	})
+	t.Run("other profile cannot extend coverage", func(t *testing.T) {
+		other := sample(avx2, server, 9000, older)
+		other.ProfileFingerprint = "other"
+		check(t, req, sample(generic, server, 200, newer), other)
+	})
+	t.Run("coverage counts eligible engines once", func(t *testing.T) {
+		long := server
+		long.PromptTokens = 2048
+		check(t, req, winner, sample(avx2, server, 100, older),
+			sample(avx2, long, 9000, newer), sample(avx2, long, 9001, newer))
+	})
+	t.Run("newer shape wins equal coverage", func(t *testing.T) {
+		short := server
+		short.GenTokens = 4
+		check(t, req, sample(generic, server, 200, newer), sample(avx2, short, 9000, older))
+	})
+	t.Run("equal coverage and time use stable shape order", func(t *testing.T) {
+		long := server
+		long.GenTokens = 128
+		check(t, req, winner, sample(avx2, long, 9000, older))
+	})
+}
+
+// TestBenchmarkBalancedAndLatencyGoals verifies that the balanced (including
+// empty default), throughput, latency and memory goals each differentiate the
+// ranking on the same measured candidate set and invert the v1 static winner.
 func TestBenchmarkBalancedAndLatencyGoals(t *testing.T) {
 	model := smallModel()
-	avx2, generic := cpuVariantArtifacts()
+	host := withVulkanDevice(withRTX3090(baseSnapshot()))
+	cands := standardCandidates()
+	cuda, vk, avx2, generic := cands[0], cands[1], cands[2], cands[3]
+	slim := baseArtifact("llama.cpp", "cpu-slim", "cpu")
+	allCands := []store.RegistryArtifact{cuda, vk, avx2, generic, slim}
 
-	newReq := func(goal string) Request {
-		req := baseRequest(baseSnapshot(), model)
-		req.Candidates = []store.RegistryArtifact{avx2, generic}
-		req.HostFingerprint = dig("host-a")
-		req.OptimizeGoal = goal
-		req.LocalBenchmarks = []BenchmarkEvidence{
-			withIdentity(evidenceFor(avx2, 400, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
-			withIdentity(evidenceFor(generic, 100, "2026-01-01T00:00:00Z"), model, req.HostFingerprint),
-		}
-		return req
-	}
-
-	// Throughput: avx2 measured faster wins (consistent with static).
-	dec, err := Resolve(newReq("throughput"))
+	// Sanity check: without benchmarks, the v1 static heuristic picks cuda12.
+	staticReq := baseRequest(host, model)
+	staticReq.Candidates = allCands
+	staticDec, err := Resolve(staticReq)
 	if err != nil {
-		t.Fatalf("Resolve: %v", err)
+		t.Fatalf("Resolve(static): %v", err)
 	}
-	if dec.Selected.Artifact.Variant != "cpu-avx2" {
-		t.Errorf("throughput selected = %s, want cpu-avx2", dec.Selected.Artifact.Variant)
-	}
-
-	// Latency: the fastest TTFT wins. Give avx2 the better latency.
-	latReq := newReq("latency")
-	latReq.LocalBenchmarks[0].TTFTMs = 0.5
-	latReq.LocalBenchmarks[1].TTFTMs = 9.0
-	dec, err = Resolve(latReq)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if dec.Selected.Artifact.Variant != "cpu-avx2" {
-		t.Errorf("latency selected = %s, want cpu-avx2", dec.Selected.Artifact.Variant)
-	}
-	if !strings.Contains(dec.RankReason, "goal=latency") {
-		t.Errorf("RankReason = %q, want the latency goal", dec.RankReason)
+	if staticDec.Selected.Artifact.Variant != "cuda12" {
+		t.Fatalf("static selected = %s, want cuda12", staticDec.Selected.Artifact.Variant)
 	}
 
-	// Memory: the lowest peak RSS among positive-throughput candidates
-	// wins — generic measured slimmer.
-	memReq := newReq("memory")
-	memReq.LocalBenchmarks[0].PeakRSSBytes = 8 << 30
-	memReq.LocalBenchmarks[1].PeakRSSBytes = 1 << 30
-	dec, err = Resolve(memReq)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
+	hostFP := dig("host-a")
+	ev := func(a store.RegistryArtifact, gen, ttft float64, rss uint64) BenchmarkEvidence {
+		b := withIdentity(evidenceFor(a, gen, "2026-01-01T00:00:00Z"), model, hostFP)
+		b.TTFTMs = ttft
+		b.PeakRSSBytes = rss
+		return b
 	}
-	if dec.Selected.Artifact.Variant != "cpu-generic" {
-		t.Errorf("memory selected = %s, want cpu-generic", dec.Selected.Artifact.Variant)
+	// Shared measurements where the static winner (cuda12) loses every goal,
+	// and each goal selects a distinct winner:
+	//   - throughput -> vulkan (400 tok/s)
+	//   - latency    -> cpu-avx2 (TTFT 1.0 ms)
+	//   - balanced   -> cpu-generic (0.5*(300/400) + 0.3*(1/2) + 0.2*(1/2) = 0.625)
+	//   - memory     -> cpu-slim (1 GiB peak RSS with positive throughput)
+	benchmarks := []BenchmarkEvidence{
+		ev(cuda, 100, 100, 8<<30),
+		ev(vk, 400, 500, 8<<30),
+		ev(avx2, 50, 1, 8<<30),
+		ev(generic, 300, 2, 2<<30),
+		ev(slim, 40, 500, 1<<30),
+	}
+
+	cases := []struct {
+		name        string
+		goal        string
+		wantVariant string
+		wantReason  string
+	}{
+		{name: "default balanced", goal: "", wantVariant: "cpu-generic", wantReason: "goal=balanced"},
+		{name: "balanced", goal: "balanced", wantVariant: "cpu-generic", wantReason: "goal=balanced"},
+		{name: "throughput", goal: "throughput", wantVariant: "vulkan", wantReason: "goal=throughput"},
+		{name: "latency", goal: "latency", wantVariant: "cpu-avx2", wantReason: "goal=latency"},
+		{name: "memory", goal: "memory", wantVariant: "cpu-slim", wantReason: "goal=memory"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := baseRequest(host, model)
+			req.Candidates = allCands
+			req.HostFingerprint = hostFP
+			req.OptimizeGoal = tc.goal
+			req.LocalBenchmarks = benchmarks
+			dec, err := Resolve(req)
+			if err != nil {
+				t.Fatalf("Resolve(%s): %v", tc.name, err)
+			}
+			if dec.Selected.Artifact.Variant != tc.wantVariant {
+				t.Errorf("%s selected = %s, want %s (reason: %s)", tc.name, dec.Selected.Artifact.Variant, tc.wantVariant, dec.RankReason)
+			}
+			if !strings.Contains(dec.RankReason, tc.wantReason) {
+				t.Errorf("%s RankReason = %q, want %q", tc.name, dec.RankReason, tc.wantReason)
+			}
+		})
 	}
 }
 

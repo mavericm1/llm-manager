@@ -59,9 +59,8 @@ type ScanResult struct {
 // Scan patterns (all case-insensitive, matching the aliases planner
 // conventions).
 var (
-	// scanShardPattern matches split GGUF shard names: "<prefix>-NNNNN-
-	// of-MMMMM.gguf".
-	scanShardPattern = regexp.MustCompile(`(?i)^(.+)-(\d{5})-of-(\d{5})\.gguf$`)
+	// scanShardPattern reuses shardFileNamePattern ("<prefix>-NNNNN-of-MMMMM.gguf").
+	scanShardPattern = shardFileNamePattern
 	// scanBpwPattern matches "4.6bpw" / "3.7bpw" style quant labels.
 	scanBpwPattern = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)bpw`)
 	// scanQuantTokenPattern matches quant-like filename tokens (Q4_K_M,

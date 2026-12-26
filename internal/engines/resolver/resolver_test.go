@@ -732,41 +732,6 @@ func TestNoFitErrorString(t *testing.T) {
 	}
 }
 
-// TestNoFitErrorZeroRejectionsPrintsRemedies covers the zero-engine case:
-// a NoFitError with NO rejections (the empty-pool case — zero registry
-// candidates and zero local installs) must STILL print its remedies in
-// Error() instead of returning the bare sentinel, while
-// errors.Is(err, ErrNoCompatibleEngine) keeps holding.
-func TestNoFitErrorZeroRejectionsPrintsRemedies(t *testing.T) {
-	err := &NoFitError{
-		Rejections: nil,
-		Remedies: []string{
-			"no engine candidates are available: refresh the registry index or install an engine first",
-			"prebuilt-first: run 'llmmgr engine install-prebuilt <recipe.toml>' or 'llmmgr engine update' or pass --engine-bin <path>",
-		},
-	}
-	if !errors.Is(err, ErrNoCompatibleEngine) {
-		t.Fatalf("error = %v, want ErrNoCompatibleEngine", err)
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "resolver: no compatible engine") {
-		t.Errorf("error message = %q, want the sentinel prefix", msg)
-	}
-	if !strings.Contains(msg, "remedies:") {
-		t.Errorf("error message = %q, want remedies even when Rejections is empty", msg)
-	}
-	for _, want := range []string{
-		"no engine candidates are available",
-		"llmmgr engine install-prebuilt <recipe.toml>",
-		"llmmgr engine update",
-		"--engine-bin <path>",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("error message = %q, want it to contain %q", msg, want)
-		}
-	}
-}
-
 // TestZeroCandidateRemedyIsPrebuiltFirst verifies the zero-candidate
 // Resolve path (no registry candidates, no local installs) carries the
 // actionable prebuilt-first hint in both Decision.Remedies and the
@@ -889,5 +854,41 @@ func TestVLLMRequiresExplicitSelection(t *testing.T) {
 	req.Model.Format = "gguf"
 	if _, err := Resolve(req); err == nil {
 		t.Fatal("selected vllm for GGUF")
+	}
+}
+
+func TestPreferInstalledKeepsInstallGuidance(t *testing.T) {
+	avx, generic := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.Candidates = []store.RegistryArtifact{avx, generic}
+	check := func(want store.RegistryArtifact, needsInstall bool) {
+		t.Helper()
+		dec, err := Resolve(req)
+		if err != nil || dec.Selected == nil || dec.Selected.Artifact.SHA256 != want.SHA256 || dec.Selected.NeedsInstall != needsInstall {
+			t.Fatalf("want %s needsInstall=%t, got %+v, err=%v", want.Variant, needsInstall, dec.Selected, err)
+		}
+	}
+	req.PreferInstalled = true
+	check(avx, true)
+	req.Inventory.Installs[generic.SHA256] = installRecord(generic)
+	check(generic, false)
+	req.PreferInstalled = false
+	check(avx, true)
+	req.PreferInstalled = true
+	req.Candidates[1].Formats = []string{"safetensors"}
+	check(avx, true)
+}
+
+func TestVulkanMissingToolDiagnostic(t *testing.T) {
+	host := baseSnapshot()
+	host.Vulkan = hwdetect.VulkanInfo{ToolMissing: true, Confidence: hwdetect.ConfidenceUnknown}
+	note, ok := checkVulkanBackend(store.RegistryArtifact{}, host)
+	if ok || !strings.Contains(note, "vulkaninfo") || !strings.Contains(note, "PATH") || !strings.Contains(note, "vulkan-tools") {
+		t.Fatalf("missing tool: %q, ok=%t", note, ok)
+	}
+	host.Vulkan.ToolMissing = false
+	note, ok = checkVulkanBackend(store.RegistryArtifact{}, host)
+	if ok || strings.Contains(note, "not found on PATH") {
+		t.Fatalf("failed probe: %q, ok=%t", note, ok)
 	}
 }

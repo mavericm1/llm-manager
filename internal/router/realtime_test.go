@@ -139,7 +139,13 @@ func TestRealtimeUpgrade(t *testing.T) {
 			} else {
 				_ = resp.Body.Close()
 			}
-			waitMetrics(t, rt, "release", func(s MetricsSnapshot) bool { return s.InFlightRequests == 0 })
+			ended := waitMetrics(t, rt, "release", func(s MetricsSnapshot) bool {
+				return s.InFlightRequests == 0 && endpointTiming(t, s, "/v1/realtime").Stream != nil
+			})
+			ep := endpointTiming(t, ended, "/v1/realtime")
+			if ep.Admission == nil || ep.Stream.Count != 1 || ep.FirstBody != nil {
+				t.Fatalf("WebSocket timing: %+v", ep)
+			}
 		})
 	}
 }

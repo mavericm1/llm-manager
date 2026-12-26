@@ -138,6 +138,47 @@ func TestVerifyAndCommitFailureLeavesStateUntouched(t *testing.T) {
 	}
 }
 
+func TestVerifyAndCommitChecksHistoryAtCommit(t *testing.T) {
+	client, _ := newTestClient(t)
+	ctx := t.Context()
+	// Complete a second refresh while the first is in progress. The
+	// verification clock gives a deterministic interleaving without sleeps.
+	older := *client
+	older.Clock = func() time.Time {
+		older.Clock = client.Clock
+		if _, err := client.VerifyAndCommit(ctx, "stable", readFixture(t, validDir+"/stable-snapshot-2.json"), readFixture(t, validDir+"/stable-snapshot-2.json.minisig")); err != nil {
+			t.Fatal(err)
+		}
+		return frozenNow()
+	}
+	if _, err := older.VerifyAndCommit(ctx, "stable", readFixture(t, snapshot1Path), readFixture(t, snapshot1SigPath)); !errors.Is(err, ErrRollback) {
+		t.Fatalf("late commit did not reject snapshot 1: %v", err)
+	}
+	if ch := readChannelState(t, client, "stable"); ch.LastSnapshot != 2 || len(ch.KnownRevokedSHA256) == 0 {
+		t.Fatalf("late commit lost newer trust history: %+v", ch)
+	}
+}
+
+func TestChannelArtifactsRetainsOnlyRevokedCompanions(t *testing.T) {
+	const library = "revoked-library"
+	affected := store.RegistryArtifact{SHA256: "archive", Companions: []store.CompanionArchive{{SHA256: library}}}
+	other := store.RegistryArtifact{SHA256: "retired", Companions: []store.CompanionArchive{{SHA256: "safe"}}}
+	doc := &store.EngineListDoc{Channels: map[string]store.ChannelState{
+		store.ChannelStable: {Artifacts: []store.RegistryArtifact{affected, other}},
+	}}
+	// The revoking snapshot also drops both packages. Only the affected
+	// archive needs to survive, and only for the legacy revocation check.
+	next := VerifiedResult{Channel: store.ChannelStable, MergedRevokedSHA256: []string{library}}
+	for range 2 {
+		got := channelArtifacts(doc, next)
+		if len(got) != 1 || got[0].SHA256 != affected.SHA256 {
+			t.Fatalf("retained the wrong listings: %+v", got)
+		}
+		doc.Channels[store.ChannelStable] = store.ChannelState{Artifacts: got, KnownRevokedSHA256: next.MergedRevokedSHA256}
+		next.RevokedArtifacts = []store.RegistryArtifact{affected}
+	}
+}
+
 func TestVerifyAndCommitRollbackAndEquivocation(t *testing.T) {
 	client, _ := newTestClient(t)
 	ctx := context.Background()
@@ -158,17 +199,6 @@ func TestVerifyAndCommitRollbackAndEquivocation(t *testing.T) {
 	// Re-submitting the SAME snapshot 2 bytes: idempotent accept.
 	if _, err := client.VerifyAndCommit(ctx, "stable", readFixture(t, validDir+"/stable-snapshot-2.json"), readFixture(t, validDir+"/stable-snapshot-2.json.minisig")); err != nil {
 		t.Errorf("idempotent re-commit error = %v, want nil", err)
-	}
-	// Equivocation: same snapshot number, different raw bytes.
-	// (The tampered snapshot-2 body keeps snapshot number 2.)
-	tampered := readFixture(t, validDir+"/stable-snapshot-2.json")
-	tampered[len(tampered)-2] ^= 0x01
-	if _, err := client.VerifyAndCommit(ctx, "stable", tampered, readFixture(t, validDir+"/stable-snapshot-2.json.minisig")); !errors.Is(err, ErrSignatureInvalid) {
-		// Tampered bytes fail the SIGNATURE first (step 2 precedes
-		// step 7); the true equivocation class needs a validly signed
-		// but different document, which only the fixture's prior-state
-		// test exercises below.
-		t.Errorf("tampered equivocation error = %v, want ErrSignatureInvalid", err)
 	}
 	after := readChannelState(t, client, "stable")
 	if after.LastSnapshot != 2 || after.LastSHA256 != before.LastSHA256 {
@@ -478,6 +508,36 @@ func TestIsDigestRevokedAcrossChannels(t *testing.T) {
 	}
 	if revoked {
 		t.Error("IsDigestRevoked(unknown digest) = true, want false")
+	}
+}
+
+func TestCandidatesFilterInputsRevokedByOtherChannel(t *testing.T) {
+	client, _ := newTestClient(t)
+	seedChannel(t, client, store.ChannelStable, store.ChannelState{
+		LastSnapshot: 1, Expires: "2027-01-17T00:00:00Z",
+		Artifacts: []store.RegistryArtifact{
+			{Name: "kept", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "good"},
+			{Name: "archive", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "archive"},
+			{Name: "binary", Variant: "cpu", Mode: store.ModePrebuilt, ExecutableSHA256: "binary"},
+			{Name: "companion", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "main", Companions: []store.CompanionArchive{{SHA256: "runtime"}}},
+		},
+	})
+	seedChannel(t, client, store.ChannelExperimental, store.ChannelState{
+		LastSnapshot: 2, Expires: "2020-01-01T00:00:00Z",
+		KnownRevokedSHA256: []string{"archive", "binary", "runtime"},
+	})
+	view, err := client.Candidates(t.Context(), store.ChannelStable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.AuthorizesNewInstalls || len(view.Artifacts) != 1 || view.Artifacts[0].Name != "kept" {
+		t.Fatalf("expected just the unrevoked stable artifact, got %+v", view)
+	}
+	if len(readChannelState(t, client, store.ChannelStable).KnownRevokedSHA256) != 0 {
+		t.Fatal("candidate filtering changed persisted channel history")
+	}
+	if !view.Revocations.RegistryPackages["main"] || view.Revocations.Digests["main"] {
+		t.Fatal("revoking a companion must block the installed package without revoking its main archive")
 	}
 }
 

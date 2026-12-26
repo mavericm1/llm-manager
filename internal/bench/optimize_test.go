@@ -42,7 +42,7 @@ func testRecord(t *testing.T, engineSeed, profileSeed, measuredAt string, m Metr
 		HardwareFingerprint: HardwareFingerprint(testHardware()),
 		PromptTokens:        32,
 		GenTokens:           32,
-		ProtocolVersion:     ProtocolVersion,
+		ProtocolVersion:     ServerProtocolVersion,
 		Method:              MethodServerAPI,
 	}
 	return Record{
@@ -128,9 +128,9 @@ func TestRankComparableLatency(t *testing.T) {
 // TestRankComparableMemory verifies the memory goal ranks by the lowest
 // peak memory among records with positive throughput only.
 func TestRankComparableMemory(t *testing.T) {
-	hog := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 100, PeakRSSBytes: 8 << 30})
-	slim := testRecord(t, "engine-b", "prof-b", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 100, PeakRSSBytes: 1 << 30})
-	stalled := testRecord(t, "engine-c", "prof-c", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 0, PrefillTokensPerSec: 0, PeakRSSBytes: 1})
+	hog := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 100, PeakRSSBytes: 8 << 30, TTFTMs: 1})
+	slim := testRecord(t, "engine-b", "prof-b", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 100, PeakRSSBytes: 1 << 30, TTFTMs: 1})
+	stalled := testRecord(t, "engine-c", "prof-c", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 0, PrefillTokensPerSec: 0, PeakRSSBytes: 1, TTFTMs: 1})
 	ranked := RankComparable([]Record{hog, slim, stalled}, CompareFilter{}, GoalMemory)
 	if len(ranked) != 2 {
 		t.Fatalf("ranked = %d, want 2 (the stalled record must be excluded)", len(ranked))
@@ -138,7 +138,7 @@ func TestRankComparableMemory(t *testing.T) {
 	if ranked[0].Record.Key.EngineDigest != slim.Key.EngineDigest {
 		t.Errorf("top = %s, want the 1 GiB engine", ranked[0].Record.Key.EngineDigest[:12])
 	}
-	if !strings.Contains(ranked[0].Reason, "1024.0") && !strings.Contains(ranked[0].Reason, "peak RSS 1024.0 MiB") {
+	if !strings.Contains(ranked[0].Reason, "peak RSS 1024.0 MiB") {
 		t.Errorf("reason %q must cite the peak RSS in MiB", ranked[0].Reason)
 	}
 }
@@ -162,9 +162,9 @@ func TestRankComparableBalanced(t *testing.T) {
 // TestRankComparableDedupLatest verifies dedup by
 // (EngineDigest, ProfileFingerprint) keeps the latest MeasuredAt.
 func TestRankComparableDedupLatest(t *testing.T) {
-	old := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 10})
-	newer := testRecord(t, "engine-a", "prof-a", "2026-06-01T00:00:00Z", Metrics{GenTokensPerSec: 999})
-	other := testRecord(t, "engine-b", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 50})
+	old := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 10, TTFTMs: 1})
+	newer := testRecord(t, "engine-a", "prof-a", "2026-06-01T00:00:00Z", Metrics{GenTokensPerSec: 999, TTFTMs: 1})
+	other := testRecord(t, "engine-b", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 50, TTFTMs: 1})
 	ranked := RankComparable([]Record{old, newer, other}, CompareFilter{}, GoalThroughput)
 	if len(ranked) != 2 {
 		t.Fatalf("ranked = %d, want 2 (deduped)", len(ranked))
@@ -177,18 +177,19 @@ func TestRankComparableDedupLatest(t *testing.T) {
 // TestRankComparableStrictFiltering verifies records from other hosts,
 // other models, other protocol versions and other methods never mix.
 func TestRankComparableStrictFiltering(t *testing.T) {
-	base := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 10})
-	otherHW := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999})
+	base := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 10, TTFTMs: 1})
+	otherHW := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999, TTFTMs: 1})
 	otherHW.Key.HardwareFingerprint = dig("other-host")
 	otherHW.KeyHash = otherHW.Key.KeyHash()
-	otherModel := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999})
+	otherModel := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999, TTFTMs: 1})
 	otherModel.Key.ModelSetDigest = dig("other-model")
 	otherModel.KeyHash = otherModel.Key.KeyHash()
-	oldProtocol := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999})
-	oldProtocol.Key.ProtocolVersion = ProtocolVersion + 1
+	oldProtocol := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999, TTFTMs: 1})
+	oldProtocol.Key.ProtocolVersion = 1
 	oldProtocol.KeyHash = oldProtocol.Key.KeyHash()
 	kernelOnly := testRecord(t, "engine-b", "prof-b", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 9999, TTFTMs: 0, EndToEndMs: 0})
 	kernelOnly.Key.Method = MethodLlamaBench
+	kernelOnly.Key.ProtocolVersion = ProtocolVersion
 	kernelOnly.KeyHash = kernelOnly.Key.KeyHash()
 
 	// The filter pins the model set and host: foreign records drop out
@@ -349,13 +350,13 @@ func TestRunOptimizeRankingAndCache(t *testing.T) {
 	st := NewStoreAt(t.TempDir())
 
 	cfg := OptimizeConfig{
-		Loader:    loader,
-		Store:     st,
-		Workload:  optimizeTestWorkload(t),
-		Goal:      GoalThroughput,
-		Hardware:  testHardware(),
-		Runs:      2,
-		Warmup:    0,
+		Loader:   loader,
+		Store:    st,
+		Workload: optimizeTestWorkload(t),
+		Goal:     GoalThroughput,
+		Hardware: testHardware(),
+		Runs:     2,
+		Warmup:   0,
 		Candidates: []OptimizeCandidate{
 			{Label: "slow:default", Engine: optimizeTestEngine("engine-slow"), Options: adapters.RuntimeOptions{ContextSize: 512}},
 			{Label: "broken:default", Engine: optimizeTestEngine("broken-engine"), Options: adapters.RuntimeOptions{ContextSize: 512}},
@@ -491,10 +492,62 @@ func TestRankComparableEmpty(t *testing.T) {
 		t.Errorf("RankComparable(nil) = %+v, want empty", ranked)
 	}
 	// Only non-comparable records: empty result, never an error.
-	other := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 1})
+	other := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 1, TTFTMs: 1})
 	other.Key.HardwareFingerprint = dig("other")
 	other.KeyHash = other.Key.KeyHash()
 	if ranked := RankComparable([]Record{other}, CompareFilter{HardwareFingerprint: dig("mine")}, GoalBalanced); len(ranked) != 0 {
 		t.Errorf("RankComparable(non-comparable) = %+v, want empty", ranked)
 	}
+}
+
+func TestOptimizeReusesOnlyExactServerKeys(t *testing.T) {
+	loader, err := fake.NewLoader(fake.LoaderConfig{Server: fake.ServerConfig{ModelID: "optimize"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = loader.Close() })
+	candidate := OptimizeCandidate{Engine: optimizeTestEngine("cached"), Options: adapters.RuntimeOptions{ContextSize: 512}}
+	cfg := OptimizeConfig{Loader: loader, Store: NewStoreAt(t.TempDir()), Workload: optimizeTestWorkload(t), Goal: GoalThroughput, Hardware: testHardware(), Runs: 1, Candidates: []OptimizeCandidate{candidate, candidate}}
+	run := func(starts int) {
+		t.Helper()
+		report, err := RunOptimize(t.Context(), cfg)
+		if err != nil || report.Recommended == nil || len(loader.Handles()) != starts {
+			t.Fatalf("starts=%d want=%d err=%v failures=%+v", len(loader.Handles()), starts, err, report.Failures)
+		}
+	}
+	run(1)
+	run(1)
+	cfg.DriverVersion = "different-driver"
+	run(2)
+	for i := range cfg.Candidates {
+		cfg.Candidates[i].Engine.ExecutableSHA256 = dig("new-executable")
+	}
+	run(3)
+	run(3)
+	// Older servers could finish a stream without generating any text.
+	// An exact key alone must not make that an eligible measurement.
+	records, err := cfg.Store.List(t.Context(), QueryFilter{})
+	if err != nil || len(records) != 3 {
+		t.Fatalf("got %d recorded measurements: %v", len(records), err)
+	}
+	cfg.Store = NewStoreAt(t.TempDir())
+	for _, r := range records {
+		r.Metrics.TTFTMs = 0
+		if err := cfg.Store.Save(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(4)
+	run(4)
+	// Even a positive TTFT on the old protocol could hide an SSE failure.
+	cfg.Store = NewStoreAt(t.TempDir())
+	for _, r := range records {
+		r.Key.ProtocolVersion = 1
+		r.KeyHash = r.Key.KeyHash()
+		if err := cfg.Store.Save(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(5)
+	run(5)
 }

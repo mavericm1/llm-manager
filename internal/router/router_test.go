@@ -162,6 +162,13 @@ func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
 	if !gotFirst {
 		t.Fatal("no SSE chunk received before cancellation")
 	}
+	active := waitMetrics(t, rt, "first response while streaming", func(s MetricsSnapshot) bool {
+		return endpointTiming(t, s, "/v1/chat/completions").FirstBody != nil
+	})
+	before := endpointTiming(t, active, "/v1/chat/completions")
+	if before.Stream != nil || before.FirstBody.Count != 1 {
+		t.Fatalf("premature stream completion or duplicate first body: %+v", before)
+	}
 	cancel()
 	_ = resp.Body.Close()
 
@@ -187,6 +194,14 @@ func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
 			t.Fatalf("inFlight = %d after cancellation, want 0", inFlightOf(t, rt))
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+
+	ended := waitMetrics(t, rt, "interrupted stream lifetime", func(s MetricsSnapshot) bool {
+		return endpointTiming(t, s, "/v1/chat/completions").Stream != nil
+	})
+	after := endpointTiming(t, ended, "/v1/chat/completions")
+	if after.Stream.Count != 1 || after.FirstBody.Count != 1 || after.FirstBody.SumSeconds != before.FirstBody.SumSeconds {
+		t.Fatalf("first body changed on disconnect: %+v", after)
 	}
 
 	// The resident stays usable afterwards (no replay, no stuck lease).
@@ -421,15 +436,34 @@ func TestMalformedModelFieldIs400(t *testing.T) {
 		Capabilities: fake.DefaultCapabilities(),
 		Provisioned:  true,
 	}
-	_, srv := testRouter(t, Config{}, loader, entry)
+	rt, srv := testRouter(t, Config{}, loader, entry)
 
-	for _, body := range []string{`{"messages":[]}`, `{"model":42,"messages":[]}`, `not json`} {
-		resp := postJSON(t, srv, "/v1/chat/completions", body)
-		respBody, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("POST %q = %d, want 400: %s", body, resp.StatusCode, respBody)
+	// An invalid document must not get as far as looking up an unknown
+	// selector or starting the engine for an otherwise valid selector.
+	for _, tc := range []struct{ path, body, code string }{
+		{"/v1/chat/completions", `{"messages":[]}`, "missing_model"},
+		{"/v1/chat/completions", `{"model":42,"messages":[]}`, "missing_model"},
+		{"/v1/chat/completions", `{bad json`, "invalid_body"},
+		{"/v1/chat/completions", `{"model":"unknown",}`, "invalid_body"},
+		{"/v1/chat/completions", `{"model":"m400","messages":[}`, "invalid_body"},
+		{"/v1/completions", `{"model":"m400"} {}`, "invalid_body"},
+		{"/v1/embeddings", `[{"model":"m400"}]`, "invalid_body"},
+		{"/v1/images/generations", `{"model":"m400","prompt":}`, "invalid_body"},
+		{"/v1/images/edits", "{\"model\":\"m400\",\"prompt\":\"\xff\"}", "invalid_body"},
+		{"/v1/responses", `{"model":"m400"} trailing`, "invalid_body"},
+	} {
+		code, raw := nativePost(t, srv, tc.path, tc.body, nil)
+		if code != http.StatusBadRequest {
+			t.Errorf("POST %s %q = %d, want 400: %s", tc.path, tc.body, code, raw)
+			continue
 		}
+		detail := decodeError(t, []byte(raw)).Error
+		if detail.Code == nil || *detail.Code != tc.code || (detail.Param != nil) != (tc.code == "missing_model") {
+			t.Errorf("POST %s %q = %s, want %s", tc.path, tc.body, raw, tc.code)
+		}
+	}
+	if got := rt.limiter.Reserved(); got != 0 {
+		t.Errorf("reserved body bytes = %d after malformed requests", got)
 	}
 	if got := loader.startCount(); got != 0 {
 		t.Errorf("loader starts = %d, want 0 for malformed bodies", got)

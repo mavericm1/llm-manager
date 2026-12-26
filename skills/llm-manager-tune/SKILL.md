@@ -137,7 +137,7 @@ llmmgr optimize "$model" --engine "external:$name" --profiles "$profile" \
 - Run `optimize` once per definition with a comma-separated list of compatible
   profiles to compare. Unsupported named profiles are skipped with a warning
   on stderr. Compare the requested candidates with the returned records.
-  Check for any leading CLI warning before parsing benchmark stdout as JSON.
+  With `bench --json`, read warnings from stderr and parse stdout as JSON.
 - Restrict trials to mapped options. Omit explicit flash attention off,
   KV cache type flags and free-form extra arguments. Flash attention on
   requires a `flash_attention` group. Use `--startup-timeout` only to override

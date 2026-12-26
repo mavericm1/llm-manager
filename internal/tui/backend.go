@@ -96,9 +96,10 @@ type ServiceConfig struct {
 // exposes, composed from the frozen internal packages with the exact same
 // invariants as the CLI.
 type Service struct {
-	cfg           ServiceConfig
-	stores        *store.Manager
-	registryClock func() time.Time // optional fixed time for signed test fixtures
+	cfg            ServiceConfig
+	stores         *store.Manager
+	registryClock  func() time.Time // optional fixed time for signed test fixtures
+	catalogPreview internalapp.CatalogPreview
 
 	// dlTracker is the shared live transfer registry every DownloadClient
 	// reports into (the Downloads tab reads its snapshot for live progress,
@@ -571,12 +572,19 @@ func (s *Service) NewSupervisorWithTimeout(startupTimeout time.Duration, onState
 	if startupTimeout > 0 {
 		opts = append(opts, supervisor.WithExplicitStartupTimeout(startupTimeout))
 	}
+	return s.newSupervisor(s.AdapterRegistry(), startupTimeout, onState, opts...)
+}
+
+// Use the same launch-time trust check for runs, benchmarks and router
+// starts, including supervisors created for a custom startup timeout.
+func (s *Service) newSupervisor(reg *adapters.Registry, startupTimeout time.Duration, onState func(adapters.StateEvent), opts ...supervisor.Option) (*supervisor.Supervisor, error) {
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:          s.effPaths(),
-		Store:          s.Stores(),
-		Registry:       s.AdapterRegistry(),
-		StartupTimeout: startupTimeout,
-		OnStateChange:  onState,
+		Paths:                  s.effPaths(),
+		Store:                  s.Stores(),
+		CheckLaunchRevocations: installer.CheckLaunchRevocations,
+		Registry:               reg,
+		StartupTimeout:         startupTimeout,
+		OnStateChange:          onState,
 	}, opts...)
 }
 

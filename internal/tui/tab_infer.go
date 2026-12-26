@@ -278,6 +278,8 @@ func (m *Model) fetchInferModels() tea.Cmd {
 	}
 }
 
+var inferModelClient = &http.Client{Timeout: 5 * time.Second}
+
 // queryOpenAIModels fetches /v1/models from an OpenAI-compatible server,
 // preserving availability status and capabilities when advertised (router).
 func queryOpenAIModels(endpoint, apiKey string, direct bool) ([]inferModelInfo, error) {
@@ -291,7 +293,7 @@ func queryOpenAIModels(endpoint, apiKey string, direct bool) ([]inferModelInfo, 
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := inferModelClient
 	if direct {
 		client = localRouterHTTPClient(5 * time.Second)
 	}
@@ -684,9 +686,11 @@ func (m *Model) startDirectInferModel(modelRef, label string) tea.Cmd {
 	rt := m.rt
 	opts := RunModelOpts{Ref: modelRef}
 	if m.svc != nil {
-		if entries, err := m.svc.ListCatalog(context.Background()); err == nil {
-			for _, row := range entries {
-				e := row.Model
+		// Only the saved settings are needed here. The run job resolves
+		// and verifies the chosen workload before launch.
+		if doc, err := m.svc.Stores().DownloadableModels().Read(context.Background()); err == nil {
+			for _, id := range sortedCatalogIDs(doc) {
+				e := doc.Models[id]
 				if e.ID == label || e.ID == modelRef || CatalogModelRef(e) == modelRef {
 					if e.EnginePolicy != "" {
 						opts.EngineFamily, opts.Variant = parseEnginePolicy(e.EnginePolicy)

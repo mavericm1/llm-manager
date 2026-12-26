@@ -19,8 +19,9 @@ with `--engine vllm` or `--engine-policy vllm`.
 
 Prefer `--json` where supported (see `references/cli-reference.md`). For
 measured engine and settings comparisons use `llm-manager-tune` if available.
-`optimize --engine auto` tries installed managed builds only. Keep `--save-profile`
-out of JSON pipelines because it prints a confirmation before the report.
+`optimize --engine auto` tries installed managed builds only. When saving a
+winner with `--save-profile --json`, read the report from stdout and the
+confirmation from stderr.
 
 ## Quick-start decision tree
 
