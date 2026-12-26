@@ -1,6 +1,7 @@
 package modelstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -16,7 +17,7 @@ import (
 func TestReimportChecksHubCopy(t *testing.T) {
 	hub, srv := newMockHub(t)
 	data := readFixture(t)
-	hub.addFile("model.gguf", data)
+	hub.addFile("model.gguf", bytes.Clone(data))
 	ms, _ := newTestManager(t, srv.URL, nil)
 	set := mustPull(t, ms, "hf:TestOrg/Shared@"+hub.commit, PullOptions{})
 	src := filepath.Join(t.TempDir(), "model.gguf")
