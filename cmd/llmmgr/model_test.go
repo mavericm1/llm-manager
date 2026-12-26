@@ -161,6 +161,17 @@ func TestInspectSizeMismatch(t *testing.T) {
 	}
 }
 
+func TestRemovalHelpDescribesPreview(t *testing.T) {
+	for _, flag := range []string{"-h", "--help"} {
+		app := newTestApp(t)
+		code := dispatchCLI(app, "rm", flag)
+		help := app.Stderr.(*safeBuffer).String()
+		if code != 0 || !strings.Contains(help, "llmmgr rm <query> [--dry-run [--json] | --yes]") {
+			t.Fatalf("rm %s: exit %d, %q", flag, code, help)
+		}
+	}
+}
+
 func TestRemovalPreviewLeavesLinkAndInventoryIntact(t *testing.T) {
 	app := newTestApp(t)
 	source := copyModelFixture(t)

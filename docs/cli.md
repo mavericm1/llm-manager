@@ -378,7 +378,7 @@ Usage of inspect:
 ### llmmgr rm
 
 ```text
-Usage of rm:
+usage: llmmgr rm <query> [--dry-run [--json] | --yes]
   -dry-run
     preview managed bytes, shared files and links without removing anything
   -json

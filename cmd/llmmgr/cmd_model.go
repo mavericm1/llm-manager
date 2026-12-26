@@ -608,10 +608,17 @@ func rmCommand(app *App, args []string) int {
 	dryRun := fs.Bool("dry-run", false, "preview managed bytes, shared files and links without removing anything")
 	asJSON := fs.Bool("json", false, "print the removal preview as JSON (requires --dry-run)")
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: llmmgr rm <query> [--dry-run [--json] | --yes]")
+		fs.PrintDefaults()
+	}
 	if _, err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr rm: exactly one model query is required")
 		fs.Usage()
 		return 2
