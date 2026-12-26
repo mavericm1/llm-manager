@@ -250,7 +250,7 @@ func (r *statusRecorder) recordStatus(code int) {
 		mediaType, _, _ := strings.Cut(r.Header().Get("Content-Type"), ";")
 		if code < 300 && r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 			r.beginStream()
-			if r.Header().Get("Content-Encoding") == "" {
+			if len(r.Header().Values("Content-Encoding")) == 0 {
 				r.sse = &streamOutcome{}
 			}
 		}
