@@ -73,7 +73,7 @@ func TestExpandedReal(t *testing.T) {
 				timeout = 5 * time.Minute // large code models, cold CPU loads
 			}
 			e := router.CatalogEntry{PublicID: mode, Workload: w, Adapter: a, Provisioned: true, Capabilities: a.Capabilities(w.Engine), NativeAPIs: nativeAPIs(a, w)}
-			resolveAdditionalAPIs(&e)
+			resolveAdditionalAPIs(&e, gguf.ParseFile)
 			t.Log(e.InferenceEndpoints(), e.Operations())
 			alias := e
 			alias.PublicID, alias.Workload.PublicModelID = "alternate", "alternate"

@@ -684,9 +684,11 @@ func (m *Model) startDirectInferModel(modelRef, label string) tea.Cmd {
 	rt := m.rt
 	opts := RunModelOpts{Ref: modelRef}
 	if m.svc != nil {
-		if entries, err := m.svc.ListCatalog(context.Background()); err == nil {
-			for _, row := range entries {
-				e := row.Model
+		// Only the saved settings are needed here. The run job resolves
+		// and verifies the chosen workload before launch.
+		if doc, err := m.svc.Stores().DownloadableModels().Read(context.Background()); err == nil {
+			for _, id := range sortedCatalogIDs(doc) {
+				e := doc.Models[id]
 				if e.ID == label || e.ID == modelRef || CatalogModelRef(e) == modelRef {
 					if e.EnginePolicy != "" {
 						opts.EngineFamily, opts.Variant = parseEnginePolicy(e.EnginePolicy)
