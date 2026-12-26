@@ -29,7 +29,7 @@ Environment variables consumed by `llmmgr`:
 | Variable | Purpose |
 | --- | --- |
 | `HF_TOKEN` | Hugging Face token for gated repos (name configurable via `download.token_env`) |
-| `HF_ENDPOINT` | Fallback Hugging Face Hub base URL override |
+| `HF_ENDPOINT` | HTTPS Hub mirror when `download.hf_endpoint` is empty or omitted. The public Hub is the default when both are unset. |
 | `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`, fallback `LLMMGR_ROUTER_API_KEY` → private `credentials.toml`) |
 | `LLMMGR_CLUSTER_TOKEN` | Shared cluster token, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key file or inline key (same as `--pubkey`) |
@@ -284,7 +284,7 @@ also accept `x-api-key`. Multiple credentials are rejected.
 | `--prefix-worker-models[=false]` | On a master or mesh node, list each worker separately or restore grouping with `=false` |
 | `--replicate-on-busy[=false]` | On a master or mesh node, start another copy when a shared model runs out of parallel slots |
 | `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
-| `--load-timeout` | Wait for engine readiness or a free slot, 504 on expiry (default `3m`) |
+| `--load-timeout` | Wait for engine readiness or a free slot, 504 on expiry (default `7m`) |
 | `--startup-timeout` | Startup readiness bound (managed default `max(5m, --load-timeout)`). See external timeout rules in `router-api.md`. |
 | `--orphan-load-grace` | Keep an in-flight cold load alive for retries after its last waiter leaves (default `30s`; `<0` disables) |
 | `--min-residency` | Minimum time a resident engine stays before a switch (default `10s`) |

@@ -163,7 +163,7 @@ Use `--port 0` to select an ephemeral port and read the actual startup address.
 | --- | --- |
 | `--max-loaded`, `--idle-ttl`, `--min-residency` | 1 resident, 5m idle, 10s minimum residency |
 | `--placement-policy` | `single-first` (also `tensor-split` or `cpu-only`) |
-| `--load-timeout`, `--startup-timeout`, `--orphan-load-grace` | 3m request wait, max(5m, load timeout) startup, 30s grace |
+| `--load-timeout`, `--startup-timeout`, `--orphan-load-grace` | 7m request wait, max(5m, load timeout) managed startup, 30s grace |
 | `--max-queue`, `--max-body-mb` | 32 waiters, 16 MiB per body and 4× that limit across concurrent bodies |
 
 For external engines, `llmmgr serve` uses `health.startup_timeout` (default
