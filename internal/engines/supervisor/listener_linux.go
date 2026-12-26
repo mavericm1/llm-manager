@@ -17,15 +17,9 @@ import (
 // inode to an open descriptor in the child's process group. Account for
 // every matching listener in case multiple processes use SO_REUSEPORT.
 func verifyListener(ctx context.Context, pgid, port int) error {
-	sockets := make(map[string]bool)
-	if err := readListeners(ctx, "/proc/net/tcp", port, sockets); err != nil {
+	sockets, err := listenerSockets(ctx, "/proc/net", port)
+	if err != nil {
 		return err
-	}
-	if len(sockets) == 0 {
-		// Some servers accept IPv4 via a dual-stack IPv6 listener.
-		if err := readListeners(ctx, "/proc/net/tcp6", port, sockets); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
 	}
 	if len(sockets) == 0 {
 		return fmt.Errorf("supervisor: no listener for %s:%d", loopbackHost, port)
@@ -56,6 +50,19 @@ func verifyListener(ctx context.Context, pgid, port int) error {
 	return errForeignListener
 }
 
+func listenerSockets(ctx context.Context, procNet string, port int) (map[string]bool, error) {
+	sockets := make(map[string]bool)
+	if err := readListeners(ctx, procNet+"/tcp", port, sockets); err != nil {
+		return nil, err
+	}
+	// A socket bound to ::ffff:127.0.0.1 can receive the probe ahead of
+	// an IPv4 wildcard listener when both use SO_REUSEPORT.
+	if err := readListeners(ctx, procNet+"/tcp6", port, sockets); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return sockets, nil
+}
+
 func readListeners(ctx context.Context, path string, port int, sockets map[string]bool) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -63,6 +70,7 @@ func readListeners(ctx context.Context, path string, port int, sockets map[strin
 	}
 	defer func() { _ = f.Close() }()
 	wantPort := fmt.Sprintf("%04X", port)
+	var ipv6Wildcards []string
 	scanner := bufio.NewScanner(f)
 	scanner.Scan() // heading
 	for scanner.Scan() {
@@ -81,15 +89,25 @@ func readListeners(ctx context.Context, path string, port int, sockets map[strin
 		if p != wantPort {
 			continue
 		}
-		// 127.0.0.1 and wildcard, in native-endian 32-bit words on the
-		// supported Linux architectures. Ignore other interfaces.
+		// Loopback and wildcard, including IPv4-mapped addresses, in
+		// native-endian 32-bit words on the supported Linux architectures.
+		socket := "socket:[" + fields[9] + "]"
 		switch addr {
-		case "0100007F", "00000000", "0000000000000000FFFF00000100007F", "00000000000000000000000000000000":
-			sockets["socket:["+fields[9]+"]"] = true
+		case "0100007F", "00000000", "0000000000000000FFFF00000100007F", "0000000000000000FFFF000000000000":
+			sockets[socket] = true
+		case "00000000000000000000000000000000":
+			ipv6Wildcards = append(ipv6Wildcards, socket)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("supervisor: read TCP socket table: %w", err)
+	}
+	// /proc/net/tcp6 does not expose IPV6_V6ONLY. Only consider :: as
+	// a dual-stack fallback when neither IPv4 nor mapped sockets matched.
+	if len(sockets) == 0 {
+		for _, socket := range ipv6Wildcards {
+			sockets[socket] = true
+		}
 	}
 	return nil
 }

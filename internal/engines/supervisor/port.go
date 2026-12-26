@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -59,31 +59,34 @@ var (
 	errForeignListener = errors.New("assigned port is listening outside the engine process group")
 )
 
-// Check the first connection before the adapter sends its HTTP request.
-// The child might still be loading when another process binds the port.
-// Recheck before publishing readiness, even for a custom HTTP transport
-// that does not implement tracing. Keep both checks in the probe goroutine
-// so a child exit or startup deadline can interrupt them.
 func pollHealth(ctx context.Context, adapter adapters.Adapter, pid, port int, interval time.Duration) adapters.HealthResult {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	check := func() error {
+	return pollEndpoint(ctx, adapter, endpointURL(port), interval, func() error {
 		if err := verifyListener(ctx, pid, port); err != nil {
 			return fmt.Errorf("%w on port %d: %w", errListenerCheck, port, err)
 		}
 		return nil
-	}
-	var first sync.Once
+	})
+}
+
+// A different listener can take over between probes while the engine loads.
+// Check each new connection and the first one even if already pooled.
+// Recheck before publishing readiness, even for a custom HTTP transport
+// that does not implement tracing. Keep the checks in the probe goroutine
+// so a child exit or startup deadline can interrupt them.
+func pollEndpoint(ctx context.Context, adapter adapters.Adapter, endpoint string, interval time.Duration, check func() error) adapters.HealthResult {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var checked atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) {
-			first.Do(func() {
-				if err := check(); err != nil {
-					cancel(err)
-				}
-			})
+		GotConn: func(info httptrace.GotConnInfo) {
+			if checked.Swap(true) && info.Reused {
+				return
+			}
+			if err := check(); err != nil {
+				cancel(err)
+			}
 		},
 	})
-	endpoint := endpointURL(port)
 	for {
 		res := adapter.HealthCheck(ctx, endpoint)
 		err := context.Cause(ctx)
