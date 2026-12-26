@@ -219,11 +219,7 @@ func quantsCommand(app *App, args []string) int {
 // configured HF endpoint plus the resolved HF_TOKEN. The token rides only
 // inside HubClient's origin-safe request path and is never printed.
 func (a *App) hfHubClient() (*aliases.HubClient, error) {
-	hub, err := aliases.NewHubClient(a.Config.Download.HFEndpoint, a.Secrets().HFToken)
-	if err != nil {
-		return nil, fmt.Errorf("llmmgr: hub client: %w", err)
-	}
-	return hub, nil
+	return aliases.NewHubClient(a.Config.Download.HFEndpoint, a.Secrets().HFToken)
 }
 
 // helpTokenRequested reports whether any argument (before a "--" separator)

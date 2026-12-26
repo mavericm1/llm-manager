@@ -483,17 +483,14 @@ func (s *Service) HubClient() (*aliases.HubClient, error) {
 // ModelManager builds the model store manager: alias expansion, Hub
 // pinning and the verified downloader over the shared stores.
 func (s *Service) ModelManager() (*modelstore.Manager, error) {
-	hub, err := s.HubClient()
-	if err != nil {
-		return nil, err
-	}
 	s.mu.RLock()
 	al := s.cfg.Aliases
 	paths := s.paths
-	concurrent := s.cfg.Config.Download.Concurrent
+	cfg := s.cfg.Config.Download
 	s.mu.RUnlock()
-	mgr := modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, hub), s.DownloadClient())
-	mgr.SetMaxConcurrent(concurrent)
+	resolver := aliases.NewStoreResolver(al, cfg.HFEndpoint, s.Secrets().HFToken)
+	mgr := modelstore.NewManager(paths, s.Stores(), resolver, s.DownloadClient())
+	mgr.SetMaxConcurrent(cfg.Concurrent)
 	mgr.OnVerification = func(reason string, total int64) func(int64) {
 		s.warn("verifying imported file (%s, %s)", humanBytesSimple(total), reason)
 		return nil

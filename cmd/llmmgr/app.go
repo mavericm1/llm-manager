@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -375,12 +374,8 @@ func (a *App) DownloadClient() *download.Client {
 // ModelManager builds the 1C/1D-backed model manager: alias expansion,
 // Hub pinning and the verified downloader.
 func (a *App) ModelManager() (*modelstore.Manager, error) {
-	secrets := a.Secrets()
-	hub, err := aliases.NewHubClient(a.Config.Download.HFEndpoint, secrets.HFToken)
-	if err != nil {
-		return nil, fmt.Errorf("llmmgr: hub client: %w", err)
-	}
-	mgr := modelstore.NewManager(a.Paths, a.Stores(), aliases.NewResolver(a.Aliases, hub), a.DownloadClient())
+	resolver := aliases.NewStoreResolver(a.Aliases, a.Config.Download.HFEndpoint, a.Secrets().HFToken)
+	mgr := modelstore.NewManager(a.Paths, a.Stores(), resolver, a.DownloadClient())
 	mgr.SetMaxConcurrent(a.Config.Download.Concurrent)
 	return a.withVerificationProgress(mgr), nil
 }

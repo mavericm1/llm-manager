@@ -52,6 +52,23 @@ func TestHubMirrorPrecedence(t *testing.T) {
 	}
 }
 
+func TestInvalidHubMirrorOnlyBlocksRemoteWork(t *testing.T) {
+	t.Setenv(aliases.EnvHFEndpoint, "http://invalid.example")
+	app := newTestApp(t)
+	if exit := dispatchCLI(app, "list", "--json"); exit != 0 {
+		t.Fatalf("local list failed: %s", app.Stderr)
+	}
+	if _, _, err := app.workloads().BuildServeCatalog(t.Context()); err != nil {
+		t.Fatalf("local catalog failed: %v", err)
+	}
+	for _, command := range []string{"quants", "pull"} {
+		app.Stderr = &safeBuffer{}
+		if exit := dispatchCLI(app, command, "hf:org/story:Q4_0"); exit == 0 || !strings.Contains(app.Stderr.(*safeBuffer).String(), "HF_ENDPOINT") {
+			t.Fatalf("%s should report the invalid mirror: %s", command, app.Stderr)
+		}
+	}
+}
+
 // TestSearchTableAndJSON verifies the search table and --json output
 // against a local Hub fixture.
 func TestSearchTableAndJSON(t *testing.T) {

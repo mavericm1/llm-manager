@@ -57,6 +57,17 @@ func TestHubMirrorSurvivesUnrelatedSettingsSave(t *testing.T) {
 	}
 }
 
+func TestInvalidHubMirrorKeepsLocalModelsAvailable(t *testing.T) {
+	t.Setenv(aliases.EnvHFEndpoint, "http://invalid.example")
+	m := newDownloadsTestModel(t)
+	if _, err := m.svc.ListModels(t.Context()); err != nil {
+		t.Fatalf("listing local models should not need the Hub: %v", err)
+	}
+	if _, err := m.svc.PullModel(t.Context(), "hf:org/story:Q4_0", PullOpts{}); err == nil || !strings.Contains(err.Error(), "HF_ENDPOINT") {
+		t.Fatalf("pull should report the invalid mirror: %v", err)
+	}
+}
+
 func TestTabFromNameDownloads(t *testing.T) {
 	tab, ok := TabFromName("downloads")
 	if !ok || tab != TabHub || !TabWantsDownloadsView("downloads") {
