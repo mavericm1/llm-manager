@@ -974,3 +974,57 @@ func TestUnpinnedSizeProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadRecoverAfterInterruptedVerification(t *testing.T) {
+	content := testPayload(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := Request{
+		URLs: []string{srv.URL}, DestPath: filepath.Join(dir, "weights"),
+		BookkeepingDir: dir, ExpectedSize: int64(len(content)), ExpectedSHA256: hexSHA256(content),
+		OnProgress: func(ev ProgressEvent) {
+			if ev.Phase == PhaseVerifying {
+				cancel()
+			}
+		},
+	}
+	c := newTestClient()
+	if _, err := c.Download(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted verification: %v", err)
+	}
+	req.OnProgress = nil
+	res, err := c.Download(context.Background(), req)
+	if err != nil || hits.Load() != 1 || res.Attempts != 0 || res.ResumedFrom != req.ExpectedSize || res.SHA256 != req.ExpectedSHA256 {
+		t.Fatalf("recovery = %+v, %v, hits=%d", res, err, hits.Load())
+	}
+	if data, err := os.ReadFile(req.DestPath); err != nil || hexSHA256(data) != req.ExpectedSHA256 {
+		t.Fatalf("wrong promoted file: %v", err)
+	}
+}
+
+func TestDownloadBoundsChunkedResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		_, _ = w.Write(testPayload(t))
+	}))
+	defer srv.Close()
+	req := Request{URLs: []string{srv.URL}, DestPath: filepath.Join(t.TempDir(), "file"), ExpectedSize: 16}
+	req.OnProgress = func(ev ProgressEvent) {
+		if ev.BytesTransferred > req.ExpectedSize || ev.Phase == PhaseVerifying {
+			t.Fatalf("oversized body reached disk or verification: %+v", ev)
+		}
+	}
+	if _, err := newTestClient().Download(context.Background(), req); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("oversized transfer: %v", err)
+	}
+	if _, err := os.Stat(req.DestPath + ".partial"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial survived: %v", err)
+	}
+}

@@ -541,7 +541,7 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		missing = append(missing, i)
 		if mem.ExpectedSize > 0 {
 			rem := mem.ExpectedSize
-			if pfi, perr := os.Stat(dest + ".partial"); perr == nil && pfi.Size() > 0 && pfi.Size() < rem {
+			if pfi, perr := os.Lstat(dest + ".partial"); perr == nil && pfi.Mode().IsRegular() && pfi.Size() > 0 && pfi.Size() <= rem {
 				rem -= pfi.Size()
 			}
 			missingBytes += rem
