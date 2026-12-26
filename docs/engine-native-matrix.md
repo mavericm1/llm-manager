@@ -10,6 +10,7 @@ generation workloads with the reviewed recipe revisions. Versions use
 | --- | --- | --- | --- | --- | --- | --- |
 | llama.cpp | b13449 | Real | Real | Real | Real | Real |
 | llama.cpp | b13494, b13665, b13673, b13675–b13683 | Source | Source | Source | Source | Unverified |
+| llama.cpp | Newer official builds after b13683 with recipe revision 1 | Assumed | Assumed | Assumed | Assumed | Unverified |
 | ik_llama.cpp | main-d3d432da | Real | Real | Real | Real | Unverified |
 | prism-llama.cpp | Prism builds 10831, 12128, 12178, 12220, 12232, 12303, 12335, 12368, 12387, 12389 | Source | Source | Source | Source | Unverified |
 | llamAmpere | v0.9.2.4, v0.9.3 | Source | Source | Source | Source | Unverified |
@@ -26,6 +27,11 @@ generation workloads with the reviewed recipe revisions. Versions use
   [real tests](../internal/router/real_test.go) exercise JSON and SSE for
   both generation routes. They skip missing local binaries. GPU builds
   and other model families have no implied real-inference coverage.
+- **Assumed** means that newer numbered llama.cpp builds from the registry
+  or a managed upstream prebuilt inherit the reviewed routes. The version
+  must match `b<number>-r1`. Older gaps, other recipe revisions, local
+  builds and forks still require explicit review. Check discovery and run
+  a short request after upgrading. A later engine may change its API.
 - **Source** means the pinned server implements the route, SSE output or
   tool representation. Each model, template and parser still needs testing.
   The streaming column covers Responses and Messages. Count tokens returns JSON.
@@ -77,7 +83,7 @@ Claude Code and the SDK examples have documentation checks only.
 
 Each version links to its upstream route registrations. Recheck those
 registrations and their handlers before adding a version to the [reviewed builds](../internal/app/native.go)
-and [capability tests](../internal/app/native_test.go). New engine releases
+and [capability tests](../internal/app/native_test.go). Except for the newer llama.cpp builds described above, new engine releases
 start with these routes disabled until their exact version and recipe
 revision have been checked. Recheck `llmmgr catalog list --endpoints` after
 an engine update.
