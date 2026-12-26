@@ -252,7 +252,11 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 	} else {
 		published, err = m.publishImport(ctx, set, names, stage)
 	}
-	if err != nil && len(stage.created) > 0 {
+	if err == nil {
+		// The target lock is released. Seed only the identities captured
+		// during hashing, so a subsequent change still misses the cache.
+		m.seedSymlinkCache(stage)
+	} else if len(stage.created) > 0 {
 		if cleanupErr := m.rollbackImport(ctx, set, stage.created); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("modelstore: incomplete import cleanup: %w", cleanupErr))
 		}

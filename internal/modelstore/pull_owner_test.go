@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +66,137 @@ func TestPullReusesOnlyVerifiedOwner(t *testing.T) {
 	}
 	if set := mustPull(t, ms, ref, PullOptions{}); set.Origin != store.OriginHub {
 		t.Fatalf("pull after removal failed to publish the Hub copy: %+v", set)
+	}
+}
+
+func TestPullRejectsChangedMemberBeforePublication(t *testing.T) {
+	for _, mode := range []string{"new", "reuse", "repair"} {
+		t.Run(mode, func(t *testing.T) {
+			hub, srv := newMockHub(t)
+			data := readFixture(t)
+			hub.addFile("model.gguf", data)
+			ms, paths := newTestManager(t, srv.URL, nil)
+			const ref = "hf:TestOrg/First"
+			base, err := paths.ModelDir("TestOrg", "First", hub.commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(base, "model.gguf")
+			phase := PullPhaseCommitting
+			wantSets := 0
+			switch mode {
+			case "reuse":
+				writeFile(t, path, data)
+			case "repair":
+				mustPull(t, ms, ref, PullOptions{})
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				// The same owner is already published, so there is no commit event.
+				phase = PullPhaseParsingGGUF
+				wantSets = 1
+			}
+			changed := bytes.Clone(data)
+			changed[len(changed)-1] ^= 1
+			_, err = ms.Pull(t.Context(), ref, PullOptions{OnProgress: func(p PullProgress) {
+				if p.Phase != phase {
+					return
+				}
+				writeFile(t, path, changed)
+				past := time.Unix(100, 0)
+				if err := os.Chtimes(path, past, past); err != nil {
+					t.Fatal(err)
+				}
+			}})
+			if err == nil || !strings.Contains(err.Error(), "model.gguf") {
+				t.Fatalf("pull failed to flag changed member: %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, changed) {
+				t.Fatalf("changed file was lost: %v", err)
+			}
+			sets, err := ms.List(t.Context())
+			if err != nil || len(sets) != wantSets {
+				t.Fatalf("unexpected inventory change: %v %v", sets, err)
+			}
+		})
+	}
+}
+
+func TestPullLateDuplicatePreservesImportedTarget(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("model.gguf", readFixture(t))
+	hub.addFile("dflash/a.gguf", buildSyntheticGGUF(t, "dflash", 1, nil))
+	ms, paths := newTestManager(t, srv.URL, nil)
+	// Imports resolve symlinks, including an operator's configured models root.
+	if err := os.MkdirAll(paths.DataHome(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTempDir(t), paths.ModelsDir()); err != nil {
+		t.Fatal(err)
+	}
+	owner := mustPull(t, ms, "hf:TestOrg/First", PullOptions{})
+	var path string
+	var imported store.ModelSet
+	got := mustPull(t, ms, "hf:TestOrg/Other", PullOptions{
+		Companions: []string{"dflash/a.gguf"},
+		OnProgress: func(p PullProgress) {
+			if p.Phase == PullPhaseComplete && p.RelativePath == "model.gguf" {
+				path = p.DestPath
+			}
+			if p.Phase == PullPhaseParsingGGUF {
+				var err error
+				imported, err = ms.Import(t.Context(), path, ImportOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	})
+	if got.BaseDir != owner.BaseDir || imported.SetDigest == "" {
+		t.Fatalf("expected original owner and new link import: %v %v", got, imported)
+	}
+	if _, err := ms.ResolveMembers(t.Context(), imported); err != nil {
+		t.Fatalf("duplicate cleanup damaged symlink import: %v", err)
+	}
+}
+
+func TestSymlinkTargetLockProtectsImportAndCleanup(t *testing.T) {
+	ms, paths := newTestManager(t, "", nil)
+	const name = "model.gguf"
+	set := store.ModelSet{
+		BaseDir: "models/TestOrg/Other/revision",
+		Members: []store.FileMember{{Role: "model", RelativePath: name}},
+	}
+	path := filepath.Join(paths.ModelsDir(), "TestOrg", "Other", "revision", name)
+	writeFile(t, path, readFixture(t))
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]pullMemberState{name: {verified: fi, downloaded: true}}
+	lock, err := ms.lockSymlinkTargets(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+
+	// The two operations need unrelated revision and digest locks. Neither
+	// may pass the shared target check while another process holds it.
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := ms.Import(ctx, path, ImportOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("import bypassed the target lock: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := ms.discardDuplicate(ctx, set, states); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("duplicate cleanup bypassed the target lock: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lost the target: %v", err)
+	}
+	if sets, err := ms.List(t.Context()); err != nil || len(sets) != 0 {
+		t.Fatalf("unexpected publication: %v %v", sets, err)
 	}
 }
 

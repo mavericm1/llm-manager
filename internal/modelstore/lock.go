@@ -42,6 +42,13 @@ func (m *Manager) lockPublication(ctx context.Context, digest string) (*ModelLoc
 	return acquireModelLock(ctx, m.paths.LocksDir(), "publish:"+digest)
 }
 
+// A link import can refer to a file in any other revision. Serialize only
+// its final target check and publication with duplicate cleanup. Acquire
+// after revision and digest locks and before a store transaction.
+func (m *Manager) lockSymlinkTargets(ctx context.Context) (*ModelLock, error) {
+	return acquireModelLock(ctx, m.paths.LocksDir(), "symlink-targets")
+}
+
 // lockSetOwner returns a snapshot read while holding the published model's
 // lock, or the proposed revision lock if the digest is new. Recheck after
 // every wait: removal can change which revision owns the digest.

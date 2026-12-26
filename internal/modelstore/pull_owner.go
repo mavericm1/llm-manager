@@ -85,18 +85,72 @@ func (m *Manager) reusePullOwner(ctx context.Context, candidate store.ModelSet) 
 	return owner, true, nil
 }
 
-// discardDuplicate runs under the requested revision and digest locks.
-// Remove only new, unreferenced model files from this transfer. Files
-// already present before the pull and optional companions stay in place.
-func (m *Manager) discardDuplicate(doc *store.ModelInventoryDoc, set store.ModelSet, downloaded map[string]os.FileInfo) error {
+// checkPullFiles revalidates the files used to construct the set digest.
+// An unavailable identity cannot establish that the file is still verified.
+func (m *Manager) checkPullFiles(ctx context.Context, set store.ModelSet, states map[string]pullMemberState) error {
 	base, err := m.baseDirFor(set)
 	if err != nil {
 		return err
 	}
+	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, current, err := statManagedFile(base, mem.RelativePath)
+		if err != nil {
+			return fmt.Errorf("recheck %q: %w", mem.RelativePath, err)
+		}
+		if !sameFileVersion(states[mem.RelativePath].verified, current) {
+			return fmt.Errorf("member %q changed or could not be identified after verification", mem.RelativePath)
+		}
+	}
+	return nil
+}
+
+// discardDuplicate runs under the requested revision and digest locks.
+// Remove only new, unreferenced model files from this transfer. Files
+// already present before the pull and optional companions stay in place.
+func (m *Manager) discardDuplicate(ctx context.Context, set store.ModelSet, states map[string]pullMemberState) error {
+	lock, err := m.lockSymlinkTargets(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	// A link import may have published while waiting for the lock. Use a
+	// fresh snapshot and keep the lock until the last unlink.
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return err
+	}
+	base, err := m.baseDirFor(set)
+	if err != nil {
+		return err
+	}
+	// Imports store canonical targets, even when the models root is a symlink.
+	physicalBase, err := filepath.EvalSymlinks(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	targets := make(map[string]bool)
+	for _, other := range doc.Sets {
+		if other.Origin == store.OriginImportSymlink {
+			for _, mem := range other.Members {
+				targets[mem.SymlinkTarget] = true
+			}
+		}
+	}
 	refs := otherMemberRefs(doc, set)
 	var roots []string
-	for rel, original := range downloaded {
-		if refs[rel] != 0 {
+	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel := mem.RelativePath
+		state := states[rel]
+		if !state.downloaded || refs[rel] != 0 || targets[filepath.Join(physicalBase, rel)] {
 			continue
 		}
 		path, fi, err := statManagedFile(base, rel)
@@ -106,7 +160,7 @@ func (m *Manager) discardDuplicate(doc *store.ModelInventoryDoc, set store.Model
 		if err != nil {
 			return err
 		}
-		if !sameFileVersion(original, fi) {
+		if !sameFileVersion(state.verified, fi) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
