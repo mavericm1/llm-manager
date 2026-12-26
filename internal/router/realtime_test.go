@@ -22,8 +22,10 @@ func realtimeRequest(target string) *http.Request {
 }
 
 func TestRealtimeUpgrade(t *testing.T) {
-	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost"} {
+	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost", "lost-client-fin"} {
 		t.Run(mode, func(t *testing.T) {
+			releaseBackend := make(chan struct{})
+			defer close(releaseBackend)
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.URL.Path != "/v1/realtime" || r.URL.Query().Get("model") != "org/voice" {
 					t.Error("unsafe upstream request")
@@ -47,6 +49,11 @@ func TestRealtimeUpgrade(t *testing.T) {
 				buf := make([]byte, 6)
 				if _, err := io.ReadFull(b, buf); err == nil && string(buf) == "\x88\x80abcd" {
 					_, _ = c.Write([]byte{0x88, 0})
+				}
+				if mode == "lost-client-fin" {
+					// Hold the accepted connection open until the client FIN
+					// has made the router close both relays.
+					<-releaseBackend
 				}
 			}))
 			defer up.Close()
@@ -131,6 +138,12 @@ func TestRealtimeUpgrade(t *testing.T) {
 				}
 			}
 			failed := rt.MetricsSnapshot().RequestsFailed
+			if mode == "lost-client-fin" {
+				_ = up.Listener.Close()
+				if err := resp.Body.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if mode == "lost" {
 				// Lose the listener mid-session. A ping unblocks the backend
 				// read and it exits without sending a close frame.
@@ -159,7 +172,7 @@ func TestRealtimeUpgrade(t *testing.T) {
 				t.Fatalf("WebSocket timing: %+v", ep)
 			}
 			switch mode {
-			case "lost":
+			case "lost", "lost-client-fin":
 				if rt.sched.statusFor(entry) != StatusFailed || ended.RequestsFailed != failed+1 || l.startCount() != 1 {
 					t.Fatalf("lost session: model = %s, new failures = %d, starts = %d", rt.sched.statusFor(entry), ended.RequestsFailed-failed, l.startCount())
 				}

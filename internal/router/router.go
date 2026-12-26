@@ -628,7 +628,7 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 				message = "The engine could not load the weights for " + publicID + ". Check that all model files are complete. " + hint
 			case adapters.ErrClassInsufficientMemory:
 				message = "The engine ran out of memory while loading " + publicID + ". "
-				if layers := entry.Workload.Options.GPULayers; entry.Workload.Engine.Name == "llama.cpp" && layers != nil && *layers == -1 {
+				if layers := entry.Workload.Options.GPULayers; entry.Workload.Engine.Name == "llama.cpp" && layers != nil && *layers != 0 {
 					message += "Clear gpu-layers in the preset to let llama.cpp choose how many layers to offload, or reduce the context size."
 				} else {
 					message += "Free RAM or VRAM, choose a smaller model, or reduce the context size for text models."

@@ -142,11 +142,11 @@ func (s *scheduler) beginStopLocked(slot *residentSlot) {
 	}
 	slot.state = slotStopping
 	s.notifyChange()
-	// Telemetry: every scheduler-initiated resident stop counts as an
-	// eviction (minimal-LRU eviction, drain-before-switch or idle-TTL
-	// unload). Graceful router Close stops handles directly and never
-	// inflates this counter.
-	s.metrics.evictions.Add(1)
+	// Only count deliberate evictions (LRU, switch or idle TTL). A lost
+	// listener uses the same drain path to reap a failed process.
+	if !slot.unreachable {
+		s.metrics.evictions.Add(1)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 		defer cancel()

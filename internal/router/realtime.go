@@ -211,12 +211,13 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	go func() { done <- relay(backend, incoming) }()
 	readErr := relay(client, backend)
 	writeErr := <-done
-	// io.Copy reports backend EOF as success even when the process died.
-	// If the other relay closed our socket first, use its error instead.
+	// A client FIN can close both relays before the backend EOF is read.
+	// Either copy may report nil, so normalize EOF after selecting the error.
+	if errors.Is(readErr, net.ErrClosed) {
+		readErr = writeErr
+	}
 	if readErr == nil {
 		readErr = io.EOF
-	} else if errors.Is(readErr, net.ErrClosed) {
-		readErr = writeErr
 	}
 	w.lostEngine = target.checkDisconnect(ctx, readErr)
 }

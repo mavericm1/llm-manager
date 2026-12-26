@@ -400,6 +400,9 @@ func TestLostResidentDrainsBeforeAdmittingWaiters(t *testing.T) {
 	if status != http.StatusOK || loader.startCount() != 2 {
 		t.Fatalf("next request = %d, starts = %d", status, loader.startCount())
 	}
+	if evicted := rt.MetricsSnapshot().EvictionsTotal; evicted != 0 {
+		t.Fatalf("failed listener drain recorded %d evictions", evicted)
+	}
 }
 
 func TestUnexpectedDisconnectKeepsListeningResident(t *testing.T) {

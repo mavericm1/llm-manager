@@ -459,7 +459,7 @@ func TestMemoryErrorOffloadHint(t *testing.T) {
 		want   bool
 	}{
 		{"llama.cpp", &all, true},
-		{"llama.cpp", &few, false},
+		{"llama.cpp", &few, true},
 		{"llama.cpp", &cpu, false},
 		{"llama.cpp", nil, false},
 		{"other", &all, false},
