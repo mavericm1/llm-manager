@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.3
+
+- Check catalog entries and required routes offline with [`llmmgr catalog check`](docs/cli.md#llmmgr-catalog-check). Verified llama.cpp CPU builds now advertise embedding support even when offline.
+- [Verify installed models](docs/model-management.md) against their SHA-256 hashes with `llmmgr verify`. Preview which files would be deleted or kept with `llmmgr rm <query> --dry-run`.
+- The TUI updates catalog visibility in place and reuses provisioning checks. The dashboard and `/metrics` now show router startup and request timings.
+- Generated images omit local paths, image responses preserve public model IDs, and saved speech files have finalized WAV headers.
+- Improved cleanup after interrupted model imports, engine startup error reporting, and router request validation. Automatic engine selection prefers usable installed engines after updates.
+
 ## v0.6.2
 
 - The [TUI dashboard](docs/tui.md#1-dashboard--serve-run-instances) now shows live cluster status below Router Server and details below the selected instance at 96 columns or wider. Press `c` for the full monitor.

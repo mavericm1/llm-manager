@@ -2,7 +2,7 @@
 
 `llmmgr serve` forwards each POST to the **same path** on the local engine selected for the exact public catalog ID. The engine must implement that protocol. The router never converts requests to Chat Completions, chooses a replacement model or contacts a hosted inference service. Compatibility gives no access to proprietary models.
 
-Jump to [reranking](#rerank-text), [audio and Realtime](#audio-and-realtime),
+Jump to [embeddings](embeddings.md), [reranking](#rerank-text), [audio and Realtime](#audio-and-realtime),
 [raw completion and infill](#raw-completion-and-infill) or [WebUI images](#webui-client-examples).
 The [coverage table](evidence/endpoint-coverage.md) lists all supported and deferred routes.
 
