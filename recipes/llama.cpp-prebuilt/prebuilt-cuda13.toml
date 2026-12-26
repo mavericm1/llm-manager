@@ -6,18 +6,18 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-ubuntu-cuda-13.5-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13714/llama-b13714-bin-ubuntu-cuda-13.5-x64.tar.gz",
 ]
-sha256 = "a3ee0ec470519e70194472ad31acd9954b0410d546c23cfbe8f7f3779cc9c534"
+sha256 = "fffbe27a3bf1555a08ae834833bfc037c615104bfe8a4b41324809353fe08e48"
 archive_format = "tar.gz"
-executable_path = "llama-b13710/llama-server"
-executable_sha256 = "11db532a46f7020df7bc596d449d7d67d99688ae43f6d7724a9e398d28890120"
+executable_path = "llama-b13714/llama-server"
+executable_sha256 = "a3b32212c4a1e08c8fe1a6ee6f0d25064606487d859dc0500c35e61e5f6506b6"
 
 [[prebuilt.companions]]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13710/cudart-llama-b13710-bin-ubuntu-cuda-13.5-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13714/cudart-llama-b13714-bin-ubuntu-cuda-13.5-x64.tar.gz",
 ]
-sha256 = "15cb3f6e68ec0c72b44ac6db3d487d894de7068d07e89531c2e682eb8a0bae37"
+sha256 = "df4b4cd94c46074288290c2fcfeb32b1891bce72f2c2d3de0793fd5e9f3df5d4"
 archive_format = "tar.gz"
 
 [compatibility]
@@ -40,5 +40,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13710/LICENSE",
+  "llama-b13714/LICENSE",
 ]

@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/sfumato-ai/seppia/releases/download/v0.8.4/seppia-linux-x86_64-cu128.tar.gz",
+  "https://github.com/sfumato-ai/seppia/releases/download/v0.8.5/seppia-linux-x86_64-cu128.tar.gz",
 ]
-sha256 = "3c6996727d5897b2feee5a4f53ea8f63c4768ba89516d8396bfd0bbdda325529"
+sha256 = "853bf7fe1d4ff1345c3a470613889c7c57af0009fceb1c745860d58716abbc9c"
 archive_format = "tar.gz"
 executable_path = "bin/seppia"
-executable_sha256 = "a94cedeac23c36b3077e407e4a98968ee114f1a538f27cdccdb436152fb52516"
+executable_sha256 = "9eb911015289499a83f8f18b5598a92aed887a643d9988f1ff89bda7005b3d47"
 
 [compatibility]
 os = "linux"
