@@ -197,7 +197,7 @@ func TestProberDefaultTTL(t *testing.T) {
 
 func TestVulkanProbeTimeout(t *testing.T) {
 	p := NewProber()
-	if p.vulkanRunner() != (ExecRunner{Timeout: 5 * time.Second}) || p.commandRunner() != (ExecRunner{Timeout: 1500 * time.Millisecond}) {
+	if p.vulkanRunner() != (ExecRunner{Timeout: 8 * time.Second}) || p.commandRunner() != (ExecRunner{Timeout: 1500 * time.Millisecond}) {
 		t.Fatalf("unexpected defaults: Vulkan %+v, other tools %+v", p.vulkanRunner(), p.commandRunner())
 	}
 	p.ProbeTimeout = 90 * time.Millisecond

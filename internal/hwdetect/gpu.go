@@ -17,7 +17,7 @@ const DefaultProbeTimeout = 1500 * time.Millisecond
 
 // DefaultVulkanProbeTimeout allows for driver enumeration that serializes
 // across concurrent vulkaninfo processes, even on a healthy GPU.
-const DefaultVulkanProbeTimeout = 5 * time.Second
+const DefaultVulkanProbeTimeout = 8 * time.Second
 
 // Bounded-output guards: probe output is external data and must not be
 // allowed to grow the snapshot without limit (ARCHITECTURE.md §8: bounded

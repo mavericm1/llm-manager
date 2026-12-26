@@ -27,7 +27,7 @@ const (
 //   - CacheTTL: DefaultCacheTTL (10s). A negative CacheTTL disables cache
 //     reads (every Detect re-probes).
 //   - ProbeTimeout: DefaultProbeTimeout (1500 ms), except vulkaninfo
-//     (DefaultVulkanProbeTimeout, 5s).
+//     (DefaultVulkanProbeTimeout, 8s).
 //   - Clock: time.Now.
 //   - ReadFile: os.ReadFile.
 //   - Runner: ExecRunner{Timeout: ProbeTimeout}.
