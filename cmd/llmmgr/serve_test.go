@@ -483,14 +483,75 @@ func largeLinkedFixture(t *testing.T) string {
 	return path
 }
 
-func TestServeDefersOnlyColdExposedImports(t *testing.T) {
-	app := newTestApp(t)
-	run := func(args ...string) {
+func serveFixtureCLI(t *testing.T, app *App) func(...string) {
+	t.Helper()
+	return func(args ...string) {
 		t.Helper()
 		if code := dispatchCLI(app, args...); code != 0 {
 			t.Fatalf("%v returned %d: %s", args, code, app.Stderr.(*safeBuffer).String())
 		}
 	}
+}
+
+func TestServeRechecksLinkedModelBeforeLaunch(t *testing.T) {
+	app := newTestApp(t)
+	t.Setenv("LLMMGR_API_KEY", "")
+	run := serveFixtureCLI(t, app)
+	marker := filepath.Join(t.TempDir(), "spawned")
+	script := fmt.Sprintf("#!/bin/sh\n: > %q\nexit 1\n", marker)
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte(script))
+	run("engine", "build", "--staged-dir", staged, "--activate")
+	path := largeLinkedFixture(t)
+	run("import", path, "--alias", "linked")
+	run("catalog", "add", "story", "linked")
+	base, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
+	if !strings.Contains(app.Stdout.(*safeBuffer).String(), "catalog story: provisioned") {
+		t.Fatalf("expected a warm catalog: %s", app.Stdout.(*safeBuffer).String())
+	}
+
+	// Keep the GGUF header, size and mtime intact. Only the file version
+	// changed between catalog resolution and the first inference request.
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte{1}, info.Size()-1)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(base+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"story","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("engine started with changed weights: %v", err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "model_unavailable") ||
+		!strings.Contains(string(body), "verification") || strings.Contains(string(body), path) {
+		t.Fatalf("expected a safe verification failure, got %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), `"story" failed verification`) {
+		t.Fatalf("missing operator diagnostic: %s", app.Stderr.(*safeBuffer).String())
+	}
+}
+
+func TestServeDefersOnlyColdExposedImports(t *testing.T) {
+	app := newTestApp(t)
+	run := serveFixtureCLI(t, app)
 	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte("#!/bin/sh\nexit 0\n"))
 	run("engine", "build", "--staged-dir", staged, "--activate")
 	path := largeLinkedFixture(t)

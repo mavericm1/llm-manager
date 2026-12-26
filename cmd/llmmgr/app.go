@@ -429,6 +429,7 @@ func (a *App) SupervisorWithOptions(startupTimeout time.Duration, reg *adapters.
 	return supervisor.NewSupervisor(supervisor.Config{
 		Paths:                  a.Paths,
 		Store:                  a.Stores(),
+		CheckLaunchModel:       a.workloads().CheckLaunchModel,
 		CheckLaunchRevocations: installer.CheckLaunchRevocations,
 		Registry:               reg,
 		StartupTimeout:         startupTimeout,

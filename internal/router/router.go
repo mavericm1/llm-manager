@@ -590,6 +590,9 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	case errors.Is(err, ErrLoadTimeout):
 		route.writeError(w, http.StatusGatewayTimeout, errTypeServer, "load_timeout", "model",
 			"timed out waiting for the engine for model "+publicID+" to become ready")
+	case errors.Is(err, ErrModelVerification):
+		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_unavailable", "model",
+			"The linked files for model "+publicID+" failed verification before launch. Check the original files and reload the catalog.")
 	case errors.Is(err, ErrRouterClosed):
 		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "router_closing", "",
 			"the router is shutting down")

@@ -588,6 +588,7 @@ func (s *Service) newSupervisor(reg *adapters.Registry, startupTimeout time.Dura
 	return supervisor.NewSupervisor(supervisor.Config{
 		Paths:                  s.effPaths(),
 		Store:                  s.Stores(),
+		CheckLaunchModel:       s.workloadsWithExternal(nil).CheckLaunchModel,
 		CheckLaunchRevocations: installer.CheckLaunchRevocations,
 		Registry:               reg,
 		StartupTimeout:         startupTimeout,

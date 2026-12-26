@@ -28,6 +28,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -227,6 +228,34 @@ type Request struct {
 	// PublicModelID is the router-facing model ID for serve catalog
 	// entries and run workloads (--alias / derived from the query).
 	PublicModelID string
+}
+
+// CheckLaunchModel closes the gap between resolving a catalog entry and
+// starting its engine, which can happen hours later or after eviction.
+// Reuse the normal file identity cache and check the original model set
+// even if an alias now points elsewhere.
+func (s *Service) CheckLaunchModel(ctx context.Context, w adapters.Workload) error {
+	if w.ModelSet.Origin != store.OriginImportSymlink {
+		return nil
+	}
+	models, err := s.ModelManager()
+	if err == nil {
+		_, err = models.ResolveMembers(ctx, w.ModelSet)
+	}
+	if err == nil {
+		return nil
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
+	if s.Warn != nil {
+		id := w.PublicModelID
+		if id == "" {
+			id = w.ID
+		}
+		s.Warn("linked model %q failed verification before launch. Check the original files with llmmgr verify.", id)
+	}
+	return fmt.Errorf("%w: %w", router.ErrModelVerification, err)
 }
 
 // ResolveWorkload resolves a model set plus engine into a spawn-ready,

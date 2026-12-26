@@ -54,6 +54,11 @@ time and recorded digest still match. Smaller linked files are hashed on
 each resolution. Changing `models_dir` leaves the original import mode
 intact, even if the target is now inside the configured directory.
 
+The manager checks linked files again just before starting an engine.
+This catches changes after catalog startup or between an eviction and
+the next load. Requests to an already running engine do not repeat the
+check. Stop the engine before replacing files it may still have mapped.
+
 The disposable cache lives at `<CacheHome>/symlink-verify.json`. Schema 1
 could pair a digest with the identity of a replacement file. Schema 2
 binds the digest to the file read during verification. Upgrading from

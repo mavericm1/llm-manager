@@ -28,6 +28,12 @@ checks pass. You don't need to reload or change its router toggle.
 - A rejected reload keeps the current catalog and verification work active.
   A successful reload supersedes the previous checks. A failed check leaves
   the affected model unavailable and logs the reason for the operator.
+- A linked file can change after its catalog entry becomes available.
+  If verification fails at engine launch, the router returns HTTP 503
+  with `model_unavailable` and increments `load_failures_total`. Check
+  the instance log and run `llmmgr verify <model-ref>`. Restore the
+  original files before retrying, or import the new content, update the
+  catalog and reload.
 - When a router tracks memory reservations and a newly available GPU backend
   has no measured capacity, that backend runs one model at a time, alone.
   This applies after verification and on later reloads. A restart with that

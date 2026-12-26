@@ -48,6 +48,8 @@ var (
 	ErrQueueTimeout = errors.New("router: timed out waiting for a free request slot")
 	// ErrLoadTimeout marks an expired cold-load wait (mapped to HTTP 504).
 	ErrLoadTimeout = errors.New("router: timed out waiting for engine readiness")
+	// ErrModelVerification marks a linked model that failed its launch check.
+	ErrModelVerification = errors.New("router: linked model verification failed")
 	// ErrRouterClosed marks acquisition after the router was closed.
 	ErrRouterClosed = errors.New("router: router is shut down")
 )
