@@ -107,7 +107,44 @@ func pollEndpoint(ctx context.Context, adapter adapters.Adapter, endpoint string
 	}
 }
 
-var bindPort = regexp.MustCompile(`(?i)(?:127\.0\.0\.1:|\bport[ :=]+)([0-9]+)\b`)
+// Accept host:port, Python's ('host', port), and the named port in
+// llama-server's bind diagnostic. Match the endpoint next to the failure,
+// since a single line can also report a different, working server.
+const (
+	bindHost     = `(?:\b(?:127\.0\.0\.1|0\.0\.0\.0|localhost)|\[::(?:ffff:127\.0\.0\.1)?\])`
+	bindEndpoint = `(?:` + bindHost + `(?::\s*|["'],\s*)|\bport[ :=]+)([0-9]+)\b`
+	bindConflict = `(?:address already in use|eaddrinuse|errno 98)`
+	bindAction   = `(?:failed to|could not|couldn't) bind(?: (?:http|to) server socket)?`
+	bindHostname = `(?:hostname[:=]\s*` + bindHost + `[\s,]+)?`
+)
+
+var (
+	beforeConflict = regexp.MustCompile(`(?i)` + bindEndpoint + `\)?[:\s]*(?:bind:\s*|\[errno \d+\]\s*)?` + bindConflict)
+	afterConflict  = regexp.MustCompile(`(?i)(?:` + bindConflict + `|` + bindAction + `)` +
+		`[:,\s]*(?:(?:to|on|at|address)\s+)*` + bindHostname + `\(?["']?` + bindEndpoint)
+)
+
+func failedBindPort(line string) string {
+	if match := beforeConflict.FindStringSubmatch(line); match != nil {
+		return match[1]
+	}
+	if match := afterConflict.FindStringSubmatch(line); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
+// An ownership lookup can fail even when a wildcard listener answered
+// the probe. Once the engine has been reaped, another successful TCP
+// connection confirms a collision without trusting any HTTP response.
+func listenerStillPresent(port int) bool {
+	conn, err := net.DialTimeout("tcp4", net.JoinHostPort(loopbackHost, strconv.Itoa(port)), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
 
 // A bind failure may reach stderr before a health connection succeeds.
 // Only retry a diagnostic naming the assigned port or a port that is
@@ -115,7 +152,7 @@ var bindPort = regexp.MustCompile(`(?i)(?:127\.0\.0\.1:|\bport[ :=]+)([0-9]+)\b`
 // classification without discarding the original diagnostic tail.
 func classifyStartFailure(adapter adapters.Adapter, lw *LogWriter, port int, probeErr error) adapters.ClassifiedError {
 	tail := lw.StderrTail(stderrTailBytes)
-	if errors.Is(probeErr, errForeignListener) {
+	if errors.Is(probeErr, errForeignListener) || (errors.Is(probeErr, errListenerCheck) && listenerStillPresent(port)) {
 		return adapters.ClassifiedError{
 			Class: adapters.ErrClassAddressInUse, Retryable: true,
 			Summary: "engine port already in use", StderrTail: tail,
@@ -138,7 +175,7 @@ func classifyStartFailure(adapter adapters.Adapter, lw *LogWriter, port int, pro
 			filtered.WriteString(line)
 			continue
 		}
-		if match := bindPort.FindStringSubmatch(line); match != nil && match[1] == strconv.Itoa(port) {
+		if failedBindPort(line) == strconv.Itoa(port) {
 			return classified
 		}
 	}
