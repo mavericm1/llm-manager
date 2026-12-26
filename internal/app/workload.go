@@ -82,6 +82,7 @@ type cachedExternal struct {
 }
 
 type resolveBatch struct {
+	forceHardware     bool // explicit catalog refresh bypasses the shared prober TTL
 	models            *store.ModelInventoryDoc
 	modelsErr         error
 	inventory         *store.EngineInventoryDoc
@@ -750,7 +751,11 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 	if a.batch != nil && a.batch.host != nil {
 		host = *a.batch.host
 	} else {
-		host, err = a.Prober.Detect(ctx)
+		if a.batch != nil && a.batch.forceHardware {
+			host, err = a.Prober.DetectFresh(ctx)
+		} else {
+			host, err = a.Prober.Detect(ctx)
+		}
 		if err != nil {
 			return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
 		}

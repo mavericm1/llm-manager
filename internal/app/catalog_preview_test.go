@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -114,6 +115,31 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 	check(false, 4, 3)
 }
 
+func TestForcedCatalogPreviewProbesHardwareOncePerBatch(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	t.Setenv("PATH", t.TempDir()) // avoid invoking host GPU tools
+	now := time.Now()
+	svc.Prober.Clock = func() time.Time { return now }
+	probes := 0
+	svc.Prober.ReadFile = func(path string) ([]byte, error) {
+		if path == "/proc/cpuinfo" {
+			probes++
+		}
+		return os.ReadFile(path)
+	}
+	var preview CatalogPreview
+	for i, want := range []int{1, 1, 2, 3} {
+		force := i >= 2
+		if _, err := preview.Resolve(t.Context(), svc, b.models, items, force); err != nil {
+			t.Fatal(err)
+		}
+		if probes != want {
+			t.Fatalf("scan %d (force=%t): %d probes, want %d", i, force, probes, want)
+		}
+	}
+}
+
 func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	path := b.activate(t, "b10")
@@ -166,7 +192,7 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	items[0].EnginePolicy = "external:local"
 	bin := writeFakeExternalBinary(t, t.TempDir(), "bin", filepath.Join(t.TempDir(), "unused"))
 	cfg := config.ExternalEngineConfig{
-		Executable: bin, Formats: []string{"gguf"}, Backend: "cpu",
+		Executable: bin, WorkingDirectory: t.TempDir(), Formats: []string{"gguf"}, Backend: "cpu",
 		Args:         []string{"--host", "${HOST}", "--port", "${PORT}", "--model", "${MODEL_PATH}"},
 		Capabilities: config.ExternalCapabilitiesConfig{ChatCompletions: true},
 	}
@@ -182,6 +208,18 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	}
 	if row := resolve(); !slices.Contains(row.Endpoints, "/v1/chat/completions") {
 		t.Fatalf("initial: %+v", row)
+	}
+	if err := os.Remove(cfg.WorkingDirectory); err != nil {
+		t.Fatal(err)
+	}
+	if row := resolve(); row.Provisioned || !strings.Contains(row.ProvisionError, "working_directory") {
+		t.Fatalf("missing working directory: %+v", row)
+	}
+	if err := os.Mkdir(cfg.WorkingDirectory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if row := resolve(); !row.Provisioned {
+		t.Fatalf("restored working directory: %+v", row)
 	}
 	cfg.Capabilities = config.ExternalCapabilitiesConfig{Embeddings: true}
 	svc.ExternalEnginesConfig.Engines["local"] = cfg

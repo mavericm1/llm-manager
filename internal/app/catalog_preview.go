@@ -12,6 +12,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -167,6 +168,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, fmt.Errorf("read model inventory: %w", err)
 	}
 	b.batch.inventory = inv
+	b.batch.forceHardware = force
 	channel := b.ChannelOrDefault()
 	registry := previewStat(b.Paths.EngineListPath())
 	localBench := previewStat(bench.NewStore(b.Paths).RecordsPath())
@@ -240,7 +242,9 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		engine := entry.Workload.Engine
 		result[i] = PreviewEntry{Provisioned: true, Engine: engine.Name + "/" + engine.Variant,
 			Version: engine.Version, Endpoints: entry.InferenceEndpoints(), Operations: entry.Operations()}
-		if !cacheable {
+		// A managed Python install verifies multiple runtime files together.
+		// Recheck that set once per scan instead of caching just the interpreter.
+		if !cacheable || engine.Linkage == store.LinkageManagedPython {
 			continue
 		}
 		row := previewRow{key: key, entry: result[i]}
@@ -252,6 +256,11 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			}
 		} else {
 			row.files = append(row.files, previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)})
+		}
+		if ext, ok := entry.Adapter.(*external.Adapter); ok {
+			if dir := ext.ExternalConfig().WorkingDirectory; dir != "" {
+				row.files = append(row.files, previewFile{path: dir, info: previewStat(dir)})
+			}
 		}
 		for _, member := range entry.Workload.Members {
 			f, ok := headers[member.AbsPath]
