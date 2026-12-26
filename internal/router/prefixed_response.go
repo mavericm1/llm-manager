@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultMaxPrefixedJSONBytes     = 4 << 20
+	defaultMaxPrefixedSDJSONBytes   = 64 << 20
 	defaultMaxPrefixedSSEEventBytes = 2 << 20
 )
 
@@ -47,11 +48,15 @@ func (route inferenceRoute) nestedModelKey() string {
 }
 
 func rewritePrefixedResponse(route inferenceRoute, resp *http.Response, publicID string) error {
+	maxJSON := defaultMaxPrefixedJSONBytes
+	if route.api == Txt2Img || route.api == Img2Img {
+		maxJSON = defaultMaxPrefixedSDJSONBytes
+	}
 	return rewritePrefixedResponseWithLimits(
 		route,
 		resp,
 		publicID,
-		defaultMaxPrefixedJSONBytes,
+		maxJSON,
 		defaultMaxPrefixedSSEEventBytes,
 	)
 }
