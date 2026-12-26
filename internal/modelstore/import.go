@@ -255,11 +255,18 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 // source once, hashing while staging on the destination filesystem. Numeric
 // staging names keep nested snapshot paths out of the temporary directory.
 type importStage struct {
+	stores       *store.Manager
 	dir          string
 	origin       string
 	members      []store.FileMember
 	destinations map[string]bool
 	spaceErr     error // insufficient staging space permits verified reuse only
+	copySizes    map[copyMemberSize]bool
+}
+
+type copyMemberSize struct {
+	role, path string
+	size       int64
 }
 
 func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
@@ -272,12 +279,40 @@ func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
 	}
 	dir, err := os.MkdirTemp(root, ".import-stage-*")
 	if errors.Is(err, syscall.ENOSPC) {
-		return &importStage{origin: store.OriginImportCopy, spaceErr: err}, nil
+		return &importStage{stores: m.stores, origin: store.OriginImportCopy, spaceErr: err}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("modelstore: create import staging directory: %w", err)
 	}
-	return &importStage{origin: store.OriginImportCopy, dir: dir}, nil
+	return &importStage{stores: m.stores, origin: store.OriginImportCopy, dir: dir}, nil
+}
+
+// Avoid reading multi-GB sources on a full disk when no managed copy
+// could match. This cheap filter can only rule out reuse. A positive
+// match still requires a full set digest and verification of the copy.
+func (s *importStage) checkCopyCandidate(ctx context.Context, role, rel, src string) error {
+	if s.copySizes == nil {
+		doc, err := s.stores.ModelInventory().Read(ctx)
+		if err != nil {
+			return err
+		}
+		s.copySizes = make(map[copyMemberSize]bool)
+		for _, set := range doc.Sets {
+			if set.Origin == store.OriginImportCopy {
+				for _, mem := range set.Members {
+					s.copySizes[copyMemberSize{mem.Role, mem.RelativePath, mem.Size}] = true
+				}
+			}
+		}
+	}
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !s.copySizes[copyMemberSize{role, rel, fi.Size()}] {
+		return s.spaceErr
+	}
+	return nil
 }
 
 func (s *importStage) cleanup() {
@@ -308,6 +343,11 @@ func (s *importStage) add(ctx context.Context, role, rel, src string) error {
 			// to see whether this is an idempotent reimport.
 			s.spaceErr = err
 			s.cleanup()
+		}
+	}
+	if s.spaceErr != nil {
+		if err := s.checkCopyCandidate(ctx, role, rel, src); err != nil {
+			return err
 		}
 	}
 	if s.origin == store.OriginImportSymlink {

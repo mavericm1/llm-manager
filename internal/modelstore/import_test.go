@@ -419,9 +419,9 @@ func TestLowSpaceReimportRequiresVerifiedCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry := func(alias string) (store.ModelSet, error) {
-		stage := &importStage{origin: store.OriginImportCopy, spaceErr: syscall.ENOSPC}
+		stage := &importStage{stores: ms.stores, origin: store.OriginImportCopy, spaceErr: syscall.ENOSPC}
 		if err := stage.add(t.Context(), "model", "model.gguf", src); err != nil {
-			t.Fatal(err)
+			return store.ModelSet{}, err
 		}
 		return ms.finishImport(t.Context(), stage, "repeat", "gguf", "F32", store.GGUFMetadata{}, []string{alias})
 	}
@@ -437,6 +437,12 @@ func TestLowSpaceReimportRequiresVerifiedCopy(t *testing.T) {
 	}
 	if got, err := ms.Lookup(t.Context(), "intact"); err != nil || got.SetDigest != set.SetDigest {
 		t.Fatalf("alias after reuse: %+v %v", got, err)
+	}
+	// A different relative name cannot have the same identity. Decline
+	// at the stage boundary, before hashing or finalizing the source.
+	stage := &importStage{stores: ms.stores, origin: store.OriginImportCopy, spaceErr: syscall.ENOSPC}
+	if err := stage.add(t.Context(), "model", "different.gguf", src); !errors.Is(err, syscall.ENOSPC) || len(stage.members) != 0 {
+		t.Fatalf("impossible reuse: %+v, err %v", stage.members, err)
 	}
 	base, err := ms.baseDirFor(set)
 	if err != nil {

@@ -21,9 +21,11 @@ where the time goes between accepting a request and delivering a token.
   file. The transfer now rejects that write.
 - **Local storage.** A fresh safetensors copy previously hashed the source
   and then read it again to copy it. GGUF and safetensors now share staging.
-  If staging runs out of space, a repeat import can reuse an existing copy
-  after checking its content against the source. A new set still needs room
-  for all its files.
+  If staging runs out of space, the importer rules out impossible matches
+  using file names, roles and sizes. A repeat import verifies the existing
+  copy before attaching aliases. A new set still needs room for all its
+  files. A directory in place of a managed weight now blocks removal before
+  the inventory changes.
 - **Serving.** A truncated request could reach parsing even when its body
   was shorter than the declared length. The router now fails the read and
   releases the reservation. A managed weight file with changed length is
@@ -59,6 +61,7 @@ nix develop --command go test ./internal/app -run '^$' \
 | `feat/catalog-preflight` | Will this public ID resolve locally and expose my client's required operation? | Uses the router resolver. Live inference and remote capacity need separate tests. |
 | `feat/offline-model-verification` | Did the files survive a backup, move or interrupted disk copy? | Compares against recorded local identity. Does no repairs. |
 | `feat/model-removal-preview` | Which aliases, links and files will I lose? | Reports logical bytes and live leases. Actual removal rechecks ownership. |
+| `feat/router-latency-metrics` | How much time goes to engine startup, admission, the first response bytes and streaming? | Prometheus histograms, JSON and dashboard means. First bytes may be SSE heartbeats. |
 
 ## Next experiments, in order
 
@@ -74,18 +77,18 @@ active SSE stream. The preview names the lost chat route. Preview starts no
 process and changes no state. A failed reload keeps the old catalog and the
 stream finishes. A valid reload affects new requests.
 
-### 2. Explain latency in the units users experience
+### 2. Measure time to the first generated content
 
 [Endpoint metrics](../internal/router/metrics.go) cover total lifetime.
-Record queue wait, cold startup, upstream first response and stream duration
-separately. Use fixed histogram buckets and bounded route names. Keep IDs,
-prompts, tokens and session values out of labels. Distinguish first headers
-from first generated content, especially for SSE heartbeats.
+The timing branch adds transport and scheduling measurements. Follow up
+with an opt-in benchmark client that understands each stream protocol and
+can distinguish a heartbeat, a role change and the first generated content.
+Keep prompt and session data out of labels.
 
-**Acceptance test.** A fake engine delays startup and first content
-independently. Ten simultaneous cold requests count one load and ten
-waits. A canceled stream frees its reservation. A long generation should
-leave the first-content distribution unchanged.
+**Acceptance test.** A fake engine sends an immediate SSE comment, then a
+role event and a delayed text delta. The router records the first write
+while the benchmark records the later text. A long generation should leave
+the first-content distribution unchanged.
 
 ### 3. Rehearse fleet placement without sending prompts
 
