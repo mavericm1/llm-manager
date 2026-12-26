@@ -422,6 +422,62 @@ func TestUnexpectedDisconnectKeepsListeningResident(t *testing.T) {
 	}
 }
 
+func TestLostResidentDuringBufferedResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body string
+		api              NativeAPIs
+	}{
+		{"image", "/sdapi/v1/txt2img", `{"model":"x","prompt":"red"}`, Txt2Img},
+		{"rerank", "/v1/rerank", `{"model":"x","query":"red","documents":["blue","red"],"return_documents":true}`, Rerank},
+		{"alias", "/v1/chat/completions", chatBody("x", false), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			backend := httptest.NewUnstartedServer(nil)
+			backend.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "8192")
+				_, _ = io.WriteString(w, `{"model":"private`)
+				_ = http.NewResponseController(w).Flush()
+				// Break one response, then lose the entire listener.
+				if calls.Add(1) == 2 {
+					_ = backend.Listener.Close()
+				}
+				panic(http.ErrAbortHandler)
+			})
+			backend.Start()
+			defer backend.Close()
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			entry := nativeEntry(t, "x", tc.api)
+			entry.Workload.Options.ParallelSlots = 2
+			if tc.api == Rerank {
+				entry.RankingMode, entry.Workload.Options.Embeddings = true, true
+			}
+			rt, srv := testRouter(t, Config{}, nativeLoader{loader, backend.URL}, entry)
+			primary := entry
+			if tc.api == 0 {
+				primary.PublicID, primary.Workload.PublicModelID = "primary", "primary"
+			}
+			other, err := rt.sched.Acquire(t.Context(), primary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Release()
+			for i, want := range []ModelStatus{StatusReady, StatusFailed} {
+				code, body := nativePost(t, srv, tc.path, tc.body, nil)
+				if code != http.StatusBadGateway || strings.Contains(body, "private") || !strings.Contains(body, "upstream_error") {
+					t.Fatalf("unexpected response: %d %s", code, body)
+				}
+				if got := rt.sched.statusFor(entry); got != want || loader.startCount() != 1 || calls.Load() != int32(i+1) {
+					t.Fatalf("model = %s, want %s, starts = %d, calls = %d", got, want, loader.startCount(), calls.Load())
+				}
+			}
+		})
+	}
+}
+
 func TestLostResidentDuringStream(t *testing.T) {
 	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})

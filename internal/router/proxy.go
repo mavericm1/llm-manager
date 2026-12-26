@@ -308,9 +308,9 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 				return
 			}
 			message, failedToConnect := dest.proxyFailure(err, receivedResponse)
-			if !receivedResponse {
-				dest.checkDisconnect(r.Context(), err)
-			}
+			// A buffered response can lose its connection in ModifyResponse,
+			// after upstream headers but before we send anything to the client.
+			dest.checkDisconnect(r.Context(), err)
 			if dest.worker != nil && !errors.Is(err, context.Canceled) {
 				rt.cluster.drop(dest.worker)
 				if failedToConnect {
