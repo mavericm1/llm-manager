@@ -108,7 +108,7 @@ On the Anthropic routes, send the same router key in exactly one of `Authorizati
 
 ## Monitor and stop
 
-The `llmmgr_router_endpoint_*` series use fixed `endpoint` path labels. The JSON snapshot includes an `endpoints` array. Per-path attempts include authentication and body failures, while the aggregate request counters begin after the bounded body read or after WebSocket handshake input validation. Cumulative duration includes queueing and the full response. Stream counts measure SSE responses and WebSocket sessions started. In-band error events in a successful HTTP stream are opaque to the router.
+The `llmmgr_router_endpoint_*` series use fixed `endpoint` path labels. The JSON snapshot includes an `endpoints` array. Per-path attempts include authentication and body failures, while the aggregate request counters begin after the bounded body read or after WebSocket handshake input validation. Cumulative duration includes queueing and the full response. Stream counts measure SSE responses and WebSocket sessions started. An SSE stream can increment both the stream and failure counters even after HTTP 200. See [how the router detects stream errors](#find-out-where-a-request-spent-its-time).
 
 `llmmgr ps` lists engine instances and `llmmgr logs <instance>` reads a log. Use `llmmgr logs prune --dry-run` to review inactive logs. Check `/metrics` (`llmmgr_router_requests_*`, `llmmgr_router_active_residents`, `llmmgr_router_cold_loads_total`, `llmmgr_router_evictions_total`, and per-device `llmmgr_router_device_*_bytes`) for aggregate activity. Increase `--max-loaded` only when memory capacity permits. Use Ctrl+C or SIGTERM for graceful shutdown.
 
