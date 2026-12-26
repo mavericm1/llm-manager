@@ -123,6 +123,8 @@ entries even for sets reported as `already-present`. Preview aliases with
   length, quant type, layers), aliases, lease status, base dir.
 - `rm <query> --yes` — remove a model set (interactive confirmation without
   `--yes`); shared files (e.g. mmproj referenced by another set) are kept.
+- `rm <query> --dry-run --json` — preview aliases, file actions and logical
+  managed bytes. Check `active` for live leases. Omit `--yes` when previewing.
 
 ## Engine management — `llmmgr engine <sub>`
 

@@ -59,6 +59,107 @@ func otherMemberRefs(doc *store.ModelInventoryDoc, set store.ModelSet) map[strin
 	return siblings.SharedMemberRefCounts()
 }
 
+// RemovalPreview is advisory. Remove always rechecks leases and shared
+// references under its own locks before applying any changes.
+type RemovalPreview struct {
+	SetDigest    string        `json:"set_digest"`
+	Aliases      []string      `json:"aliases,omitempty"`
+	Active       bool          `json:"active"`
+	ManagedBytes int64         `json:"managed_bytes"`
+	Files        []RemovalFile `json:"files"`
+}
+
+type RemovalFile struct {
+	RelativePath string `json:"relative_path"`
+	Action       string `json:"action"`
+}
+
+// inspectRemovalMember validates even shared members, without following the
+// final link. A missing member is allowed so a damaged set can be forgotten.
+func inspectRemovalMember(base, origin string, mem store.FileMember) (os.FileInfo, error) {
+	path, err := managedMemberPath(base, mem.RelativePath)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	linkOnly := origin == store.OriginImportSymlink && mem.SymlinkTarget != ""
+	if !linkOnly && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+		return nil, fmt.Errorf("%q is not a regular file or symlink", mem.RelativePath)
+	}
+	return fi, nil
+}
+
+// PreviewRemoval computes logical file sizes, excluding external targets,
+// shared members and missing files. Stale leases are filtered in memory only.
+func (m *Manager) PreviewRemoval(ctx context.Context, query string) (RemovalPreview, error) {
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	set, err := LookupInDoc(*doc, query)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	base, err := m.baseDirFor(set)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	engines, err := m.stores.EngineInventory().Read(ctx)
+	if err != nil {
+		return RemovalPreview{}, err
+	}
+	if _, err := store.ReconcileStaleLeases(engines); err != nil {
+		return RemovalPreview{}, err
+	}
+	plan := RemovalPreview{SetDigest: set.SetDigest, Aliases: set.Aliases}
+	for _, lease := range engines.Leases {
+		if lease.ModelSetDigest == set.SetDigest {
+			plan.Active = true
+			break
+		}
+	}
+	refs := otherMemberRefs(doc, set)
+	seen := make(map[string]bool)
+	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return RemovalPreview{}, err
+		}
+		fi, err := inspectRemovalMember(base, set.Origin, mem)
+		if err != nil {
+			return RemovalPreview{}, fmt.Errorf("preview removal: %w", err)
+		}
+		// Legacy sets can record one file under more than one role.
+		if seen[mem.RelativePath] {
+			continue
+		}
+		seen[mem.RelativePath] = true
+		file := RemovalFile{RelativePath: mem.RelativePath}
+		switch {
+		case fi == nil && m.hasDefaultLink(set, mem):
+			file.Action = "keep_default_link"
+		case fi == nil:
+			file.Action = "missing"
+		case refs[mem.RelativePath] > 0:
+			file.Action = "keep_shared"
+		case fi.Mode()&os.ModeSymlink != 0:
+			file.Action = "unlink"
+		case set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "":
+			file.Action = "keep_non_link"
+		default:
+			file.Action = "remove"
+			plan.ManagedBytes += fi.Size()
+		}
+		plan.Files = append(plan.Files, file)
+	}
+	return plan, nil
+}
+
 // Remove deletes a model set lease-safely and shared-member-safely
 // (ARCHITECTURE.md §3: "removing one quant cannot remove a projector still
 // referenced by another. Reject removal of active sets"):
@@ -102,20 +203,8 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		return RemoveResult{}, err
 	}
 	for _, mem := range set.Members {
-		path, err := managedMemberPath(absBase, mem.RelativePath)
-		if err != nil {
+		if _, err := inspectRemovalMember(absBase, set.Origin, mem); err != nil {
 			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
-		}
-		fi, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
-		}
-		linkOnly := set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != ""
-		if !linkOnly && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
-			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %q is not a regular file or symlink", query, mem.RelativePath)
 		}
 	}
 
@@ -148,25 +237,31 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	//    files. Import-symlink members: unlink ONLY the managed symlink.
 	result := RemoveResult{Set: removedSet}
 	pruneRoots := []string{absBase}
+	seen := make(map[string]bool, len(removedSet.Members))
 	for _, mem := range removedSet.Members {
+		if seen[mem.RelativePath] {
+			continue
+		}
+		seen[mem.RelativePath] = true
+		path := filepath.Join(absBase, mem.RelativePath)
 		if refCounts[mem.RelativePath] > 0 {
-			// Still referenced by another published set: keep the file.
-			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
+			// Still referenced by another published set: keep the file if present.
+			if _, lerr := os.Lstat(path); lerr == nil {
+				result.KeptSharedFiles = append(result.KeptSharedFiles, path)
+			}
 			continue
 		}
 		if removedSet.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
 			// Never delete the external target — only the managed link.
-			linkPath := filepath.Join(absBase, mem.RelativePath)
-			if fi, lerr := os.Lstat(linkPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-				if rerr := os.Remove(linkPath); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, linkPath, rerr)
+			if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, path, rerr)
 				}
-				result.RemovedFiles = append(result.RemovedFiles, linkPath)
-				pruneRoots = append(pruneRoots, filepath.Dir(linkPath))
+				result.RemovedFiles = append(result.RemovedFiles, path)
+				pruneRoots = append(pruneRoots, filepath.Dir(path))
 			}
 			continue
 		}
-		path := filepath.Join(absBase, mem.RelativePath)
 		rerr := os.Remove(path)
 		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			return result, fmt.Errorf("modelstore: remove %q: delete %s: %w", query, path, rerr)
