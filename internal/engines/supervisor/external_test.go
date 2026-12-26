@@ -128,6 +128,15 @@ func extHelperFixedStatus(args []string, status int, body string) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	})
+	if code := helperIntFlag(args, "failure-exit", 0); code > 0 {
+		// Hold back the process exit until the terminal health response
+		// has reached the supervisor, even on a fast machine.
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		extHelperListen(host, port, mux)
+		<-term
+		os.Exit(code)
+	}
 	extHelperListen(host, port, mux)
 	helperWaitForSignal()
 }
@@ -469,6 +478,34 @@ func TestExternalSupervisorTerminalHealthFailureAbortsPromptly(t *testing.T) {
 	}
 	if leases := readLeases(t, paths); len(leases) != 0 {
 		t.Errorf("leases after terminal health failure = %+v, want none", leases)
+	}
+}
+
+func TestTerminalHealthFailurePreservesChildExit(t *testing.T) {
+	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+		c.HealthPollInterval = 15 * time.Millisecond
+	})
+	cfg := makeExtConfig("terminal-500", config.ExternalHealthConfig{Path: "/readyz"}, "--failure-exit", "17")
+	adapter, w := makeExtAdapterAndWorkload(t, "term-exit", cfg, "ext-term-exit")
+	mustRegister(t, reg, adapter)
+	h, err := sup.Start(t.Context(), w)
+	if h != nil {
+		stopHandle(t, h)
+		t.Fatal("terminal health failure reported as ready")
+	}
+	var failure *StartError
+	if !errors.As(err, &failure) || !strings.Contains(failure.Classified.Summary, "HTTP 500") {
+		t.Fatalf("missing terminal health diagnostic: %v", err)
+	}
+	if failure.Exit == nil || failure.Exit.ExitCode != 17 || failure.Exit.Intentional {
+		t.Fatalf("expected failed child exit 17, got %+v", failure.Exit)
+	}
+	var waitErr *exec.ExitError
+	if !errors.As(failure, &waitErr) || waitErr.ExitCode() != 17 {
+		t.Fatalf("missing underlying wait error: %v", failure.Err)
+	}
+	if len(readLeases(t, paths)) != 0 {
+		t.Error("terminal failure leaked a lease")
 	}
 }
 

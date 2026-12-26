@@ -78,7 +78,7 @@ var (
 // StartError is returned by Start when a spawned child fails before
 // readiness: it wraps the classified adapters.ClassifiedError (parsed from
 // the bounded stderr tail) and the tail itself, plus the observed process
-// exit when one occurred (nil for terminal health failures without exit).
+// exit when one occurred (nil if a terminal probe led to a clean stop).
 type StartError struct {
 	// InstanceID is the supervised instance that failed.
 	InstanceID string
@@ -140,7 +140,7 @@ type Config struct {
 	Store *store.Manager
 	// Registry resolves the workload's adapter by (name, version).
 	Registry *adapters.Registry
-	// StartupTimeout bounds readiness waiting (default 60s).
+	// StartupTimeout bounds readiness waiting and defaults to DefaultStartupTimeout.
 	StartupTimeout time.Duration
 	// HealthPollInterval is the gap between health probes (default 50ms).
 	HealthPollInterval time.Duration
@@ -589,7 +589,7 @@ func (s *Supervisor) startAttempt(
 					s.abortLiveAttempt(child, leaseID)
 					return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err())}
 				}
-				s.abortLiveAttempt(child, leaseID)
+				outcome := s.abortLiveAttempt(child, leaseID)
 				classified := classifyExit(adapter, lw, false)
 				if classified.Class == adapters.ErrClassNone {
 					classified.Class = adapters.ErrClassUnknown
@@ -598,17 +598,22 @@ func (s *Supervisor) startAttempt(
 				if res.Message != "" {
 					classified.Summary += "; last health probe: " + res.Message
 				}
-				return attemptResult{
-					outcome:    attemptFail,
-					classified: classified,
-					err: &StartError{
-						InstanceID: instanceID,
-						Attempt:    attempt,
-						Classified: classified,
-						StderrTail: classified.StderrTail,
-						Err:        res.Err,
-					},
+				failure := &StartError{
+					InstanceID: instanceID,
+					Attempt:    attempt,
+					Classified: classified,
+					StderrTail: classified.StderrTail,
+					Err:        res.Err,
 				}
+				// A crashing engine can break the health connection before
+				// Wait reports its status. Keep both observations even when
+				// the probe wins the select.
+				if outcome.err != nil {
+					exit := buildExitResult(outcome, false, classified)
+					failure.Exit = &exit
+					failure.Err = errors.Join(res.Err, outcome.err)
+				}
+				return attemptResult{outcome: attemptFail, classified: classified, err: failure}
 			}
 		case outcome := <-child.exited:
 			// The child exited before readiness (ARCHITECTURE.md §7 step
@@ -648,12 +653,13 @@ func (s *Supervisor) startAttempt(
 // (cancellation, timeout or terminal health failure): SIGTERM to the process
 // group → grace → SIGKILL, reap, then release the lease. The log writer is
 // closed by the caller (Start closes it on every non-ready outcome).
-func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) {
+func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) exitOutcome {
+	var outcome exitOutcome
 	if child != nil && child.pid > 0 {
 		terminateProcessGroup(child.pid, s.shutdownGrace, child.reaped)
 		// The owner goroutine delivers the terminal outcome before closing
 		// reaped, so this receive never blocks.
-		<-child.exited
+		outcome = <-child.exited
 		if child.watchWorkers && processGroupAlive(child.pid) {
 			terminateProcessGroupUntilGone(child.pid, s.shutdownGrace)
 		}
@@ -661,6 +667,7 @@ func (s *Supervisor) abortLiveAttempt(child *ownedChild, leaseID string) {
 	if leaseID != "" {
 		s.removeLeaseDetached(leaseID)
 	}
+	return outcome
 }
 
 // cleanupDetached returns a bounded context for lease release during aborts
