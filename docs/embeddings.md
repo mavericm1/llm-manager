@@ -77,8 +77,10 @@ revision and executable SHA-256. Dynamic builds also require the matching
 archive or direct recipe install digest. NixOS may patch the loader and
 change the executable digest. A different patched binary or a newly rotated
 release needs its own verification. Unknown builds and legacy installs
-without compatibility records remain ineligible. Verification and
-revocation checks still apply at launch.
+without compatibility records remain ineligible. A known revocation in any
+channel blocks the reviewed package, including when it names the original
+archive or the executable before a loader patch. The manager checks again
+before launching a previously resolved engine.
 
 ## Verify a candidate before updating the records
 

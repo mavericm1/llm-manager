@@ -76,7 +76,14 @@ func TestRegistryVLLMInstall(t *testing.T) {
 	if _, err := in.Install(ctx, a, opts); err != nil || srv.hitCount() != 0 {
 		t.Fatalf("reuse failed: %v", err)
 	}
+	ref, err := in.ResolveExecutable(ctx, rec.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seedStableChannel(ctx, t, in.Stores, []string{comps[1].SHA256}, a)
+	if err := CheckLaunchRevocations(ctx, in.Stores, ref); !errors.Is(err, ErrArtifactRevoked) {
+		t.Fatalf("cached workload with revoked interpreter: %v", err)
+	}
 	if _, err := in.ResolveExecutable(ctx, rec.Digest); !errors.Is(err, ErrArtifactRevoked) {
 		t.Fatalf("revoked interpreter: %v", err)
 	}

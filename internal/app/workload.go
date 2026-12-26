@@ -766,10 +766,6 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 			a.batch.hwFingerprint = bench.HardwareFingerprint(host)
 		}
 	}
-	revoked := make(map[string]bool, len(view.KnownRevokedSHA256))
-	for _, d := range view.KnownRevokedSHA256 {
-		revoked[d] = true
-	}
 
 	family := req.EngineFamily
 	if family == "" {
@@ -810,7 +806,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		Candidates:            view.Artifacts,
 		PreferInstalled:       preferInstalled,
 		AuthorizesNewInstalls: view.AuthorizesNewInstalls,
-		Revoked:               revoked,
+		Revoked:               view.RevokedDigests,
 		Inventory:             *inventory,
 		AllowUpdate:           false, // an index refresh never silently replaces a working engine
 		HostFingerprint:       hwFingerprint,

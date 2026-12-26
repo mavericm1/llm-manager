@@ -158,6 +158,9 @@ type Config struct {
 	Store *store.Manager
 	// Registry resolves the workload's adapter by (name, version).
 	Registry *adapters.Registry
+	// CheckLaunchRevocations rechecks a resolved workload against current
+	// trust state immediately before each spawn, including port retries.
+	CheckLaunchRevocations func(context.Context, *store.Manager, adapters.EngineRef) error
 	// StartupTimeout bounds readiness waiting and defaults to DefaultStartupTimeout.
 	StartupTimeout time.Duration
 	// HealthPollInterval is the gap between health probes (default 50ms).
@@ -208,6 +211,7 @@ type Supervisor struct {
 	healthPollInterval     time.Duration
 	shutdownGrace          time.Duration
 	maxPortRetries         int
+	checkLaunchRevocations func(context.Context, *store.Manager, adapters.EngineRef) error
 	onStateChange          func(adapters.StateEvent)
 
 	mu              sync.Mutex
@@ -226,17 +230,18 @@ func NewSupervisor(cfg Config, opts ...Option) (*Supervisor, error) {
 		return nil, errors.New("supervisor: Config.Paths resolves an empty state/logs directory")
 	}
 	s := &Supervisor{
-		paths:              cfg.Paths,
-		store:              cfg.Store,
-		registry:           cfg.Registry,
-		digestAdapters:     map[string]adapters.Adapter{},
-		startupTimeout:     cfg.StartupTimeout,
-		healthPollInterval: cfg.HealthPollInterval,
-		shutdownGrace:      cfg.ShutdownGrace,
-		maxPortRetries:     cfg.MaxPortRetries,
-		onStateChange:      cfg.OnStateChange,
-		handles:            map[string]*Handle{},
-		startingDigests:    map[string]int{},
+		paths:                  cfg.Paths,
+		store:                  cfg.Store,
+		registry:               cfg.Registry,
+		digestAdapters:         map[string]adapters.Adapter{},
+		startupTimeout:         cfg.StartupTimeout,
+		healthPollInterval:     cfg.HealthPollInterval,
+		shutdownGrace:          cfg.ShutdownGrace,
+		maxPortRetries:         cfg.MaxPortRetries,
+		checkLaunchRevocations: cfg.CheckLaunchRevocations,
+		onStateChange:          cfg.OnStateChange,
+		handles:                map[string]*Handle{},
+		startingDigests:        map[string]int{},
 	}
 	if s.startupTimeout <= 0 {
 		s.startupTimeout = DefaultStartupTimeout
@@ -486,6 +491,11 @@ func (s *Supervisor) startAttempt(
 	cmd.Stderr = lw.StderrWriter()
 
 	watchWorkers := w.Engine.Linkage == store.LinkageManagedPython || w.Engine.Linkage == adapters.LinkageExternal
+	if s.checkLaunchRevocations != nil {
+		if err := s.checkLaunchRevocations(ctx, s.store, w.Engine); err != nil {
+			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: check launch revocations: %w", instanceID, err)}
+		}
+	}
 	child := startChild(cmd, watchWorkers, s.shutdownGrace)
 
 	var startErr error

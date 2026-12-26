@@ -2,7 +2,6 @@ package installer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
+	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -50,7 +51,7 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	}
 	views := make([]InstalledView, 0, len(doc.Installs))
 	for digest, install := range doc.Installs {
-		revoked := install.Revoked(revokedSet)
+		revoked := release.InstallRevoked(install, revokedSet)
 		view := InstalledView{Install: install, Revoked: revoked}
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			view.Active = ptr.ActiveDigest == digest
@@ -434,8 +435,47 @@ func (in *Installer) ResolveExecutable(ctx context.Context, digest string) (adap
 	}, nil
 }
 
-// verifiedInstall loads the install record for digest, verifies it is not
-// revoked (both digests) and that its on-disk executable still hashes to
+// CheckLaunchRevocations rechecks the current registry immediately before
+// spawn. A router can hold a resolved workload across registry refreshes.
+// An external binary is operator-managed, and in-memory supervisors have
+// no persistent trust state.
+func CheckLaunchRevocations(ctx context.Context, stores *store.Manager, engine adapters.EngineRef) error {
+	if stores == nil || engine.Origin == adapters.OriginExternal {
+		return nil
+	}
+	install := store.EngineInstall{
+		Digest:           engine.Digest,
+		ExecutableSHA256: engine.ExecutableSHA256,
+		Origin:           engine.Origin,
+	}
+	// Bootstrap dependencies are kept in the inventory, outside EngineRef.
+	if engine.Linkage == store.LinkageManagedPython {
+		doc, err := stores.EngineInventory().Read(ctx)
+		if err != nil {
+			return fmt.Errorf("installer: read engineInventory before launch: %w", err)
+		}
+		current, ok := doc.Installs[engine.Digest]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrNotInstalled, engine.Digest)
+		}
+		install.PythonInputSHA256 = current.PythonInputSHA256
+	}
+	return checkInstallRevocations(ctx, &index.Client{Stores: stores}, install)
+}
+
+func checkInstallRevocations(ctx context.Context, idx *index.Client, install store.EngineInstall) error {
+	revoked, err := idx.RevokedDigests(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: revocation check: %w", err)
+	}
+	if release.InstallRevoked(install, revoked) {
+		return fmt.Errorf("%w: %s or one of its inputs", ErrArtifactRevoked, install.Digest)
+	}
+	return nil
+}
+
+// verifiedInstall loads the install record for digest, verifies it and
+// its inputs are not revoked and that its on-disk executable still hashes to
 // the recorded executable_sha256. It is the shared gate for Promote, Pin,
 // Rollback and ResolveExecutable.
 func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.EngineInstall, error) {
@@ -443,31 +483,17 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", err)
 	}
-	resolved, install, err := resolveInstalledDigest(doc, digest)
+	_, install, err := resolveInstalledDigest(doc, digest)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
-	revoked, err := in.checkRevokedPair(ctx, append([]string{resolved, install.ExecutableSHA256}, install.PythonInputSHA256...)...)
-	if err != nil {
+	if err := checkInstallRevocations(ctx, in.Index, install); err != nil {
 		return store.EngineInstall{}, err
-	}
-	if revoked {
-		return store.EngineInstall{}, fmt.Errorf("%w: %s (or its executable %s)", ErrArtifactRevoked, resolved, install.ExecutableSHA256)
 	}
 	if err := verifyInstalledExecutable(install); err != nil {
 		return store.EngineInstall{}, err
 	}
 	return install, nil
-}
-
-// checkRevokedPair reports whether any non-empty digest in digests is revoked,
-// reading engineList.json once.
-func (in *Installer) checkRevokedPair(ctx context.Context, digests ...string) (bool, error) {
-	err := in.checkNotRevoked(ctx, digests...)
-	if errors.Is(err, ErrArtifactRevoked) {
-		return true, nil
-	}
-	return false, err
 }
 
 // withinRoot reports (cleaned) whether p lies within root, refusing any

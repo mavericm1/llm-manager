@@ -481,6 +481,33 @@ func TestIsDigestRevokedAcrossChannels(t *testing.T) {
 	}
 }
 
+func TestCandidatesFilterInputsRevokedByOtherChannel(t *testing.T) {
+	client, _ := newTestClient(t)
+	seedChannel(t, client, store.ChannelStable, store.ChannelState{
+		LastSnapshot: 1, Expires: "2027-01-17T00:00:00Z",
+		Artifacts: []store.RegistryArtifact{
+			{Name: "kept", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "good"},
+			{Name: "archive", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "archive"},
+			{Name: "binary", Variant: "cpu", Mode: store.ModePrebuilt, ExecutableSHA256: "binary"},
+			{Name: "companion", Variant: "cpu", Mode: store.ModePrebuilt, Companions: []store.CompanionArchive{{SHA256: "runtime"}}},
+		},
+	})
+	seedChannel(t, client, store.ChannelExperimental, store.ChannelState{
+		LastSnapshot: 2, Expires: "2020-01-01T00:00:00Z",
+		KnownRevokedSHA256: []string{"archive", "binary", "runtime"},
+	})
+	view, err := client.Candidates(t.Context(), store.ChannelStable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.AuthorizesNewInstalls || len(view.Artifacts) != 1 || view.Artifacts[0].Name != "kept" {
+		t.Fatalf("expected just the unrevoked stable artifact, got %+v", view)
+	}
+	if len(readChannelState(t, client, store.ChannelStable).KnownRevokedSHA256) != 0 {
+		t.Fatal("candidate filtering changed persisted channel history")
+	}
+}
+
 type snapshotTransport func(*http.Request) (*http.Response, error)
 
 func (f snapshotTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

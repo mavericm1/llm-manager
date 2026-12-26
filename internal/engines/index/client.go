@@ -219,12 +219,15 @@ type CandidateView struct {
 	Stale bool
 	// AuthorizesNewInstalls is false exactly when the view is stale.
 	AuthorizesNewInstalls bool
-	// Artifacts are the persisted artifacts that survived revocation
-	// filtering (sha256 OR executable_sha256 in known_revoked_sha256).
+	// Artifacts are this channel's surviving artifacts after applying
+	// revocations from every channel to archives, binaries and companions.
 	Artifacts []store.RegistryArtifact
 	// KnownRevokedSHA256 are the channel's persisted known revocations
 	// (preserved across refresh failures).
 	KnownRevokedSHA256 []string
+	// RevokedDigests is the all-channel set for installed engine selection.
+	// It is populated even when this channel has no current snapshot.
+	RevokedDigests map[string]bool
 }
 
 // Candidates reads the persisted engineList.json channel state and returns
@@ -245,6 +248,7 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 		Channel:            channel,
 		Artifacts:          []store.RegistryArtifact{},
 		KnownRevokedSHA256: []string{},
+		RevokedDigests:     revokedDigests(doc),
 		Stale:              true,
 	}
 	if !ok || (ch.LastSnapshot == 0 && ch.LastSHA256 == "") {
@@ -259,15 +263,8 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 		view.Stale = !c.now().Before(expires)
 	}
 	view.AuthorizesNewInstalls = !view.Stale
-	// Filter out ALL revoked digests (archive sha256 OR executable
-	// sha256) across the channel's known revocations — revocations keep
-	// applying to already-listed artifacts (registry-schema.md §8 step 7).
-	revoked := make(map[string]bool, len(ch.KnownRevokedSHA256))
-	for _, d := range ch.KnownRevokedSHA256 {
-		revoked[d] = true
-	}
 	for _, a := range ch.Artifacts {
-		if a.Revoked(revoked) {
+		if a.Revoked(view.RevokedDigests) {
 			continue
 		}
 		view.Artifacts = append(view.Artifacts, a)
@@ -282,6 +279,10 @@ func (c *Client) RevokedDigests(ctx context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("index: read engineList for revocation check: %w", err)
 	}
+	return revokedDigests(doc), nil
+}
+
+func revokedDigests(doc *store.EngineListDoc) map[string]bool {
 	revoked := make(map[string]bool)
 	for _, ch := range doc.Channels {
 		for _, d := range ch.KnownRevokedSHA256 {
@@ -290,7 +291,7 @@ func (c *Client) RevokedDigests(ctx context.Context) (map[string]bool, error) {
 			}
 		}
 	}
-	return revoked, nil
+	return revoked
 }
 
 // IsDigestRevoked reports whether digest appears in known_revoked_sha256

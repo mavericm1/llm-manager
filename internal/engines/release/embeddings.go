@@ -33,13 +33,34 @@ var embeddingBuilds = func() []embeddingBuild {
 	return builds
 }()
 
+func (pin embeddingBuild) matchesPackage(in store.EngineInstall) bool {
+	return in.Digest != "" && (in.Origin == store.OriginRegistry && in.Digest == pin.ArchiveSHA256 ||
+		in.Origin == store.OriginPrebuiltUpstream && in.Digest == pin.RecipeInstallSHA256)
+}
+
+// InstallRevoked checks the inventory digests and the original inputs of
+// reviewed prebuilt packages. Direct recipes have a distinct install digest,
+// and a NixOS loader patch replaces the recorded executable hash. Revocation
+// follows package identity even if a profile does not request embeddings.
+func InstallRevoked(in store.EngineInstall, revoked map[string]bool) bool {
+	if in.Revoked(revoked) {
+		return true
+	}
+	for _, pin := range embeddingBuilds {
+		if pin.matchesPackage(in) && (revoked[pin.ArchiveSHA256] || revoked[pin.ExecutableSHA256]) {
+			return true
+		}
+	}
+	return false
+}
+
 // OfflineEmbeddings is only for installed digests absent from the channel.
 // A listed artifact always uses its signed feature list. Legacy records
 // without host requirements cannot establish that a tested target matches.
 func OfflineEmbeddings(in store.EngineInstall, revoked map[string]bool) bool {
 	c := in.Compatibility
 	if c == nil || c.OS != "linux" || c.Arch != "x86_64" || !slices.Contains(c.Formats, "gguf") ||
-		c.Backend != in.Backend || c.Linkage != in.Linkage || in.Digest == "" || in.Revoked(revoked) ||
+		c.Backend != in.Backend || c.Linkage != in.Linkage || in.Digest == "" || InstallRevoked(in, revoked) ||
 		in.Name != "llama.cpp" || in.Adapter != "llama-server" || in.AdapterVersion != 1 ||
 		in.Executable != "llama-server" || in.Backend != "cpu" || in.ExecutableSHA256 == "" {
 		return false
@@ -55,14 +76,13 @@ func OfflineEmbeddings(in store.EngineInstall, revoked map[string]bool) bool {
 		// Dynamic packages also depend on the bundled libraries. Direct
 		// recipe installs use a digest over the archive AND recipe. NixOS
 		// can change the executable's loader, so verify that build separately.
-		if in.Linkage != store.LinkagePrebuiltUpstream || revoked[pin.ArchiveSHA256] || revoked[pin.ExecutableSHA256] {
+		if in.Linkage != store.LinkagePrebuiltUpstream {
 			continue
 		}
 		if in.ExecutableSHA256 != pin.ExecutableSHA256 && in.ExecutableSHA256 != pin.NixOSExecutableSHA256 {
 			continue
 		}
-		return in.Origin == store.OriginRegistry && in.Digest == pin.ArchiveSHA256 ||
-			in.Origin == store.OriginPrebuiltUpstream && in.Digest == pin.RecipeInstallSHA256
+		return pin.matchesPackage(in)
 	}
 	return false
 }
