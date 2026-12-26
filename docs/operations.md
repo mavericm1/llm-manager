@@ -94,6 +94,8 @@ Check POST paths with `llmmgr catalog list --endpoints` and other operations wit
 
 Router errors use Anthropic JSON on the two Anthropic POST routes and OpenAI JSON on the other inference routes. Status codes include `400` for invalid input or unsupported capabilities, `401` for auth, `404` for unknown models or endpoints, `413` for body limits, `429` for a full queue, `502` for upstream connection failures, `503` for provisioning, capacity or startup failures and `504` for a cold-load timeout (`load_timeout`), a busy parallel slot (`queue_timeout`) or a cluster worker that missed the response header deadline (`upstream_timeout`). Check [delivery before retrying](troubleshooting.md) after `upstream_timeout`. Native HTTP errors retain their status and body except for sanitized SD WebUI errors. Failed engine WebSocket handshakes return 502. See [native API examples](native-apis.md).
 
+JSON inference requests must contain one complete UTF-8 object. On OpenAI routes, malformed JSON returns `400 invalid_body` before model lookup or engine startup. A valid object without a usable top-level `model` string returns `400 missing_model`. An unknown model ID returns `404 model_not_found`.
+
 ## Authentication
 
 Loopback is the default. A non-loopback bind requires a bearer key. The CLI checks `--api-key`, then `LLMMGR_API_KEY`, then the variable named by `router.api_key_env` (default `LLMGR_ROUTER_API_KEY` — note the single `M`; `LLMMGR_ROUTER_API_KEY` is also accepted as a fallback alias when using the default). The final fallback is `router_api_key` in [credentials.toml](configuration.md#credentialstoml). For example, with `LLMMGR_API_KEY` already set in the environment, use:

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // Default body bounds (ARCHITECTURE.md §9: "enforce a configurable request
@@ -233,8 +234,10 @@ var ErrModelMissing = errors.New(`router: request body must carry a top-level st
 func extractModel(body []byte) (modelSpan, error) {
 	i, n := 0, len(body)
 	skipJSONSpace(body, &i)
-	if i >= n || body[i] != '{' {
-		return modelSpan{}, ErrModelMissing
+	// The selector walk stops at the closing brace. Validate the complete
+	// document first, without materializing vision payloads or other fields.
+	if i >= n || body[i] != '{' || !utf8.Valid(body) || !json.Valid(body) {
+		return modelSpan{}, errInvalidFields
 	}
 	i++
 	var found modelSpan

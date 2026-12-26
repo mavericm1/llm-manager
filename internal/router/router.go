@@ -371,10 +371,6 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    and ZERO loader invocation. JSON bodies carry "model" as a
 	//    top-level field; multipart/form-data bodies (OpenAI image
 	//    edits) carry it as a form field.
-	if route.api != 0 && route.api != Transcription && (isMultipartRequest(r) || !json.Valid(body) || len(r.Header.Values("Content-Encoding")) != 0) {
-		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
-		return
-	}
 	var m modelSpan
 	if route.api == Transcription {
 		m.id, err = transcriptionModel(r, body)
@@ -382,8 +378,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			route.writeError(rec, 400, errTypeInvalidRequest, "invalid_body", "", "Expected one model and one file in a multipart transcription request.")
 			return
 		}
+	} else if route.api != 0 && (isMultipartRequest(r) || len(r.Header.Values("Content-Encoding")) != 0) {
+		err = errInvalidFields
 	} else {
 		m, err = extractModelForRequest(r, body)
+	}
+	if errors.Is(err, errInvalidFields) {
+		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
+		return
 	}
 	if err != nil {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest,
