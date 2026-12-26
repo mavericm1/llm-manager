@@ -882,3 +882,34 @@ func TestProgressRotation(t *testing.T) {
 		t.Fatalf("idle row = %q", row)
 	}
 }
+
+func TestHardwareBadgeAccelerators(t *testing.T) {
+	vulkan := func(devices ...hwdetect.VulkanDevice) hwdetect.Snapshot {
+		return hwdetect.Snapshot{Vulkan: hwdetect.VulkanInfo{Available: true, Devices: devices}}
+	}
+	for _, tc := range []struct {
+		name string
+		snap hwdetect.Snapshot
+		want string
+	}{
+		{"integrated", vulkan(hwdetect.VulkanDevice{Name: "Intel Arc", DeviceType: "INTEGRATED_GPU"}), "Intel Arc"},
+		{"physical", vulkan(
+			hwdetect.VulkanDevice{Name: "llvmpipe", DeviceType: "PHYSICAL_DEVICE_TYPE_CPU"},
+			hwdetect.VulkanDevice{Name: "Intel(R) Arc(tm) B390 (PTL)", DeviceType: "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"},
+		), "Intel(R) Arc(tm) B390"},
+		{"software", vulkan(hwdetect.VulkanDevice{Name: "llvmpipe", DeviceType: "CPU"}), "CPU"},
+		{"discrete", vulkan(hwdetect.VulkanDevice{Name: "Radeon", DeviceType: "DISCRETE_GPU"}), "Radeon"},
+		{"metal", hwdetect.Snapshot{Metal: hwdetect.MetalInfo{Available: true, DeviceName: "Apple M4"}}, "Apple M4"},
+		{"rocm", hwdetect.Snapshot{ROCM: hwdetect.ROCmInfo{Available: true, GPUs: []hwdetect.ROCmGPU{{MarketingName: "Radeon 890M"}}}}, "Radeon 890M"},
+		{"sycl", hwdetect.Snapshot{SYCL: hwdetect.SYCLInfo{Available: true, Devices: []hwdetect.SYCLDevice{{Name: "Intel Arc"}}}}, "Intel Arc"},
+		{"cuda", hwdetect.Snapshot{CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{{Name: "small", TotalVRAMBytes: 1 << 30}, {Name: "large", TotalVRAMBytes: 4 << 30}}}}, "large 4.0GiB VRAM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.snap.Memory.TotalBytes = 64 << 30
+			got := hardwareBadge(tc.snap)
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, "64.0GiB RAM") || (tc.name != "cuda" && strings.Contains(got, "VRAM")) {
+				t.Errorf("badge %q, want %q and system RAM", got, tc.want)
+			}
+		})
+	}
+}
