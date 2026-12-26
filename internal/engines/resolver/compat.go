@@ -381,6 +381,9 @@ func checkCUDABackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note st
 // snapshot.
 func checkVulkanBackend(a store.RegistryArtifact, host hwdetect.Snapshot) (note string, ok bool) {
 	if host.Vulkan.Confidence != hwdetect.ConfidenceVerified {
+		if host.Vulkan.ToolMissing {
+			return "Vulkan capability unverified (vulkaninfo not found on PATH). Add vulkan-tools to this shell or use the Nix app wrapper.", false
+		}
 		return "Vulkan capability unverified (vulkaninfo missing, failed or timed out); device availability cannot be confirmed", false
 	}
 	if !host.Vulkan.Available || len(host.Vulkan.Devices) == 0 {

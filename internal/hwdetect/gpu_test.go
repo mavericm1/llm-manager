@@ -298,6 +298,9 @@ func TestProbeVulkanMissingTool(t *testing.T) {
 	runner := newNotFoundRunner()
 	stat := fakeStat("/usr/lib/x86_64-linux-gnu/libvulkan.so.1")
 	info := ProbeVulkan(context.Background(), runner, stat)
+	if !info.ToolMissing {
+		t.Error("missing tool not identified")
+	}
 	if info.Confidence != ConfidenceUnknown {
 		t.Errorf("confidence = %q, want %q", info.Confidence, ConfidenceUnknown)
 	}
