@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -28,6 +29,19 @@ type RemoveResult struct {
 	// PrunedDirs lists empty parent directories pruned up to (but never
 	// including) the models directory.
 	PrunedDirs []string
+}
+
+// managedMemberPath validates the parent before any unlink. The final
+// component may itself be a managed import link pointing outside the store.
+func managedMemberPath(base, rel string) (string, error) {
+	if !fs.ValidPath(rel) || rel == "." {
+		return "", fmt.Errorf("%w: invalid member path %q", config.ErrPathEscape, rel)
+	}
+	path := filepath.Join(base, filepath.FromSlash(rel))
+	if _, err := config.EnsureWithinRoot(base, filepath.Dir(path)); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // Remove deletes a model set lease-safely and shared-member-safely
@@ -66,6 +80,14 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
 	}
 	defer lock.Unlock()
+
+	// Validate every path before changing either inventory. Missing files
+	// are allowed so a damaged installation can still be forgotten.
+	for _, mem := range set.Members {
+		if _, err := managedMemberPath(absBase, mem.RelativePath); err != nil {
+			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+		}
+	}
 
 	// 3. Reconcile stale leases (PID + process start identity), then refuse
 	//    active sets without touching state or disk.
@@ -118,6 +140,7 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, linkPath, rerr)
 				}
 				result.RemovedFiles = append(result.RemovedFiles, linkPath)
+				pruneRoots = append(pruneRoots, filepath.Dir(linkPath))
 			}
 			continue
 		}

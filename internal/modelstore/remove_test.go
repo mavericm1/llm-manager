@@ -333,3 +333,31 @@ func TestLeaseAndRemovalSerialize(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveValidatesNestedMemberBeforeUpdatingInventory(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("nested/model.gguf", readFixture(t))
+	ms, paths := newTestManager(t, srv.URL, nil)
+	set := mustPull(t, ms, "hf:TestOrg/Relocated", PullOptions{})
+	dir, err := paths.ModelDir(set.Org, set.Repo, set.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(dir, "nested")
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(nested, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, nested); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), set.SetDigest); !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := ms.Lookup(t.Context(), set.SetDigest); err != nil {
+		t.Fatalf("inventory changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(moved, "model.gguf")); err != nil {
+		t.Fatalf("relocated member changed: %v", err)
+	}
+}
