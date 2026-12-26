@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
+	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -17,12 +20,14 @@ import (
 // CatalogPreview holds one TUI session's display results. It cannot supply
 // a workload to the router or a launch. Those always use fresh batches.
 type CatalogPreview struct {
-	mu       sync.Mutex
-	paths    config.Paths
-	channel  string
-	registry os.FileInfo
-	rows     map[string]previewRow
-	engines  map[string]previewEngine
+	mu         sync.Mutex
+	paths      config.Paths
+	channel    string
+	registry   os.FileInfo
+	localBench os.FileInfo
+	commBench  os.FileInfo
+	rows       map[string]previewRow
+	engines    map[string]previewEngine
 }
 
 // PreviewEntry contains only what the catalog table and detail view show.
@@ -47,8 +52,30 @@ type previewEngine struct {
 }
 
 type previewFile struct {
-	path string
-	info os.FileInfo
+	path   string
+	info   os.FileInfo
+	header *gguf.Info
+}
+
+// The index exists only during a scan. Only files referenced by a current
+// row survive it. Rows sharing a model or projector share the same header.
+type previewHeaders map[string]previewFile
+
+func (h previewHeaders) read(path string) (gguf.Info, error) {
+	if f, ok := h[path]; ok && f.unchanged() {
+		return *f.header, nil
+	}
+	delete(h, path)
+	file := previewFile{path: path, info: previewStat(path)}
+	meta, err := gguf.ParseFile(path)
+	// Skip unusually long metadata. A display cache must never retain
+	// arbitrary model names or multi-megabyte GGUF strings.
+	if err == nil && len(meta.Architecture)+len(meta.AudioType)+len(meta.AudioGenType)+len(meta.ProjectorType) <= 256 {
+		meta.Name = ""
+		file.header = &meta
+		h[path] = file
+	}
+	return meta, err
 }
 
 func previewStat(path string) os.FileInfo {
@@ -87,7 +114,9 @@ func previewKey(parts ...any) [32]byte {
 }
 
 // A lease change cannot affect provisioning. A different installed engine
-// can affect automatic selection, or an explicit policy that matches it.
+// can affect automatic selection, or an explicit policy that matches it
+// (including retained registry variants whose pointer key carries a version
+// suffix while installs record the base variant).
 func previewPolicy(s *Service, inv *store.EngineInventoryDoc, policy string) [32]byte {
 	if name, ok := config.ParseExternalEnginePolicy(policy); ok {
 		if s.ExternalEnginesConfig == nil {
@@ -95,17 +124,21 @@ func previewPolicy(s *Service, inv *store.EngineInventoryDoc, policy string) [32
 		}
 		return previewKey(policy, s.ExternalEnginesConfig.Engines[name])
 	}
-	family, variant := ParseEnginePolicy(policy)
+	family, _ := ParseEnginePolicy(policy)
 	if family == "auto" {
 		return previewKey(policy, inv.Installs, inv.Pointers)
 	}
 	installs := make(map[string]store.EngineInstall)
-	pointers := make(map[string]store.EnginePointer)
 	for digest, in := range inv.Installs {
-		if in.Name == family && (variant == "" || variant == in.Variant) {
+		if in.Name == family {
 			installs[digest] = in
-			key := in.Name + "/" + in.Variant
-			pointers[key] = inv.Pointers[key]
+		}
+	}
+	pointers := make(map[string]store.EnginePointer)
+	prefix := family + "/"
+	for key, ptr := range inv.Pointers {
+		if strings.HasPrefix(key, prefix) {
+			pointers[key] = ptr
 		}
 	}
 	return previewKey(policy, installs, pointers)
@@ -136,11 +169,25 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 	b.batch.inventory = inv
 	channel := b.ChannelOrDefault()
 	registry := previewStat(b.Paths.EngineListPath())
-	reuse := !force && p.paths == b.Paths && p.channel == channel && samePreviewFile(p.registry, registry)
+	localBench := previewStat(bench.NewStore(b.Paths).RecordsPath())
+	commBench := previewStat(bench.NewCommunityStore(b.Paths).Path())
+	sameSession := !force && p.paths == b.Paths
+	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry)
+	reuseRows := reuseEngines && samePreviewFile(p.localBench, localBench) && samePreviewFile(p.commBench, commBench)
 	// Separate unchanged executables from this scan's new checks. Those
 	// checks can include a failed verification for a previously cached ID.
 	unchanged := make(map[string]previewEngine)
-	if reuse {
+	headers := make(previewHeaders)
+	if sameSession {
+		for _, row := range p.rows {
+			for _, f := range row.files {
+				if f.header != nil {
+					headers[f.path] = f
+				}
+			}
+		}
+	}
+	if reuseEngines {
 		for digest, engine := range p.engines {
 			in, ok := inv.Installs[digest]
 			if ok && engine.install == previewKey(in) && engine.file.unchanged() {
@@ -176,7 +223,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		prev, found := p.rows[m.ID]
 		verifiedEngine, verified := unchanged[prev.engine]
 		cacheable := key != [32]byte{} && policy != [32]byte{}
-		if reuse && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.unchanged() {
+		if reuseRows && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.unchanged() {
 			result[i], rows[m.ID] = prev.entry, prev
 			if prev.engine != "" {
 				engines[prev.engine] = verifiedEngine
@@ -184,7 +231,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			continue
 		}
 
-		entry := b.resolveCatalogSet(ctx, m, set)
+		entry := b.resolveCatalogSet(ctx, m, set, headers.read)
 		if !entry.Provisioned {
 			// Retry failures on the next visit, including missing or repaired files.
 			result[i] = PreviewEntry{ProvisionError: entry.ProvisionError, ModelMismatch: entry.ModelMismatch}
@@ -201,13 +248,17 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			row.engine = engine.Digest
 			if _, exists := engines[row.engine]; !exists {
 				engines[row.engine] = previewEngine{exec: exec, install: previewKey(inv.Installs[row.engine]),
-					file: previewFile{engine.ExecutablePath, previewStat(engine.ExecutablePath)}}
+					file: previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)}}
 			}
 		} else {
-			row.files = append(row.files, previewFile{engine.ExecutablePath, previewStat(engine.ExecutablePath)})
+			row.files = append(row.files, previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)})
 		}
 		for _, member := range entry.Workload.Members {
-			row.files = append(row.files, previewFile{member.AbsPath, previewStat(member.AbsPath)})
+			f, ok := headers[member.AbsPath]
+			if !ok {
+				f = previewFile{path: member.AbsPath, info: previewStat(member.AbsPath)}
+			}
+			row.files = append(row.files, f)
 		}
 		rows[m.ID] = row
 	}
@@ -215,6 +266,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, err
 	}
 	p.paths, p.channel, p.registry = b.Paths, channel, registry
+	p.localBench, p.commBench = localBench, commBench
 	p.rows, p.engines = rows, engines
 	return result, nil
 }

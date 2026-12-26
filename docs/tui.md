@@ -522,8 +522,9 @@ including `auto`, and model settings stay intact.
 | `r` | run the selected entry **pre-filled** (model ref, engine policy, alias and every persisted runtime option) — `F5` refreshes |
 
 The first visit checks provisioning locally without downloading anything.
-The TUI keeps display results for the current catalog in memory. Revisiting
-the tab checks for changes to model files, engine installs, the registry
+The TUI keeps display results for the current catalog in memory. Profiles
+sharing a GGUF file reuse its capability metadata. Revisiting the tab
+checks for changes to model files, engine installs, the registry
 and catalog settings. Press `F5` for a full recheck, including hardware.
 Starting a model and reloading the router run their own verification.
 

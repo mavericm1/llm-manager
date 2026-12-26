@@ -24,6 +24,8 @@ import (
 // catalogState is the catalog tab state.
 type catalogState struct {
 	refreshPending bool
+	refreshForced  bool
+	forcePending   bool
 	// Only the current refresh needs to remember intervening commits.
 	duringRefresh map[string]store.DownloadableModel
 	// One write per ID at a time. An odd number of additional keypresses
@@ -84,15 +86,19 @@ func (m *Model) refreshCatalog() tea.Cmd {
 
 func (m *Model) loadCatalog(force bool) tea.Cmd {
 	m.catalog.duringRefresh = make(map[string]store.DownloadableModel)
+	m.catalog.refreshForced = force
 	svc := m.svc
 	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
 		return svc.listCatalog(ctx, force)
 	}, func(value any, err error) tea.Cmd {
 		saved := m.catalog.duringRefresh
 		m.catalog.duringRefresh = nil
+		m.catalog.refreshForced = false
 		if m.catalog.refreshPending {
+			forceNext := m.catalog.forcePending
 			m.catalog.refreshPending = false
-			return m.refreshCatalog()
+			m.catalog.forcePending = false
+			return m.loadCatalog(forceNext)
 		}
 		if err != nil {
 			m.setStatusErr("catalog: %v", err)
