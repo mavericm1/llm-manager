@@ -43,6 +43,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The embeddings guide installs two recipe files from a reviewed commit.
+          fetch-depth: 0
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v16
@@ -63,7 +66,7 @@ jobs:
         run: |
           nix develop --command bash -euo pipefail -c '
             golangci-lint run
-            CGO_ENABLED=1 go test -race -count=1 ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/supervisor/... ./internal/tui/...
+            CGO_ENABLED=1 go test -race -count=1 ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/{index,installer,supervisor}/... ./internal/tui/...
             python3 -m unittest discover -s build/tests -v
             python3 -m unittest discover -s tests/skills -v
             python3 -m unittest discover -s build/release -v

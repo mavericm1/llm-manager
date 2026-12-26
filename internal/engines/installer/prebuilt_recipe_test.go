@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -19,6 +23,63 @@ import (
 // ---------------------------------------------------------------------------
 
 const prebuiltTestCommit = "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e"
+
+// Exercise the guide against the reviewed recipe bytes even when the
+// working tree's rolling prebuilt-cpu variant points at a newer release.
+func TestEmbeddingsGuideUsesReviewedRecipe(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	data, err := os.ReadFile(filepath.Join(root, "docs", "embeddings.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(data)
+	pin := regexp.MustCompile(`(?m)^\s*pin=([0-9a-f]{40})$`).FindStringSubmatch(guide)
+	if pin == nil || !strings.Contains(guide, "/tree/"+pin[1]+"/recipes/llama.cpp-prebuilt") {
+		t.Fatal("embeddings guide must link to the same commit used by its install instructions")
+	}
+	const recipeDir = "recipes/llama.cpp-prebuilt/"
+	files := []string{"source.toml", "prebuilt-cpu.toml"}
+	for _, file := range files {
+		if !strings.Contains(guide, `git show "$pin:`+recipeDir+file+`" > "$recipe_dir/`+file+`"`) {
+			t.Fatalf("guide no longer extracts %s from the reviewed commit", file)
+		}
+	}
+	if !strings.Contains(guide, `llmmgr engine install-prebuilt "$recipe_dir/prebuilt-cpu.toml" --activate`) {
+		t.Fatal("guide does not install the extracted variant")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
+		t.Skip("source archive has no Git history")
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		path := recipeDir + file
+		raw, err := exec.CommandContext(t.Context(), "git", "-C", root, "show", pin[1]+":"+path).Output()
+		if err != nil {
+			shallow, _ := exec.CommandContext(t.Context(), "git", "-C", root, "rev-parse", "--is-shallow-repository").Output()
+			if strings.TrimSpace(string(shallow)) == "true" {
+				t.Skip("shallow checkout lacks the reviewed recipe")
+			}
+			t.Fatalf("read %s at %s: %v", path, pin[1], err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recipe, err := parsePrebuiltRecipe(filepath.Join(dir, "prebuilt-cpu.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := recipe.artifact
+	digest := PrebuiltRecipeDigest(a.SHA256, recipe.recipeSHA256)
+	inst, _ := testInstaller(t)
+	record, err := inst.commitPrebuiltRecipe(t.Context(), recipe, a, digest, VersionString(a), t.TempDir(), a.ExecutableSHA256, time.Now(), PrebuiltRecipeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !release.OfflineEmbeddings(record, nil) {
+		t.Fatalf("guide produces unreviewed %s installation %s", a.UpstreamVersion, digest)
+	}
+}
 
 // prebuiltFixture is one written recipe directory plus its asset files.
 type prebuiltFixture struct {
