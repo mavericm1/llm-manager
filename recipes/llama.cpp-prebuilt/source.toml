@@ -4,7 +4,7 @@ name = "llama.cpp"
 
 [source]
 repo = "https://github.com/ggml-org/llama.cpp.git"
-commit = "26d4e0308aaf6f47f3e44d93fd4086f0692ee86a"
-upstream_version = "b13714"
+commit = "9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe"
+upstream_version = "b13721"
 submodules = []
 dep = []
