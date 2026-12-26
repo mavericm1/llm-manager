@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -286,5 +288,25 @@ func TestCLIRunExplainCitesLocalBenchmarks(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("explain output lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestOptimizeChecksManagedExecutableBeforeRanking(t *testing.T) {
+	app := newTestApp(t)
+	set := importBenchModel(t, app)
+	in := seedEngineInstall(t, app, writeFakeEngine(t))
+	svc := app.workloads()
+	refs, _, err := svc.OptimizeEngines(t.Context(), "auto", "", set)
+	if err != nil || len(refs) != 1 || refs[0].Digest != in.Digest {
+		t.Fatalf("valid install: %v %v", refs, err)
+	}
+	if err := os.Remove(filepath.Join(in.InstallDir, in.Executable)); err != nil {
+		t.Fatal(err)
+	}
+	if refs, _, err := svc.OptimizeEngines(t.Context(), in.Name, "", set); err == nil || len(refs) > 0 {
+		t.Fatalf("missing executable qualified: %v %v", refs, err)
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "skip engine") {
+		t.Fatalf("no skip reason: %s", app.Stderr)
 	}
 }
