@@ -206,6 +206,52 @@ func (previewCPURunner) Run(_ context.Context, name string, _ ...string) ([]byte
 	return nil, nil, os.ErrNotExist
 }
 
+func TestCatalogPreviewRechecksPackageProvenance(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	svc.Prober.Runner = previewCPURunner{}
+	path := b.activate(t, "b10")
+	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		for digest, in := range doc.Installs {
+			in.Linkage = store.LinkagePrebuiltUpstream
+			doc.Installs[digest] = in
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stores.EngineList().Update(t.Context(), func(doc *store.EngineListDoc) error {
+		doc.Channels[store.ChannelExperimental] = store.ChannelState{KnownRevokedSHA256: []string{strings.Repeat("f", 64)}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var preview CatalogPreview
+	check := func(want bool) {
+		t.Helper()
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil || len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want {
+			t.Fatalf("want both rows provisioned=%t, got %+v, %v", want, rows, err)
+		}
+	}
+	check(true)
+	check(true)
+	if b.verifications != 1 {
+		t.Fatalf("checked the same engine %d times with unchanged inputs", b.verifications)
+	}
+	for _, name := range []string{installer.NixOSCompatFileName, installer.RegistryCompanionsName} {
+		// A newly present but damaged optional record invalidates both rows.
+		record := filepath.Join(filepath.Dir(path), name)
+		if err := os.WriteFile(record, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+	}
+}
+
 func TestCatalogPreviewRechecksManagedPythonRuntime(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	svc.Prober.ReadFile, svc.Prober.Runner = os.ReadFile, previewCPURunner{}
