@@ -450,6 +450,33 @@ func TestEngineStartClientGuidance(t *testing.T) {
 	}
 }
 
+func TestMemoryErrorOffloadHint(t *testing.T) {
+	t.Parallel()
+	all, few, cpu := -1, 8, 0
+	for _, tc := range []struct {
+		engine string
+		layers *int
+		want   bool
+	}{
+		{"llama.cpp", &all, true},
+		{"llama.cpp", &few, false},
+		{"llama.cpp", &cpu, false},
+		{"llama.cpp", nil, false},
+		{"other", &all, false},
+	} {
+		entry := nativeEntry(t, "model", Messages)
+		entry.Workload.Engine.Name = tc.engine
+		entry.Workload.Options.GPULayers = tc.layers
+		boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: adapters.ErrClassInsufficientMemory}}
+		w := httptest.NewRecorder()
+		inferenceRoutes[0].writeAcquireError(w, entry, boom)
+		message := decodeError(t, w.Body.Bytes()).Error.Message
+		if strings.Contains(message, "gpu-layers") != tc.want || !strings.Contains(message, "ran out of memory") {
+			t.Errorf("%s: want offload hint %v, got %q", tc.engine, tc.want, message)
+		}
+	}
+}
+
 func TestCatalogClusterDigestIsolatesMemberMutations(t *testing.T) {
 	t.Parallel()
 	w := newTestWorkload(t, "model", "model")
