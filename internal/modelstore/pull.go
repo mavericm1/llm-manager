@@ -573,6 +573,7 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 	// bounded concurrency honored from config.Download.Concurrent. When
 	// multiple shards are queued, check aggregate free space up front so
 	// concurrent workers cannot collectively overcommit the filesystem.
+	downloaded := make(map[string]os.FileInfo, len(missing))
 	if len(missing) > 0 {
 		if len(missing) > 1 && missingBytes > 0 {
 			if serr := download.CheckDiskSpace(dests[missing[0]], missingBytes); serr != nil {
@@ -653,6 +654,9 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 					}
 					mu.Lock()
 					states[i] = memberState{sha256: res.SHA256, size: res.Size}
+					if mem.Role != aliases.RoleCompanion && res.PromotedFile != nil {
+						downloaded[mem.RelativePath] = res.PromotedFile
+					}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseComplete,
@@ -769,7 +773,7 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 	}
 	if existing, ok := doc.Sets[setDigest]; ok {
 		if existing.BaseDir != set.BaseDir {
-			if err := m.discardDuplicate(doc, set, plan, missing); err != nil {
+			if err := m.discardDuplicate(doc, set, downloaded); err != nil {
 				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: clean up duplicate: %w", input, err)
 			}
 		}

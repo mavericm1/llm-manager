@@ -975,6 +975,41 @@ func TestUnpinnedSizeProgress(t *testing.T) {
 	}
 }
 
+func TestDownloadRejectsReplacementDuringVerification(t *testing.T) {
+	content := testPayload(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+	dest := filepath.Join(t.TempDir(), "weights")
+	partial := dest + ".partial"
+	replaced := false
+	_, err := newTestClient().Download(t.Context(), Request{
+		URLs: []string{srv.URL}, DestPath: dest, ExpectedSHA256: hexSHA256(content),
+		OnProgress: func(ev ProgressEvent) {
+			if ev.Phase != PhaseVerifying || replaced {
+				return
+			}
+			replaced = true
+			if err := os.Rename(partial, partial+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(partial, []byte("replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	})
+	if !replaced || err == nil {
+		t.Fatalf("download accepted a swapped partial: replaced=%v, err=%v", replaced, err)
+	}
+	if data, err := os.ReadFile(partial); err != nil || string(data) != "replacement" {
+		t.Fatalf("replacement was moved or discarded: %q %v", data, err)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination was written: %v", err)
+	}
+}
+
 func TestDownloadRecoverAfterInterruptedVerification(t *testing.T) {
 	content := testPayload(t)
 	var hits atomic.Int32

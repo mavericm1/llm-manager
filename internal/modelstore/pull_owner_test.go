@@ -1,6 +1,7 @@
 package modelstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -64,6 +65,51 @@ func TestPullReusesOnlyVerifiedOwner(t *testing.T) {
 	}
 	if set := mustPull(t, ms, ref, PullOptions{}); set.Origin != store.OriginHub {
 		t.Fatalf("pull after removal failed to publish the Hub copy: %+v", set)
+	}
+}
+
+func TestPullLateDuplicateKeepsChangedDownload(t *testing.T) {
+	for _, change := range []string{"replace", "edit"} {
+		t.Run(change, func(t *testing.T) {
+			hub, srv := newMockHub(t)
+			data := readFixture(t)
+			hub.addFile("model.gguf", data)
+			hub.addFile("dflash/a.gguf", buildSyntheticGGUF(t, "dflash", 1, nil))
+			ms, _ := newTestManager(t, srv.URL, nil)
+			owner := mustPull(t, ms, "hf:TestOrg/First", PullOptions{})
+			// Requesting a companion defers deduplication until after transfer.
+			// Change the destination on the first completion callback, before
+			// Download has even returned to the model store.
+			replacement := append(bytes.Clone(data), 42)
+			var path string
+			var changeErr error
+			got := mustPull(t, ms, "hf:TestOrg/Other", PullOptions{
+				Companions: []string{"dflash/a.gguf"},
+				OnProgress: func(p PullProgress) {
+					if path != "" || p.Phase != PullPhaseComplete || p.RelativePath != "model.gguf" {
+						return
+					}
+					path = p.DestPath
+					if change == "replace" {
+						// Even an identical replacement belongs to someone else.
+						replacement = data
+						changeErr = os.Rename(path, path+".orig")
+					}
+					if changeErr == nil {
+						changeErr = os.WriteFile(path, replacement, 0600)
+					}
+				},
+			})
+			if path == "" || changeErr != nil {
+				t.Fatalf("changing download %q: %v", path, changeErr)
+			}
+			if got.BaseDir != owner.BaseDir {
+				t.Fatalf("expected original owner, got %s", got.BaseDir)
+			}
+			if contents, err := os.ReadFile(path); err != nil || !bytes.Equal(contents, replacement) {
+				t.Fatalf("duplicate cleanup damaged changed file %q: %v", path, err)
+			}
+		})
 	}
 }
 

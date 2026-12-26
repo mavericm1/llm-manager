@@ -88,27 +88,26 @@ func (m *Manager) reusePullOwner(ctx context.Context, candidate store.ModelSet) 
 // discardDuplicate runs under the requested revision and digest locks.
 // Remove only new, unreferenced model files from this transfer. Files
 // already present before the pull and optional companions stay in place.
-func (m *Manager) discardDuplicate(doc *store.ModelInventoryDoc, set store.ModelSet, plan aliases.MemberPlan, downloaded []int) error {
+func (m *Manager) discardDuplicate(doc *store.ModelInventoryDoc, set store.ModelSet, downloaded map[string]os.FileInfo) error {
 	base, err := m.baseDirFor(set)
 	if err != nil {
 		return err
 	}
 	refs := otherMemberRefs(doc, set)
 	var roots []string
-	for _, i := range downloaded {
-		mem := plan.Members[i]
-		if mem.Role == aliases.RoleCompanion || refs[mem.RelativePath] != 0 {
+	for rel, original := range downloaded {
+		if refs[rel] != 0 {
 			continue
 		}
-		path, fi, err := statManagedFile(base, mem.RelativePath)
+		path, fi, err := statManagedFile(base, rel)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("unexpected file type at %q", path)
+		if !sameFileVersion(original, fi) {
+			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
