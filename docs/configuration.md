@@ -49,7 +49,7 @@ channel = "stable"
 registry_url = "https://mavericm1.github.io/llm-manager/registry/v1"
 
 [download]
-hf_endpoint = "https://huggingface.co"
+# hf_endpoint = "https://huggingface.co"  # Set only to override HF_ENDPOINT.
 token_env = "HF_TOKEN"
 concurrent = 4
 
@@ -154,7 +154,7 @@ Validate changes with `llmmgr engine external validate` and inspect dry-run comm
 | Variable | Purpose |
 | --- | --- |
 | `HF_TOKEN` | Hugging Face bearer token for gated repos (variable name configurable via `download.token_env`) |
-| `HF_ENDPOINT` | Override Hugging Face Hub base URL when `download.hf_endpoint` is not set explicitly |
+| `HF_ENDPOINT` | HTTPS Hub mirror for search, quant listings and pulls. An explicit `download.hf_endpoint` wins, even when it names the public Hub. Clear the field in the TUI to use the environment again. An invalid mirror produces an error. |
 | `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → `router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY` → `credentials.toml`) |
 | `LLMMGR_CLUSTER_TOKEN` | Shared registration secret, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key path or inline key (same as `--pubkey`) |

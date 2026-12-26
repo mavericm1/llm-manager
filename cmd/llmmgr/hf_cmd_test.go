@@ -32,6 +32,26 @@ func newHFTestApp(t *testing.T, srvURL string) *App {
 	return app
 }
 
+func TestHubMirrorPrecedence(t *testing.T) {
+	t.Setenv(aliases.EnvHFEndpoint, "https://mirror.example/hub/")
+	app := newTestApp(t)
+	hub, err := app.hfHubClient()
+	if err != nil || hub.BaseURL != "https://mirror.example/hub" {
+		t.Fatalf("missing environment mirror: hub=%v, err=%v", hub != nil, err)
+	}
+	app.Config.Download.HFEndpoint = aliases.DefaultHubBaseURL
+	if err := config.SaveConfig(app.Paths.ConfigFile(), app.Config); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.loadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	hub, err = app.hfHubClient()
+	if err != nil || hub.BaseURL != aliases.DefaultHubBaseURL {
+		t.Fatalf("explicit endpoint must win even when it matches the default: %v", err)
+	}
+}
+
 // TestSearchTableAndJSON verifies the search table and --json output
 // against a local Hub fixture.
 func TestSearchTableAndJSON(t *testing.T) {

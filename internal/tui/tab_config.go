@@ -7,11 +7,13 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
@@ -252,7 +254,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 		f.fields = append(f.fields,
 			newTextField("engine.channel", cfg.Engine.Channel, "registry channel: stable or experimental"),
 			newTextField("engine.registry_url", cfg.Engine.RegistryURL, "registry base URL"),
-			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "Hugging Face endpoint"),
+			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "HTTPS Hub endpoint (empty uses HF_ENDPOINT, then huggingface.co)"),
 			newTextField("download.token_env", cfg.Download.TokenEnv, "environment variable holding the HF token"),
 			newTextField("download.concurrent", fmt.Sprintf("%d", cfg.Download.Concurrent), "concurrent file transfers"),
 		)
@@ -418,7 +420,14 @@ func (m *Model) viewConfig() string {
 	fmt.Fprintf(&b, "  router.placement_policy:          %s\n", optPolicyVal(cfg.Router.PlacementPolicy))
 	fmt.Fprintf(&b, "  engine.channel:                   %s\n", cfg.Engine.Channel)
 	fmt.Fprintf(&b, "  engine.registry_url:              %s\n", cfg.Engine.RegistryURL)
-	fmt.Fprintf(&b, "  download.hf_endpoint:             %s\n", cfg.Download.HFEndpoint)
+	endpoint := cfg.Download.HFEndpoint
+	if endpoint == "" {
+		endpoint = aliases.DefaultHubBaseURL
+		if os.Getenv(aliases.EnvHFEndpoint) != "" {
+			endpoint = "from " + aliases.EnvHFEndpoint
+		}
+	}
+	fmt.Fprintf(&b, "  download.hf_endpoint:             %s\n", endpoint)
 	fmt.Fprintf(&b, "  download.token_env:               %s\n", cfg.Download.TokenEnv)
 	fmt.Fprintf(&b, "  download.concurrent:              %d\n\n", cfg.Download.Concurrent)
 

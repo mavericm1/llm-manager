@@ -32,6 +32,31 @@ func newDownloadsTestModel(t *testing.T) *Model {
 	return m
 }
 
+func TestHubMirrorSurvivesUnrelatedSettingsSave(t *testing.T) {
+	t.Setenv(aliases.EnvHFEndpoint, "https://mirror.example")
+	m := newDownloadsTestModel(t)
+	cfg := m.svc.GetConfig()
+	cfg.Download.Concurrent = 2
+	if err := m.svc.SaveConfig(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.svc.ReloadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := m.svc.HubClient()
+	if err != nil || hub.BaseURL != "https://mirror.example" {
+		t.Fatalf("missing mirror after save: %v", err)
+	}
+	if view := m.viewConfig(); !strings.Contains(view, "from HF_ENDPOINT") || strings.Contains(view, "mirror.example") {
+		t.Fatal("config should identify the environment override without printing its value")
+	}
+	t.Setenv(aliases.EnvHFEndpoint, "")
+	hub, err = m.svc.HubClient()
+	if err != nil || hub.BaseURL != aliases.DefaultHubBaseURL {
+		t.Fatalf("environment override persisted to disk: %v", err)
+	}
+}
+
 func TestTabFromNameDownloads(t *testing.T) {
 	tab, ok := TabFromName("downloads")
 	if !ok || tab != TabHub || !TabWantsDownloadsView("downloads") {
