@@ -53,6 +53,24 @@ of three linkage classes — `fully-static`, `driver-dependent` and
 Option-1 amendment: a bundled `.so` tree resolved inside the immutable
 package root plus an allowlisted host base).
 
+## GPU memory for llamAmpere vision
+
+On `llamAmpere/prebuilt-cuda12-sm86` version `v0.9.3.2-r1`, the engine can
+keep a vision projector on the GPU with only 512 MiB free. This can leave
+too little space to process the prompt, even when text worked before the
+first image.
+
+For this managed build, llmmgr sets `LLAMA_VISION_DYNAMIC_CACHE=0`
+when a model has a projector. The engine can still encode on the GPU
+and releases the projector after each image. Raising the free memory
+threshold alone leaves a [lower threshold between images in a single
+prompt](https://github.com/JakeATX/llamAmpere/blob/de00bc7d9717437a80b850c9714fe3659a1e0a1f/tools/server/server-context.cpp#L4054-L4063).
+
+Reloading the projector can make subsequent images slower. On a GPU with
+enough spare memory, add `--mmproj-dynamic` to the profile's `extra_args`
+to use the engine's own cache policy. Explicit settings that disable
+dynamic mode or projector offload also take precedence.
+
 ## vLLM
 
 Use a local Hugging Face safetensors directory with model configuration, tokenizer and weights. Chat also requires a chat template. Choose a model that fits in the selected device’s memory and works without remote Python code. Run `llmmgr engine recipes --no-sync` for the embedded catalog. The example uses CUDA. Substitute the variant for your platform from the table above.
