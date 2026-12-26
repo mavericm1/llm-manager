@@ -158,3 +158,57 @@ func TestLatencyMetricsJSON(t *testing.T) {
 		t.Fatalf("unexpected samples: %+v, loads %+v", ep, snap.ColdLoad)
 	}
 }
+
+func TestMetricsSSEErrorAfterSuccessHeader(t *testing.T) {
+	const path = "/v1/chat/completions"
+	const prefix = ": heartbeat\r\n\r\ndata: {\"choices\":[]}\n\n"
+	const failure = "data: {\"error\":{\"code\":503,\"message\":\"server is shutting down\",\"type\":\"unavailable_error\"}}\n\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		_, _ = io.WriteString(w, prefix)
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, failure)
+	}))
+	defer upstream.Close()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, srv := testRouter(t, Config{}, nativeLoader{loader, upstream.URL}, nativeEntry(t, "x", AllNativeAPIs))
+	code, body := nativePost(t, srv, path, `{"model":"x","stream":true,"messages":[]}`, nil)
+	if code != 200 || body != prefix+failure {
+		t.Fatalf("stream changed: %d %q", code, body)
+	}
+	snap := waitMetrics(t, rt, "finished stream", func(s MetricsSnapshot) bool { return s.RequestsSucceeded+s.RequestsFailed == 1 })
+	ep := endpointTiming(t, snap, path)
+	if snap.RequestsFailed != 1 || ep.Errors != 1 || ep.Canceled != 0 || ep.Streams != 1 || ep.Stream == nil || ep.Stream.Count != 1 {
+		t.Fatalf("succeeded %d failed %d endpoint %+v", snap.RequestsSucceeded, snap.RequestsFailed, ep)
+	}
+}
+
+func TestStreamOutcomeBoundaries(t *testing.T) {
+	large := strings.Repeat("x", maxOutcomeEvent*2)
+	for _, tc := range []struct {
+		name, body string
+		failed     bool
+	}{
+		{"delta", "data: {\"choices\":[{\"delta\":{\"error\":true,\"content\":\"response.failed\"}}],\"error\":null}\n\ndata: [DONE]\n\n", false},
+		{"heartbeat", ": event: error\n\nevent: error\n\ndata: {}\n\n", false},
+		{"multiline", "data: {\r\ndata:  \"error\":{}\r\ndata: }\r\n\r\n", true},
+		{"response", "data: {\"type\":\"response.failed\"}\n\n", true},
+		{"escaped", "data: {\"err\\u006fr\":{\"code\":503}}\n\n", true},
+		{"native", "event: error\rdata: {}\r\r", true},
+		{"malformed", "data: {\"error\":\n\n", false},
+		{"large", "data: " + large + "\n\ndata: [DONE]\n\n", false},
+		{"recover", "data: " + large + "\n\ndata: {\"error\":{}}\n\n", true},
+		{"named large", "event: error\ndata: " + large + "\n\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s streamOutcome
+			b := []byte(tc.body)
+			for i := range b {
+				s.observe(b[i : i+1])
+			}
+			if s.failed != tc.failed || len(s.line) > maxOutcomeEvent || len(s.data) > maxOutcomeEvent {
+				t.Fatalf("failure=%t, line=%d data=%d", s.failed, len(s.line), len(s.data))
+			}
+		})
+	}
+}

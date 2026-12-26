@@ -138,6 +138,14 @@ to the first generated token must inspect the stream itself.
 When a master forwards a request, the worker records local admission and
 startup. Avoid counting both hops as independent client requests.
 
+An HTTP 200 stream can still fail. The router counts explicit SSE
+`error` and `response.failed` events, matching JSON event types and
+non-null top-level JSON `error` fields as failures. The stream timing
+still includes these responses. The router examines uncompressed events
+with a 16 KiB limit on line and joined data inspection. Clients should
+check their protocol’s completion marker too. A clean close alone cannot
+confirm that generation finished.
+
 This PromQL query estimates the 95th percentile of time to the first body
 write for each route over five minutes.
 
