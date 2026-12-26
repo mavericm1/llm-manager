@@ -48,6 +48,44 @@ func TestRemoveSharedMember(t *testing.T) {
 		}
 	}
 
+	// Even a shared member must pass the same path and type checks as
+	// actual removal before the preview can promise to keep it.
+	if err := os.Rename(mmPath, mmPath+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := ms.PreviewRemoval(ctx, setA.SetDigest)
+	if err != nil || missing.ManagedBytes != int64(len(q4)) || len(missing.Files) != 2 {
+		t.Fatalf("preview with missing projector: %+v, %v", missing, err)
+	}
+	for _, file := range missing.Files {
+		if file.RelativePath == filepath.Base(mmPath) && file.Action != "missing" {
+			t.Errorf("missing shared projector: %+v", file)
+		}
+	}
+	if err := os.Mkdir(mmPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.PreviewRemoval(ctx, setA.SetDigest); err == nil {
+		t.Error("preview accepted a directory in place of the shared projector")
+	}
+	if _, err := ms.Remove(ctx, setA.SetDigest); err == nil {
+		t.Fatal("removal accepted a directory in place of the shared projector")
+	}
+	if sets, err := ms.List(ctx); err != nil || len(sets) != 2 {
+		t.Fatalf("inventory changed after failed removal: %d sets, %v", len(sets), err)
+	}
+	for _, path := range []string{q4Path, q8Path} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("weight file after failed removal: %v", err)
+		}
+	}
+	if err := os.Remove(mmPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(mmPath+".saved", mmPath); err != nil {
+		t.Fatal(err)
+	}
+
 	plan, err := ms.PreviewRemoval(ctx, setA.SetDigest)
 	if err != nil || plan.Active || plan.ManagedBytes != int64(len(q4)) || len(plan.Files) != 2 {
 		t.Fatalf("preview of shared set: %+v, %v", plan, err)

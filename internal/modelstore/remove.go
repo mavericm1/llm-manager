@@ -74,6 +74,27 @@ type RemovalFile struct {
 	Action       string `json:"action"`
 }
 
+// inspectRemovalMember validates even shared members, without following the
+// final link. A missing member is allowed so a damaged set can be forgotten.
+func inspectRemovalMember(base, origin string, mem store.FileMember) (os.FileInfo, error) {
+	path, err := managedMemberPath(base, mem.RelativePath)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	linkOnly := origin == store.OriginImportSymlink && mem.SymlinkTarget != ""
+	if !linkOnly && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+		return nil, fmt.Errorf("%q is not a regular file or symlink", mem.RelativePath)
+	}
+	return fi, nil
+}
+
 // PreviewRemoval computes logical file sizes, excluding external targets,
 // shared members and missing files. Stale leases are filtered in memory only.
 func (m *Manager) PreviewRemoval(ctx context.Context, query string) (RemovalPreview, error) {
@@ -106,33 +127,28 @@ func (m *Manager) PreviewRemoval(ctx context.Context, query string) (RemovalPrev
 	refs := otherMemberRefs(doc, set)
 	seen := make(map[string]bool)
 	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return RemovalPreview{}, err
+		}
+		fi, err := inspectRemovalMember(base, set.Origin, mem)
+		if err != nil {
+			return RemovalPreview{}, fmt.Errorf("preview removal: %w", err)
+		}
 		// Legacy sets can record one file under more than one role.
 		if seen[mem.RelativePath] {
 			continue
 		}
 		seen[mem.RelativePath] = true
-		if err := ctx.Err(); err != nil {
-			return RemovalPreview{}, err
-		}
-		path, err := managedMemberPath(base, mem.RelativePath)
-		if err != nil {
-			return RemovalPreview{}, err
-		}
 		file := RemovalFile{RelativePath: mem.RelativePath}
-		fi, err := os.Lstat(path)
 		switch {
+		case fi == nil:
+			file.Action = "missing"
 		case refs[mem.RelativePath] > 0:
 			file.Action = "keep_shared"
-		case errors.Is(err, os.ErrNotExist):
-			file.Action = "missing"
-		case err != nil:
-			return RemovalPreview{}, fmt.Errorf("preview removal: %w", err)
 		case fi.Mode()&os.ModeSymlink != 0:
 			file.Action = "unlink"
 		case set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "":
 			file.Action = "keep_non_link"
-		case !fi.Mode().IsRegular():
-			return RemovalPreview{}, fmt.Errorf("preview removal: %q is not a regular file", mem.RelativePath)
 		default:
 			file.Action = "remove"
 			plan.ManagedBytes += fi.Size()
@@ -185,20 +201,8 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 		return RemoveResult{}, err
 	}
 	for _, mem := range set.Members {
-		path, err := managedMemberPath(absBase, mem.RelativePath)
-		if err != nil {
+		if _, err := inspectRemovalMember(absBase, set.Origin, mem); err != nil {
 			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
-		}
-		fi, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
-		}
-		linkOnly := set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != ""
-		if !linkOnly && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
-			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %q is not a regular file or symlink", query, mem.RelativePath)
 		}
 	}
 

@@ -53,8 +53,10 @@ Stop active runs first. `llmmgr rm <ref>` prompts before removing the selected s
 Run `llmmgr rm demo --dry-run` before deleting a set. The preview lists its
 aliases and each file action. `remove` counts the logical size of an owned
 file. `unlink` leaves the external target intact. `keep_shared` identifies
-members another set still needs. Missing members and regular files found in
-place of expected links contribute zero bytes.
+members another set still needs. `missing` marks an absent member and
+`keep_non_link` marks a replacement found in place of an expected link.
+Both contribute zero bytes. Preview and removal both reject a directory
+in place of a managed weight or projector file, even when it is shared.
 
 For scripts, use `llmmgr rm demo --dry-run --json`. A successful preview
 returns exit 0 even when `active` is true and removal is blocked.
