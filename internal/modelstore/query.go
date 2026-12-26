@@ -367,14 +367,18 @@ func (m *Manager) InspectMembers(set store.ModelSet) (string, []InspectMember, e
 			SHA256:        mem.SHA256,
 			SymlinkTarget: mem.SymlinkTarget,
 		}
-		probePath := filepath.Join(absBase, mem.RelativePath)
+		var fi os.FileInfo
+		var serr error
 		if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
 			im.AbsPath = mem.SymlinkTarget
-			probePath = mem.SymlinkTarget
+			fi, serr = os.Stat(im.AbsPath)
 		} else {
-			im.AbsPath = probePath
+			im.AbsPath, fi, serr = statManagedFile(absBase, mem.RelativePath)
+			if errors.Is(serr, config.ErrPathEscape) {
+				return "", nil, serr
+			}
 		}
-		if fi, serr := os.Stat(probePath); serr == nil && fi.Mode().IsRegular() {
+		if serr == nil && fi.Mode().IsRegular() {
 			im.Exists = true
 			if fi.Size() != mem.Size {
 				im.Status = InspectStatusMismatch
@@ -492,14 +496,7 @@ func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem
 	if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
 		return m.validateSymlinkTarget(ctx, mem)
 	}
-	abs := filepath.Join(absBase, mem.RelativePath)
-	abs, err := config.EnsureWithinRoot(absBase, abs)
-	if err != nil {
-		return "", fmt.Errorf("path escape: %w", err)
-	}
-	// Stat follows symlinks; EnsureWithinRoot above already rejected any
-	// path whose resolved form escapes the base directory.
-	fi, err := os.Stat(abs)
+	abs, fi, err := statManagedFile(absBase, mem.RelativePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("%w: %s", ErrMemberMissing, abs)

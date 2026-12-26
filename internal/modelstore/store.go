@@ -190,6 +190,20 @@ func managedDirectory(root, rel string) (string, error) {
 	return dir, nil
 }
 
+// statManagedFile shares the same path rules across inspection, launch,
+// pinned pulls and copy reuse. Only explicit link imports may follow links.
+func statManagedFile(base, rel string) (string, os.FileInfo, error) {
+	path, err := managedMemberPath(base, rel)
+	if err != nil {
+		return "", nil, err
+	}
+	fi, err := os.Lstat(path)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return path, nil, fmt.Errorf("%w: managed file %q is a symlink", config.ErrPathEscape, rel)
+	}
+	return path, fi, err
+}
+
 // hashFileCtx SHA-256 hashes the ENTIRE regular file at path with a 256 KiB
 // read buffer while checking ctx cancellation between chunks.
 func hashFileCtx(ctx context.Context, path string) (string, int64, error) {

@@ -533,11 +533,7 @@ func (m *Manager) checkExistingCopy(ctx context.Context, set store.ModelSet) err
 		return err
 	}
 	for _, mem := range set.Members {
-		path, err := managedMemberPath(base, mem.RelativePath)
-		if err != nil {
-			return err
-		}
-		fi, err := os.Lstat(path)
+		path, fi, err := statManagedFile(base, mem.RelativePath)
 		if err != nil {
 			return fmt.Errorf("modelstore: check existing copy: %w", err)
 		}

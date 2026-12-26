@@ -782,11 +782,10 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 		return store.ModelSet{}, false, nil
 	}
 	for _, mem := range match.Members {
-		path, err := config.SafeJoin(absBase, strings.Split(mem.RelativePath, "/")...)
-		if err != nil {
+		path, fi, err := statManagedFile(absBase, mem.RelativePath)
+		if errors.Is(err, config.ErrPathEscape) {
 			return store.ModelSet{}, false, err
 		}
-		fi, err := os.Lstat(path)
 		if err != nil || !fi.Mode().IsRegular() || fi.Size() != mem.Size {
 			return store.ModelSet{}, false, nil
 		}

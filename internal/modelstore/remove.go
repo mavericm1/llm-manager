@@ -69,12 +69,6 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	if err != nil {
 		return RemoveResult{}, err
 	}
-	// Resolve the base directory BEFORE touching any state: an invalid base
-	// directory must not half-remove the set.
-	absBase, err := m.baseDirFor(set)
-	if err != nil {
-		return RemoveResult{}, err
-	}
 
 	// 2. Per-model flock; released on EVERY exit path.
 	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(set.Org, set.Repo, set.Revision))
@@ -85,9 +79,24 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 
 	// Validate every path before changing either inventory. Missing files
 	// are allowed so a damaged installation can still be forgotten.
+	absBase, err := m.baseDirFor(set)
+	if err != nil {
+		return RemoveResult{}, err
+	}
 	for _, mem := range set.Members {
-		if _, err := managedMemberPath(absBase, mem.RelativePath); err != nil {
+		path, err := managedMemberPath(absBase, mem.RelativePath)
+		if err != nil {
 			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+		}
+		fi, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %w", query, err)
+		}
+		if !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 && set.Origin != store.OriginImportSymlink {
+			return RemoveResult{}, fmt.Errorf("modelstore: remove %q: %q is not a regular file or symlink", query, mem.RelativePath)
 		}
 	}
 

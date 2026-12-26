@@ -728,3 +728,38 @@ func TestPinnedReuseRejectsRedirectedMember(t *testing.T) {
 		t.Fatalf("reuse=%v err=%v", ok, err)
 	}
 }
+
+func TestManagedReadsRejectInTreeRedirection(t *testing.T) {
+	for _, kind := range []string{"file", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			hub, srv := newMockHub(t)
+			hub.addFile("nested/model.gguf", readFixture(t))
+			ms, _ := newTestManager(t, srv.URL, nil)
+			ref := "hf:TestOrg/Pinned@" + hub.commit
+			set := mustPull(t, ms, ref, PullOptions{})
+			base, err := ms.baseDirFor(set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := filepath.Join(base, "nested")
+			if kind == "file" {
+				src = filepath.Join(src, "model.gguf")
+			}
+			if err := os.Rename(src, src+".other"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(src+".other", src); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := ms.reusePinnedSet(t.Context(), ref, PullOptions{}); ok || !errors.Is(err, config.ErrPathEscape) {
+				t.Errorf("pinned reuse=%v err=%v", ok, err)
+			}
+			if _, err := ms.ResolveMembers(t.Context(), set); !errors.Is(err, config.ErrPathEscape) {
+				t.Errorf("launch: %v", err)
+			}
+			if _, _, err := ms.InspectMembers(set); !errors.Is(err, config.ErrPathEscape) {
+				t.Errorf("inspect: %v", err)
+			}
+		})
+	}
+}
