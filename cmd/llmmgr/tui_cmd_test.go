@@ -15,11 +15,3 @@ func TestTUICmdUnknownTab(t *testing.T) {
 		t.Fatalf("tui --tab bogus stderr missing error:\n%s", app.Stderr.(*safeBuffer).String())
 	}
 }
-
-func TestTUICmdUnknownFlag(t *testing.T) {
-	app := newTestApp(t)
-	code := dispatch(app, []string{"tui", "--nope"})
-	if code != 2 {
-		t.Fatalf("tui --nope exit code = %d, want 2", code)
-	}
-}

@@ -160,30 +160,75 @@ func TestValidateHeaderAbsurdLength(t *testing.T) {
 
 func TestValidateFileHeaderNotSmallerThanFile(t *testing.T) {
 	t.Parallel()
-	// headerLen == fileSize (no payload) and headerLen > fileSize.
+	// Valid tensor JSON with a 0-byte payload ([0, 0]) so that if the
+	// no-payload size check did not fire, parseHeader would accept it.
+	validHeader := `{"w":{"dtype":"F32","shape":[0],"data_offsets":[0,0]}}`
 	dir := t.TempDir()
-	for name, headerLen := range map[string]uint64{"equal": 10, "greater": 100} {
-		headerJSON := strings.Repeat("{}", int(headerLen))
-		var out bytes.Buffer
-		var lenBuf [8]byte
-		binary.LittleEndian.PutUint64(lenBuf[:], headerLen)
-		out.Write(lenBuf[:])
-		out.WriteString(headerJSON)
-		path := filepath.Join(dir, "model-"+name+".safetensors")
-		if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-		if _, err := ValidateFile(path); !errors.Is(err, ErrInvalidHeader) {
-			t.Errorf("ValidateFile(headerLen %s fileSize) = %v, want ErrInvalidHeader", name, err)
-		}
+
+	cases := []struct {
+		name      string
+		headerLen uint64
+		body      string
+	}{
+		{
+			name:      "no payload (8+headerLen == fileSize)",
+			headerLen: uint64(len(validHeader)),
+			body:      validHeader,
+		},
+		{
+			name:      "header exceeds remaining bytes (fileSize-8 < headerLen < fileSize)",
+			headerLen: uint64(len(validHeader)),
+			body:      validHeader[:len(validHeader)-4],
+		},
+		{
+			name:      "headerLen == fileSize",
+			headerLen: uint64(8 + len(validHeader)),
+			body:      validHeader,
+		},
+		{
+			name:      "headerLen > fileSize",
+			headerLen: uint64(8 + len(validHeader) + 100),
+			body:      validHeader,
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			var lenBuf [8]byte
+			binary.LittleEndian.PutUint64(lenBuf[:], tc.headerLen)
+			out.Write(lenBuf[:])
+			out.WriteString(tc.body)
+			path := filepath.Join(dir, "model-"+string(rune('a'+i))+".safetensors")
+			if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			_, err := ValidateFile(path)
+			if !errors.Is(err, ErrInvalidHeader) {
+				t.Fatalf("ValidateFile(%s) = %v, want ErrInvalidHeader", tc.name, err)
+			}
+			if !strings.Contains(err.Error(), "not smaller than the file size") || !strings.Contains(err.Error(), "no payload") {
+				t.Errorf("ValidateFile(%s) error = %v, want file-size/no-payload error", tc.name, err)
+			}
+			// Contrast with stream-mode ValidateHeader, which permits a valid
+			// 0-byte-tensor stream even though ValidateFile enforces a non-empty payload.
+			if i == 0 {
+				if _, herr := ValidateHeader(bytes.NewReader(out.Bytes())); herr != nil {
+					t.Errorf("ValidateHeader(no-payload 0-byte tensor) = %v, want nil", herr)
+				}
+			}
+		})
 	}
 	// A file smaller than the 8-byte length prefix.
 	tiny := filepath.Join(dir, "tiny.safetensors")
 	if err := os.WriteFile(tiny, []byte{1, 2, 3}, 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if _, err := ValidateFile(tiny); !errors.Is(err, ErrInvalidHeader) {
-		t.Errorf("ValidateFile(tiny) = %v, want ErrInvalidHeader", err)
+	_, err := ValidateFile(tiny)
+	if !errors.Is(err, ErrInvalidHeader) {
+		t.Fatalf("ValidateFile(tiny) = %v, want ErrInvalidHeader", err)
+	}
+	if !strings.Contains(err.Error(), "too small for an 8-byte header length") {
+		t.Errorf("ValidateFile(tiny) error = %v, want too-small-for-8-byte-length error", err)
 	}
 }
 

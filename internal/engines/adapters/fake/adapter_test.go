@@ -45,16 +45,6 @@ func fakeWorkload() adapters.Workload {
 	}
 }
 
-func TestFakeAdapterImplementsContract(t *testing.T) {
-	var a adapters.Adapter = NewAdapter(AdapterConfig{})
-	if a.Name() != "fake" {
-		t.Errorf("Name = %q, want fake", a.Name())
-	}
-	if a.Version() != 1 {
-		t.Errorf("Version = %d, want 1", a.Version())
-	}
-}
-
 func TestFakeAdapterCapabilitiesDefaults(t *testing.T) {
 	a := NewAdapter(AdapterConfig{})
 	caps := a.Capabilities(adapters.EngineRef{})

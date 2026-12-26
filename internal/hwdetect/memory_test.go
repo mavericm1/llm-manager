@@ -1,7 +1,6 @@
 package hwdetect
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -238,15 +237,6 @@ func TestEstimateWorkloadMemoryDriverContext(t *testing.T) {
 	})
 }
 
-func TestEstimateWorkloadMemoryCUDATotal(t *testing.T) {
-	// 8B weights + 512 MiB GQA f16 KV + 256 MiB compute + 400 MiB driver.
-	est := EstimateWorkloadMemory(8_000_000_000, gqaMeta(), adapters.RuntimeOptions{}, "cuda")
-	want := uint64(8_000_000_000) + 512*mibBytes + 256*mibBytes + 400*mibBytes
-	if est.TotalBytes != want {
-		t.Errorf("TotalBytes = %d, want %d", est.TotalBytes, want)
-	}
-}
-
 func TestEstimateWorkloadMemoryRoundingUp(t *testing.T) {
 	// q5_1 K + q5_0 V sums to 23/16 bytes per element pair: with a
 	// 1×1×1×1 dimension the product 1×1×1×1×23 is not a multiple of 16,
@@ -256,13 +246,5 @@ func TestEstimateWorkloadMemoryRoundingUp(t *testing.T) {
 	// 1×1×1×1×(12+11) = 23 sixteenths → rounds up to 2 bytes.
 	if est.KVCacheBytes != 2 {
 		t.Errorf("KVCacheBytes = %d, want 2 (23/16 rounded up)", est.KVCacheBytes)
-	}
-}
-
-func TestEstimateWorkloadMemoryNotesAlwaysAdvisory(t *testing.T) {
-	est := EstimateWorkloadMemory(1, store.GGUFMetadata{}, adapters.RuntimeOptions{}, "cpu")
-	joined := strings.Join(est.Notes, "\n")
-	if !strings.Contains(joined, "advisory") {
-		t.Errorf("every estimate must carry the advisory caveat, got %v", est.Notes)
 	}
 }

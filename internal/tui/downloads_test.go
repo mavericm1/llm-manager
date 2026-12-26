@@ -736,7 +736,9 @@ func TestListExternalDownloadsLiveness(t *testing.T) {
 // refresh requests (e.g. from the periodic tick) are no-ops.
 func TestRefreshDownloadsCoalesces(t *testing.T) {
 	m := newDownloadsTestModel(t)
-	m.downloads.refreshing = true
+	if cmd := m.refreshDownloads(); cmd == nil {
+		t.Fatal("initial refreshDownloads returned nil, want a command")
+	}
 	if cmd := m.refreshDownloads(); cmd != nil {
 		t.Fatal("refreshDownloads during an in-flight rescan returned a command, want nil")
 	}

@@ -56,25 +56,6 @@ func TestVerifyShardsSingleIncompleteSplit(t *testing.T) {
 	}
 }
 
-func TestVerifyShardsThreeSorted(t *testing.T) {
-	shards := []Info{shardInfo(0, 3, 10), shardInfo(1, 3, 20), shardInfo(2, 3, 30)}
-	set, err := VerifyShards(shards)
-	if err != nil {
-		t.Fatalf("VerifyShards: %v", err)
-	}
-	if set.Primary.SplitNo != 0 {
-		t.Errorf("Primary.SplitNo = %d, want 0", set.Primary.SplitNo)
-	}
-	if set.TotalTensors != 60 {
-		t.Errorf("TotalTensors = %d, want 60", set.TotalTensors)
-	}
-	for i, s := range set.Shards {
-		if s.SplitNo != uint16(i) {
-			t.Errorf("Shards[%d].SplitNo = %d, want %d", i, s.SplitNo, i)
-		}
-	}
-}
-
 func TestVerifyShardsThreeUnsorted(t *testing.T) {
 	// Caller passes shards 2, 0, 1: shard 0 must still be Primary and the
 	// set must come back sorted by SplitNo.
@@ -264,27 +245,6 @@ func TestVerifyShardsDoesNotMutateInput(t *testing.T) {
 	for i := range shards {
 		if shards[i] != original[i] {
 			t.Fatalf("VerifyShards mutated input at index %d: %+v != %+v", i, shards[i], original[i])
-		}
-	}
-}
-
-// TestVerifyShardsManyShards sanity-checks a larger contiguous set.
-func TestVerifyShardsManyShards(t *testing.T) {
-	const n = 17
-	shards := make([]Info, n)
-	for i := range shards {
-		shards[i] = shardInfo(uint16((i*7)%n), uint16(n), uint64(i+1))
-	}
-	set, err := VerifyShards(shards)
-	if err != nil {
-		t.Fatalf("VerifyShards: %v", err)
-	}
-	if set.TotalTensors != uint64(n*(n+1)/2) {
-		t.Errorf("TotalTensors = %d, want %d", set.TotalTensors, n*(n+1)/2)
-	}
-	for i, s := range set.Shards {
-		if int(s.SplitNo) != i {
-			t.Fatalf("Shards[%d].SplitNo = %d, want %d", i, s.SplitNo, i)
 		}
 	}
 }

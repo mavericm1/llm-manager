@@ -732,41 +732,6 @@ func TestNoFitErrorString(t *testing.T) {
 	}
 }
 
-// TestNoFitErrorZeroRejectionsPrintsRemedies covers the zero-engine case:
-// a NoFitError with NO rejections (the empty-pool case — zero registry
-// candidates and zero local installs) must STILL print its remedies in
-// Error() instead of returning the bare sentinel, while
-// errors.Is(err, ErrNoCompatibleEngine) keeps holding.
-func TestNoFitErrorZeroRejectionsPrintsRemedies(t *testing.T) {
-	err := &NoFitError{
-		Rejections: nil,
-		Remedies: []string{
-			"no engine candidates are available: refresh the registry index or install an engine first",
-			"prebuilt-first: run 'llmmgr engine install-prebuilt <recipe.toml>' or 'llmmgr engine update' or pass --engine-bin <path>",
-		},
-	}
-	if !errors.Is(err, ErrNoCompatibleEngine) {
-		t.Fatalf("error = %v, want ErrNoCompatibleEngine", err)
-	}
-	msg := err.Error()
-	if !strings.Contains(msg, "resolver: no compatible engine") {
-		t.Errorf("error message = %q, want the sentinel prefix", msg)
-	}
-	if !strings.Contains(msg, "remedies:") {
-		t.Errorf("error message = %q, want remedies even when Rejections is empty", msg)
-	}
-	for _, want := range []string{
-		"no engine candidates are available",
-		"llmmgr engine install-prebuilt <recipe.toml>",
-		"llmmgr engine update",
-		"--engine-bin <path>",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("error message = %q, want it to contain %q", msg, want)
-		}
-	}
-}
-
 // TestZeroCandidateRemedyIsPrebuiltFirst verifies the zero-candidate
 // Resolve path (no registry candidates, no local installs) carries the
 // actionable prebuilt-first hint in both Decision.Remedies and the

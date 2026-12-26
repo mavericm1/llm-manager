@@ -49,16 +49,6 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	if loaded.Download.Concurrent != 7 {
 		t.Errorf("download round-trip mismatch: %+v", loaded.Download)
 	}
-	// The saved document carries no secret values (only env var names).
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "token") && strings.Contains(string(data), "=") {
-		// token_env is an env var NAME, which is allowed; just ensure no
-		// secret-shaped values leaked in.
-		t.Logf("config.toml content:\n%s", data)
-	}
 }
 
 func TestSaveConfigCreatesParentDir(t *testing.T) {

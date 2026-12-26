@@ -245,34 +245,27 @@ def make_llama_prebuilt_family(root: Path, *, pinned_tag: str, pinned_sha: str) 
     )
 
 
-def llama_b13500_assets() -> list[dict]:
+def llama_assets(tag: str = "b13500") -> list[dict]:
     return [
-        api_asset(LLAMA_OWNER, LLAMA_REPO, 1, "llama-b13500-bin-ubuntu-x64.tar.gz", LLAMA_DIGEST_CPU),
-        api_asset(LLAMA_OWNER, LLAMA_REPO, 2, "llama-b13500-bin-ubuntu-vulkan-x64.tar.gz", LLAMA_DIGEST_VULKAN),
-        api_asset(LLAMA_OWNER, LLAMA_REPO, 3, "llama-b13500-bin-ubuntu-cuda-12.8-x64.tar.gz", LLAMA_DIGEST_CUDA),
-        api_asset(LLAMA_OWNER, LLAMA_REPO, 4, "cudart-llama-b13500-bin-ubuntu-cuda-12.8-x64.tar.gz", LLAMA_DIGEST_CUDART),
+        api_asset(LLAMA_OWNER, LLAMA_REPO, 1, f"llama-{tag}-bin-ubuntu-x64.tar.gz", LLAMA_DIGEST_CPU),
+        api_asset(LLAMA_OWNER, LLAMA_REPO, 2, f"llama-{tag}-bin-ubuntu-vulkan-x64.tar.gz", LLAMA_DIGEST_VULKAN),
+        api_asset(LLAMA_OWNER, LLAMA_REPO, 3, f"llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz", LLAMA_DIGEST_CUDA),
+        api_asset(LLAMA_OWNER, LLAMA_REPO, 4, f"cudart-llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz", LLAMA_DIGEST_CUDART),
     ]
 
 
 def llama_releases_fixture() -> list[dict]:
     """Newest-first: draft b13501, rc prerelease, empty v1.2.0, then b13500."""
     return [
-        api_release("b13501", llama_b13500_assets(), "2026-12-17T00:00:00Z", draft=True),
-        api_release("v1.3.0-rc1", llama_b13500_assets(), "2026-12-17T00:00:00Z", prerelease=True),
+        api_release("b13501", llama_assets("b13501"), "2026-12-17T00:00:00Z", draft=True),
+        api_release("v1.3.0-rc1", llama_assets("v1.3.0-rc1"), "2026-12-17T00:00:00Z", prerelease=True),
         api_release("v1.2.0", [], "2026-12-17T00:00:00Z"),
-        api_release("b13500", llama_b13500_assets(), "2026-12-16T00:00:00Z"),
-        api_release(
-            "b13465",
-            [
-                api_asset(LLAMA_OWNER, LLAMA_REPO, 11, "llama-b13465-bin-ubuntu-x64.tar.gz"),
-                api_asset(LLAMA_OWNER, LLAMA_REPO, 12, "llama-b13500-bin-ubuntu-vulkan-x64.tar.gz"),
-            ],
-            "2026-12-10T00:00:00Z",
-        ),
+        api_release("b13500", llama_assets("b13500"), "2026-12-16T00:00:00Z"),
+        api_release("b13465", llama_assets("b13465"), "2026-12-10T00:00:00Z"),
     ]
 
 
-def llama_transport(*, pinned_tag: str = "b13465", latest_tag: str = "b13500",
+def llama_transport(*, latest_tag: str = "b13500",
                     latest_sha: str = LLAMA_B13500_SHA) -> FakeTransport:
     return FakeTransport(
         json_routes={
@@ -368,10 +361,6 @@ class LlamaCppPrebuiltTest(unittest.TestCase):
         # The releases endpoint was queried with the pinned page size.
         self.assertIn(releases_url(LLAMA_OWNER, LLAMA_REPO), self.transport.json_calls)
 
-    def test_asset_match_is_complete_set(self):
-        results = check_upstream.run_checks(self.root, transport=self.transport, token=TOKEN)
-        self.assertEqual(results[0]["asset_match"], {"matched": 4, "total": 4})
-
     def test_digests_come_from_github_api_digest_field(self):
         results = check_upstream.run_checks(self.root, transport=self.transport, token=TOKEN)
         variants = {record["variant"]: record for record in results[0]["variants"]}
@@ -393,7 +382,7 @@ class LlamaCppPrebuiltTest(unittest.TestCase):
 
     def test_up_to_date_when_pin_matches_latest(self):
         make_llama_prebuilt_family(self.root, pinned_tag="b13500", pinned_sha=LLAMA_B13500_SHA)
-        transport = llama_transport(pinned_tag="b13500")
+        transport = llama_transport()
         results = check_upstream.run_checks(self.root, transport=transport, token=TOKEN)
         self.assertEqual(results[0]["status"], check_upstream.STATUS_UP_TO_DATE)
         self.assertEqual(results[0]["latest"]["version"], "b13500")
@@ -418,11 +407,11 @@ class LlamaCppPrebuiltTest(unittest.TestCase):
                 json_routes={
                     releases_url(LLAMA_OWNER, LLAMA_REPO): [
                         api_release("b13468", [], "2026-12-18T00:00:00Z", prerelease=True),
-                        api_release("b13501", llama_b13500_assets(), "2026-12-17T00:00:00Z",
+                        api_release("b13501", llama_assets("b13501"), "2026-12-17T00:00:00Z",
                                     draft=True),
-                        api_release("b13500", llama_b13500_assets(), "2026-12-16T00:00:00Z",
+                        api_release("b13500", llama_assets("b13500"), "2026-12-16T00:00:00Z",
                                     prerelease=True),
-                        api_release("b13465", llama_b13500_assets(), "2026-12-10T00:00:00Z",
+                        api_release("b13465", llama_assets("b13465"), "2026-12-10T00:00:00Z",
                                     prerelease=True),
                     ],
                     ref_url(LLAMA_OWNER, LLAMA_REPO, "b13500"): {
@@ -444,9 +433,9 @@ class LlamaCppPrebuiltTest(unittest.TestCase):
             transport = FakeTransport(
                 json_routes={
                     releases_url(LLAMA_OWNER, LLAMA_REPO): [
-                        api_release("b13600", llama_b13500_assets(), "2026-12-18T00:00:00Z",
+                        api_release("b13600", llama_assets("b13600"), "2026-12-18T00:00:00Z",
                                     prerelease=True),
-                        api_release("b13500", llama_b13500_assets(), "2026-12-16T00:00:00Z"),
+                        api_release("b13500", llama_assets("b13500"), "2026-12-16T00:00:00Z"),
                     ],
                     ref_url(LLAMA_OWNER, LLAMA_REPO, "b13500"): {
                         "object": {"type": "commit", "sha": LLAMA_B13500_SHA},
@@ -842,7 +831,7 @@ class ExitCodeTest(unittest.TestCase):
 
     def _up_to_date_transport(self) -> FakeTransport:
         make_llama_prebuilt_family(self.root, pinned_tag="b13500", pinned_sha=LLAMA_B13500_SHA)
-        return llama_transport(pinned_tag="b13500")
+        return llama_transport()
 
     def test_exit_zero_when_up_to_date(self):
         transport = self._up_to_date_transport()

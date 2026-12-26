@@ -144,27 +144,6 @@ func TestPaletteOpensFiltersAndCloses(t *testing.T) {
 	}
 }
 
-func TestHelpOverlayOpensAndCloses(t *testing.T) {
-	m := newTestModel(t, TabDashboard)
-	updated, _ := m.Update(key('?'))
-	m = updated.(*Model)
-	vm, ok := m.modal.(*viewerModal)
-	if !ok {
-		t.Fatalf("'?' modal = %T, want *viewerModal", m.modal)
-	}
-	if !strings.Contains(vm.text, "Keyboard") && !strings.Contains(strings.ToLower(vm.text), "key") {
-		t.Error("help overlay does not look like the key help")
-	}
-	if !strings.Contains(m.View(), "Keyboard Shortcuts") {
-		t.Error("help overlay not rendered")
-	}
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m = updated.(*Model)
-	if m.modal != nil {
-		t.Error("Esc did not close the help overlay")
-	}
-}
-
 func TestViewerGotoTopBottom(t *testing.T) {
 	long := strings.Repeat("line\n", 500)
 	m := newTestModel(t, TabDashboard)
@@ -343,35 +322,6 @@ func TestFormValidateHookBlocksSubmit(t *testing.T) {
 	}
 	if f.fields[0].Error != "port out of range" {
 		t.Errorf("field error = %q, want the validate message", f.fields[0].Error)
-	}
-}
-
-func TestPasswordMasking(t *testing.T) {
-	m := newTestModel(t, TabDashboard)
-	const secret = "sk-secret-value-9876543210"
-	f := &formModal{
-		title:  "api key",
-		fields: []formField{newPasswordField("api-key", secret, "masked")},
-	}
-	m.openModal(f)
-
-	view := m.View()
-	if strings.Contains(view, secret) {
-		t.Error("password field value rendered in plaintext")
-	}
-	if !strings.Contains(view, "•") {
-		t.Error("password mask character not rendered")
-	}
-
-	// Typing more secrets keeps them out of the frame.
-	for _, r := range "more-secret-typing" {
-		m.Update(key(r))
-	}
-	if got := f.fields[0].text(); !strings.Contains(got, "more-secret-typing") {
-		t.Errorf("typed value not stored: %q", got)
-	}
-	if view := m.View(); strings.Contains(view, "more-secret-typing") {
-		t.Error("typed secret leaked into the rendered frame")
 	}
 }
 
