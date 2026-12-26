@@ -393,7 +393,14 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 
 // Only an explicit refresh asks for another full provisioning check.
 func (m *Model) recheckTab() tea.Cmd {
-	if m.tab == TabCatalog && m.catalog.duringRefresh == nil {
+	if m.tab == TabCatalog {
+		if m.catalog.duringRefresh != nil {
+			if !m.catalog.refreshForced || m.catalog.refreshPending {
+				m.catalog.refreshPending = true
+				m.catalog.forcePending = true
+			}
+			return nil
+		}
 		return m.loadCatalog(true)
 	}
 	return m.refreshTab()

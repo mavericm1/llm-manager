@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -227,5 +228,62 @@ func TestPreviewHeadersRecheckReplacedFilesAndLimitStrings(t *testing.T) {
 	unusual := endpointFixture(t, map[string]any{"general.architecture": strings.Repeat("a", 512)})
 	if _, err := h.read(unusual); err != nil || len(h) != 0 {
 		t.Fatalf("large metadata retained or rejected: %v", err)
+	}
+}
+
+func TestCatalogPreviewInvalidatesRetainedVariantAndBenchmarks(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+
+	// Retained registry variants have policy "<family>/<base>-<ver>" while
+	// EngineInstall.Variant stores "<base>" and EngineInventoryDoc.Pointers
+	// keys the retained variant name.
+	inv, err := b.stores.EngineInventory().Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const retainedPolicy = "llama.cpp/cpu-generic-b10"
+	before := previewPolicy(svc, inv, retainedPolicy)
+	inv.Pointers[retainedPolicy] = store.EnginePointer{ActiveDigest: "deadbeef"}
+	afterPtr := previewPolicy(svc, inv, retainedPolicy)
+	if before == afterPtr {
+		t.Fatal("previewPolicy ignored retained variant pointer change")
+	}
+
+	// Benchmark file creation/updates must invalidate cached rows without
+	// forcing engine binary re-verification or re-parsing unchanged GGUF headers.
+	var preview CatalogPreview
+	if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil {
+		t.Fatal(err)
+	}
+	header := preview.rows["first"].files[0].header
+	if b.idxHits != 1 || b.verifications != 1 || header == nil {
+		t.Fatalf("initial: scans=%d verifications=%d header=%v", b.idxHits, b.verifications, header)
+	}
+	recordsPath := bench.NewStore(b.paths).RecordsPath()
+	if err := os.MkdirAll(filepath.Dir(recordsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordsPath, []byte(`{"schema":1,"records":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil {
+		t.Fatal(err)
+	}
+	if b.idxHits != 2 || b.verifications != 1 || preview.rows["first"].files[0].header != header {
+		t.Fatalf("after local bench update: scans=%d verifications=%d sameHeader=%v", b.idxHits, b.verifications, preview.rows["first"].files[0].header == header)
+	}
+	commPath := bench.NewCommunityStore(b.paths).Path()
+	if err := os.MkdirAll(filepath.Dir(commPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(commPath, []byte(`{"schema":1,"submissions":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil {
+		t.Fatal(err)
+	}
+	if b.idxHits != 3 || b.verifications != 1 || preview.rows["first"].files[0].header != header {
+		t.Fatalf("after community bench update: scans=%d verifications=%d sameHeader=%v", b.idxHits, b.verifications, preview.rows["first"].files[0].header == header)
 	}
 }

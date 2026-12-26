@@ -167,3 +167,25 @@ func TestCatalogToggleDetectsConcurrentPolicyEdit(t *testing.T) {
 		t.Fatalf("concurrent edit was lost: %+v", row)
 	}
 }
+
+func TestCatalogRecheckQueuedDuringCachedRefresh(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	seedCloneSource(t, m)
+	cached := m.refreshCatalog()
+	if cached == nil || m.catalog.refreshForced {
+		t.Fatal("expected non-forced initial catalog refresh")
+	}
+	// Pressing F5 while a non-forced refresh is running must queue a forced follow-up.
+	_, during := m.Update(tea.KeyMsg{Type: tea.KeyF5})
+	if during != nil || !m.catalog.refreshPending || !m.catalog.forcePending {
+		t.Fatalf("expected queued forced recheck, got cmd=%v pending=%v force=%v", during != nil, m.catalog.refreshPending, m.catalog.forcePending)
+	}
+	_, followUp := m.Update(cached())
+	if followUp == nil || !m.catalog.refreshForced || m.catalog.forcePending {
+		t.Fatalf("expected forced follow-up refresh, got cmd=%v forced=%v pendingForce=%v", followUp != nil, m.catalog.refreshForced, m.catalog.forcePending)
+	}
+	_, done := m.Update(followUp())
+	if done != nil || m.catalog.refreshForced || m.catalog.refreshPending || m.catalog.forcePending {
+		t.Fatalf("unexpected remaining refresh state: cmd=%v forced=%v pending=%v forcePending=%v", done != nil, m.catalog.refreshForced, m.catalog.refreshPending, m.catalog.forcePending)
+	}
+}

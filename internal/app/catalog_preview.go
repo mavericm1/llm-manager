@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
+	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/gguf"
@@ -18,12 +20,14 @@ import (
 // CatalogPreview holds one TUI session's display results. It cannot supply
 // a workload to the router or a launch. Those always use fresh batches.
 type CatalogPreview struct {
-	mu       sync.Mutex
-	paths    config.Paths
-	channel  string
-	registry os.FileInfo
-	rows     map[string]previewRow
-	engines  map[string]previewEngine
+	mu         sync.Mutex
+	paths      config.Paths
+	channel    string
+	registry   os.FileInfo
+	localBench os.FileInfo
+	commBench  os.FileInfo
+	rows       map[string]previewRow
+	engines    map[string]previewEngine
 }
 
 // PreviewEntry contains only what the catalog table and detail view show.
@@ -110,7 +114,9 @@ func previewKey(parts ...any) [32]byte {
 }
 
 // A lease change cannot affect provisioning. A different installed engine
-// can affect automatic selection, or an explicit policy that matches it.
+// can affect automatic selection, or an explicit policy that matches it
+// (including retained registry variants whose pointer key carries a version
+// suffix while installs record the base variant).
 func previewPolicy(s *Service, inv *store.EngineInventoryDoc, policy string) [32]byte {
 	if name, ok := config.ParseExternalEnginePolicy(policy); ok {
 		if s.ExternalEnginesConfig == nil {
@@ -118,17 +124,21 @@ func previewPolicy(s *Service, inv *store.EngineInventoryDoc, policy string) [32
 		}
 		return previewKey(policy, s.ExternalEnginesConfig.Engines[name])
 	}
-	family, variant := ParseEnginePolicy(policy)
+	family, _ := ParseEnginePolicy(policy)
 	if family == "auto" {
 		return previewKey(policy, inv.Installs, inv.Pointers)
 	}
 	installs := make(map[string]store.EngineInstall)
-	pointers := make(map[string]store.EnginePointer)
 	for digest, in := range inv.Installs {
-		if in.Name == family && (variant == "" || variant == in.Variant) {
+		if in.Name == family {
 			installs[digest] = in
-			key := in.Name + "/" + in.Variant
-			pointers[key] = inv.Pointers[key]
+		}
+	}
+	pointers := make(map[string]store.EnginePointer)
+	prefix := family + "/"
+	for key, ptr := range inv.Pointers {
+		if strings.HasPrefix(key, prefix) {
+			pointers[key] = ptr
 		}
 	}
 	return previewKey(policy, installs, pointers)
@@ -159,8 +169,11 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 	b.batch.inventory = inv
 	channel := b.ChannelOrDefault()
 	registry := previewStat(b.Paths.EngineListPath())
+	localBench := previewStat(bench.NewStore(b.Paths).RecordsPath())
+	commBench := previewStat(bench.NewCommunityStore(b.Paths).Path())
 	sameSession := !force && p.paths == b.Paths
-	reuse := sameSession && p.channel == channel && samePreviewFile(p.registry, registry)
+	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry)
+	reuseRows := reuseEngines && samePreviewFile(p.localBench, localBench) && samePreviewFile(p.commBench, commBench)
 	// Separate unchanged executables from this scan's new checks. Those
 	// checks can include a failed verification for a previously cached ID.
 	unchanged := make(map[string]previewEngine)
@@ -174,7 +187,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			}
 		}
 	}
-	if reuse {
+	if reuseEngines {
 		for digest, engine := range p.engines {
 			in, ok := inv.Installs[digest]
 			if ok && engine.install == previewKey(in) && engine.file.unchanged() {
@@ -210,7 +223,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		prev, found := p.rows[m.ID]
 		verifiedEngine, verified := unchanged[prev.engine]
 		cacheable := key != [32]byte{} && policy != [32]byte{}
-		if reuse && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.unchanged() {
+		if reuseRows && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.unchanged() {
 			result[i], rows[m.ID] = prev.entry, prev
 			if prev.engine != "" {
 				engines[prev.engine] = verifiedEngine
@@ -253,6 +266,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, err
 	}
 	p.paths, p.channel, p.registry = b.Paths, channel, registry
+	p.localBench, p.commBench = localBench, commBench
 	p.rows, p.engines = rows, engines
 	return result, nil
 }
