@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -46,6 +47,8 @@ func TestExternalSupervisorHelperProcess(t *testing.T) {
 		extHelperReadyzTransitions(args)
 	case "always-loading":
 		extHelperFixedStatus(args, http.StatusServiceUnavailable, "still loading")
+	case "ready-200":
+		extHelperFixedStatus(args, http.StatusOK, "ready")
 	case "terminal-500":
 		_, _ = fmt.Fprintln(os.Stderr, "external-server: fatal: failed to load model weights")
 		extHelperFixedStatus(args, http.StatusInternalServerError, "fatal init error")
@@ -125,20 +128,19 @@ func extHelperFixedStatus(args []string, status int, body string) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+		if length := helperFlag(args, "content-length", ""); length != "" {
+			w.Header().Set("Content-Length", length)
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	})
-	if code := helperIntFlag(args, "failure-exit", 0); code > 0 {
-		// Hold back the process exit until the terminal health response
-		// has reached the supervisor, even on a fast machine.
-		term := make(chan os.Signal, 1)
-		signal.Notify(term, syscall.SIGTERM)
-		extHelperListen(host, port, mux)
-		<-term
-		os.Exit(code)
-	}
+	// Install the signal handler before accepting the first probe. The
+	// supervisor can terminate us immediately after it reads the response.
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
 	extHelperListen(host, port, mux)
-	helperWaitForSignal()
+	<-term
+	os.Exit(helperIntFlag(args, "failure-exit", 0))
 }
 
 func extHelperAddrInUseOnce(args []string) {
@@ -476,6 +478,9 @@ func TestExternalSupervisorTerminalHealthFailureAbortsPromptly(t *testing.T) {
 	if !strings.Contains(startErr.Classified.Summary, "HTTP 500") {
 		t.Errorf("StartError summary = %q, want mention of HTTP 500", startErr.Classified.Summary)
 	}
+	if startErr.Exit != nil {
+		t.Errorf("clean stop after HTTP 500 reported as a crash: %+v", startErr.Exit)
+	}
 	if leases := readLeases(t, paths); len(leases) != 0 {
 		t.Errorf("leases after terminal health failure = %+v, want none", leases)
 	}
@@ -485,7 +490,9 @@ func TestTerminalHealthFailurePreservesChildExit(t *testing.T) {
 	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
 		c.HealthPollInterval = 15 * time.Millisecond
 	})
-	cfg := makeExtConfig("terminal-500", config.ExternalHealthConfig{Path: "/readyz"}, "--failure-exit", "17")
+	// The short body makes the real probe fail before the child reports
+	// its own exit. Both errors must remain available to callers.
+	cfg := makeExtConfig("ready-200", config.ExternalHealthConfig{Path: "/readyz"}, "--content-length", "100", "--failure-exit", "17")
 	adapter, w := makeExtAdapterAndWorkload(t, "term-exit", cfg, "ext-term-exit")
 	mustRegister(t, reg, adapter)
 	h, err := sup.Start(t.Context(), w)
@@ -494,7 +501,7 @@ func TestTerminalHealthFailurePreservesChildExit(t *testing.T) {
 		t.Fatal("terminal health failure reported as ready")
 	}
 	var failure *StartError
-	if !errors.As(err, &failure) || !strings.Contains(failure.Classified.Summary, "HTTP 500") {
+	if !errors.As(err, &failure) || !strings.Contains(failure.Classified.Summary, "read health response") || !errors.Is(failure, io.ErrUnexpectedEOF) {
 		t.Fatalf("missing terminal health diagnostic: %v", err)
 	}
 	if failure.Exit == nil || failure.Exit.ExitCode != 17 || failure.Exit.Intentional {
