@@ -62,7 +62,7 @@ func serveCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 

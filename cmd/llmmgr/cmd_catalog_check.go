@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"slices"
@@ -56,10 +55,7 @@ func catalogCheckCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	id := strings.TrimSpace(fs.Arg(0))
 	route := strings.TrimSpace(*require)

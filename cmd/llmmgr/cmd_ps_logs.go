@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -27,7 +26,7 @@ func psCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	asJSON := fs.Bool("json", false, "print the process leases as a JSON array")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
@@ -102,10 +101,7 @@ func logsCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	tail := fs.Int("tail", 64*1024, "maximum bytes of log to print")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	if *tail <= 0 {
 		return fail(app, fmt.Errorf("--tail must be positive"))
@@ -178,10 +174,7 @@ options:
 		_, _ = fmt.Fprint(app.Stderr, pruneUsage)
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr logs prune: unexpected positional arguments")
@@ -252,10 +245,7 @@ options:
 		_, _ = fmt.Fprint(app.Stderr, rmUsage)
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() < 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr logs rm: at least one log id is required")

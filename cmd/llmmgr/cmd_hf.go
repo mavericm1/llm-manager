@@ -57,7 +57,7 @@ func searchCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr search: exactly one search query is required")
@@ -123,7 +123,7 @@ func quantsCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr quants: exactly one model reference or alias is required")

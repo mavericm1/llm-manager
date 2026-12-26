@@ -42,7 +42,7 @@ func engineExportCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 	if strings.TrimSpace(*output) == "" {
@@ -126,7 +126,7 @@ func engineImportCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, nil, pubkeys)
 	if fs.NArg() != 1 {

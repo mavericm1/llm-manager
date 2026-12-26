@@ -8,6 +8,15 @@ import (
 	"strings"
 )
 
+// flagExitCode maps a flag parsing error after the flag set has printed usage.
+// Help is a successful early exit. Invalid arguments retain status 2.
+func flagExitCode(err error) int {
+	if err == flag.ErrHelp {
+		return 0
+	}
+	return 2
+}
+
 // boolFlag mirrors the flag package's internal interface for boolean flags:
 // a flag value implementing IsBoolFlag() bool true is a bool flag that never
 // consumes the following argument (flag package semantics).
