@@ -41,6 +41,9 @@ where the time goes between accepting a request and delivering a token.
   retry as an early process exit. Each attempt uses its own error tail.
   If the engine exits with an error while the health check fails, the
   startup error retains both the probe diagnostic and the process status.
+  After an abrupt manager exit, Linux can leave a dead child in the
+  process table. Lease reconciliation now checks the state and thread
+  count alongside the start time so the dead child stops blocking removal.
 - **Catalog.** The router and TUI had a batch cache for engine work but
   reloaded model inventory for every ID. With 64 missing IDs and one local
   model on Linux amd64, the median of three 300 ms benchmark runs went
