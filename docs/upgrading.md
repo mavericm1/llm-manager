@@ -37,3 +37,8 @@ does not read `credentials.toml`.
 ## Existing model libraries
 
 Existing imports keep their recorded revisions. New GGUF imports derive the revision from the complete member set. Reimporting an identical set adds requested aliases. This update does not recover a previously overwritten copy or automatically delete untracked files. Check older copies against their source before removing originals.
+
+The first use of a symlinked model after upgrading can take longer. The
+manager discards old verification cache entries and rehashes each target
+of 16 MiB or more once before reusing its checksum. If the target changed,
+restore the original file or import the new content as a separate set.

@@ -1,13 +1,14 @@
 package modelstore
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/config"
-	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // symlinkVerifyCacheThreshold is the size at or above which an
@@ -22,8 +23,9 @@ const symlinkVerifyCacheThreshold = 16 << 20 // 16 MiB
 // symlinkVerifyCacheSchema is the schema version of symlink-verify.json.
 // The file is a DISPOSABLE best-effort cache (never state): any read or
 // parse failure silently falls back to full re-hashing, and any write
-// failure is ignored.
-const symlinkVerifyCacheSchema = 1
+// failure is ignored. Version 1 could pair an earlier digest with a later
+// target's identity. Rebuild those entries from the file contents.
+const symlinkVerifyCacheSchema = 2
 
 // symlinkVerifyCacheFileName is the cache file name under the XDG cache
 // home (<CacheHome>/symlink-verify.json). It NEVER lives under the state
@@ -45,8 +47,8 @@ type symlinkVerifyEntry struct {
 
 // symlinkVerifyCacheDoc is the on-disk shape of <CacheHome>/symlink-verify.json.
 type symlinkVerifyCacheDoc struct {
-	Schema  int                             `json:"schema"`
-	Entries map[string]symlinkVerifyEntry   `json:"entries"`
+	Schema  int                           `json:"schema"`
+	Entries map[string]symlinkVerifyEntry `json:"entries"`
 }
 
 // symlinkCacheMu serializes in-process cache read-modify-write cycles so
@@ -130,13 +132,39 @@ func symlinkCacheEntryFor(target string, fi os.FileInfo, sha string) (symlinkVer
 	}, true
 }
 
-// seedSymlinkCache records verified cache entries for every import-symlink
-// member of a freshly published set (the member digests were computed from
-// the target content moments ago, so the recorded identity is trusted).
-// Best effort: every failure is ignored — the cache only ever saves future
-// re-hash work.
-func (m *Manager) seedSymlinkCache(set store.ModelSet) {
-	if set.Origin != store.OriginImportSymlink {
+// hashSymlinkTarget binds a digest to the open file that supplied the
+// bytes. Reject edits and replacements during the read.
+func hashSymlinkTarget(ctx context.Context, target string) (string, os.FileInfo, error) {
+	f, err := os.Open(target)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = f.Close() }()
+	original, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if !original.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%w: target %q is not a regular file", ErrSymlinkTargetChanged, target)
+	}
+	sha, size, err := hashOpenFileCtx(ctx, f)
+	if err != nil {
+		return "", nil, err
+	}
+	current, err := os.Stat(target)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
+	}
+	if size != original.Size() || !sameFileVersion(original, current) {
+		return "", nil, fmt.Errorf("%w: target %q changed while hashing", ErrSymlinkTargetChanged, target)
+	}
+	return sha, original, nil
+}
+
+// seedSymlinkCache uses only identities captured during hashing. A change
+// after publication will then produce a cache miss on the next launch.
+func (m *Manager) seedSymlinkCache(stage *importStage) {
+	if len(stage.targets) == 0 {
 		return
 	}
 	symlinkCacheMu.Lock()
@@ -144,14 +172,8 @@ func (m *Manager) seedSymlinkCache(set store.ModelSet) {
 	path := m.symlinkCachePath()
 	doc := loadSymlinkCache(path)
 	changed := false
-	for _, mem := range set.Members {
-		if mem.SymlinkTarget == "" {
-			continue
-		}
-		fi, err := os.Stat(mem.SymlinkTarget)
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() != mem.Size {
-			continue
-		}
+	for _, mem := range stage.members {
+		fi := stage.targets[mem.RelativePath]
 		entry, ok := symlinkCacheEntryFor(mem.SymlinkTarget, fi, mem.SHA256)
 		if !ok {
 			continue

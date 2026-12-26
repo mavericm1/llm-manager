@@ -224,6 +224,18 @@ func statManagedFile(base, rel string) (string, os.FileInfo, error) {
 	return path, fi, err
 }
 
+// sameFileVersion checks both replacement and in-place changes. On systems
+// without statIdentity we can still compare the file, size and mtime.
+func sameFileVersion(original, current os.FileInfo) bool {
+	if original == nil || !current.Mode().IsRegular() || !os.SameFile(original, current) ||
+		original.Size() != current.Size() || !original.ModTime().Equal(current.ModTime()) {
+		return false
+	}
+	_, _, _, originalChange, _ := statIdentity(original)
+	_, _, _, currentChange, _ := statIdentity(current)
+	return originalChange == currentChange
+}
+
 // hashFileCtx SHA-256 hashes the ENTIRE regular file at path with a 256 KiB
 // read buffer while checking ctx cancellation between chunks.
 func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
@@ -232,6 +244,10 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
+	return hashOpenFileCtx(ctx, f)
+}
+
+func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
 	h := sha256.New()
 	buf := make([]byte, 256*1024)
 	var total int64

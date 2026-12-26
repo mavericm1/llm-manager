@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // bigSyntheticGGUF builds a synthetic GGUF padded to exactly
@@ -34,6 +37,116 @@ func readVerifyCache(t *testing.T, path string) symlinkVerifyCacheDoc {
 		t.Fatalf("parse symlink verify cache: %v", err)
 	}
 	return doc
+}
+
+func TestImportRejectsChangedSymlinkTarget(t *testing.T) {
+	for _, operation := range []string{"import", "reimport", "reimport with alias"} {
+		t.Run(operation, func(t *testing.T) {
+			data := bigSyntheticGGUF(t)
+			src := filepath.Join(realTempDir(t), "big.gguf")
+			writeFile(t, src, data)
+			ms, _ := newTestManager(t, "", nil)
+			ctx := t.Context()
+			var owner store.ModelSet
+			if operation != "import" {
+				var err error
+				owner, err = ms.Import(ctx, src, ImportOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			stage, err := ms.newImportStage(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stage.cleanup()
+			if err := stage.add(ctx, "model", "big.gguf", src); err != nil {
+				t.Fatal(err)
+			}
+			// The target can change while waiting for the owner's lock.
+			data[len(data)-1] ^= 1
+			if operation != "import" {
+				writeFile(t, src+".new", data)
+				if err := os.Rename(src+".new", src); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, src, data)
+				past := time.Unix(100, 0)
+				if err := os.Chtimes(src, past, past); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var aliases []string
+			if operation == "reimport with alias" {
+				aliases = []string{"new-alias"}
+			}
+			_, err = ms.finishImport(ctx, stage, "big", "gguf", "", owner.Metadata, aliases)
+			if !errors.Is(err, ErrSymlinkTargetChanged) {
+				t.Errorf("changed target accepted: %v", err)
+			}
+			sets, err := ms.List(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if operation == "import" {
+				if len(sets) != 0 {
+					t.Errorf("published changed target: %+v", sets)
+				}
+				return
+			}
+			if len(sets) != 1 || len(sets[0].Aliases) != 0 {
+				t.Errorf("unexpected changes to published owner: %+v", sets)
+			}
+			if _, err := ms.ResolveMembers(ctx, owner); !errors.Is(err, ErrSymlinkTargetChanged) {
+				t.Fatalf("launch trusted a changed target: %v", err)
+			}
+		})
+	}
+}
+
+func TestSymlinkVerifyCacheRejectsReplacementAfterPublication(t *testing.T) {
+	data := bigSyntheticGGUF(t)
+	src := filepath.Join(realTempDir(t), "big.gguf")
+	writeFile(t, src, data)
+	ms, _ := newTestManager(t, "", nil)
+	stage, err := ms.newImportStage(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stage.cleanup()
+	if err := stage.add(t.Context(), "model", "big.gguf", src); err != nil {
+		t.Fatal(err)
+	}
+	set, err := ms.finishImport(t.Context(), stage, "big", "gguf", "", store.GGUFMetadata{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replay a delayed cache write after publication. It must carry the
+	// identity that supplied the digest, even if the target has changed.
+	data[len(data)-1] ^= 1
+	writeFile(t, src+".new", data)
+	if err := os.Rename(src+".new", src); err != nil {
+		t.Fatal(err)
+	}
+	ms.seedSymlinkCache(stage)
+	if _, err := ms.ResolveMembers(t.Context(), set); !errors.Is(err, ErrSymlinkTargetChanged) {
+		t.Fatalf("delayed cache write trusted replacement: %v", err)
+	}
+
+	// Older imports could bind the original digest to a replacement.
+	fi, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := symlinkCacheEntryFor(src, fi, set.Members[0].SHA256)
+	if !ok {
+		t.Fatal("expected a cacheable target")
+	}
+	saveSymlinkCache(ms.symlinkCachePath(), symlinkVerifyCacheDoc{Schema: 1, Entries: map[string]symlinkVerifyEntry{src: entry}})
+	if _, err := ms.ResolveMembers(t.Context(), set); !errors.Is(err, ErrSymlinkTargetChanged) {
+		t.Fatalf("legacy cache bypassed revalidation: %v", err)
+	}
 }
 
 // TestSymlinkVerifyCacheSkipsRehash verifies:
