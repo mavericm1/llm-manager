@@ -171,12 +171,27 @@ client = OpenAI(base_url="http://127.0.0.1:8080/v1",
                 api_key=os.environ["LLMMGR_API_KEY"], max_retries=0)
 history = [{"role": "user", "content": "Name a planet."}]
 first = client.responses.create(model="mymodel", input=history, store=False)
-history.append({"role": "assistant", "content": first.output_text})
+history.append({"type": "message", "role": "assistant", "content": first.output_text})
 history.append({"role": "user", "content": "How many moons does it have?"})
 for event in client.responses.create(model="mymodel", input=history, stream=True, store=False):
     if event.type == "response.output_text.delta":
         print(event.delta, end="", flush=True)
 ```
+
+The example keeps a text-only history. llama.cpp b13721-r1 rejects an
+assistant entry without `"type": "message"` with HTTP 400. Keep tool calls
+and results as separate items if the conversation uses tools.
+
+Two details matter with llama.cpp b13721-r1 and OpenAI Python 3.14.1.
+
+- Use `responses.create(..., stream=True)` as above to read events. The
+  higher-level `responses.stream(...)` helper tries to append to an
+  `output` list that the engine omits from `response.created`.
+- For typed token probabilities, use
+  `chat.completions.create(..., logprobs=True, top_logprobs=2)` and read
+  `choices[0].logprobs.content`. For a raw prompt, `completions.create(..., logprobs=2)`
+  returns the engine's rows in `choices[0].logprobs.model_dump()["content"]`.
+  The SDK's `tokens` and `token_logprobs` fields are empty on this build.
 
 [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) with independent [counting and generation](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/resources/messages/messages.py)
 

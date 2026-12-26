@@ -57,7 +57,14 @@ Separate HTTP tests on the same 4B model supplied a function definition,
 received a native `function_call` or `tool_use`, sent back a fixed test
 result with the returned ID, and received a final answer on each protocol.
 The test client supplied the result. No external tool or service was used.
-Claude Code and the SDK examples have documentation checks only.
+Claude Code has documentation checks only.
+
+On llama.cpp b13721-r1, the [Python SDK examples](native-apis.md#sdks)
+passed locally and through a mesh peer with OpenAI 3.14.1 and Anthropic
+2.3.0. These checks covered a second turn with streamed Responses events,
+Messages and token counting. See the examples for the first event's
+missing `output` field and the raw completion log probability format.
+Both behaviors also reproduced against llama-server directly.
 
 ## Engine-specific limits
 
