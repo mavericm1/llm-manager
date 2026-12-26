@@ -461,23 +461,6 @@ func (m *Model) openDeleteCatalogEntryConfirm(id string) tea.Cmd {
 	})
 }
 
-// toggleCatalogExposedJob flips one catalog entry's router-exposed flag
-// and refreshes both catalog-backed views.
-func (m *Model) toggleCatalogExposedJob(id string) tea.Cmd {
-	svc := m.svc
-	return m.startJob("toggle", func(ctx context.Context, _ jobEmitter) (any, error) {
-		return svc.ToggleCatalogExposed(ctx, id)
-	}, func(value any, err error) tea.Cmd {
-		if err != nil {
-			m.setStatusErr("toggle: %v", err)
-			return nil
-		}
-		exposed, _ := value.(bool)
-		m.setStatus("%s router-exposed: %v", id, exposed)
-		return m.refreshAliasesProfiles()
-	})
-}
-
 // updateProfilesView routes the profiles-view keys.
 func (m *Model) updateProfilesView(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.aliasesProfiles.cursor >= len(m.aliasesProfiles.profiles) {

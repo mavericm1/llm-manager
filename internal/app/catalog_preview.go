@@ -1,0 +1,220 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
+	"github.com/mavericm1/llm-manager/internal/store"
+)
+
+// CatalogPreview holds one TUI session's display results. It cannot supply
+// a workload to the router or a launch. Those always use fresh batches.
+type CatalogPreview struct {
+	mu       sync.Mutex
+	paths    config.Paths
+	channel  string
+	registry os.FileInfo
+	rows     map[string]previewRow
+	engines  map[string]previewEngine
+}
+
+// PreviewEntry contains only what the catalog table and detail view show.
+type PreviewEntry struct {
+	Engine, Version            string
+	Endpoints, Operations      []string
+	Provisioned, ModelMismatch bool
+	ProvisionError             string
+}
+
+type previewRow struct {
+	entry  PreviewEntry
+	key    [32]byte
+	engine string
+	files  []previewFile
+}
+
+type previewEngine struct {
+	exec    cachedExec
+	file    previewFile
+	install [32]byte
+}
+
+type previewFile struct {
+	path string
+	info os.FileInfo
+}
+
+func previewStat(path string) os.FileInfo {
+	info, _ := os.Stat(path)
+	return info
+}
+
+func samePreviewFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime())
+}
+
+func (f previewFile) unchanged() bool {
+	return f.info != nil && samePreviewFile(f.info, previewStat(f.path))
+}
+
+func (r previewRow) unchanged() bool {
+	for _, f := range r.files {
+		if !f.unchanged() {
+			return false
+		}
+	}
+	return true
+}
+
+// Fingerprint only small, JSON-backed settings and inventory records. Never
+// retain model bytes, an adapter, a complete workload or old generations.
+func previewKey(parts ...any) [32]byte {
+	data, err := json.Marshal(parts)
+	if err != nil {
+		return [32]byte{}
+	}
+	return sha256.Sum256(data)
+}
+
+// A lease change cannot affect provisioning. A different installed engine
+// can affect automatic selection, or an explicit policy that matches it.
+func previewPolicy(s *Service, inv *store.EngineInventoryDoc, policy string) [32]byte {
+	if name, ok := config.ParseExternalEnginePolicy(policy); ok {
+		if s.ExternalEnginesConfig == nil {
+			return [32]byte{}
+		}
+		return previewKey(policy, s.ExternalEnginesConfig.Engines[name])
+	}
+	family, variant := ParseEnginePolicy(policy)
+	if family == "auto" {
+		return previewKey(policy, inv.Installs, inv.Pointers)
+	}
+	installs := make(map[string]store.EngineInstall)
+	pointers := make(map[string]store.EnginePointer)
+	for digest, in := range inv.Installs {
+		if in.Name == family && (variant == "" || variant == in.Variant) {
+			installs[digest] = in
+			key := in.Name + "/" + in.Variant
+			pointers[key] = inv.Pointers[key]
+		}
+	}
+	return previewKey(policy, installs, pointers)
+}
+
+// Resolve serializes background display scans. The cache is replaced by the
+// current catalog on each successful pass and discarded on explicit refresh.
+func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *modelstore.Manager, items []store.DownloadableModel, force bool) ([]PreviewEntry, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		p.rows, p.engines = nil, nil
+		return nil, nil
+	}
+	b := svc.withBatch()
+	inv, err := b.Stores().EngineInventory().Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read engine inventory: %w", err)
+	}
+	sets, err := models.Stores().ModelInventory().Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read model inventory: %w", err)
+	}
+	b.batch.inventory = inv
+	channel := b.ChannelOrDefault()
+	registry := previewStat(b.Paths.EngineListPath())
+	reuse := !force && p.paths == b.Paths && p.channel == channel && samePreviewFile(p.registry, registry)
+	// Separate unchanged executables from this scan's new checks. Those
+	// checks can include a failed verification for a previously cached ID.
+	unchanged := make(map[string]previewEngine)
+	if reuse {
+		for digest, engine := range p.engines {
+			in, ok := inv.Installs[digest]
+			if ok && engine.install == previewKey(in) && engine.file.unchanged() {
+				unchanged[digest] = engine
+				b.batch.execByDigest[digest] = engine.exec
+			}
+		}
+	}
+
+	result := make([]PreviewEntry, len(items))
+	rows := make(map[string]previewRow, len(items))
+	engines := make(map[string]previewEngine)
+	policies := make(map[string][32]byte)
+	for i, m := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ref := CatalogModelRef(m)
+		set, lookupErr := modelstore.LookupInDoc(*sets, ref)
+		if lookupErr != nil {
+			result[i].ProvisionError = catalogLookupError(m, ref, lookupErr).ProvisionError
+			continue
+		}
+		// Usage and aliases are irrelevant once the reference has resolved.
+		input := set
+		input.LastUsedAt, input.Aliases = "", nil
+		policy, ok := policies[m.EnginePolicy]
+		if !ok {
+			policy = previewPolicy(b, inv, m.EnginePolicy)
+			policies[m.EnginePolicy] = policy
+		}
+		key := previewKey(ref, input, policy, m.RuntimeOptions)
+		prev, found := p.rows[m.ID]
+		verifiedEngine, verified := unchanged[prev.engine]
+		cacheable := key != [32]byte{} && policy != [32]byte{}
+		if reuse && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.unchanged() {
+			result[i], rows[m.ID] = prev.entry, prev
+			if prev.engine != "" {
+				engines[prev.engine] = verifiedEngine
+			}
+			continue
+		}
+
+		entry := b.resolveCatalogSet(ctx, m, set)
+		if !entry.Provisioned {
+			// Retry failures on the next visit, including missing or repaired files.
+			result[i] = PreviewEntry{ProvisionError: entry.ProvisionError, ModelMismatch: entry.ModelMismatch}
+			continue
+		}
+		engine := entry.Workload.Engine
+		result[i] = PreviewEntry{Provisioned: true, Engine: engine.Name + "/" + engine.Variant,
+			Version: engine.Version, Endpoints: entry.InferenceEndpoints(), Operations: entry.Operations()}
+		if !cacheable {
+			continue
+		}
+		row := previewRow{key: key, entry: result[i]}
+		if exec, managed := b.batch.execByDigest[engine.Digest]; managed && exec.err == nil && engine.Origin != adapters.OriginExternal {
+			row.engine = engine.Digest
+			if _, exists := engines[row.engine]; !exists {
+				engines[row.engine] = previewEngine{exec: exec, install: previewKey(inv.Installs[row.engine]),
+					file: previewFile{engine.ExecutablePath, previewStat(engine.ExecutablePath)}}
+			}
+		} else {
+			row.files = append(row.files, previewFile{engine.ExecutablePath, previewStat(engine.ExecutablePath)})
+		}
+		for _, member := range entry.Workload.Members {
+			row.files = append(row.files, previewFile{member.AbsPath, previewStat(member.AbsPath)})
+		}
+		rows[m.ID] = row
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.paths, p.channel, p.registry = b.Paths, channel, registry
+	p.rows, p.engines = rows, engines
+	return result, nil
+}
