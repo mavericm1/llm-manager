@@ -227,8 +227,8 @@ func serveCommand(app *App, args []string) int {
 	// (router.DefaultHeadroomPercent): UsableBytes is floored to 95% of
 	// the observed capacity so serve never books 100.0% of VRAM/RAM.
 	//
-	// Backends whose VRAM cannot be queried via hwdetect (Vulkan, SYCL,
-	// ROCm without reported VRAM) have no ledger device entries (honest
+	// Backends whose VRAM cannot be queried via hwdetect (including CUDA
+	// with unreported VRAM) have no ledger device entries (honest
 	// absence, never fabricated capacity). When a provisioned catalog entry
 	// targets such a backend, fall back to slot-count scheduling with a
 	// clear warning rather than failing every inference request with 503.

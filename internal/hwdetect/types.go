@@ -182,7 +182,7 @@ type CUDAGPU struct {
 	// SM is the normalized SM target without the dot (e.g. "86", "89",
 	// "90", "100"); empty when compute capability was not reported.
 	SM string `json:"sm"`
-	// TotalVRAMBytes is total device memory in exact bytes.
+	// TotalVRAMBytes is total device memory in exact bytes, or 0 if unreported.
 	TotalVRAMBytes uint64 `json:"total_vram_bytes"`
 	// FreeVRAMBytes is free device memory in exact bytes; meaningful only
 	// when FreeVRAMKnown is true (it is a changing snapshot,
@@ -193,6 +193,19 @@ type CUDAGPU struct {
 	FreeVRAMKnown bool `json:"free_vram_known"`
 	// UUID is the GPU UUID.
 	UUID string `json:"uuid"`
+}
+
+// VRAMBudget is the observed free memory, bounded by a reported total.
+// A measured zero is a real limit. Some unified-memory GPUs report
+// neither value, in which case there is no per-device budget to enforce.
+func (g CUDAGPU) VRAMBudget() (uint64, bool) {
+	if !g.FreeVRAMKnown {
+		return g.TotalVRAMBytes, g.TotalVRAMBytes > 0
+	}
+	if g.TotalVRAMBytes == 0 {
+		return g.FreeVRAMBytes, true
+	}
+	return min(g.FreeVRAMBytes, g.TotalVRAMBytes), true
 }
 
 // CUDAInfo is the NVIDIA GPU / driver capability section.

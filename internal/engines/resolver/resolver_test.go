@@ -653,6 +653,29 @@ func TestFeatureRequirements(t *testing.T) {
 
 // Additional coverage: Vulkan advisory fit and CUDA unknown free VRAM.
 func TestGPUFitAdvisories(t *testing.T) {
+	t.Run("cuda distinguishes unreported VRAM from a full GPU", func(t *testing.T) {
+		host := baseSnapshot()
+		host.CUDA = hwdetectCUDAVerified("Unified GPU", "8.6", "86", 0, 0)
+		check := func(wantUnknown bool) {
+			t.Helper()
+			req := baseRequest(host, smallModel())
+			req.Candidates = []store.RegistryArtifact{baseArtifact("llama.cpp", "cuda12", "cuda")}
+			dec, err := Resolve(req)
+			if err != nil || dec.Selected == nil {
+				t.Fatalf("resolve: %v, %+v", err, dec)
+			}
+			if dec.Selected.Fit == FitFull || containsSub(dec.Selected.Notes, "no compatible GPU VRAM budget") != wantUnknown {
+				t.Fatalf("unknown=%t, fit %s, notes %v", wantUnknown, dec.Selected.Fit, dec.Selected.Notes)
+			}
+		}
+		check(true)
+		host.CUDA.GPUs[0].FreeVRAMKnown = true
+		host.CUDA.GPUs[0].TotalVRAMBytes = 1 << 30
+		check(false)
+		host.CUDA.GPUs[0].FreeVRAMBytes = 24 << 30
+		check(false)
+	})
+
 	t.Run("vulkan fit is uncertain with advisory note", func(t *testing.T) {
 		host := withVulkanDevice(baseSnapshot())
 		req := baseRequest(host, smallModel())

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
 func pendingEntry(t *testing.T, id string) CatalogEntry {
@@ -84,10 +85,12 @@ func TestPendingCatalogAvailability(t *testing.T) {
 }
 
 func TestVerifiedGPUWithoutVRAMSurvivesWarmReload(t *testing.T) {
-	for _, backend := range []string{"vulkan", "sycl", "rocm"} {
+	for _, backend := range []string{"vulkan", "sycl", "rocm", "cuda"} {
 		t.Run(backend, func(t *testing.T) {
 			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
-			cfg := Config{MaxLoaded: 2, Ledger: mustNewLedger(t, testHostRAM(16*testGib))}
+			snap := hwdetect.Snapshot{Memory: hwdetect.MemoryInfo{TotalBytes: 16 * testGib},
+				CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{{Index: 0}}}}
+			cfg := Config{MaxLoaded: 2, Ledger: LedgerFromSnapshot(snap, DefaultHeadroomPercent)}
 			entry := ledgerEntry(t, ledgerWorkload(t, "late", backend, testGib), nil)
 			rt, srv := testRouter(t, cfg, loader, pendingEntry(t, "late"))
 			rt.VerifyPending(func(context.Context, string) CatalogEntry { return entry }, nil)

@@ -235,18 +235,23 @@ func NewResourceLedger(devices []DeviceCapacity) (*ResourceLedger, error) {
 //
 //   - host RAM ("host-ram"): TotalBytes from MemTotal; the booking base is
 //     MemAvailable when > 0, else MemTotal;
-//   - every CUDA GPU "cuda:<index>": TotalBytes from TotalVRAMBytes; the
-//     booking base is FreeVRAMBytes when FreeVRAMKnown, else TotalVRAMBytes;
+//   - CUDA GPUs with a measured budget use reported free memory capped
+//     at the total, or the total alone when free memory is unknown.
+//     Devices with neither counter are untracked.
 //   - Vulkan devices are NOT tracked: hwdetect.VulkanDevice carries no
 //     memory fields, so their capacity is unknown — honest absence, never
 //     fabricated capacity (ARCHITECTURE.md §8).
 //
-// Every device's UsableBytes is the booking base floored to
+// When only a free or available reading exists, it is a conservative
+// lower bound on capacity. Every device's UsableBytes is the booking base floored to
 // (100 - headroomPct)% so the ledger never books 100.0% of RAM/VRAM.
 // headroomPct is clamped into [0, 100]; callers normally pass
 // DefaultHeadroomPercent (5). GPUs are emitted sorted by index for a
 // deterministic inventory.
 func LedgerFromSnapshot(snap hwdetect.Snapshot, headroomPct float64) *ResourceLedger {
+	if math.IsNaN(headroomPct) {
+		headroomPct = DefaultHeadroomPercent
+	}
 	if headroomPct < 0 {
 		headroomPct = 0
 	}
@@ -260,13 +265,16 @@ func LedgerFromSnapshot(snap hwdetect.Snapshot, headroomPct float64) *ResourceLe
 	ramBase := snap.Memory.TotalBytes
 	if snap.Memory.AvailableBytes > 0 {
 		ramBase = snap.Memory.AvailableBytes
+		if snap.Memory.TotalBytes > 0 {
+			ramBase = min(ramBase, snap.Memory.TotalBytes)
+		}
 	}
 	devices = append(devices, DeviceCapacity{
 		ID:          HostRAMDeviceID,
 		Kind:        DeviceKindRAM,
 		Index:       0,
 		Name:        "System RAM",
-		TotalBytes:  snap.Memory.TotalBytes,
+		TotalBytes:  max(snap.Memory.TotalBytes, ramBase),
 		UsableBytes: scaleDown(ramBase, scale),
 	})
 	// CUDA GPUs, sorted by index for determinism. Duplicate indices (a
@@ -278,17 +286,17 @@ func LedgerFromSnapshot(snap hwdetect.Snapshot, headroomPct float64) *ResourceLe
 		if g.Index < 0 || seenIndex[g.Index] {
 			continue
 		}
-		seenIndex[g.Index] = true
-		base := g.TotalVRAMBytes
-		if g.FreeVRAMKnown {
-			base = g.FreeVRAMBytes
+		base, known := g.VRAMBudget()
+		if !known {
+			continue
 		}
+		seenIndex[g.Index] = true
 		devices = append(devices, DeviceCapacity{
 			ID:          GPUDeviceID(DeviceKindCUDA, g.Index),
 			Kind:        DeviceKindCUDA,
 			Index:       g.Index,
 			Name:        g.Name,
-			TotalBytes:  g.TotalVRAMBytes,
+			TotalBytes:  max(g.TotalVRAMBytes, base),
 			UsableBytes: scaleDown(base, scale),
 		})
 	}
@@ -312,8 +320,8 @@ func scaleDown(base uint64, scale float64) uint64 {
 		return 0
 	}
 	v := math.Floor(float64(base) * scale)
-	if v >= math.MaxUint64 {
-		return math.MaxUint64
+	if v >= float64(base) {
+		return base
 	}
 	return uint64(v)
 }

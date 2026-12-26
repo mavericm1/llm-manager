@@ -146,6 +146,40 @@ func TestLedgerFromSnapshotInventory(t *testing.T) {
 	}
 }
 
+func TestLedgerFromSnapshotUnknownAndZeroVRAM(t *testing.T) {
+	snap := hwdetect.Snapshot{CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{
+		{Index: 0}, // unified memory with neither counter reported
+		{Index: 1, TotalVRAMBytes: 16 * testGib, FreeVRAMKnown: true},
+		{Index: 2, TotalVRAMBytes: 8 * testGib},
+	}}}
+	l := LedgerFromSnapshot(snap, 0)
+	if _, ok := findDevice(l.Snapshot(), "cuda:0"); ok {
+		t.Error("unknown memory was recorded as an empty GPU")
+	}
+	if d := deviceOf(t, l, "cuda:1"); d.UsableBytes != 0 || d.TotalBytes != 16*testGib {
+		t.Fatalf("measured zero must be enforced: %+v", d)
+	}
+	if d := deviceOf(t, l, "cuda:2"); d.UsableBytes != 8*testGib {
+		t.Fatalf("known total missing: %+v", d)
+	}
+}
+
+func TestLedgerFromSnapshotInconsistentCounters(t *testing.T) {
+	snap := hwdetect.Snapshot{
+		Memory: hwdetect.MemoryInfo{TotalBytes: 100, AvailableBytes: 250},
+		CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{
+			{Index: 0, TotalVRAMBytes: 200, FreeVRAMBytes: 900, FreeVRAMKnown: true},
+			{Index: 1, FreeVRAMBytes: 100, FreeVRAMKnown: true},
+		}},
+	}
+	l := LedgerFromSnapshot(snap, 5)
+	for id, want := range map[DeviceID]uint64{HostRAMDeviceID: 95, "cuda:0": 190, "cuda:1": 95} {
+		if d := deviceOf(t, l, id); d.UsableBytes != want || d.UsableBytes > d.TotalBytes {
+			t.Errorf("unsafe booking on %+v, want %d", d, want)
+		}
+	}
+}
+
 func TestLedgerFromSnapshotHeadroomClamping(t *testing.T) {
 	t.Parallel()
 	snap := hwdetect.Snapshot{
