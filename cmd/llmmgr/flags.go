@@ -17,6 +17,22 @@ func flagExitCode(err error) int {
 	return 2
 }
 
+// Let the flag parser distinguish help from a flag value or positional.
+// Delay usage until the parser has selected the correct output stream.
+func parseInterspersedWithHelp(fs *flag.FlagSet, args []string, stdout io.Writer) error {
+	usage := fs.Usage
+	fs.Usage = func() {}
+	_, err := parseInterspersed(fs, args)
+	fs.Usage = usage
+	if err == flag.ErrHelp {
+		fs.SetOutput(stdout)
+	}
+	if err != nil {
+		fs.Usage()
+	}
+	return err
+}
+
 // boolFlag mirrors the flag package's internal interface for boolean flags:
 // a flag value implementing IsBoolFlag() bool true is a bool flag that never
 // consumes the following argument (flag package semantics).

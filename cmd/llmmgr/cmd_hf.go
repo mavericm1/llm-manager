@@ -51,12 +51,7 @@ func searchCommand(app *App, args []string) int {
 				"  Results carry the canonical \"hf:<org>/<repo>\" pull reference.\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if helpTokenRequested(args) {
-		fs.SetOutput(app.Stdout)
-		fs.Usage()
-		return 0
-	}
-	if _, err := parseInterspersed(fs, args); err != nil {
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
 		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
@@ -117,12 +112,7 @@ func quantsCommand(app *App, args []string) int {
 				"  lists EVERY quant of the repository (with a note).\n\noptions:\n")
 		fs.PrintDefaults()
 	}
-	if helpTokenRequested(args) {
-		fs.SetOutput(app.Stdout)
-		fs.Usage()
-		return 0
-	}
-	if _, err := parseInterspersed(fs, args); err != nil {
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
 		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
@@ -220,21 +210,6 @@ func quantsCommand(app *App, args []string) int {
 // inside HubClient's origin-safe request path and is never printed.
 func (a *App) hfHubClient() (*aliases.HubClient, error) {
 	return aliases.NewHubClient(a.Config.Download.HFEndpoint, a.Secrets().HFToken)
-}
-
-// helpTokenRequested reports whether any argument (before a "--" separator)
-// is a bare -h / --help token: leaf subcommands with positional arguments
-// must answer help at ANY position with exit 0, not only at args[0].
-func helpTokenRequested(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if a == "-h" || a == "--help" {
-			return true
-		}
-	}
-	return false
 }
 
 // quantsOutput is the --json surface of `llmmgr quants`: the host evidence,

@@ -27,7 +27,7 @@ func tuiCommand(app *App, args []string) int {
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	noMouse := fs.Bool("no-mouse", false, "disable mouse support (clicks and wheel scrolling)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stdout, `usage: llmmgr tui [options]
+		_, _ = fmt.Fprint(fs.Output(), `usage: llmmgr tui [options]
 
 Start the interactive terminal user interface.
 
@@ -40,7 +40,7 @@ options:
   -h                print this help
 `)
 	}
-	if _, err := parseInterspersed(fs, args); err != nil {
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
 		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)

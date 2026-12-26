@@ -27,6 +27,7 @@ var parentHelpCases = []parentHelpCase{
 	{"catalog", []string{"add", "list", "check", "rm"}},
 	{"profile", []string{"list", "show", "set", "rm"}},
 	{"bench", []string{"list", "import-community"}},
+	{"cluster", []string{"status"}},
 }
 
 // TestParentSubcommandHelp verifies -h, --help and help on every parent
@@ -257,6 +258,40 @@ func TestOfflineWalkthrough(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCommandHelpAndUsageStreams(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		code    int
+	}{
+		{"search --limit --help", 2},
+		{"search query --limit -h", 2},
+		{"search --limit nope --help", 2},
+		{"search --format --help", 2},
+		{"search one -- --help", 2},
+		{"quants --format -h", 2},
+		{"quants --bogus --help", 2},
+		{"quants one -- --help", 2},
+		{"cluster unknown", 2},
+		{"cluster status --bogus", 2},
+		{"tui --bogus", 2},
+		{"tui --tab --help", 2},
+		{"search query --json --help", 0},
+		{"quants hf:org/repo --json -h", 0},
+		{"tui --no-mouse --help", 0},
+		{"cluster status --help", 0},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			app := newTestApp(t)
+			code := dispatchCLI(app, strings.Fields(tc.command)...)
+			out, diagnostic := app.Stdout.(*safeBuffer).String(), app.Stderr.(*safeBuffer).String()
+			if code != tc.code || (tc.code == 0 && (out == "" || diagnostic != "")) ||
+				(tc.code != 0 && (diagnostic == "" || out != "")) {
+				t.Fatalf("got code %d, stdout %q and stderr %q", code, out, diagnostic)
+			}
+		})
 	}
 }
 
