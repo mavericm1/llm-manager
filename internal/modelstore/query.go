@@ -321,6 +321,7 @@ type InspectMember struct {
 	Size          int64               `json:"size"`
 	SHA256        string              `json:"sha256"`
 	SymlinkTarget string              `json:"symlink_target,omitempty"`
+	DefaultLink   bool                `json:"default_link,omitempty"`
 	Exists        bool                `json:"exists"`
 	Status        InspectMemberStatus `json:"status"`
 }
@@ -370,6 +371,11 @@ func (m *Manager) InspectMembers(set store.ModelSet) (string, []InspectMember, e
 		var fi os.FileInfo
 		var serr error
 		if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
+			if path, err := managedMemberPath(absBase, mem.RelativePath); err == nil {
+				if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+					im.DefaultLink = m.hasDefaultLink(set, mem)
+				}
+			}
 			im.AbsPath = mem.SymlinkTarget
 			fi, serr = os.Stat(im.AbsPath)
 		} else {

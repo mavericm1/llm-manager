@@ -163,6 +163,26 @@ func (m *Manager) baseDirFor(set store.ModelSet) (string, error) {
 	return abs, nil
 }
 
+// hasDefaultLink checks for a pre-override import link when the configured
+// member is absent. This is read-only evidence, never an alternate root
+// for writes or removal. Only accept the exact recorded absolute target.
+func (m *Manager) hasDefaultLink(set store.ModelSet, mem store.FileMember) bool {
+	if set.Origin != store.OriginImportSymlink || !filepath.IsAbs(mem.SymlinkTarget) || !strings.HasPrefix(set.BaseDir, "models/") ||
+		m.paths.ModelsDir() == filepath.Join(m.paths.DataHome(), "models") {
+		return false
+	}
+	base, err := managedDirectory(m.paths.DataHome(), set.BaseDir)
+	if err != nil {
+		return false
+	}
+	path, err := managedMemberPath(base, mem.RelativePath)
+	if err != nil {
+		return false
+	}
+	target, err := os.Readlink(path)
+	return err == nil && target == mem.SymlinkTarget
+}
+
 // managedDirectory allows a configured storage root to be a symlink, but
 // inventory paths below it must have a unique physical directory. Even a
 // link within the root could redirect removal to a different revision.
