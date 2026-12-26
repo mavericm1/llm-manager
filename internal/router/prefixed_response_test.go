@@ -571,6 +571,41 @@ func TestClusterPrefixedResponseStreamingFlushAndCancel(t *testing.T) {
 	}
 }
 
+func TestClusterPrefixedWebUIModels(t *testing.T) {
+	const localID = "org/image"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(body, []byte(`"model":"org/image"`)) {
+			t.Errorf("worker did not receive its local selector: %s (%v)", body, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"images":["%s"],"parameters":%s,"info":"{}"}`, sdTestPNG, body)
+	}))
+	defer upstream.Close()
+
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, front := testRouter(t, cfg, local)
+	remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := nativeEntry(t, localID, Txt2Img|Img2Img)
+	worker, back := testRouter(t, workerConfig(front), nativeLoader{remote, upstream.URL}, entry)
+	joinWorker(t, worker, back)
+	publicID := prefixedWorkerModelID(t, back, localID)
+	for path, extra := range map[string]string{
+		"/sdapi/v1/txt2img": "",
+		"/sdapi/v1/img2img": `,"init_images":["` + sdTestPNG + `"]`,
+	} {
+		// The prompt resembles the selector but must remain byte-for-byte intact.
+		body := fmt.Sprintf(`{"model":%q,"prompt":"org/image","seed":9007199254740993%s}`, publicID, extra)
+		code, raw := nativePost(t, front, path, body, nil)
+		want := fmt.Sprintf(`{"images":["%s"],"parameters":%s,"info":"{}"}`, sdTestPNG, body)
+		if code != http.StatusOK || raw != want {
+			t.Errorf("%s returned %d %s, want 200 %s", path, code, raw, want)
+		}
+	}
+}
+
 func TestClusterPrefixedResponseUntouchedCases(t *testing.T) {
 	const rawModel = "upstream-raw-id"
 	binaryPayload := append([]byte{0x52, 0x49, 0x46, 0x46, 0x00, 0xff}, []byte(`{"model":"org/model"}`)...)
