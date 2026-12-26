@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
@@ -65,6 +66,114 @@ func startServe(t *testing.T, app *App, args ...string) (baseURL string, cancel 
 		}
 	})
 	return baseURL, cancel
+}
+
+type blockedReloadOutput struct {
+	started, reloading, release chan struct{}
+}
+
+func (w *blockedReloadOutput) Write(p []byte) (int, error) {
+	switch {
+	case strings.Contains(string(p), " on http://"):
+		close(w.started)
+	case strings.Contains(string(p), "reloaded catalog:"):
+		close(w.reloading)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func TestServeWaitsForReloadOnShutdown(t *testing.T) {
+	app := newTestApp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app.ctxOverride = ctx
+	w := &blockedReloadOutput{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	app.Stdout = w
+	done := make(chan int, 1)
+	go func() { done <- serveCommand(app, []string{"--host", "127.0.0.1", "--port", "0"}) }()
+	select {
+	case <-w.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start")
+	}
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.reloading:
+	case <-time.After(5 * time.Second):
+		close(w.release)
+		t.Fatal("reload did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+		close(w.release)
+		t.Fatal("serve returned while the SIGHUP handler was still writing")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(w.release)
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("shutdown exit status %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not shut down")
+	}
+}
+
+func TestServeFailuresCancelAndJoinVerification(t *testing.T) {
+	for _, phase := range []string{"listen", "serve"} {
+		t.Run(phase, func(t *testing.T) {
+			app := newTestApp(t)
+			sup, err := app.Supervisor()
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := router.CatalogEntry{PublicID: "pending", Verifying: true}
+			entry.Workload.ID = entry.PublicID
+			cat, err := router.NewCatalog(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := router.Config{Host: "127.0.0.1"}
+			rt, err := router.NewRouter(cfg, cat, sup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rt.Close(t.Context()) }()
+			started, stopped := make(chan struct{}), make(chan struct{})
+			rt.VerifyPending(func(ctx context.Context, _ string) router.CatalogEntry {
+				close(started)
+				<-ctx.Done()
+				close(stopped)
+				return entry
+			}, nil)
+			<-started
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			listen := func() (net.Listener, error) {
+				if phase == "listen" {
+					return net.Listen("tcp", ln.Addr().String())
+				}
+				_ = ln.Close() // force the first Accept to fail
+				return ln, nil
+			}
+			if code := app.serveRouter(t.Context(), rt, sup, &internalapp.PreparedCatalog{Entries: []router.CatalogEntry{entry}}, cfg, listen); code == 0 {
+				t.Fatal("server error reported as success")
+			}
+			select {
+			case <-stopped:
+			default:
+				t.Fatal("serve returned with a live verifier")
+			}
+		})
+	}
 }
 
 // TestServeRejectsNonLoopbackWithoutKey verifies the bind policy: a

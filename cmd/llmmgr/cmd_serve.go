@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -158,7 +159,7 @@ func serveCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
-	entries, provisioned := plan.Entries, plan.Provisioned
+	entries := plan.Entries
 	catalog, err := router.NewCatalog(entries...)
 	if err != nil {
 		return fail(app, err)
@@ -256,9 +257,32 @@ func serveCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
-	ln, err := net.Listen("tcp", addr)
+	return app.serveRouter(ctx, rt, sup, plan, routerCfg, func() (net.Listener, error) {
+		return net.Listen("tcp", addr)
+	})
+}
+
+// serveRouter owns the live router from binding through final shutdown.
+func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervisor.Supervisor,
+	plan *internalapp.PreparedCatalog, routerCfg router.Config, listen func() (net.Listener, error)) (code int) {
+	// A failed bind or Accept still owns the router's independent lifetime.
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := rt.Close(closeCtx); err != nil {
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: router close: %v\n", err)
+		}
+		if err := sup.ShutdownAll(closeCtx); err != nil {
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: engine shutdown: %v\n", err)
+		}
+		if code == 0 {
+			_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
+		}
+	}()
+	cluster, key, resolvedMaxLoaded := routerCfg.Cluster, routerCfg.APIKey, routerCfg.MaxLoaded
+	ln, err := listen()
 	if err != nil {
-		return fail(app, fmt.Errorf("listen %s: %w", addr, err))
+		return fail(app, err)
 	}
 
 	// Catalog hot-reload on SIGHUP (operator workflow: edit
@@ -272,7 +296,9 @@ func serveCommand(app *App, args []string) int {
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	defer signal.Stop(sighupCh)
 	app.verifyPending(rt, sup, plan)
-	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
+	reloadCtx, stopReload := context.WithCancel(ctx)
+	var reload sync.WaitGroup
+	reload.Go(func() { watchCatalogReload(app, reloadCtx, rt, sup, sighupCh) })
 
 	if cluster.MeshPeers != "" {
 		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
@@ -280,7 +306,7 @@ func serveCommand(app *App, args []string) int {
 		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
-		len(entries), provisioned, ln.Addr().String())
+		len(plan.Entries), plan.Provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {
 		if routerCfg.Ledger != nil {
 			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
@@ -344,11 +370,12 @@ func serveCommand(app *App, args []string) int {
 	select {
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fail(app, fmt.Errorf("serve: %w", err))
+			code = fail(app, fmt.Errorf("serve: %w", err))
 		}
 	case <-ctx.Done():
 		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: shutting down")
 	}
+	stopReload()
 
 	// Clean shutdown: stop accepting new connections and allow active
 	// requests a brief grace window before canceling long SSE streams, then
@@ -361,17 +388,9 @@ func serveCommand(app *App, args []string) int {
 	}
 	httpCancel()
 	cancelRequests()
-
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer closeCancel()
-	if err := rt.Close(closeCtx); err != nil {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: router close: %v\n", err)
-	}
-	if err := sup.ShutdownAll(closeCtx); err != nil {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: engine shutdown: %v\n", err)
-	}
-	_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
-	return 0
+	// Prevent a late SIGHUP from publishing work during router teardown.
+	reload.Wait()
+	return code
 }
 
 // untrackedLedgerBackend returns the first provisioned catalog backend that
@@ -450,7 +469,7 @@ func catalogExternalDigests(entries []router.CatalogEntry) map[string]struct{} {
 // previous working catalog and external engine configuration active — serve
 // never crashes on a bad reload.
 func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *supervisor.Supervisor, sighupCh <-chan os.Signal) {
-	for {
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
@@ -463,6 +482,9 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 				continue
 			}
 			plan, err := app.prepareServeCatalog(ctx, &snap)
+			if ctx.Err() != nil {
+				return
+			}
 			if err != nil {
 				rt.RecordCatalogReloadFailure()
 				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
