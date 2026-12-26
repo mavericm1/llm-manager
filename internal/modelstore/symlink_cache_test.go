@@ -46,7 +46,7 @@ func TestImportRejectsChangedSymlinkTarget(t *testing.T) {
 			data := bigSyntheticGGUF(t)
 			src := filepath.Join(realTempDir(t), "big.gguf")
 			writeFile(t, src, data)
-			ms, _ := newTestManager(t, "", nil)
+			ms, paths := newTestManager(t, "", nil)
 			ctx := t.Context()
 			var owner store.ModelSet
 			if operation != "import" {
@@ -93,6 +93,17 @@ func TestImportRejectsChangedSymlinkTarget(t *testing.T) {
 			if operation == "import" {
 				if len(sets) != 0 {
 					t.Errorf("published changed target: %+v", sets)
+				}
+				digest, err := store.ComputeSetDigest(stage.members)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir, err := paths.ModelDir(LocalOrg, "big", "sha256-"+digest[:12])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(filepath.Join(dir, "big.gguf")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("failed import did not roll back its managed link: %v", err)
 				}
 				return
 			}

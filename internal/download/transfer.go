@@ -762,7 +762,8 @@ func promoteFile(f *os.File, dest string) (os.FileInfo, error) {
 		return nil, fmt.Errorf("download: rename %s -> %s: %w", partialPath, dest, err)
 	}
 	// Renaming changes ctime. Take the snapshot afterwards, still using the
-	// descriptor that was hashed. A failed stat disables cleanup only.
+	// descriptor that was hashed. Without this identity the model store
+	// can neither publish the download nor remove it as a duplicate.
 	promoted, _ := f.Stat()
 	dir := filepath.Dir(dest)
 	d, err := os.Open(dir)

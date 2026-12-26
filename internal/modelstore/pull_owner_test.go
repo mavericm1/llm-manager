@@ -198,6 +198,14 @@ func TestSymlinkTargetLockProtectsImportAndCleanup(t *testing.T) {
 	if sets, err := ms.List(t.Context()); err != nil || len(sets) != 0 {
 		t.Fatalf("unexpected publication: %v %v", sets, err)
 	}
+	lock.Unlock()
+	states[name] = pullMemberState{downloaded: true}
+	if err := ms.discardDuplicate(t.Context(), set, states); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("cleanup removed a download without a verified identity: %v", err)
+	}
 }
 
 func TestPullLateDuplicateKeepsChangedDownload(t *testing.T) {
@@ -347,5 +355,55 @@ func TestConcurrentPullsPublishOneCopy(t *testing.T) {
 	}
 	if _, err := ms.ResolveMembers(ctx, first.set); err != nil {
 		t.Fatalf("published set is not usable: %v", err)
+	}
+}
+
+func TestPullLateDuplicateKeepsIndirectShardTarget(t *testing.T) {
+	hub, srv := newMockHub(t)
+	const first = "model-Q4_K_M-00001-of-00002.gguf"
+	const second = "model-Q4_K_M-00002-of-00002.gguf"
+	part1 := buildShardGGUF(t, 0, 2, 3)
+	hub.addFile(first, part1)
+	hub.addFile(second, buildShardGGUF(t, 1, 2, 4))
+	hub.addFile("dflash/a.gguf", buildSyntheticGGUF(t, "dflash", 1, nil))
+	ms, _ := newTestManager(t, srv.URL, nil)
+	owner := mustPull(t, ms, "hf:TestOrg/First", PullOptions{})
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, first), part1)
+	var path string
+	var imported store.ModelSet
+	got := mustPull(t, ms, "hf:TestOrg/Other", PullOptions{
+		Companions: []string{"dflash/a.gguf"},
+		OnProgress: func(p PullProgress) {
+			if p.Phase == PullPhaseComplete && p.RelativePath == second {
+				path = p.DestPath
+			}
+			if p.Phase != PullPhaseParsingGGUF {
+				return
+			}
+			if path == "" {
+				t.Fatal("second shard has not been downloaded")
+			}
+			if err := os.Symlink(path, filepath.Join(dir, second)); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			imported, err = ms.Import(t.Context(), filepath.Join(dir, first), ImportOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ms.ResolveMembers(t.Context(), imported); err != nil {
+				t.Fatal(err)
+			}
+		},
+	})
+	if got.BaseDir != owner.BaseDir || imported.SetDigest == "" {
+		t.Fatal("expected original owner and published import")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("second shard lost: %v", err)
+	}
+	if _, err := ms.ResolveMembers(t.Context(), imported); err != nil {
+		t.Errorf("published import no longer resolves: %v", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/fileidentity"
@@ -127,7 +128,8 @@ func (m *Manager) discardDuplicate(ctx context.Context, set store.ModelSet, stat
 	if err != nil {
 		return err
 	}
-	// Imports store canonical targets, even when the models root is a symlink.
+	// A sibling shard can itself be a symlink. Protect both the recorded
+	// path and the file it currently names, even through another alias.
 	physicalBase, err := filepath.EvalSymlinks(base)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -136,11 +138,26 @@ func (m *Manager) discardDuplicate(ctx context.Context, set store.ModelSet, stat
 		return err
 	}
 	targets := make(map[string]bool)
+	var targetFiles []os.FileInfo
 	for _, other := range doc.Sets {
-		if other.Origin == store.OriginImportSymlink {
-			for _, mem := range other.Members {
-				targets[mem.SymlinkTarget] = true
+		if other.Origin != store.OriginImportSymlink {
+			continue
+		}
+		for _, mem := range other.Members {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+			targets[mem.SymlinkTarget] = true
+			fi, err := os.Stat(mem.SymlinkTarget)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				// Cleanup is optional. Keep the downloads if a target
+				// cannot be checked.
+				return nil
+			}
+			targetFiles = append(targetFiles, fi)
 		}
 	}
 	refs := otherMemberRefs(doc, set)
@@ -161,7 +178,8 @@ func (m *Manager) discardDuplicate(ctx context.Context, set store.ModelSet, stat
 		if err != nil {
 			return err
 		}
-		if !fileidentity.SameRegularFile(state.verified, fi) {
+		if !fileidentity.SameRegularFile(state.verified, fi) ||
+			slices.ContainsFunc(targetFiles, func(target os.FileInfo) bool { return os.SameFile(target, fi) }) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
