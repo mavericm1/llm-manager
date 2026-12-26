@@ -489,7 +489,7 @@ func TestCandidatesFilterInputsRevokedByOtherChannel(t *testing.T) {
 			{Name: "kept", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "good"},
 			{Name: "archive", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "archive"},
 			{Name: "binary", Variant: "cpu", Mode: store.ModePrebuilt, ExecutableSHA256: "binary"},
-			{Name: "companion", Variant: "cpu", Mode: store.ModePrebuilt, Companions: []store.CompanionArchive{{SHA256: "runtime"}}},
+			{Name: "companion", Variant: "cpu", Mode: store.ModePrebuilt, SHA256: "main", Companions: []store.CompanionArchive{{SHA256: "runtime"}}},
 		},
 	})
 	seedChannel(t, client, store.ChannelExperimental, store.ChannelState{
@@ -505,6 +505,9 @@ func TestCandidatesFilterInputsRevokedByOtherChannel(t *testing.T) {
 	}
 	if len(readChannelState(t, client, store.ChannelStable).KnownRevokedSHA256) != 0 {
 		t.Fatal("candidate filtering changed persisted channel history")
+	}
+	if !view.Revocations.RegistryPackages["main"] || view.Revocations.Digests["main"] {
+		t.Fatal("revoking a companion must block the installed package without revoking its main archive")
 	}
 }
 

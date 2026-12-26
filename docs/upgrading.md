@@ -5,6 +5,21 @@
 3. Install the desired manager release using the [installation instructions](../README.md#install). Verify the binary version and compare model and engine inventories before restarting.
 4. Check `llmmgr engine recipes --no-sync` and test a known workload. Engine updates are separate from manager upgrades. Review `llmmgr engine update --help` before changing installed variants.
 
+## Installed engines
+
+Revocations recorded by any channel apply to installed engines, including
+pinned ones. Keep the provenance files alongside each engine when restoring
+a backup. The manager uses them to check the original upstream archive,
+executable and companion libraries even after an index update or a NixOS
+loader patch.
+
+New native registry installs with separate runtime archives record their
+digests in `registry-companions.json` inside the package. For older installs
+without this file, the manager checks the signed listings it still has.
+If the original listing is gone, it cannot recover the companion digests.
+For an affected installation, switch to a freshly installed, verified build
+before resuming service.
+
 ## Local benchmark history
 
 Earlier server benchmarks could record partial output as a success if the

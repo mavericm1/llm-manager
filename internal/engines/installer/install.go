@@ -313,7 +313,7 @@ func (in *Installer) reuseInstalledDigest(ctx context.Context, digest string, ac
 	if !ok {
 		return store.EngineInstall{}, false, nil
 	}
-	if err := verifyInstalledExecutable(existing); err != nil {
+	if err := in.verifyExisting(ctx, existing); err != nil {
 		return store.EngineInstall{}, false, fmt.Errorf("installer: existing install %s failed verification: %w", digest, err)
 	}
 	if !activate {
@@ -468,7 +468,7 @@ func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryA
 	}
 	// The install is already recorded: verify the on-disk executable
 	// still matches the signed digest before reusing it.
-	if err := verifyInstalledExecutable(existing); err != nil {
+	if err := in.verifyExisting(ctx, existing); err != nil {
 		return nil, fmt.Errorf("installer: existing install %s failed verification: %w", artifact.SHA256, err)
 	}
 	if !opts.Activate {
@@ -589,6 +589,12 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 			return "", "", err
 		}
 		execSHA = compatRec.PatchedExecutableSHA256
+	}
+	if len(artifact.Companions) > 0 {
+		if err := writeRegistryCompanions(staged, artifact, execSHA); err != nil {
+			_ = os.RemoveAll(staged)
+			return "", "", err
+		}
 	}
 	return staged, execSHA, nil
 }

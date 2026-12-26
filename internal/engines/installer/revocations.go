@@ -9,15 +9,43 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+// RegistryCompanionsName is package provenance, stored beside the installed
+// binaries so a later index rotation cannot erase their companion identities.
+const RegistryCompanionsName = "registry-companions.json"
+
+type registryCompanions struct {
+	Schema           int      `json:"schema"`
+	ArchiveSHA256    string   `json:"archive_sha256"`
+	ExecutableSHA256 string   `json:"executable_sha256"`
+	CompanionSHA256  []string `json:"companion_sha256"`
+}
+
+func writeRegistryCompanions(staged string, a store.RegistryArtifact, executable string) error {
+	path := filepath.Join(staged, RegistryCompanionsName)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("installer: reserved package path %s is unavailable", path)
+	}
+	rec := registryCompanions{Schema: 1, ArchiveSHA256: a.SHA256, ExecutableSHA256: executable}
+	for _, c := range a.Companions {
+		rec.CompanionSHA256 = append(rec.CompanionSHA256, c.SHA256)
+	}
+	if err := store.WriteJSONAtomic(path, rec); err != nil {
+		return fmt.Errorf("installer: record registry companions: %w", err)
+	}
+	return nil
+}
 
 // CheckInstalledInputs includes the upstream identities retained in an
 // immutable package. Consult them only when there are known revocations.
 // The inventory alone identifies the installed binary, but a recipe has
 // a derived install digest and a loader patch changes the binary digest.
-func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, revoked map[string]bool) error {
+func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, set index.Revocations) error {
+	revoked := set.Digests
 	if err := ctx.Err(); err != nil || len(revoked) == 0 {
 		return err
 	}
@@ -29,6 +57,7 @@ func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, revoked m
 		return nil
 	}
 	patchRequired := false
+	var companions []string
 	if in.Origin == store.OriginPrebuiltUpstream {
 		prov, err := ReadPrebuiltRecipeProvenance(in.InstallDir)
 		if err != nil {
@@ -42,17 +71,35 @@ func CheckInstalledInputs(ctx context.Context, in store.EngineInstall, revoked m
 		if revoked[prov.ArchiveSHA256] {
 			return fmt.Errorf("%w: archive %s", ErrArtifactRevoked, prov.ArchiveSHA256)
 		}
-		for _, digest := range prov.CompanionSHA256 {
-			if !isHex64(digest) {
-				return fmt.Errorf("installer: invalid companion digest for %s", in.Digest)
-			}
-			if revoked[digest] {
-				return fmt.Errorf("%w: companion %s", ErrArtifactRevoked, digest)
-			}
-		}
+		companions = prov.CompanionSHA256
 		patchRequired = prov.NixOSPatched
-	} else if in.Origin != store.OriginRegistry || in.Linkage != store.LinkagePrebuiltUpstream {
+	} else if in.Origin == store.OriginRegistry && in.Linkage == store.LinkagePrebuiltUpstream {
+		var rec registryCompanions
+		err := readProvenance(in.InstallDir, RegistryCompanionsName, &rec)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// Older registry packages have no companion record. Check the
+			// signed artifact as long as any channel still lists it.
+			if set.RegistryPackages[in.Digest] {
+				return fmt.Errorf("%w: registry package %s contains a revoked input", ErrArtifactRevoked, in.Digest)
+			}
+		case err != nil:
+			return err
+		case rec.Schema != 1 || rec.ArchiveSHA256 != in.Digest || rec.ExecutableSHA256 != in.ExecutableSHA256 || len(rec.CompanionSHA256) == 0:
+			return fmt.Errorf("installer: registry companion provenance does not match install %s", in.Digest)
+		default:
+			companions = rec.CompanionSHA256
+		}
+	} else {
 		return nil
+	}
+	for _, digest := range companions {
+		if !isHex64(digest) {
+			return fmt.Errorf("installer: invalid companion digest for %s", in.Digest)
+		}
+		if revoked[digest] {
+			return fmt.Errorf("%w: companion %s", ErrArtifactRevoked, digest)
+		}
 	}
 	// Registry installs also retain the unpatched digest when the NixOS
 	// compatibility step ran. Unpatched packages have no such record.

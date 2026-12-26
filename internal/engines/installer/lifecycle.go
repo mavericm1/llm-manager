@@ -28,7 +28,7 @@ type InstalledView struct {
 	LastKnownGood bool
 	// Pinned is true when this digest is the family's pinned digest.
 	Pinned bool
-	// Revoked is true when the archive OR executable digest is in the
+	// Revoked is true when an archive, companion or executable is in the
 	// persisted known revocations (ARCHITECTURE.md §6 step 3: revoked
 	// digests are filtered everywhere, including pinned installs).
 	Revoked bool
@@ -42,9 +42,9 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("installer: read engineInventory: %w", err)
 	}
-	var revokedSet map[string]bool
+	var revokedSet index.Revocations
 	if len(doc.Installs) > 0 {
-		revokedSet, err = in.Index.RevokedDigests(ctx)
+		revokedSet, err = in.Index.Revocations(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("installer: revocation check: %w", err)
 		}
@@ -54,6 +54,9 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 		// Keep damaged installs visible for inspection and removal. Only
 		// an actual revocation gets the REVOKED label.
 		revoked := errors.Is(CheckInstalledInputs(ctx, install, revokedSet), ErrArtifactRevoked)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		view := InstalledView{Install: install, Revoked: revoked}
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			view.Active = ptr.ActiveDigest == digest
@@ -451,12 +454,12 @@ func CheckLaunchRevocations(ctx context.Context, stores *store.Manager, engine a
 		Origin:           engine.Origin,
 		Linkage:          engine.Linkage,
 	}
-	revoked, err := (&index.Client{Stores: stores}).RevokedDigests(ctx)
+	revoked, err := (&index.Client{Stores: stores}).Revocations(ctx)
 	if err != nil {
 		return fmt.Errorf("installer: revocation check: %w", err)
 	}
 	// Bootstrap dependencies and the package root are not in EngineRef.
-	if engine.Linkage == store.LinkageManagedPython || (len(revoked) > 0 &&
+	if engine.Linkage == store.LinkageManagedPython || (len(revoked.Digests) > 0 &&
 		(engine.Origin == store.OriginPrebuiltUpstream || engine.Linkage == store.LinkagePrebuiltUpstream)) {
 		doc, err := stores.EngineInventory().Read(ctx)
 		if err != nil {
@@ -487,17 +490,23 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
-	revoked, err := in.Index.RevokedDigests(ctx)
-	if err != nil {
-		return store.EngineInstall{}, fmt.Errorf("installer: revocation check: %w", err)
-	}
-	if err := CheckInstalledInputs(ctx, install, revoked); err != nil {
-		return store.EngineInstall{}, err
-	}
-	if err := verifyInstalledExecutable(install); err != nil {
+	if err := in.verifyExisting(ctx, install); err != nil {
 		return store.EngineInstall{}, err
 	}
 	return install, nil
+}
+
+// Repeated installs can reuse a package whose original companions differ
+// from the current listing. Verify the package on disk before reactivation.
+func (in *Installer) verifyExisting(ctx context.Context, install store.EngineInstall) error {
+	revoked, err := in.Index.Revocations(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: revocation check: %w", err)
+	}
+	if err := CheckInstalledInputs(ctx, install, revoked); err != nil {
+		return err
+	}
+	return verifyInstalledExecutable(install)
 }
 
 // withinRoot reports (cleaned) whether p lies within root, refusing any

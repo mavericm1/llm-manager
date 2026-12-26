@@ -700,12 +700,12 @@ type selectionView struct {
 func selectionCandidates(ctx context.Context, idx *index.Client, channel string, inventory *store.EngineInventoryDoc) (selectionView, error) {
 	candidates, err := idx.Candidates(ctx, channel)
 	view := selectionView{CandidateView: candidates}
-	if err != nil || len(candidates.RevokedDigests) == 0 {
+	if err != nil || len(candidates.Revocations.Digests) == 0 {
 		return view, err
 	}
 	view.inputFailures = make(map[string]string)
 	for digest, in := range inventory.Installs {
-		if err := installer.CheckInstalledInputs(ctx, in, candidates.RevokedDigests); err != nil {
+		if err := installer.CheckInstalledInputs(ctx, in, candidates.Revocations); err != nil {
 			if ctx.Err() != nil {
 				return selectionView{}, ctx.Err()
 			}
@@ -837,7 +837,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		Candidates:            view.Artifacts,
 		PreferInstalled:       preferInstalled,
 		AuthorizesNewInstalls: view.AuthorizesNewInstalls,
-		Revoked:               view.RevokedDigests,
+		Revoked:               view.Revocations.Digests,
 		InstallInputFailures:  view.inputFailures,
 		Inventory:             *inventory,
 		AllowUpdate:           false, // an index refresh never silently replaces a working engine

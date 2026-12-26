@@ -3,6 +3,7 @@ package installer
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,6 +86,52 @@ func TestInstallRegistryCompanionIntegration(t *testing.T) {
 	if left := stagingDirsLeft(t, paths); len(left) > 0 {
 		t.Fatalf("staging dirs left: %v", left)
 	}
+
+	ref, err := inst.ResolveExecutable(ctx, rec.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setRevocation := func(digest string) {
+		t.Helper()
+		if err := inst.Stores.EngineList().Update(ctx, func(doc *store.EngineListDoc) error {
+			doc.Channels[store.ChannelExperimental] = store.ChannelState{KnownRevokedSHA256: []string{digest}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRevocation(sha256Hex([]byte("unrelated")))
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err != nil {
+		t.Fatalf("unrelated revocation: %v", err)
+	}
+	setRevocation(artifact.Companions[0].SHA256)
+	checkRejected := func(scenario string) {
+		t.Helper()
+		if _, err := inst.ResolveExecutable(ctx, rec.Digest); !errors.Is(err, ErrArtifactRevoked) {
+			t.Errorf("%s: resolve after companion revocation = %v", scenario, err)
+		}
+		if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrArtifactRevoked) {
+			t.Errorf("%s: launch after companion revocation = %v", scenario, err)
+		}
+		if list, err := inst.List(ctx); err != nil || len(list) != 1 || !list[0].Revoked {
+			t.Errorf("%s: installed package not flagged as revoked: %v", scenario, err)
+		}
+	}
+	checkRejected("still listed")
+	seedStableChannel(ctx, t, inst.Stores, nil)
+	checkRejected("retired from the index")
+	replacement := artifact
+	replacement.Companions = nil
+	seedStableChannel(ctx, t, inst.Stores, nil, replacement)
+	if _, err := inst.Install(ctx, replacement, InstallOptions{Activate: true}); !errors.Is(err, ErrArtifactRevoked) {
+		t.Errorf("reused existing package with revoked companion: %v", err)
+	}
+	// Legacy installs only have the signed listing to identify companions.
+	seedStableChannel(ctx, t, inst.Stores, nil, artifact)
+	if err := os.Remove(filepath.Join(rec.InstallDir, RegistryCompanionsName)); err != nil {
+		t.Fatal(err)
+	}
+	checkRejected("legacy install")
 }
 
 // TestInstallRegistryCompanionWrapperDirFlattened covers the

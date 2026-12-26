@@ -225,9 +225,16 @@ type CandidateView struct {
 	// KnownRevokedSHA256 are the channel's persisted known revocations
 	// (preserved across refresh failures).
 	KnownRevokedSHA256 []string
-	// RevokedDigests is the all-channel set for installed engine selection.
-	// It is populated even when this channel has no current snapshot.
-	RevokedDigests map[string]bool
+	// Include all channels even when the requested channel has no snapshot.
+	Revocations Revocations
+}
+
+// Revocations distinguishes explicitly revoked digests from registry
+// packages containing a revoked input. A direct recipe may use the same
+// archive with a different companion and has its own provenance.
+type Revocations struct {
+	Digests          map[string]bool
+	RegistryPackages map[string]bool
 }
 
 // Candidates reads the persisted engineList.json channel state and returns
@@ -248,7 +255,7 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 		Channel:            channel,
 		Artifacts:          []store.RegistryArtifact{},
 		KnownRevokedSHA256: []string{},
-		RevokedDigests:     revokedDigests(doc),
+		Revocations:        revocations(doc),
 		Stale:              true,
 	}
 	if !ok || (ch.LastSnapshot == 0 && ch.LastSHA256 == "") {
@@ -264,7 +271,7 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 	}
 	view.AuthorizesNewInstalls = !view.Stale
 	for _, a := range ch.Artifacts {
-		if a.Revoked(view.RevokedDigests) {
+		if a.Revoked(view.Revocations.Digests) {
 			continue
 		}
 		view.Artifacts = append(view.Artifacts, a)
@@ -275,23 +282,40 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 // RevokedDigests returns the set of all known_revoked_sha256 digests across
 // ALL channels of engineList.json in a single store read.
 func (c *Client) RevokedDigests(ctx context.Context) (map[string]bool, error) {
-	doc, err := c.Stores.EngineList().Read(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("index: read engineList for revocation check: %w", err)
-	}
-	return revokedDigests(doc), nil
+	set, err := c.Revocations(ctx)
+	return set.Digests, err
 }
 
-func revokedDigests(doc *store.EngineListDoc) map[string]bool {
-	revoked := make(map[string]bool)
+// Revocations reads every channel once, including the artifact metadata
+// needed to identify inputs of older installed registry packages.
+func (c *Client) Revocations(ctx context.Context) (Revocations, error) {
+	doc, err := c.Stores.EngineList().Read(ctx)
+	if err != nil {
+		return Revocations{}, fmt.Errorf("index: read engineList for revocation check: %w", err)
+	}
+	return revocations(doc), nil
+}
+
+func revocations(doc *store.EngineListDoc) Revocations {
+	set := Revocations{Digests: make(map[string]bool)}
 	for _, ch := range doc.Channels {
 		for _, d := range ch.KnownRevokedSHA256 {
 			if d != "" {
-				revoked[d] = true
+				set.Digests[d] = true
 			}
 		}
 	}
-	return revoked
+	if len(set.Digests) > 0 {
+		set.RegistryPackages = make(map[string]bool)
+		for _, ch := range doc.Channels {
+			for _, a := range ch.Artifacts {
+				if a.SHA256 != "" && a.Revoked(set.Digests) {
+					set.RegistryPackages[a.SHA256] = true
+				}
+			}
+		}
+	}
+	return set
 }
 
 // IsDigestRevoked reports whether digest appears in known_revoked_sha256
