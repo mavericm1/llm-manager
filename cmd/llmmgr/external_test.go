@@ -1270,6 +1270,64 @@ func TestManagedAndEngineBinUnaffectedByInvalidExternalConfig(t *testing.T) {
 //     catalog, commits the new snapshot, and prunes stale historical digest
 //     adapters while keeping active/running digest adapters safe.
 func TestServeSingleSnapshotReloadAndPruneDigestAdapters(t *testing.T) {
+	t.Run("background verification pins its original external configuration", func(t *testing.T) {
+		app := newTestApp(t)
+		snapshot := func(timeout string) config.ExternalEnginesConfig {
+			def := helperExternalEngineConfig(t, "", "upstream", nil)
+			def.Health.StartupTimeout = timeout
+			return config.ExternalEnginesConfig{
+				Schema:  config.ExternalEnginesSchemaVersion,
+				Engines: map[string]config.ExternalEngineConfig{"cold-ext": def},
+			}
+		}
+		first := snapshot("11s")
+		saveExternalConfig(t, app, first)
+		if dispatchCLI(app, "import", largeLinkedFixture(t), "--alias", "linked") != 0 ||
+			dispatchCLI(app, "catalog", "add", "late", "linked", "--engine-policy", "external:cold-ext") != 0 {
+			t.Fatal(app.Stderr.(*safeBuffer).String())
+		}
+		if err := os.Remove(filepath.Join(app.Paths.CacheHome(), "symlink-verify.json")); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := app.prepareServeCatalog(t.Context(), &first)
+		if err != nil || plan.Resolve == nil {
+			t.Fatalf("expected a pending external model: %v", err)
+		}
+		// Simulate a newer registry already installed while the original
+		// catalog is still active. The worker must use its pinned snapshot.
+		next := snapshot("29s")
+		saveExternalConfig(t, app, next)
+		sup, err := app.SupervisorWithOptions(0, internalapp.AdapterRegistryWithExternal(next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cat, err := router.NewCatalog(plan.Entries...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, err := router.NewRouter(router.Config{Host: "127.0.0.1"}, cat, sup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rt.Close(context.Background()) }()
+		app.verifyPending(rt, sup, plan)
+		deadline := time.Now().Add(5 * time.Second)
+		for rt.MetricsSnapshot().CatalogModelsVerifying > 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		e, ok := cat.Get("late")
+		if !ok || !e.Provisioned || sup.EffectiveStartupTimeout(e.Workload) != 11*time.Second {
+			t.Fatalf("published entry lost its original adapter: %v", e.ProvisionError)
+		}
+		if err := rt.ReloadCatalog(); err != nil {
+			t.Fatal(err)
+		}
+		sup.PruneDigestAdapters(nil)
+		if got := sup.EffectiveStartupTimeout(e.Workload); got != 29*time.Second {
+			t.Fatalf("idle adapter still pinned after removal: %v", got)
+		}
+	})
+
 	t.Run("single snapshot isolates catalog build from concurrent disk corruption", func(t *testing.T) {
 		app := newTestApp(t)
 		set := importBenchModel(t, app)

@@ -32,6 +32,13 @@ func endpointFixture(t *testing.T, fields map[string]any) string {
 		case uint32:
 			data = binary.LittleEndian.AppendUint32(data, gguf.TypeUInt32)
 			data = binary.LittleEndian.AppendUint32(data, val)
+		case []string:
+			data = binary.LittleEndian.AppendUint32(data, gguf.TypeArray)
+			data = binary.LittleEndian.AppendUint32(data, gguf.TypeString)
+			data = binary.LittleEndian.AppendUint64(data, uint64(len(val)))
+			for _, item := range val {
+				add(item)
+			}
 		case bool:
 			data = binary.LittleEndian.AppendUint32(data, gguf.TypeBool)
 			if val {
@@ -65,11 +72,30 @@ func TestExtendedCatalogCapabilities(t *testing.T) {
 	}
 	rank := endpointFixture(t, map[string]any{"general.architecture": "qwen3", "qwen3.pooling_type": uint32(4)})
 	generation := endpointFixture(t, map[string]any{"general.architecture": "qwen3"})
+	fim := endpointFixture(t, map[string]any{
+		"general.architecture": "qwen3", "tokenizer.ggml.tokens": []string{"prefix", "suffix", "middle"},
+		"tokenizer.ggml.fim_pre_token_id": uint32(0), "tokenizer.ggml.fim_suf_token_id": uint32(1), "tokenizer.ggml.fim_mid_token_id": uint32(2),
+	})
+	for _, tc := range []struct {
+		path string
+		args []string
+		want router.NativeAPIs
+	}{
+		{generation, nil, router.AllNativeAPIs | router.LlamaCompletion},
+		{fim, nil, router.AllNativeAPIs | router.LlamaCompletion | router.LlamaInfill},
+		{fim, []string{"--api-prefix=/custom"}, 0},
+		{fim, []string{"--no-endpoint-completion"}, 0},
+	} {
+		if got := resolve("b13721-r1", "qwen3", tc.path, "", tc.args...).NativeAPIs; got != tc.want {
+			t.Errorf("new build with %v advertised %b, want %b", tc.args, got, tc.want)
+		}
+	}
 	for _, test := range []struct {
 		version, path, flag string
 		want                bool
 	}{
 		{"b13683-r1", rank, "--rerank", true}, {"b13449-r1", rank, "--reranking", true},
+		{"b13721-r1", rank, "--rerank", true}, {"b13721-r1", generation, "--rerank", false},
 		{"b13674-r1", rank, "--reranking", false}, {"b13683-r1", rank, "--embeddings", false}, {"b13683-r1", generation, "--rerank", false},
 	} {
 		e := resolve(test.version, "qwen3", test.path, "", test.flag)
@@ -90,6 +116,7 @@ func TestExtendedCatalogCapabilities(t *testing.T) {
 		want          router.NativeAPIs
 	}{
 		{"b13449-r1", input, router.Transcription | router.Realtime}, {"b13683-r1", output, router.Speech}, {"b13674-r1", input, 0}, {"b13449-r1", image, 0}, {"b13449-r1", "", 0},
+		{"b13721-r1", input, router.Transcription | router.Realtime}, {"b13721-r1", image, 0},
 	} {
 		e := resolve(test.version, "lfm3", audio, test.proj)
 		if got := e.NativeAPIs & (router.Transcription | router.Realtime | router.Speech); got != test.want {

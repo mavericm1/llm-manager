@@ -467,16 +467,8 @@ func TestServeReplicateOnBusyOverride(t *testing.T) {
 	}
 }
 
-func TestServeDefersOnlyColdExposedImports(t *testing.T) {
-	app := newTestApp(t)
-	run := func(args ...string) {
-		t.Helper()
-		if code := dispatchCLI(app, args...); code != 0 {
-			t.Fatalf("%v returned %d: %s", args, code, app.Stderr.(*safeBuffer).String())
-		}
-	}
-	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte("#!/bin/sh\nexit 0\n"))
-	run("engine", "build", "--staged-dir", staged, "--activate")
+func largeLinkedFixture(t *testing.T) string {
+	t.Helper()
 	data, err := os.ReadFile(realModelFixture(t))
 	if err != nil {
 		t.Fatal(err)
@@ -488,6 +480,20 @@ func TestServeDefersOnlyColdExposedImports(t *testing.T) {
 	if err := os.Truncate(path, 16<<20); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+func TestServeDefersOnlyColdExposedImports(t *testing.T) {
+	app := newTestApp(t)
+	run := func(args ...string) {
+		t.Helper()
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("%v returned %d: %s", args, code, app.Stderr.(*safeBuffer).String())
+		}
+	}
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte("#!/bin/sh\nexit 0\n"))
+	run("engine", "build", "--staged-dir", staged, "--activate")
+	path := largeLinkedFixture(t)
 	run("import", path, "--alias", "linked")
 	run("import", realModelFixture(t), "--alias", "copied", "--copy")
 	run("catalog", "add", "cold", "linked")

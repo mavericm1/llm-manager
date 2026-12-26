@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,4 +196,77 @@ func TestPendingCatalogRejectsDifferentPeerWeights(t *testing.T) {
 	if reply := clusterChat(t, master, "shared", http.StatusOK); !strings.Contains(reply, "matching-weights") || remote.startCount() != 0 {
 		t.Fatalf("expected only the matching peer: %s", reply)
 	}
+}
+
+func TestVerifiedWorkerPublishesPrefixedModel(t *testing.T) {
+	cfg := masterConfig()
+	cfg.Cluster.PrefixWorkerModels = true
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, master := testRouter(t, cfg, local)
+	worker, peer := testRouter(t, workerConfig(master), remote, pendingEntry(t, "late"))
+	joinWorker(t, worker, peer)
+	if list := clusterList(t, master); len(list) != 0 {
+		t.Fatalf("pending worker model advertised: %+v", list)
+	}
+	ready := provisionedEntry(t, "late")
+	worker.VerifyPending(func(context.Context, string) CatalogEntry { return ready }, nil)
+	waitVerification(t, worker)
+	// The change notification should arrive before the periodic heartbeat.
+	deadline := time.Now().Add(heartbeatInterval / 2)
+	for time.Now().Before(deadline) {
+		if list := clusterList(t, master); len(list) == 1 && strings.HasSuffix(list[0].ID, "/late") {
+			clusterChat(t, master, list[0].ID, http.StatusOK)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("verified worker did not announce its new model")
+}
+
+func TestPendingReloadSerializesChecksAndHonorsCloseDeadline(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	pending := pendingEntry(t, "same")
+	rt, _ := testRouter(t, Config{}, loader, pending)
+	ready := provisionedEntry(t, "same")
+	first, second, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	never := func(CatalogEntry) { t.Error("published a canceled result") }
+	rt.VerifyPending(func(ctx context.Context, _ string) CatalogEntry {
+		close(first)
+		<-ctx.Done()
+		return ready
+	}, never)
+	<-first
+	old := rt.verificationDone
+	if err := rt.ReloadCatalog(pending); err != nil {
+		t.Fatal(err)
+	}
+	rt.VerifyPending(func(context.Context, string) CatalogEntry {
+		select {
+		case <-old:
+		default:
+			t.Error("new check overlapped its predecessor")
+		}
+		close(second)
+		<-release // simulate an outstanding filesystem read
+		return ready
+	}, never)
+	select {
+	case <-second:
+	case <-time.After(5 * time.Second):
+		t.Fatal("replacement verification never started")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	closed := make(chan struct{})
+	go func() { defer close(closed); _ = rt.Close(ctx) }()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited past its deadline")
+	}
+	unblock()
+	waitVerification(t, rt)
 }
