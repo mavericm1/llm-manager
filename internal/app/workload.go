@@ -86,7 +86,7 @@ type resolveBatch struct {
 	models            *store.ModelInventoryDoc
 	modelsErr         error
 	inventory         *store.EngineInventoryDoc
-	views             map[string]index.CandidateView
+	views             map[string]selectionView
 	host              *hwdetect.Snapshot
 	hwFingerprint     string
 	localBenchLoaded  bool
@@ -116,7 +116,7 @@ func (a *Service) withBatch() *Service {
 		Progress:                   a.Progress,
 		ExternalEnginesConfig:      a.ExternalEnginesConfig,
 		batch: &resolveBatch{
-			views:            map[string]index.CandidateView{},
+			views:            map[string]selectionView{},
 			execByDigest:     map[string]cachedExec{},
 			externalResolved: map[string]cachedExternal{},
 			externalAdapters: map[string]*external.Adapter{},
@@ -684,6 +684,32 @@ type selection struct {
 	embedded   bool
 }
 
+type selectionView struct {
+	index.CandidateView
+	inputFailures map[string]string
+}
+
+// Collect provenance checks alongside the channel snapshot, once per batch.
+// Keep filesystem access outside the resolver and exclude only the affected
+// package when its inputs are revoked or cannot be verified.
+func selectionCandidates(ctx context.Context, idx *index.Client, channel string, inventory *store.EngineInventoryDoc) (selectionView, error) {
+	candidates, err := idx.Candidates(ctx, channel)
+	view := selectionView{CandidateView: candidates}
+	if err != nil || len(candidates.RevokedDigests) == 0 {
+		return view, err
+	}
+	view.inputFailures = make(map[string]string)
+	for digest, in := range inventory.Installs {
+		if err := installer.CheckInstalledInputs(ctx, in, candidates.RevokedDigests); err != nil {
+			if ctx.Err() != nil {
+				return selectionView{}, ctx.Err()
+			}
+			view.inputFailures[digest] = err.Error()
+		}
+	}
+	return view, nil
+}
+
 func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled bool) (selection, error) {
 	channel := req.Channel
 	if channel == "" {
@@ -691,7 +717,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 	}
 	var (
 		inventory *store.EngineInventoryDoc
-		view      index.CandidateView
+		view      selectionView
 		host      hwdetect.Snapshot
 		err       error
 	)
@@ -715,7 +741,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 			if ierr != nil {
 				return selection{}, ierr
 			}
-			view, err = idx.Candidates(ctx, channel)
+			view, err = selectionCandidates(ctx, idx, channel, inventory)
 			if err != nil {
 				return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
 			}
@@ -727,7 +753,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		if ierr != nil {
 			return selection{}, ierr
 		}
-		view, err = idx.Candidates(ctx, channel)
+		view, err = selectionCandidates(ctx, idx, channel, inventory)
 		if err != nil {
 			return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
 		}
@@ -742,7 +768,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		// failing the command.
 		if req.AllowAcquire && len(view.Artifacts) == 0 && len(keys) > 0 && len(inventory.Installs) == 0 {
 			if _, rerr := idx.Refresh(ctx, channel); rerr == nil {
-				if view, err = idx.Candidates(ctx, channel); err != nil {
+				if view, err = selectionCandidates(ctx, idx, channel, inventory); err != nil {
 					return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
 				}
 			}
@@ -807,6 +833,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		PreferInstalled:       preferInstalled,
 		AuthorizesNewInstalls: view.AuthorizesNewInstalls,
 		Revoked:               view.RevokedDigests,
+		InstallInputFailures:  view.inputFailures,
 		Inventory:             *inventory,
 		AllowUpdate:           false, // an index refresh never silently replaces a working engine
 		HostFingerprint:       hwFingerprint,

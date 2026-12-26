@@ -1,7 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +14,70 @@ import (
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestSelectionChecksNativePrebuiltInputsIndependently(t *testing.T) {
+	svc, b, set := newTestExternalService(t)
+	ctx := t.Context()
+	archive, companion := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	var direct []store.EngineInstall
+	for i, variant := range []string{"prebuilt-damaged", "prebuilt-revoked", "prebuilt-available"} {
+		recipe := strings.Repeat(string(rune('c'+i)), 64)
+		in := store.EngineInstall{
+			Name: "llama.cpp", Variant: variant, Digest: installer.PrebuiltRecipeDigest(archive, recipe),
+			Version: "b100-r1", UpstreamVersion: "b100", RecipeRevision: 1, Adapter: "llama-server",
+			AdapterVersion: 1, Executable: "llama-server", ExecutableSHA256: strings.Repeat("f", 64),
+			Origin: store.OriginPrebuiltUpstream, Backend: "cpu", Linkage: store.LinkagePrebuiltUpstream,
+			InstallDir: t.TempDir(),
+		}
+		direct = append(direct, in)
+		if i == 0 {
+			continue // incomplete install
+		}
+		prov := installer.PrebuiltRecipeProvenance{
+			Schema: 1, Digest: in.Digest, ArchiveSHA256: archive, RecipeSHA256: recipe, ExecutableSHA256: in.ExecutableSHA256,
+		}
+		if i == 1 {
+			prov.CompanionSHA256 = []string{companion}
+		}
+		data, err := json.Marshal(prov)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(in.InstallDir, installer.PrebuiltRecipeProvenanceName), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		for _, in := range direct {
+			doc.Installs[in.Digest] = in
+			doc.Pointers[in.Name+"/"+in.Variant] = store.EnginePointer{ActiveDigest: in.Digest}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stores.EngineList().Update(ctx, func(doc *store.EngineListDoc) error {
+		doc.Channels[store.ChannelExperimental] = store.ChannelState{KnownRevokedSHA256: []string{companion}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	batch := svc.withBatch()
+	batch.batch.host = &hwdetect.Snapshot{OS: "linux", Arch: "x86_64"}
+	plan, err := batch.selectEngine(ctx, Request{Set: set, EngineFamily: "llama.cpp"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := plan.decision
+	if got.Selected == nil || got.Selected.Artifact.SHA256 != direct[2].Digest || len(got.Rejections) != 2 {
+		t.Fatalf("expected only the unaffected install to remain eligible: %+v", got)
+	}
+	for _, r := range got.Rejections {
+		if r.Stage != resolver.StagePolicy || (r.Digest == direct[1].Digest && !strings.Contains(r.Reason, "revoked")) {
+			t.Errorf("unexpected input rejection: %+v", r)
+		}
+	}
+}
 
 func TestReviewedPrebuiltRevocationsAcrossChannels(t *testing.T) {
 	// The signed archive, direct recipe install and patched executable all

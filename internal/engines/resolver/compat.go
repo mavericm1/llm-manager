@@ -145,6 +145,9 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 	if a.Revoked(req.Revoked) || (c.install != nil && release.InstallRevoked(*c.install, req.Revoked)) {
 		return fail(StagePolicy, "digest is revoked; revocations reject pinned and installed engines too")
 	}
+	if reason := req.InstallInputFailures[a.SHA256]; c.install != nil && reason != "" {
+		return fail(StagePolicy, "%s", reason)
+	}
 
 	// Explicit user filters (ARCHITECTURE.md §2: an explicit engine
 	// restricts selection to that family; a user override never silently

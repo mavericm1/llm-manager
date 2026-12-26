@@ -570,6 +570,68 @@ func TestInstallFromPrebuiltRecipeRevoked(t *testing.T) {
 	}
 }
 
+func TestPrebuiltRecipeRevocationsAfterInstallation(t *testing.T) {
+	ctx := t.Context()
+	f := newPrebuiltFixture(t, prebuiltFixtureOpts{companion: true})
+	inst, _ := testInstaller(t)
+	rec, err := inst.InstallFromPrebuiltRecipe(ctx, f.variantPath, f.installOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := inst.ResolveExecutable(ctx, rec.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{f.archiveSHA, f.companionSHA, sha256Hex([]byte("unrelated"))} {
+		want := input == f.archiveSHA || input == f.companionSHA
+		seedStableChannel(ctx, t, inst.Stores, []string{input})
+		if _, err := inst.ResolveExecutable(ctx, rec.Digest); (err != nil) != want || errors.Is(err, ErrArtifactRevoked) != want {
+			t.Errorf("resolve after revocation of %s: %v", input, err)
+		}
+		if err := CheckLaunchRevocations(ctx, inst.Stores, ref); (err != nil) != want || errors.Is(err, ErrArtifactRevoked) != want {
+			t.Errorf("cached launch after revocation of %s: %v", input, err)
+		}
+		if list, err := inst.List(ctx); err != nil || len(list) != 1 || list[0].Revoked != want {
+			t.Errorf("list after revocation of %s: %+v, %v", input, list, err)
+		}
+	}
+
+	// Simulate an existing patched binary without requiring patchelf.
+	prov, err := ReadPrebuiltRecipeProvenance(rec.InstallDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov.NixOSPatched = true
+	path := filepath.Join(rec.InstallDir, PrebuiltRecipeProvenanceName)
+	if err := writeJSONFile(path, prov); err != nil {
+		t.Fatal(err)
+	}
+	orig := sha256Hex([]byte("original executable"))
+	if err := writeNixOSCompatRecord(rec.InstallDir, NixOSCompatRecord{
+		Schema: 1, OriginalExecutableSHA256: orig, PatchedExecutableSHA256: rec.ExecutableSHA256,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedStableChannel(ctx, t, inst.Stores, []string{orig})
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrArtifactRevoked) {
+		t.Errorf("original executable revocation: %v", err)
+	}
+	if err := os.Remove(filepath.Join(rec.InstallDir, NixOSCompatFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err == nil {
+		t.Error("missing patch provenance bypassed launch check")
+	}
+	prov.ArchiveSHA256 = sha256Hex([]byte("other archive"))
+	prov.NixOSPatched = false
+	if err := writeJSONFile(path, prov); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.ResolveExecutable(ctx, rec.Digest); err == nil {
+		t.Error("accepted provenance for a different archive")
+	}
+}
+
 func TestInstallFromPrebuiltRecipeValidationErrors(t *testing.T) {
 	cases := []struct {
 		name    string

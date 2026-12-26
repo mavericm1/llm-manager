@@ -146,6 +146,9 @@ type Request struct {
 	// revoked. Revocation applies EVEN to pinned and installed digests.
 	// A nil map means no revocations.
 	Revoked map[string]bool
+	// InstallInputFailures reports known revocations or unverifiable input
+	// records from the local package directory, keyed by install digest.
+	InstallInputFailures map[string]string
 	// Inventory is the local engineInventory.json document (installs,
 	// pointers/pins, leases).
 	Inventory store.EngineInventoryDoc

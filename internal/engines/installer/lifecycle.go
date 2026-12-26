@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +12,6 @@ import (
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
-	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -51,7 +51,9 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	}
 	views := make([]InstalledView, 0, len(doc.Installs))
 	for digest, install := range doc.Installs {
-		revoked := release.InstallRevoked(install, revokedSet)
+		// Keep damaged installs visible for inspection and removal. Only
+		// an actual revocation gets the REVOKED label.
+		revoked := errors.Is(CheckInstalledInputs(ctx, install, revokedSet), ErrArtifactRevoked)
 		view := InstalledView{Install: install, Revoked: revoked}
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			view.Active = ptr.ActiveDigest == digest
@@ -447,9 +449,15 @@ func CheckLaunchRevocations(ctx context.Context, stores *store.Manager, engine a
 		Digest:           engine.Digest,
 		ExecutableSHA256: engine.ExecutableSHA256,
 		Origin:           engine.Origin,
+		Linkage:          engine.Linkage,
 	}
-	// Bootstrap dependencies are kept in the inventory, outside EngineRef.
-	if engine.Linkage == store.LinkageManagedPython {
+	revoked, err := (&index.Client{Stores: stores}).RevokedDigests(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: revocation check: %w", err)
+	}
+	// Bootstrap dependencies and the package root are not in EngineRef.
+	if engine.Linkage == store.LinkageManagedPython || (len(revoked) > 0 &&
+		(engine.Origin == store.OriginPrebuiltUpstream || engine.Linkage == store.LinkagePrebuiltUpstream)) {
 		doc, err := stores.EngineInventory().Read(ctx)
 		if err != nil {
 			return fmt.Errorf("installer: read engineInventory before launch: %w", err)
@@ -458,20 +466,12 @@ func CheckLaunchRevocations(ctx context.Context, stores *store.Manager, engine a
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrNotInstalled, engine.Digest)
 		}
-		install.PythonInputSHA256 = current.PythonInputSHA256
+		if current.ExecutableSHA256 != engine.ExecutableSHA256 || current.Origin != engine.Origin || current.Linkage != engine.Linkage {
+			return fmt.Errorf("installer: cached engine identity changed for %s", engine.Digest)
+		}
+		install = current
 	}
-	return checkInstallRevocations(ctx, &index.Client{Stores: stores}, install)
-}
-
-func checkInstallRevocations(ctx context.Context, idx *index.Client, install store.EngineInstall) error {
-	revoked, err := idx.RevokedDigests(ctx)
-	if err != nil {
-		return fmt.Errorf("installer: revocation check: %w", err)
-	}
-	if release.InstallRevoked(install, revoked) {
-		return fmt.Errorf("%w: %s or one of its inputs", ErrArtifactRevoked, install.Digest)
-	}
-	return nil
+	return CheckInstalledInputs(ctx, install, revoked)
 }
 
 // verifiedInstall loads the install record for digest, verifies it and
@@ -487,7 +487,11 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
-	if err := checkInstallRevocations(ctx, in.Index, install); err != nil {
+	revoked, err := in.Index.RevokedDigests(ctx)
+	if err != nil {
+		return store.EngineInstall{}, fmt.Errorf("installer: revocation check: %w", err)
+	}
+	if err := CheckInstalledInputs(ctx, install, revoked); err != nil {
 		return store.EngineInstall{}, err
 	}
 	if err := verifyInstalledExecutable(install); err != nil {
