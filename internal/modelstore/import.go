@@ -208,22 +208,22 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 	// weight hash alone would let a symlink replace an independent copy.
 	rev := "sha256-" + setDigest[:12]
 
-	// Per-model flock for the local identity; released on every exit path.
-	lock, lerr := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(LocalOrg, repo, rev))
+	doc, unlock, lerr := m.lockImport(ctx, setDigest, repo, rev)
 	if lerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, lerr)
 	}
-	defer lock.Unlock()
+	defer unlock()
+
+	// An existing digest may belong to another name, a legacy revision
+	// or a Hub download. Verify the actual owner's files before aliasing.
+	if existing, ok, err := m.reuseImport(ctx, doc, setDigest, names, stage.spaceErr); err != nil || ok {
+		return existing, err
+	}
 
 	baseDir := filepath.Join("models", LocalOrg, repo, rev)
 	baseAbs, berr := m.baseDirFor(store.ModelSet{SetDigest: setDigest, BaseDir: baseDir})
 	if berr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, berr)
-	}
-
-	// Reuse existing inventories (including legacy single-file revisions).
-	if existing, ok, err := m.reuseImport(ctx, setDigest, names, stage.spaceErr); err != nil || ok {
-		return existing, err
 	}
 
 	if err := stage.materialize(ctx, baseAbs); err != nil {
@@ -298,7 +298,7 @@ func (s *importStage) checkCopyCandidate(ctx context.Context, role, rel, src str
 		}
 		s.copySizes = make(map[copyMemberSize]bool)
 		for _, set := range doc.Sets {
-			if set.Origin == store.OriginImportCopy {
+			if set.Origin == store.OriginImportCopy || set.Origin == store.OriginHub {
 				for _, mem := range set.Members {
 					s.copySizes[copyMemberSize{mem.Role, mem.RelativePath, mem.Size}] = true
 				}
@@ -565,14 +565,32 @@ func sanitizeRepoName(s string) string {
 	return out
 }
 
-// checkExistingCopy validates a repeated import before reusing it. The
-// source digest alone cannot establish the managed copy's integrity.
-func (m *Manager) checkExistingCopy(ctx context.Context, set store.ModelSet) error {
+// checkExistingImport validates a repeated import before reusing it.
+// Staging has already hashed each external target, but a managed link
+// may have been removed or redirected independently.
+func (m *Manager) checkExistingImport(ctx context.Context, set store.ModelSet) error {
 	base, err := m.baseDirFor(set)
 	if err != nil {
 		return err
 	}
 	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if set.Origin == store.OriginImportSymlink {
+			path, err := managedMemberPath(base, mem.RelativePath)
+			if err != nil {
+				return err
+			}
+			target, err := os.Readlink(path)
+			if err != nil {
+				return fmt.Errorf("modelstore: check existing link %q: %w", mem.RelativePath, err)
+			}
+			if target != mem.SymlinkTarget || !filepath.IsAbs(target) {
+				return fmt.Errorf("%w: managed link %q no longer points to its imported target", ErrSymlinkTargetChanged, mem.RelativePath)
+			}
+			continue
+		}
 		path, fi, err := statManagedFile(base, mem.RelativePath)
 		if err != nil {
 			return fmt.Errorf("modelstore: check existing copy: %w", err)

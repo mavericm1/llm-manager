@@ -748,6 +748,12 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		LastUsedAt:     now,
 	}
 
+	publication, err := m.lockPublication(ctx, setDigest)
+	if err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: lock publication: %w", input, err)
+	}
+	defer publication.Unlock()
+
 	// Short store transactions only: read, then commit (or no-op when the
 	// identical set is already published — idempotent re-pull).
 	doc, rerr := m.stores.ModelInventory().Read(ctx)
@@ -777,9 +783,20 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 	if !ok || err != nil {
 		return store.ModelSet{}, false, err
 	}
+	// A pull or removal may have completed while waiting. Only trust a
+	// fresh lookup under the same pinned repository and revision lock.
+	lock, err := m.LockModel(ctx, match.Org, match.Repo, match.Revision)
+	if err != nil {
+		return store.ModelSet{}, false, err
+	}
+	defer lock.Unlock()
+	match, ok, err = m.findPinnedSet(ctx, input, opts)
+	if !ok || err != nil {
+		return store.ModelSet{}, false, err
+	}
 	absBase, berr := m.baseDirFor(match)
 	if berr != nil {
-		return store.ModelSet{}, false, nil
+		return store.ModelSet{}, false, berr
 	}
 	for _, mem := range match.Members {
 		path, fi, err := statManagedFile(absBase, mem.RelativePath)
