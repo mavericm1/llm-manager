@@ -545,7 +545,7 @@ func (m *Model) viewModels() string {
 	}
 	loaded := make(map[string]bool)
 	for _, inst := range m.instances {
-		if inst.State == "ready" && inst.ModelSetDigest != "" {
+		if inst.ready() && inst.ModelSetDigest != "" {
 			loaded[inst.ModelSetDigest] = true
 		}
 	}

@@ -683,6 +683,9 @@ func TestClusterDirectRunVisibility(t *testing.T) {
 		t.Errorf("wrong catalog selection: %s", selection)
 	}
 	m.Update(instancesMsg{})
+	if m.dash.clusterCursor != 0 {
+		t.Errorf("cursor remained past the final model after exit: %d", m.dash.clusterCursor)
+	}
 	if view := m.View(); m.clusterRowCount() != 1 || strings.Contains(view, "direct") {
 		t.Errorf("direct run remained after exit:\n%s", view)
 	}

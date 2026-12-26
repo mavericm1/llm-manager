@@ -40,26 +40,31 @@ func clusterSummary(c *router.ClusterStatus) string {
 func (m *Model) readyDirectRuns() []InstanceInfo {
 	var runs []InstanceInfo
 	for _, inst := range m.instances {
-		if inst.Source == "tui-run" && inst.State == "ready" {
+		if inst.Source == "tui-run" && inst.ready() {
 			runs = append(runs, inst)
 		}
 	}
 	return runs
 }
 
-func (m *Model) nodeReadyModels(address string) string {
+func (m *Model) nodeReadyModels(address string, models []router.ClusterModel) string {
 	var names []string
 	if address == "local" {
 		for _, run := range m.readyDirectRuns() {
 			names = append(names, "direct: "+displayID(run.ModelLabel))
 		}
 	}
-	for _, model := range m.server.Metrics.Cluster.Models {
+	for _, model := range models {
 		if slices.Contains(model.Ready, address) {
 			names = append(names, displayID(model.ID))
 		}
 	}
 	return orDash(strings.Join(names, ", "))
+}
+
+// Either a router snapshot or a direct run update can remove rows.
+func (m *Model) clampClusterCursor() {
+	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
 }
 
 func (m *Model) clusterRowCount() int {
@@ -104,7 +109,7 @@ func (m *Model) clusterSelection() string {
 		return fmt.Sprintf("%s · %s\nReady on   %s\nAvailable  %s", displayID(model.ID), model.Status, orDash(strings.Join(model.Ready, ", ")), strings.Join(model.Providers, ", "))
 	}
 	node := c.Nodes[idx]
-	return fmt.Sprintf("%s · %d/%d slots · %d active · %d queued\nReady on this node   %s", node.Address, node.Occupied, node.MaxLoaded, node.Active, node.Queued, m.nodeReadyModels(node.Address))
+	return fmt.Sprintf("%s · %d/%d slots · %d active · %d queued\nReady on this node   %s", node.Address, node.Occupied, node.MaxLoaded, node.Active, node.Queued, m.nodeReadyModels(node.Address, c.Models))
 }
 
 func (m *Model) clusterDetail() tea.Cmd {
@@ -146,7 +151,7 @@ func (m *Model) viewCluster() string {
 		}
 	} else {
 		for _, n := range c.Nodes {
-			rows = append(rows, []string{n.Address, clusterSeen(n), fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued), m.nodeReadyModels(n.Address)})
+			rows = append(rows, []string{n.Address, clusterSeen(n), fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued), m.nodeReadyModels(n.Address, c.Models)})
 		}
 	}
 	width := m.paneTableWidth()

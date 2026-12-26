@@ -266,7 +266,7 @@ func (m *Model) refreshServerStatus() {
 		m.dash.probe = ""
 	}
 	m.server = current
-	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
+	m.clampClusterCursor()
 }
 
 // detachedRefreshedMsg marks the completion of an async detached-session
@@ -486,6 +486,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case instancesMsg:
 		m.instancesRefreshing = false
 		m.instances = msg.instances
+		m.clampClusterCursor()
 		m.dash.ips = msg.ips
 		return m, nil
 

@@ -173,6 +173,8 @@ type InstanceInfo struct {
 	Lease *store.ProcessLease
 }
 
+func (inst InstanceInfo) ready() bool { return inst.State == string(adapters.StateReady) }
+
 // runHandle is one TUI-owned direct run.
 type runHandle struct {
 	info   InstanceInfo
@@ -449,7 +451,9 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 			var modelByDigest, engineByDigest map[string]string
 			for _, l := range leases {
 				if owner, ok := leaseOwners[l.LeaseID]; ok {
-					out[owner].ModelSetDigest = l.ModelSetDigest
+					if out[owner].ModelSetDigest == "" {
+						out[owner].ModelSetDigest = l.ModelSetDigest
+					}
 					continue
 				}
 				if modelByDigest == nil {
