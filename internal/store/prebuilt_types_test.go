@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -174,5 +175,39 @@ func TestEngineInstallRelativeExecutablePath(t *testing.T) {
 		if _, err := bad.RelativeExecutablePath(); err == nil {
 			t.Errorf("ExecutablePath %q: err = nil, want rejection", bad.ExecutablePath)
 		}
+	}
+}
+
+func TestRegistryArtifactCompanionsJSONRoundTrip(t *testing.T) {
+	// Companions and the optional sbom omit cleanly when absent, and
+	// survive a round trip when present (registry-schema.md §4.4/§5).
+	a := RegistryArtifact{Name: "llama.cpp"}
+	data, err := json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(data), "companions") || strings.Contains(string(data), "sbom_sha256") {
+		t.Errorf("absent companions/sbom must be omitted: %s", data)
+	}
+	a.Companions = []CompanionArchive{{
+		URLs:          []string{"https://example.invalid/cudart.tar.gz"},
+		SHA256:        strings.Repeat("ab", 32),
+		Size:          42,
+		ArchiveFormat: "tar.gz",
+	}}
+	a.Provenance.SBOMSHA256 = strings.Repeat("cd", 32)
+	data, err = json.Marshal(a)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var back RegistryArtifact
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	if len(back.Companions) != 1 || back.Companions[0].ArchiveFormat != "tar.gz" || back.Companions[0].Size != 42 {
+		t.Errorf("companions round trip = %+v", back.Companions)
+	}
+	if back.Provenance.SBOMSHA256 != strings.Repeat("cd", 32) {
+		t.Errorf("sbom round trip = %q", back.Provenance.SBOMSHA256)
 	}
 }

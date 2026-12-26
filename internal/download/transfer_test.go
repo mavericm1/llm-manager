@@ -43,7 +43,7 @@ func newTestClient() *Client {
 }
 
 // serveContentWithRange serves content with full Range support and records
-// the Range and Authorization headers it receives.
+// the Range headers it receives.
 func serveContentWithRange(t *testing.T, w http.ResponseWriter, r *http.Request, content []byte, log *headerRecorder) {
 	t.Helper()
 	if log != nil {

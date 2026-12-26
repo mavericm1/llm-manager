@@ -639,6 +639,19 @@ func TestParseErrorBoundedTail(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// TranslateModelID.
+// ---------------------------------------------------------------------------
+
+func TestTranslateModelID(t *testing.T) {
+	a := NewAdapter(nil)
+	// sd-server serves exactly one resident model; the public ID passes
+	// through unchanged (the engine's model field is advisory).
+	if got := a.TranslateModelID("org/flux-model", testWorkload()); got != "org/flux-model" {
+		t.Errorf("TranslateModelID = %q, want the public ID unchanged", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Helpers.
 // ---------------------------------------------------------------------------
 

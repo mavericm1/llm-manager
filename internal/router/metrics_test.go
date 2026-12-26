@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -276,6 +277,17 @@ func TestMetricsBearerAuthEnforced(t *testing.T) {
 	}
 	if strings.Contains(string(body3), "secret-metrics-key") {
 		t.Error("/metrics response leaks the API key")
+	}
+}
+
+func TestStatusRecorderImplicitOK(t *testing.T) {
+	t.Parallel()
+	rec := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
+	if _, err := rec.Write([]byte("ok")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if rec.status != http.StatusOK {
+		t.Errorf("status after implicit Write = %d, want 200", rec.status)
 	}
 }
 

@@ -283,6 +283,37 @@ func TestImageRequestsMissingModelIs400(t *testing.T) {
 	}
 }
 
+func TestImageRequestsUnknownModelIs404WithZeroLoaderCalls(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:     "known-image-model",
+		Workload:     newTestWorkload(t, "known-image-model", "known-image-model"),
+		Capabilities: imageCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+
+	for _, path := range []string{"/v1/images/generations", "/v1/images/edits"} {
+		resp := postJSON(t, srv, path, `{"model":"definitely-not-in-catalog","prompt":"x"}`)
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("POST %s unknown model = %d, want 404: %s", path, resp.StatusCode, body)
+		}
+		env := decodeError(t, body)
+		if env.Error.Code == nil || *env.Error.Code != "model_not_found" {
+			t.Errorf("POST %s error code = %v, want model_not_found", path, env.Error.Code)
+		}
+		if env.Error.Param == nil || *env.Error.Param != "model" {
+			t.Errorf("POST %s error param = %v, want model", path, env.Error.Param)
+		}
+	}
+	if got := loader.startCount(); got != 0 {
+		t.Errorf("loader starts = %d, want 0 for unknown models", got)
+	}
+}
+
 func TestImageCapabilityGateBeforeResidency(t *testing.T) {
 	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
@@ -313,6 +344,57 @@ func TestImageCapabilityGateBeforeResidency(t *testing.T) {
 	// The gate must fire BEFORE any residency acquisition: zero loads.
 	if got := loader.startCount(); got != 0 {
 		t.Errorf("loader starts = %d, want 0 (capability gate must not load)", got)
+	}
+}
+
+func TestImageRequestsRequireBearerAuth(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:     "sd-image-model",
+		Workload:     newTestWorkload(t, "sd-image-model", "sd-image-model"),
+		Capabilities: imageCapabilities(),
+		Provisioned:  true,
+	}
+	_, srv := testRouter(t, Config{APIKey: "sekret"}, loader, entry)
+
+	// No bearer token → 401 on both image routes, zero loads.
+	for _, path := range []string{"/v1/images/generations", "/v1/images/edits"} {
+		resp, err := srv.Client().Post(srv.URL+path, "application/json",
+			strings.NewReader(`{"model":"sd-image-model","prompt":"x"}`))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("POST %s without auth = %d, want 401: %s", path, resp.StatusCode, body)
+		}
+		env := decodeError(t, body)
+		if env.Error.Type != errTypeAuth {
+			t.Errorf("POST %s error type = %q, want %q", path, env.Error.Type, errTypeAuth)
+		}
+	}
+	if got := loader.startCount(); got != 0 {
+		t.Errorf("loader starts = %d, want 0 for unauthenticated requests", got)
+	}
+
+	// Correct bearer token → 200.
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/images/generations",
+		strings.NewReader(`{"model":"sd-image-model","prompt":"x"}`))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer sekret")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("POST /v1/images/generations (auth): %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/images/generations (auth) = %d, want 200: %s", resp.StatusCode, body)
 	}
 }
 

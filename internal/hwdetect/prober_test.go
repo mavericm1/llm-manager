@@ -179,6 +179,22 @@ func TestProberCacheDisabled(t *testing.T) {
 	}
 }
 
+func TestProberDefaultTTL(t *testing.T) {
+	if DefaultCacheTTL != 10*time.Second {
+		t.Errorf("DefaultCacheTTL = %v, want 10s", DefaultCacheTTL)
+	}
+	if DefaultProbeTimeout != 1500*time.Millisecond {
+		t.Errorf("DefaultProbeTimeout = %v, want 1500ms", DefaultProbeTimeout)
+	}
+	p := NewProber()
+	if p.cacheTTL() != DefaultCacheTTL {
+		t.Errorf("zero-value cacheTTL = %v, want default", p.cacheTTL())
+	}
+	if p.probeTimeout() != DefaultProbeTimeout {
+		t.Errorf("zero-value probeTimeout = %v, want default", p.probeTimeout())
+	}
+}
+
 func TestProberConcurrentDetectRace(t *testing.T) {
 	clk := newFakeClock()
 	p, runner := newTestProber(t, clk)

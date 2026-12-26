@@ -732,6 +732,18 @@ func TestListExternalDownloadsLiveness(t *testing.T) {
 	}
 }
 
+// TestRefreshDownloadsCoalesces: while a rescan is in flight, further
+// refresh requests (e.g. from the periodic tick) are no-ops.
+func TestRefreshDownloadsCoalesces(t *testing.T) {
+	m := newDownloadsTestModel(t)
+	if cmd := m.refreshDownloads(); cmd == nil {
+		t.Fatal("initial refreshDownloads returned nil, want a command")
+	}
+	if cmd := m.refreshDownloads(); cmd != nil {
+		t.Fatal("refreshDownloads during an in-flight rescan returned a command, want nil")
+	}
+}
+
 func TestResumePartialRestoresJournalQuantAtPinnedCommit(t *testing.T) {
 	m := newDownloadsTestModel(t)
 	paths := m.svc.effPaths()

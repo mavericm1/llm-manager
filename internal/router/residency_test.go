@@ -1032,3 +1032,45 @@ func TestMultiResidencyNoDrainWithoutPressure(t *testing.T) {
 		t.Fatalf("expected reuse of A without extra loads: sameHandle=%v starts=%d", leaseA3.handle == hA, loader.startCount())
 	}
 }
+
+func TestResidentSlotReadyAndCapacityGuards(t *testing.T) {
+	t.Parallel()
+	var nilSlot *residentSlot
+	if nilSlot.isReady() {
+		t.Fatal("nil slot reported ready")
+	}
+	for _, tc := range []struct {
+		name     string
+		state    slotState
+		draining bool
+		want     bool
+	}{
+		{"loading", slotLoading, false, false},
+		{"ready", slotReady, false, true},
+		{"ready_draining", slotReady, true, false},
+		{"stopping", slotStopping, false, false},
+	} {
+		sl := &residentSlot{state: tc.state, draining: tc.draining}
+		if got := sl.isReady(); got != tc.want {
+			t.Errorf("%s: isReady() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		limit    int
+		inFlight int
+		want     bool
+	}{
+		{"negative_unbounded", -1, 5, true},
+		{"zero_unbounded", 0, 5, true},
+		{"below_limit", 2, 1, true},
+		{"at_limit", 2, 2, false},
+		{"above_limit", 1, 2, false},
+	} {
+		sl := &residentSlot{inFlight: tc.inFlight}
+		sl.workload.Options.ParallelSlots = tc.limit
+		if got := sl.hasCapacity(); got != tc.want {
+			t.Errorf("%s: hasCapacity() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
