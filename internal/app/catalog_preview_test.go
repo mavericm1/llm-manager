@@ -159,7 +159,16 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 		}
 	}
 	check("b10-r1")
-	if err := os.WriteFile(path, []byte("replacement"), 0755); err != nil {
+	// A same-size edit can leave the inode, permissions and mtime intact.
+	// Both rows must still discard their cached executable verification.
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("b20"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	check("")

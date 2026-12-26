@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 )
 
 // symlinkVerifyCacheThreshold is the size at or above which an
@@ -117,7 +118,7 @@ func symlinkCacheEntryFor(target string, fi os.FileInfo, sha string) (symlinkVer
 	if fi.Size() < symlinkVerifyCacheThreshold {
 		return symlinkVerifyEntry{}, false
 	}
-	dev, ino, mtimeNs, ctimeNs, ok := statIdentity(fi)
+	dev, ino, mtimeNs, ctimeNs, ok := fileidentity.FromInfo(fi)
 	if !ok {
 		return symlinkVerifyEntry{}, false
 	}
@@ -155,7 +156,7 @@ func hashSymlinkTarget(ctx context.Context, target string) (string, os.FileInfo,
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
 	}
-	if size != original.Size() || !sameFileVersion(original, current) {
+	if size != original.Size() || !fileidentity.SameRegularFile(original, current) {
 		return "", nil, fmt.Errorf("%w: target %q changed while hashing", ErrSymlinkTargetChanged, target)
 	}
 	return sha, original, nil

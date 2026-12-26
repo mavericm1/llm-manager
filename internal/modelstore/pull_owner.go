@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -100,7 +101,7 @@ func (m *Manager) checkPullFiles(ctx context.Context, set store.ModelSet, states
 		if err != nil {
 			return fmt.Errorf("recheck %q: %w", mem.RelativePath, err)
 		}
-		if !sameFileVersion(states[mem.RelativePath].verified, current) {
+		if !fileidentity.SameRegularFile(states[mem.RelativePath].verified, current) {
 			return fmt.Errorf("member %q changed or could not be identified after verification", mem.RelativePath)
 		}
 	}
@@ -160,7 +161,7 @@ func (m *Manager) discardDuplicate(ctx context.Context, set store.ModelSet, stat
 		if err != nil {
 			return err
 		}
-		if !sameFileVersion(state.verified, fi) {
+		if !fileidentity.SameRegularFile(state.verified, fi) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -396,7 +397,7 @@ func (s *importStage) checkTargets(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, mem.SymlinkTarget, err)
 		}
-		if !sameFileVersion(s.targets[mem.RelativePath], fi) {
+		if !fileidentity.SameRegularFile(s.targets[mem.RelativePath], fi) {
 			return fmt.Errorf("%w: target %q changed during import", ErrSymlinkTargetChanged, mem.SymlinkTarget)
 		}
 	}

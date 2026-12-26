@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -204,7 +205,7 @@ func TestSymlinkVerifyCacheSkipsRehash(t *testing.T) {
 	if serr != nil {
 		t.Fatalf("stat after chmod: %v", serr)
 	}
-	dev, ino, mtimeNs, ctimeNs, ok := statIdentity(fi)
+	dev, ino, mtimeNs, ctimeNs, ok := fileidentity.FromInfo(fi)
 	if !ok {
 		t.Fatal("stat identity unavailable on this platform")
 	}

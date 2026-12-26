@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 )
 
 // Phase identifies a stage of a transfer (ProgressEvent.Phase).
@@ -513,8 +515,7 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 	if err != nil {
 		return Result{}, outcomeFatal, fmt.Errorf("download: recheck %s: %w", ts.partial, err)
 	}
-	if !current.Mode().IsRegular() || !os.SameFile(original, current) ||
-		current.Size() != sizeNow || !current.ModTime().Equal(original.ModTime()) {
+	if !fileidentity.SameRegularFile(original, current) {
 		return Result{}, outcomeFatal, fmt.Errorf("download: %s changed during verification", ts.partial)
 	}
 	if ts.req.ExpectedSize > 0 && size != ts.req.ExpectedSize {

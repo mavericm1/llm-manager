@@ -975,6 +975,56 @@ func TestUnpinnedSizeProgress(t *testing.T) {
 	}
 }
 
+func TestVerifyAndPromoteRejectsEditWithRestoredMtime(t *testing.T) {
+	content := testPayload(t)
+	dest := filepath.Join(t.TempDir(), "weights")
+	partial := dest + ".partial"
+	if err := os.WriteFile(partial, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := &transferState{
+		req:         Request{ExpectedSize: int64(len(content))},
+		dest:        dest,
+		partial:     partial,
+		expectedSHA: hexSHA256(content),
+	}
+	// Use the pause gate between hash reads to change a byte the verifier
+	// has already consumed. The final SHA-256 still matches its expectation.
+	reads := 0
+	beforeRead := func() error {
+		reads++
+		if reads != 2 {
+			return nil
+		}
+		// Allow a clock tick on filesystems with coarse change timestamps.
+		time.Sleep(20 * time.Millisecond)
+		content[0] ^= 1
+		if err := os.WriteFile(partial, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return os.Chtimes(partial, before.ModTime(), before.ModTime())
+	}
+	ts.emit = func(ev ProgressEvent) {
+		if ev.Phase == PhaseVerifying {
+			ts.gate = beforeRead
+		}
+	}
+	_, out, err := verifyAndPromote(t.Context(), ts, "https://example.test/weights")
+	if reads < 2 || out != outcomeFatal || err == nil || !strings.Contains(err.Error(), "changed during verification") {
+		t.Fatalf("expected changed partial to fail verification, got %v, %v", out, err)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination was written: %v", err)
+	}
+	if data, err := os.ReadFile(partial); err != nil || hexSHA256(data) != hexSHA256(content) {
+		t.Fatalf("another writer's partial was discarded or damaged: %v", err)
+	}
+}
+
 func TestDownloadRejectsReplacementDuringVerification(t *testing.T) {
 	content := testPayload(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

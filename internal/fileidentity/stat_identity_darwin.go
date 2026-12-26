@@ -1,16 +1,16 @@
 //go:build darwin
 
-package modelstore
+package fileidentity
 
 import (
 	"os"
 	"syscall"
 )
 
-// statIdentity extracts the cache-relevant on-disk identity of a stat
+// FromInfo extracts the cache-relevant on-disk identity of a stat
 // result on Darwin: device, inode and the exact modification/change
 // nanosecond timestamps (Mtimespec / Ctimespec).
-func statIdentity(fi os.FileInfo) (dev, ino uint64, mtimeNs, ctimeNs int64, ok bool) {
+func FromInfo(fi os.FileInfo) (dev, ino uint64, mtimeNs, ctimeNs int64, ok bool) {
 	st, isStat := fi.Sys().(*syscall.Stat_t)
 	if !isStat {
 		return 0, 0, 0, 0, false
