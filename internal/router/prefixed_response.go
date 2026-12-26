@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 )
@@ -17,6 +18,17 @@ const (
 	defaultMaxPrefixedJSONBytes     = 4 << 20
 	defaultMaxPrefixedSDJSONBytes   = 64 << 20
 	defaultMaxPrefixedSSEEventBytes = 2 << 20
+)
+
+var (
+	sseReaderPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReader(nil)
+		},
+	}
+	modelKeyNeedle    = []byte(`"model"`)
+	sseNewline        = []byte("\n")
+	sseCarriageReturn = []byte("\r")
 )
 
 func (route inferenceRoute) rewritesPrefixedModel() bool {
@@ -134,7 +146,7 @@ func marshalJSONString(s string) ([]byte, error) {
 	if err := enc.Encode(s); err != nil {
 		return nil, err
 	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+	return bytes.TrimSuffix(buf.Bytes(), sseNewline), nil
 }
 
 // rewriteModelInJSON replaces string values of top-level "model" properties
@@ -142,13 +154,23 @@ func marshalJSONString(s string) ([]byte, error) {
 // object property) with quotedPublicID without re-encoding or disturbing any
 // other JSON fields, numbers, or arbitrary text payloads.
 func rewriteModelInJSON(data, quotedPublicID []byte, nestedKey string) ([]byte, bool) {
-	dec := jsontext.NewDecoder(bytes.NewReader(data))
-	var spans [][2]int
-	if !modelSpans(dec, nestedKey, &spans) || dec.PeekKind() != 0 || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
+	if !bytes.Contains(data, modelKeyNeedle) && !bytes.Contains(data, sseUnicodeEscNeedle) {
 		return data, false
 	}
+	p := acquireJSONDecoder(data)
+	defer releaseJSONDecoder(p)
+	var spans [][2]int
+	out, _, changed := rewriteModelInJSONWithBuffers(p.dec, data, quotedPublicID, nestedKey, spans, nil)
+	return out, changed
+}
+
+func rewriteModelInJSONWithBuffers(dec *jsontext.Decoder, data, quotedPublicID []byte, nestedKey string, spans [][2]int, dst []byte) ([]byte, [][2]int, bool) {
+	spans = spans[:0]
+	if !modelSpans(dec, nestedKey, &spans) || dec.PeekKind() != 0 || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
+		return data, spans, false
+	}
 	if len(spans) == 0 {
-		return data, false
+		return data, spans, false
 	}
 	changed := false
 	delta := 0
@@ -159,17 +181,22 @@ func rewriteModelInJSON(data, quotedPublicID []byte, nestedKey string) ([]byte, 
 		delta += len(quotedPublicID) - (sp[1] - sp[0])
 	}
 	if !changed {
-		return data, false
+		return data, spans, false
 	}
-	out := make([]byte, 0, len(data)+delta)
+	need := len(data) + delta
+	if cap(dst) < need {
+		dst = make([]byte, 0, need)
+	} else {
+		dst = dst[:0]
+	}
 	pos := 0
 	for _, sp := range spans {
-		out = append(out, data[pos:sp[0]]...)
-		out = append(out, quotedPublicID...)
+		dst = append(dst, data[pos:sp[0]]...)
+		dst = append(dst, quotedPublicID...)
 		pos = sp[1]
 	}
-	out = append(out, data[pos:]...)
-	return out, true
+	dst = append(dst, data[pos:]...)
+	return dst, spans, true
 }
 
 // Read only the envelope fields. Decoder offsets let us splice the original
@@ -210,7 +237,7 @@ func modelSpans(dec *jsontext.Decoder, nestedKey string, spans *[][2]int) bool {
 }
 
 type sseModelRewriter struct {
-	io.Closer
+	closer                   io.Closer
 	src                      *bufio.Reader
 	quotedPublicID           []byte
 	nestedKey                string
@@ -219,10 +246,45 @@ type sseModelRewriter struct {
 	err                      error
 	started                  bool
 	passthrough, partialLine bool
+	closed                   bool
+
+	// Reusable per-stream scratch buffers and JSON decoder to avoid
+	// allocating on every SSE event.
+	eventBuf     []byte
+	joinedBuf    []byte
+	rewrittenBuf []byte
+	outBuf       []byte
+	fieldsBuf    [][2]int
+	spansBuf     [][2]int
+	dec          *pooledJSONDecoder
 }
 
 func newSSEModelRewriter(src io.ReadCloser, quoted []byte, nestedKey string, limit int) *sseModelRewriter {
-	return &sseModelRewriter{Closer: src, src: bufio.NewReader(src), quotedPublicID: quoted, nestedKey: nestedKey, maxEventBytes: limit}
+	br := sseReaderPool.Get().(*bufio.Reader)
+	br.Reset(src)
+	return &sseModelRewriter{
+		closer:         src,
+		src:            br,
+		quotedPublicID: quoted,
+		nestedKey:      nestedKey,
+		maxEventBytes:  limit,
+	}
+}
+
+func (r *sseModelRewriter) Close() error {
+	if !r.closed {
+		r.closed = true
+		if r.src != nil {
+			r.src.Reset(nil)
+			sseReaderPool.Put(r.src)
+			r.src = nil
+		}
+		if r.dec != nil {
+			releaseJSONDecoder(r.dec)
+			r.dec = nil
+		}
+	}
+	return r.closer.Close()
 }
 
 func (r *sseModelRewriter) Read(p []byte) (int, error) {
@@ -235,7 +297,7 @@ func (r *sseModelRewriter) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if first == '\ufeff' {
-			r.pending = []byte("\ufeff")
+			r.pending = sseUTF8BOM
 		} else if err := r.src.UnreadRune(); err != nil {
 			return 0, err
 		}
@@ -254,7 +316,7 @@ func (r *sseModelRewriter) Read(p []byte) (int, error) {
 // Read through a blank line, streaming comments and event headers immediately.
 // Once the limit is crossed, pass through fragments until the next event.
 func (r *sseModelRewriter) readEvent() {
-	var event []byte
+	event := r.eventBuf[:0]
 	lineStart := 0
 	for {
 		part, err := r.src.ReadSlice('\n')
@@ -263,8 +325,10 @@ func (r *sseModelRewriter) readEvent() {
 			r.err = err
 		}
 		if r.passthrough || len(event)+len(part) > r.maxEventBytes {
-			r.pending = append(event, part...)
-			r.passthrough = lineStart < len(event) || r.partialLine || !full || !blankSSELine(part)
+			event = append(event, part...)
+			r.eventBuf = event
+			r.pending = event
+			r.passthrough = lineStart < len(event)-len(part) || r.partialLine || !full || !blankSSELine(part)
 			r.partialLine = !full
 			return
 		}
@@ -273,11 +337,13 @@ func (r *sseModelRewriter) readEvent() {
 			continue
 		}
 		line := event[lineStart:]
-		if lineStart == 0 && !bytes.HasPrefix(line, []byte("data:")) {
+		if lineStart == 0 && !bytes.HasPrefix(line, sseDataPrefix) {
+			r.eventBuf = event
 			r.pending = event
 			return
 		}
 		if err != nil || blankSSELine(line) {
+			r.eventBuf = event
 			r.pending = r.rewriteEvent(event)
 			return
 		}
@@ -292,13 +358,16 @@ func blankSSELine(line []byte) bool {
 // Join data fields as specified by SSE, then put each rewritten line back
 // at its original position, preserving comments, whitespace and line endings.
 func (r *sseModelRewriter) rewriteEvent(event []byte) []byte {
-	var joined []byte
-	var fields [][2]int
+	if !bytes.Contains(event, modelKeyNeedle) && !bytes.Contains(event, sseUnicodeEscNeedle) {
+		return event
+	}
+	joined := r.joinedBuf[:0]
+	fields := r.fieldsBuf[:0]
 	for pos := 0; pos < len(event); {
-		line, _, _ := bytes.Cut(event[pos:], []byte("\n"))
-		content := bytes.TrimSuffix(line, []byte("\r"))
-		if payload, ok := bytes.CutPrefix(content, []byte("data:")); ok {
-			payload = bytes.TrimPrefix(payload, []byte(" "))
+		line, _, _ := bytes.Cut(event[pos:], sseNewline)
+		content := bytes.TrimSuffix(line, sseCarriageReturn)
+		if payload, ok := bytes.CutPrefix(content, sseDataPrefix); ok {
+			payload = bytes.TrimPrefix(payload, sseSpace)
 			end := pos + len(content)
 			fields = append(fields, [2]int{end - len(payload), end})
 			if len(fields) > 1 {
@@ -308,18 +377,34 @@ func (r *sseModelRewriter) rewriteEvent(event []byte) []byte {
 		}
 		pos += len(line) + 1
 	}
-	rewritten, changed := rewriteModelInJSON(joined, r.quotedPublicID, r.nestedKey)
+	r.joinedBuf = joined
+	r.fieldsBuf = fields
+	if len(fields) == 0 {
+		return event
+	}
+	if r.dec == nil {
+		r.dec = acquireJSONDecoder(joined)
+	} else {
+		r.dec.reset(joined)
+	}
+	var changed bool
+	r.rewrittenBuf, r.spansBuf, changed = rewriteModelInJSONWithBuffers(
+		r.dec.dec, joined, r.quotedPublicID, r.nestedKey, r.spansBuf, r.rewrittenBuf,
+	)
 	if !changed {
 		return event
 	}
-	var out []byte
+	rewritten := r.rewrittenBuf
+	out := r.outBuf[:0]
 	pos := 0
 	for _, field := range fields {
-		part, rest, _ := bytes.Cut(rewritten, []byte("\n"))
+		part, rest, _ := bytes.Cut(rewritten, sseNewline)
 		out = append(out, event[pos:field[0]]...)
 		out = append(out, part...)
 		pos = field[1]
 		rewritten = rest
 	}
-	return append(out, event[pos:]...)
+	out = append(out, event[pos:]...)
+	r.outBuf = out
+	return out
 }

@@ -91,19 +91,18 @@ func (id StoreID) LockFileName() string { return id.String() + ".lock" }
 // duplicates, so LockMany acquires in the frozen deterministic order
 // regardless of caller argument order.
 func CanonicalOrder(ids []StoreID) []StoreID {
-	seen := make(map[StoreID]bool, len(ids))
-	out := make([]StoreID, 0, len(ids))
-	// Iterating the canonical order guarantees sorted, deduplicated output.
+	var present [numStores]bool
+	count := 0
+	for _, id := range ids {
+		if id.Valid() && !present[id] {
+			present[id] = true
+			count++
+		}
+	}
+	out := make([]StoreID, 0, count)
 	for candidate := range numStores {
-		id := StoreID(candidate)
-		if !seen[id] {
-			for _, in := range ids {
-				if in == id {
-					seen[id] = true
-					out = append(out, id)
-					break
-				}
-			}
+		if present[candidate] {
+			out = append(out, StoreID(candidate))
 		}
 	}
 	return out

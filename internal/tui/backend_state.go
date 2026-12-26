@@ -5,6 +5,7 @@ package tui
 // logs over the frozen internal packages and TOML documents.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -899,17 +900,51 @@ func (s *Service) ReadLog(instanceID string, maxBytes int) (string, error) {
 		truncated = true
 	}
 	// Cap read at maxBytes+64KiB so a rapidly growing file cannot cause
-	// unbounded allocation in one refresh tick.
-	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+64*1024))
-	if err != nil {
-		return "", fmt.Errorf("tui: read log %s: %w", instanceID, err)
+	// unbounded allocation in one refresh tick. Pre-size the buffer from
+	// the stat size so steady-state tail reads avoid io.ReadAll growth.
+	limit := int64(maxBytes) + 64*1024
+	initCap := info.Size()
+	if truncated {
+		initCap = int64(maxBytes)
+	}
+	if initCap < 0 {
+		initCap = 0
+	}
+	initCap += 512
+	if initCap > limit {
+		initCap = limit
+	}
+	data := make([]byte, 0, int(initCap))
+	for int64(len(data)) < limit {
+		if len(data) == cap(data) {
+			nextCap := cap(data) * 2
+			if nextCap < 4096 {
+				nextCap = 4096
+			}
+			if int64(nextCap) > limit {
+				nextCap = int(limit)
+			}
+			grown := make([]byte, len(data), nextCap)
+			copy(grown, data)
+			data = grown
+		}
+		n, rerr := f.Read(data[len(data):cap(data)])
+		if n > 0 {
+			data = data[:len(data)+n]
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return "", fmt.Errorf("tui: read log %s: %w", instanceID, rerr)
+		}
 	}
 	if int64(len(data)) > int64(maxBytes) {
 		data = data[int64(len(data))-int64(maxBytes):]
 		truncated = true
 	}
 	if truncated {
-		if nl := strings.IndexByte(string(data), '\n'); nl >= 0 && nl+1 < len(data) {
+		if nl := bytes.IndexByte(data, '\n'); nl >= 0 && nl+1 < len(data) {
 			data = data[nl+1:]
 		}
 	}

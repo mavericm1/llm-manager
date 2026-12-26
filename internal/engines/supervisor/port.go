@@ -87,6 +87,12 @@ func pollEndpoint(ctx context.Context, adapter adapters.Adapter, endpoint string
 			}
 		},
 	})
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		res := adapter.HealthCheck(ctx, endpoint)
 		err := context.Cause(ctx)
@@ -99,10 +105,15 @@ func pollEndpoint(ctx context.Context, adapter adapters.Adapter, endpoint string
 		if res.State != adapters.HealthLoading {
 			return res
 		}
+		if timer == nil {
+			timer = time.NewTimer(interval)
+		} else {
+			timer.Reset(interval)
+		}
 		select {
 		case <-ctx.Done():
 			return adapters.HealthResult{State: adapters.HealthFailed, Err: ctx.Err()}
-		case <-time.After(interval):
+		case <-timer.C:
 		}
 	}
 }

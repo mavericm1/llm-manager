@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
@@ -235,9 +236,18 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 	return hashOpenFileCtx(ctx, f)
 }
 
+var ioBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
+
 func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
 	h := sha256.New()
-	buf := make([]byte, 256*1024)
+	bufp := ioBufPool.Get().(*[]byte)
+	defer ioBufPool.Put(bufp)
+	buf := *bufp
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -255,7 +265,9 @@ func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
 			return "", 0, rerr
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), total, nil
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:]), total, nil
 }
 
 // isSHA256Hex reports whether s is exactly 64 lowercase hex characters.

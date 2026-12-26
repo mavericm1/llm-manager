@@ -13,6 +13,52 @@ import (
 	"github.com/mavericm1/llm-manager/internal/config"
 )
 
+var schemaKeyLit = []byte(`"schema"`)
+
+// hasUniqueLeadingSchemaOne reports whether data begins with a JSON object
+// whose first key is literally "schema" with integer value 1, followed by
+// ',' or '}', and contains no subsequent "schema" substring (so no duplicate
+// top-level "schema" key can override it). It does NOT validate the rest of
+// the JSON document; callers either run json.Valid or full json.Decoder.Decode.
+func hasUniqueLeadingSchemaOne(data []byte) bool {
+	i, n := 0, len(data)
+	skipWS := func() {
+		for i < n {
+			switch data[i] {
+			case ' ', '\t', '\r', '\n':
+				i++
+			default:
+				return
+			}
+		}
+	}
+	skipWS()
+	if i >= n || data[i] != '{' {
+		return false
+	}
+	i++
+	skipWS()
+	if i+len(schemaKeyLit) > n || !bytes.Equal(data[i:i+len(schemaKeyLit)], schemaKeyLit) {
+		return false
+	}
+	i += len(schemaKeyLit)
+	skipWS()
+	if i >= n || data[i] != ':' {
+		return false
+	}
+	i++
+	skipWS()
+	if i >= n || data[i] != '1' {
+		return false
+	}
+	i++
+	skipWS()
+	if i >= n || (data[i] != ',' && data[i] != '}') {
+		return false
+	}
+	return !bytes.Contains(data[i:], schemaKeyLit)
+}
+
 // Store is the typed, deadlock-free wrapper around one schema-versioned
 // JSON document.
 //
@@ -124,13 +170,24 @@ func (s *Store[T]) readLocked() (*T, error) {
 		}
 		return nil, fmt.Errorf("store: read %s: %w", s.path, err)
 	}
-	if err := CheckSchemaBytes(data); err != nil {
-		return nil, fmt.Errorf("store: %s: %w", s.id, err)
+	// Canonical store files always start with `"schema": 1` and have no
+	// duplicate `"schema"` key; skip the pre-pass full JSON unmarshal and
+	// let json.Decoder validate the entire document in a single pass.
+	fastSchema := hasUniqueLeadingSchemaOne(data)
+	if !fastSchema {
+		if err := CheckSchemaBytes(data); err != nil {
+			return nil, fmt.Errorf("store: %s: %w", s.id, err)
+		}
 	}
 	var doc T
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&doc); err != nil {
+		if fastSchema {
+			if serr := CheckSchemaBytes(data); serr != nil {
+				return nil, fmt.Errorf("store: %s: %w", s.id, serr)
+			}
+		}
 		return nil, fmt.Errorf("%w: %s: %v", ErrCorruptStore, s.id, err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -155,6 +212,9 @@ func validateIfDocument(doc any) error {
 // versions are all rejected loudly with ErrUnsupportedSchema; a non-object
 // document is corrupt.
 func CheckSchemaBytes(data []byte) error {
+	if hasUniqueLeadingSchemaOne(data) && json.Valid(data) {
+		return nil
+	}
 	var probe struct {
 		Schema json.RawMessage `json:"schema"`
 	}

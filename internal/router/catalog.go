@@ -2,9 +2,10 @@ package router
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -50,7 +51,7 @@ type CatalogEntry struct {
 	NativeAPIs NativeAPIs
 	// EmbeddingMode includes adapter-specific flags in existing profiles.
 	EmbeddingMode bool
-	// Ranking workloads cannot also serve ordinary generation.
+	// RankingMode marks ranking workloads that cannot also serve ordinary generation.
 	RankingMode bool
 	// AudioOnlyProjector suppresses vision inference from mmproj presence.
 	AudioOnlyProjector bool
@@ -93,19 +94,25 @@ type CatalogEntry struct {
 	HostOverheadBytes uint64
 }
 
+type catalogSnapshot struct {
+	entries          map[string]CatalogEntry
+	ordered          []CatalogEntry
+	clusterDigests   map[string]string
+	provisionedCount int
+}
+
 // Catalog is the provisioned model catalog: exact PublicID lookup only
 // (ARCHITECTURE.md §9: "Resolve incoming model values by exact catalog
 // lookup only. No request can trigger an arbitrary download."). It is
 // thread-safe and lists entries in deterministic (sorted) order.
 type Catalog struct {
-	mu      sync.RWMutex
-	entries map[string]CatalogEntry
+	snap atomic.Pointer[catalogSnapshot]
 }
 
 // NewCatalog builds a catalog from the given entries. It rejects empty or
 // duplicate PublicIDs and entries without a workload.
 func NewCatalog(entries ...CatalogEntry) (*Catalog, error) {
-	c := &Catalog{entries: make(map[string]CatalogEntry, len(entries))}
+	c := &Catalog{}
 	if err := c.Replace(entries...); err != nil {
 		return nil, err
 	}
@@ -116,9 +123,11 @@ func NewCatalog(entries ...CatalogEntry) (*Catalog, error) {
 // (CatalogEntry{}, false): callers must answer with an OpenAI-shaped 404 and
 // MUST NOT fetch anything from the network or invoke the loader.
 func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e, ok := c.entries[publicID]
+	snap := c.snap.Load()
+	if snap == nil {
+		return CatalogEntry{}, false
+	}
+	e, ok := snap.entries[publicID]
 	return e, ok
 }
 
@@ -126,11 +135,14 @@ func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
 // entry is validated BEFORE anything is swapped (the same rules as
 // NewCatalog: non-empty public ID, no duplicates, a workload per entry), so
 // an invalid replacement fails cleanly and leaves the existing catalog
-// 100% untouched. On success the internal map is swapped under c.mu.Lock():
+// 100% untouched. On success the immutable snapshot is swapped atomically:
 // readers see either the complete old or the complete new catalog, never a
 // torn state. An empty entry list is a valid (empty) catalog.
 func (c *Catalog) Replace(entries ...CatalogEntry) error {
 	next := make(map[string]CatalogEntry, len(entries))
+	ordered := make([]CatalogEntry, 0, len(entries))
+	digests := make(map[string]string, len(entries))
+	provisioned := 0
 	for i := range entries {
 		e := entries[i]
 		if strings.TrimSpace(e.PublicID) == "" {
@@ -143,21 +155,53 @@ func (c *Catalog) Replace(entries ...CatalogEntry) error {
 			return fmt.Errorf("router: catalog entry %q has no workload", e.PublicID)
 		}
 		next[e.PublicID] = e
+		ordered = append(ordered, e)
+		if e.Provisioned {
+			provisioned++
+		}
+		digests[e.PublicID] = clusterDigest(e.Workload)
 	}
-	c.mu.Lock()
-	c.entries = next
-	c.mu.Unlock()
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].PublicID < ordered[j].PublicID })
+	c.snap.Store(&catalogSnapshot{
+		entries:          next,
+		ordered:          ordered,
+		clusterDigests:   digests,
+		provisionedCount: provisioned,
+	})
 	return nil
 }
 
 // List returns all entries sorted by PublicID (deterministic listing).
 func (c *Catalog) List() []CatalogEntry {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	out := make([]CatalogEntry, 0, len(c.entries))
-	for _, e := range c.entries {
-		out = append(out, e)
+	snap := c.snap.Load()
+	if snap == nil || len(snap.ordered) == 0 {
+		return []CatalogEntry{}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].PublicID < out[j].PublicID })
-	return out
+	return slices.Clone(snap.ordered)
+}
+
+// counts returns the total and provisioned catalog entry counts without
+// copying the catalog slice.
+func (c *Catalog) counts() (total, provisioned int) {
+	snap := c.snap.Load()
+	if snap == nil {
+		return 0, 0
+	}
+	return len(snap.ordered), snap.provisionedCount
+}
+
+// clusterDigestFor returns the precomputed portable content digest for e when
+// it matches the current catalog snapshot, falling back to clusterDigest.
+func (c *Catalog) clusterDigestFor(e CatalogEntry) string {
+	if snap := c.snap.Load(); snap != nil {
+		if cached, ok := snap.entries[e.PublicID]; ok &&
+			cached.Workload.ModelSet.SetDigest == e.Workload.ModelSet.SetDigest &&
+			cached.Workload.ModelSet.Format == e.Workload.ModelSet.Format &&
+			len(cached.Workload.ModelSet.Members) == len(e.Workload.ModelSet.Members) {
+			if d, ok := snap.clusterDigests[e.PublicID]; ok {
+				return d
+			}
+		}
+	}
+	return clusterDigest(e.Workload)
 }

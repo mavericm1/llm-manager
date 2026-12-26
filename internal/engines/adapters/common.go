@@ -55,12 +55,23 @@ const (
 	MaxMessageBytes = 256
 )
 
+var (
+	defaultHTTPClient = &http.Client{Timeout: 5 * time.Second}
+	noRedirectPolicy  = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	defaultHealthClient = &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: noRedirectPolicy,
+	}
+)
+
 // DefaultHTTPClient returns a 5-second HTTP client for adapter health probes.
 func DefaultHTTPClient(client *http.Client) *http.Client {
 	if client != nil {
 		return client
 	}
-	return &http.Client{Timeout: 5 * time.Second}
+	return defaultHTTPClient
 }
 
 // RegisterAdapter validates non-nil receiver/registry and registers a.
@@ -165,9 +176,13 @@ func ProbeHealth(
 			Err:     err,
 		}
 	}
-	client := *DefaultHTTPClient(baseClient)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
+	var client *http.Client
+	if baseClient == nil || baseClient == defaultHTTPClient {
+		client = defaultHealthClient
+	} else {
+		cp := *baseClient
+		cp.CheckRedirect = noRedirectPolicy
+		client = &cp
 	}
 	resp, err := client.Do(req)
 	if err != nil {
