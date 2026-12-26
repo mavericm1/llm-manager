@@ -55,7 +55,10 @@ func clusterDigest(w adapters.Workload) string {
 type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
-	resident    map[string]bool
+	resident map[string]bool
+	// A local import awaiting or failing verification can constrain replica
+	// identity without ever being offered as a provider on the wire.
+	expected    map[string]string
 	MaxLoaded   int              `json:"max_loaded"`
 	Queued      int              `json:"queued"`
 	Models      map[string]offer `json:"models"`
@@ -120,6 +123,12 @@ func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 	now := time.Now().Unix()
 	for _, e := range entries {
 		if !e.Provisioned || e.Downloading {
+			if e.Verifying || (!e.Provisioned && e.Workload.ModelSet.SetDigest != "") {
+				if state.expected == nil {
+					state.expected = make(map[string]string)
+				}
+				state.expected[e.PublicID] = rt.catalog.clusterDigestFor(e)
+			}
 			continue
 		}
 		model := rt.modelEntryJSONFor(e, now)
@@ -262,16 +271,17 @@ func (p provider) key() assignment {
 func providers(peers map[string]*peer, local nodeState, id string) []provider {
 	var out []provider
 	home, defined := local.Models[id]
+	expected, constrained := local.expected[id]
 	if defined {
 		out = append(out, provider{&peer{state: local}, home})
 	}
 	for _, addr := range slices.Sorted(maps.Keys(peers)) {
 		p := peers[addr]
-		if defined && p.prefix != "" {
+		if (defined || constrained) && p.prefix != "" {
 			continue
 		}
 		o, ok := p.state.Models[id]
-		if !ok {
+		if !ok || (constrained && o.Digest != expected) {
 			continue
 		}
 		if len(out) > 0 && o.Digest != out[0].offer.Digest {

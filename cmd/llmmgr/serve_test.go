@@ -509,6 +509,10 @@ func TestServeDefersOnlyColdExposedImports(t *testing.T) {
 	if !strings.Contains(app.Stdout.(*safeBuffer).String(), "cold: temporarily unavailable") {
 		t.Fatal("missing startup diagnostic")
 	}
+	pending := plan.Entries[0].Workload.ModelSet
+	if pending.SetDigest == "" || len(pending.Members) == 0 {
+		t.Fatal("pending entry lost the inventory identity needed for replica matching")
+	}
 	if got := plan.Resolve(t.Context(), "cold"); !got.Provisioned || got.Verifying {
 		t.Fatalf("cold entry did not become available: %+v", got)
 	}
@@ -539,6 +543,8 @@ func TestServeDefersOnlyColdExposedImports(t *testing.T) {
 	}
 	if got := plan.Resolve(t.Context(), "cold"); got.Provisioned || got.Verifying || !strings.Contains(got.ProvisionError, "sha256") {
 		t.Fatalf("changed import was accepted: %+v", got)
+	} else if got.Workload.ModelSet.SetDigest != pending.SetDigest {
+		t.Fatal("failed verification lost the expected model identity")
 	}
 }
 

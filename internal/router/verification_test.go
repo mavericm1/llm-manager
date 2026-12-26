@@ -139,3 +139,31 @@ func TestPendingCatalogUsesVerifiedPeer(t *testing.T) {
 		t.Fatalf("wrong provider: %s", reply)
 	}
 }
+
+func TestPendingCatalogRejectsDifferentPeerWeights(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, master := testRouter(t, masterConfig(), local, pendingEntry(t, "shared"))
+	other := provisionedEntry(t, "shared")
+	other.Workload.ModelSet.SetDigest = strings.Repeat("f", 64)
+	worker, peer := testRouter(t, workerConfig(master), remote, other)
+	joinWorker(t, worker, peer)
+	list := clusterList(t, master)
+	if len(list) != 1 || !list[0].Verifying || len(list[0].Endpoints) != 0 {
+		t.Fatalf("advertised a different model under the pending ID: %+v", list)
+	}
+	clusterChat(t, master, "shared", http.StatusServiceUnavailable)
+	if remote.startCount() != 0 || local.startCount() != 0 {
+		t.Fatal("started an engine for a conflicting replica")
+	}
+	if status := rt.ClusterStatus(); len(status.Models) != 1 || status.Models[0].Status != StatusConflict {
+		t.Fatalf("conflicting offer should be visible to the operator: %+v", status)
+	}
+	// A compatible replica should remain usable even alongside a conflict.
+	good, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "matching-weights"}})
+	matching, alternate := testRouter(t, workerConfig(master), good, provisionedEntry(t, "shared"))
+	joinWorker(t, matching, alternate)
+	if reply := clusterChat(t, master, "shared", http.StatusOK); !strings.Contains(reply, "matching-weights") || remote.startCount() != 0 {
+		t.Fatalf("expected only the matching peer: %s", reply)
+	}
+}

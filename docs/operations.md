@@ -22,8 +22,9 @@ checks pass. You don't need to reload or change its router toggle.
   inference routes. The JSON metrics field `catalog_models_verifying` and
   Prometheus gauge `llmmgr_router_catalog_models_verifying` count pending IDs.
 - A pending copy is never offered to peers. A verified peer with the same
-  public ID can still handle requests. Without an available copy, the local
-  router returns HTTP 503 with `Retry-After` and leaves the inference queue free.
+  public ID and matching model content can still handle requests. Without an
+  available copy, the local router returns HTTP 503 with `Retry-After` and
+  leaves the inference queue free.
 - A rejected reload keeps the current catalog and verification work active.
   A successful reload supersedes the previous checks. A failed check leaves
   the affected model unavailable and logs the reason for the operator.

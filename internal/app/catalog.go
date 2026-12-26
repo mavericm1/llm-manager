@@ -242,9 +242,15 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		PublicModelID: m.ID,
 	})
 	if err != nil {
-		if errors.Is(err, modelstore.ErrVerificationPending) {
+		if errors.Is(err, modelstore.ErrVerificationPending) || errors.Is(err, modelstore.ErrSymlinkTargetChanged) {
 			entry := unprovisionedCatalogEntry(m.ID, "")
-			entry.Verifying = true
+			// Retain the expected content for replica matching even while
+			// the local files cannot be used for inference.
+			entry.Workload.ModelSet = set
+			entry.Verifying = errors.Is(err, modelstore.ErrVerificationPending)
+			if !entry.Verifying {
+				entry.ProvisionError = fmt.Sprintf("import verification for %s: %v", m.ID, err)
+			}
 			return entry
 		}
 		// For explicit policies, explain the selected engine's rejection
