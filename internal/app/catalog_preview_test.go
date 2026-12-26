@@ -200,6 +200,12 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 		}
 	}
 	check("b10-r1")
+	if err := b.stores.EngineInventory().Update(t.Context(), func(*store.EngineInventoryDoc) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !preview.FilesUnchanged(t.Context(), b.stores) {
+		t.Fatal("unchanged catalog requires a second preview")
+	}
 	// A same-size edit can leave the inode, permissions and mtime intact.
 	// Both rows must still discard their cached executable verification.
 	before, err := os.Stat(path)
@@ -212,6 +218,9 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+	if preview.FilesUnchanged(t.Context(), b.stores) {
+		t.Fatal("reload missed a replaced engine")
+	}
 	check("")
 	if len(preview.engines) != 0 || len(preview.rows) != 0 {
 		t.Fatal("retained results for a failed verification")
@@ -221,6 +230,9 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	}
 	check("b10-r1")
 	b.activate(t, "b11")
+	if preview.FilesUnchanged(t.Context(), b.stores) {
+		t.Fatal("reload missed an engine inventory change")
+	}
 	check("b11-r1")
 	if len(preview.engines) != 1 {
 		t.Fatal("retained the old engine")
@@ -366,6 +378,9 @@ func TestCatalogPreviewRechecksManagedPythonRuntime(t *testing.T) {
 		if len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want || b.verifications != i+1 {
 			t.Fatalf("scan %d, %d verifications, want provisioned=%t: %+v", i, b.verifications, want, rows)
 		}
+		if want && preview.FilesUnchanged(t.Context(), b.stores) {
+			t.Fatal("reload must recheck the complete managed Python install")
+		}
 	}
 }
 
@@ -395,6 +410,9 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	if err := os.Remove(cfg.WorkingDirectory); err != nil {
 		t.Fatal(err)
 	}
+	if preview.FilesUnchanged(t.Context(), b.stores) {
+		t.Fatal("reload missed an external engine's missing working directory")
+	}
 	if row := resolve(); row.Provisioned || !strings.Contains(row.ProvisionError, "working_directory") {
 		t.Fatalf("missing working directory: %+v", row)
 	}
@@ -420,6 +438,9 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	}
 	if err := os.Remove(files[len(files)-1].path); err != nil {
 		t.Fatal(err)
+	}
+	if preview.FilesUnchanged(t.Context(), b.stores) {
+		t.Fatal("reload missed a removed model file")
 	}
 	if row := resolve(); row.Provisioned {
 		t.Fatalf("missing model still usable: %+v", row)

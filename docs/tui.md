@@ -550,8 +550,10 @@ catalog to the running router. For a detached router, the TUI waits for
 the router's reload counters before showing the new counts. If it cannot
 confirm the result within 20 seconds or cannot read `/metrics`, check the
 server log in the Logs tab. A rejected reload keeps the previous catalog.
-When the saved entries and their provisioning and verification counts still
-match the displayed catalog, `R` skips the extra local hardware check.
+When the saved entries, their provisioning and verification counts, and
+the files behind the preview are unchanged, `R` skips the extra local
+hardware check. Moving a linked model can change which rows are available
+even when the total stays the same.
 Use `F5` for an explicit local hardware refresh.
 
 In the catalog add/edit form, open **companions** with Enter or a click.

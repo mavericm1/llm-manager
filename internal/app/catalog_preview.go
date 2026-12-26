@@ -31,6 +31,8 @@ type CatalogPreview struct {
 	provenance map[string]os.FileInfo
 	localBench os.FileInfo
 	commBench  os.FileInfo
+	inputs     map[string]os.FileInfo
+	selection  [32]byte
 	rows       map[string]previewRow
 	engines    map[string]previewEngine
 }
@@ -102,6 +104,42 @@ func (f previewFile) unchanged() bool {
 func (r previewRow) unchanged() bool {
 	for _, f := range r.files {
 		if !f.unchanged() {
+			return false
+		}
+	}
+	return true
+}
+
+// FilesUnchanged checks whether a router reload can reuse the displayed
+// results. Equal counts alone miss one model disappearing as another returns.
+// A scan in progress or an uncacheable workload requires a fresh preview.
+func (p *CatalogPreview) FilesUnchanged(ctx context.Context, stores *store.Manager) bool {
+	if !p.mu.TryLock() {
+		return false
+	}
+	defer p.mu.Unlock()
+	if p.inputs == nil || !p.provenanceUnchanged() {
+		return false
+	}
+	// Process lease maintenance rewrites the inventory even when no
+	// installed engine or active version changed.
+	inv, err := stores.EngineInventory().Read(ctx)
+	if err != nil || p.selection == [32]byte{} || previewKey(inv.Installs, inv.Pointers) != p.selection {
+		return false
+	}
+	for path, before := range p.inputs {
+		now, err := os.Stat(path)
+		if (err != nil && !os.IsNotExist(err)) || !samePreviewFile(before, now) {
+			return false
+		}
+	}
+	for _, e := range p.engines {
+		if !e.file.unchanged() {
+			return false
+		}
+	}
+	for _, row := range p.rows {
+		if !row.unchanged() {
 			return false
 		}
 	}
@@ -196,11 +234,19 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		return nil, err
 	}
 	if len(items) == 0 {
-		p.rows, p.engines, p.provenance = nil, nil, nil
+		p.rows, p.engines, p.provenance, p.inputs = nil, nil, nil, nil
 		return nil, nil
 	}
 	b := svc.withBatch()
 	b.batch.cacheOnly = cacheOnly
+	inputs := make(map[string]os.FileInfo, 5)
+	track := func(path string) os.FileInfo {
+		info := previewStat(path)
+		inputs[path] = info
+		return info
+	}
+	track(b.Paths.ModelInventoryPath())
+	track(b.Paths.ExternalEnginesFile())
 	inv, err := b.Stores().EngineInventory().Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read engine inventory: %w", err)
@@ -212,9 +258,9 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	b.batch.inventory = inv
 	b.batch.forceHardware = force
 	channel := b.ChannelOrDefault()
-	registry := previewStat(b.Paths.EngineListPath())
-	localBench := previewStat(bench.NewStore(b.Paths).RecordsPath())
-	commBench := previewStat(bench.NewCommunityStore(b.Paths).Path())
+	registry := track(b.Paths.EngineListPath())
+	localBench := track(bench.NewStore(b.Paths).RecordsPath())
+	commBench := track(bench.NewCommunityStore(b.Paths).Path())
 	sameSession := !force && p.paths == b.Paths
 	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry) && p.provenanceUnchanged()
 	reuseRows := reuseEngines && samePreviewFile(p.localBench, localBench) && samePreviewFile(p.commBench, commBench)
@@ -287,6 +333,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		// A managed Python install verifies multiple runtime files together.
 		// Recheck that set once per scan instead of caching just the interpreter.
 		if !cacheable || engine.Linkage == store.LinkageManagedPython {
+			inputs = nil
 			continue
 		}
 		row := previewRow{key: key, entry: result[i]}
@@ -324,6 +371,8 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		}
 	}
 	p.localBench, p.commBench = localBench, commBench
+	p.inputs = inputs
+	p.selection = previewKey(inv.Installs, inv.Pointers)
 	p.rows, p.engines = rows, engines
 	return result, nil
 }
