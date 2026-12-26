@@ -225,6 +225,10 @@ func catalogLookupError(m store.DownloadableModel, ref string, err error) router
 // resolveCatalogSet runs the same provisioning checks for a standalone
 // lookup or a model found in a catalog preview snapshot.
 func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableModel, set store.ModelSet, read readGGUF) router.CatalogEntry {
+	// Once inventory lookup succeeds, every local failure still identifies
+	// the requested weights. Only a matching peer may serve the same ID.
+	failed := unprovisionedCatalogEntry(m.ID, "")
+	failed.Workload.ModelSet = set
 	family, variant := ParseEnginePolicy(m.EnginePolicy)
 	// Persisted runtime profile (2A): downloadableModels.json carries the
 	// normalized options (plus the fingerprint metadata key). A malformed
@@ -234,7 +238,8 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 	if m.RuntimeOptions != nil {
 		parsed, perr := profiles.FromMap(m.RuntimeOptions)
 		if perr != nil {
-			return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("runtime_options for %s: %v", m.ID, perr))
+			failed.ProvisionError = fmt.Sprintf("runtime_options for %s: %v", m.ID, perr)
+			return failed
 		}
 		opts = parsed
 	}
@@ -248,26 +253,19 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 	})
 	if err != nil {
 		if errors.Is(err, modelstore.ErrVerificationPending) || errors.Is(err, modelstore.ErrSymlinkTargetChanged) {
-			entry := unprovisionedCatalogEntry(m.ID, "")
-			// Retain the expected content for replica matching even while
-			// the local files cannot be used for inference.
-			entry.Workload.ModelSet = set
-			entry.Verifying = errors.Is(err, modelstore.ErrVerificationPending)
-			if !entry.Verifying {
-				entry.ProvisionError = fmt.Sprintf("import verification for %s: %v", m.ID, err)
+			failed.Verifying = errors.Is(err, modelstore.ErrVerificationPending)
+			if !failed.Verifying {
+				failed.ProvisionError = fmt.Sprintf("import verification for %s: %v", m.ID, err)
 			}
-			return entry
+			return failed
 		}
 		// For explicit policies, explain the selected engine's rejection
 		// instead of listing unrelated variants rejected by the filter.
 		var mismatch *adapters.ModelMismatchError
 		if errors.As(err, &mismatch) {
-			entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason))
-			entry.ModelMismatch = true
-			// A peer may have a usable engine or different settings, but
-			// its weights still need to match the requested model.
-			entry.Workload.ModelSet = set
-			return entry
+			failed.ProvisionError = fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason)
+			failed.ModelMismatch = true
+			return failed
 		}
 		var noFit *resolver.NoFitError
 		if family != "" && family != resolver.EngineFamilyAuto && errors.As(err, &noFit) {
@@ -286,15 +284,13 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 				match = r
 			}
 			if match != nil {
-				entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason))
-				entry.ModelMismatch = match.ModelMismatch
-				if entry.ModelMismatch {
-					entry.Workload.ModelSet = set
-				}
-				return entry
+				failed.ProvisionError = fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason)
+				failed.ModelMismatch = match.ModelMismatch
+				return failed
 			}
 		}
-		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %v", m.ID, err))
+		failed.ProvisionError = fmt.Sprintf("engine for %s: %v", m.ID, err)
+		return failed
 	}
 	// Dynamic multi-engine adapter lookup: the entry is driven by the
 	// adapter the RESOLVED engine declares (llama-server, ik-llama-server
@@ -303,7 +299,8 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 	// the catalog gets its real adapter and Capabilities(engine).
 	adapter, aerr := a.LookupAdapter(w)
 	if aerr != nil {
-		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %v", m.ID, aerr))
+		failed.ProvisionError = fmt.Sprintf("engine for %s: %v", m.ID, aerr)
+		return failed
 	}
 	entry := router.CatalogEntry{
 		PublicID:      m.ID,
