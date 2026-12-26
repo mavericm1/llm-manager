@@ -32,11 +32,10 @@ type routerMetrics struct {
 	// /healthz, /v1/models and /metrics are not counted).
 	requestsTotal atomic.Uint64
 	// requestsSucceeded counts inference requests that completed with a
-	// response status < 400.
+	// response status < 400 and no observed SSE failure.
 	requestsSucceeded atomic.Uint64
-	// requestsFailed counts inference requests that did NOT complete with
-	// a response status < 400 (validation 400/404/413, capacity 429,
-	// unavailable 503, timeout 504, upstream failure, client disconnect).
+	// requestsFailed includes HTTP failures, upstream aborts, explicit
+	// SSE failures after a successful header, and client disconnects.
 	requestsFailed atomic.Uint64
 	// coldLoads counts every scheduler-initiated cold load (one per
 	// single-flight coalesced group, not per waiting request).
@@ -104,9 +103,9 @@ type MetricsSnapshot struct {
 	Endpoints []EndpointMetrics `json:"endpoints"`
 	// RequestsTotal is the total admitted inference requests.
 	RequestsTotal uint64 `json:"requests_total"`
-	// RequestsSucceeded is the total requests completed below HTTP 400.
+	// RequestsSucceeded is the total requests completed below HTTP 400 without observed SSE errors.
 	RequestsSucceeded uint64 `json:"requests_succeeded"`
-	// RequestsFailed is the total requests not completed below HTTP 400.
+	// RequestsFailed is the total requests that failed, including explicit SSE errors.
 	RequestsFailed uint64 `json:"requests_failed"`
 	// ColdLoadsTotal is the total scheduler-started cold loads.
 	ColdLoadsTotal uint64            `json:"cold_loads_total"`
@@ -232,6 +231,7 @@ type statusRecorder struct {
 	started       time.Time
 	streamStarted time.Time
 	wroteBody     bool
+	sse           *streamOutcome
 }
 
 func (r *statusRecorder) beginStream() {
@@ -250,6 +250,9 @@ func (r *statusRecorder) recordStatus(code int) {
 		mediaType, _, _ := strings.Cut(r.Header().Get("Content-Type"), ";")
 		if code < 300 && r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 			r.beginStream()
+			if r.Header().Get("Content-Encoding") == "" {
+				r.sse = &streamOutcome{}
+			}
 		}
 		r.status = code
 	}
@@ -261,11 +264,13 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 		r.recordStatus(http.StatusOK)
 	}
 	n, err := r.ResponseWriter.Write(p)
-	// Measure transport progress without parsing or buffering SSE, audio,
-	// images or JSON. A heartbeat can be the first body write.
+	// Record first body before examining SSE events. A heartbeat counts.
 	if !r.wroteBody && n > 0 && r.status >= 200 && r.status < 300 && r.metrics != nil && !r.started.IsZero() {
 		r.wroteBody = true
 		r.metrics.firstBody.observe(time.Since(r.started))
+	}
+	if r.sse != nil {
+		r.sse.observe(p[:n])
 	}
 	return n, err
 }
@@ -318,8 +323,8 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 	}
 
 	writeCounter("llmmgr_router_requests_total", "Total inference requests admitted by the router.", s.RequestsTotal)
-	writeCounter("llmmgr_router_requests_succeeded_total", "Total inference requests completed below HTTP 400.", s.RequestsSucceeded)
-	writeCounter("llmmgr_router_requests_failed_total", "Total inference requests not completed below HTTP 400.", s.RequestsFailed)
+	writeCounter("llmmgr_router_requests_succeeded_total", "Total inference requests completed below HTTP 400 without observed SSE errors.", s.RequestsSucceeded)
+	writeCounter("llmmgr_router_requests_failed_total", "Total inference requests that failed, including explicit SSE errors.", s.RequestsFailed)
 	writeCounter("llmmgr_router_cold_loads_total", "Total scheduler-started cold loads.", s.ColdLoadsTotal)
 	writeCounter("llmmgr_router_load_failures_total", "Total engine cold-load failures or aborts.", s.LoadFailuresTotal)
 	writeCounter("llmmgr_router_evictions_total", "Total scheduler-initiated resident stops (eviction, drain, idle TTL).", s.EvictionsTotal)
