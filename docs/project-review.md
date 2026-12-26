@@ -33,7 +33,9 @@ where the time goes between accepting a request and delivering a token.
 - **Serving.** A truncated request could reach parsing even when its body
   was shorter than the declared length. The router now fails the read and
   releases the reservation. A managed weight file with changed length is
-  rejected during workload resolution.
+  rejected during workload resolution. When a health probe wins the race
+  with a child reporting a port conflict, startup now uses the same bounded
+  retry as an early process exit. Each attempt uses its own error tail.
 - **Catalog.** The router and TUI had a batch cache for engine work but
   reloaded model inventory for every ID. With 64 missing IDs and one local
   model on Linux amd64, the median of three 300 ms benchmark runs went

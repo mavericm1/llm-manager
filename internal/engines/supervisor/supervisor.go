@@ -43,7 +43,7 @@ const (
 	// process group (ARCHITECTURE.md §7 step 5).
 	DefaultShutdownGrace = 5 * time.Second
 	// DefaultMaxPortRetries bounds the total spawn attempts of one Start
-	// call when an early child exit confirms an ephemeral-port bind race
+	// call when the engine reports an ephemeral-port bind race
 	// (ARCHITECTURE.md §7 step 2: retry boundedly on a confirmed bind
 	// race).
 	DefaultMaxPortRetries = 5
@@ -339,7 +339,6 @@ type attemptOutcome int
 
 const (
 	attemptReady attemptOutcome = iota
-	attemptRetry
 	attemptFail
 )
 
@@ -398,14 +397,16 @@ func (s *Supervisor) Start(ctx context.Context, w adapters.Workload) (adapters.P
 
 	for attempt := 1; ; attempt++ {
 		res := s.startAttempt(ctx, w, adapter, instanceID, lw, attempt)
-		switch res.outcome {
-		case attemptReady:
+		switch {
+		case res.outcome == attemptReady:
 			return res.handle, nil
-		case attemptRetry:
-			// Confirmed ephemeral-port bind race (ARCHITECTURE.md §7 step
-			// 2): retry with a fresh port, bounded by MaxPortRetries.
-			lw.Note("supervisor: attempt %d hit a retryable address-in-use bind race (%s); retrying with a fresh ephemeral port",
-				attempt, res.classified.Summary)
+		case res.classified.Class == adapters.ErrClassAddressInUse && res.classified.Retryable && attempt < s.maxPortRetries:
+			// Either a terminal probe or child exit can win the race.
+			// In both cases the child is reaped and its lease released.
+			lw.Note("supervisor: attempt %d hit a retryable address-in-use bind race, retrying with a fresh ephemeral port", attempt)
+			// Keep the complete log and combined tail. Only this next
+			// child's stderr may determine its startup or runtime failure.
+			lw.err.reset()
 			continue
 		default:
 			_ = lw.Close()
@@ -552,6 +553,12 @@ func (s *Supervisor) startAttempt(
 	for {
 		select {
 		case res := <-probeResults:
+			// A different listener can answer the probe after winning the
+			// port. A confirmed bind failure overrides even a healthy reply.
+			if res.State == adapters.HealthReady && classifyExit(adapter, lw, false).Class == adapters.ErrClassAddressInUse {
+				res.State = adapters.HealthFailed
+				res.Message = "listener responded after engine reported a bind conflict"
+			}
 			switch res.State {
 			case adapters.HealthReady:
 				if leaseRecorded {
@@ -611,9 +618,6 @@ func (s *Supervisor) startAttempt(
 			exit := buildExitResult(outcome, false, classified)
 			if leaseRecorded {
 				s.removeLeaseDetached(instanceID)
-			}
-			if classified.Retryable && attempt < s.maxPortRetries {
-				return attemptResult{outcome: attemptRetry, classified: classified}
 			}
 			return attemptResult{
 				outcome:    attemptFail,

@@ -145,7 +145,16 @@ func extHelperAddrInUseOnce(args []string) {
 			os.Exit(1)
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "OSError: [Errno 98] Address already in use (%s:%d)\n", host, port)
+		// Model a probe reaching a different listener while the child
+		// is still shutting down after its bind failure.
+		if status := helperIntFlag(args, "probe-after-bind", 0); status != 0 {
+			extHelperFixedStatus(args, status, "unrelated listener")
+		}
 		os.Exit(1)
+	}
+	if helperFlag(args, "fail-next", "0") == "1" {
+		_, _ = fmt.Fprintln(os.Stderr, "torch.cuda.OutOfMemoryError: CUDA out of memory")
+		extHelperFixedStatus(args, http.StatusInternalServerError, "out of memory")
 	}
 	extHelperFixedStatus(args, http.StatusOK, `{"status":"ok"}`)
 }
@@ -494,6 +503,64 @@ func TestExternalSupervisorPortCollisionRetry(t *testing.T) {
 	leases := readLeases(t, paths)
 	if len(leases) != 1 || leases[0].LeaseID != h.ID() {
 		t.Errorf("leases = %+v, want 1 lease for %q", leases, h.ID())
+	}
+}
+
+func TestExternalSupervisorProbeBeforeBindExit(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		status, attempts int
+		failNext         bool
+	}{
+		{"failed-probe", 404, 3, false},
+		{"unrelated-ready", 200, 3, false},
+		{"bounded", 404, 1, false},
+		{"new-error", 404, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+				c.MaxPortRetries = tc.attempts
+				c.HealthPollInterval = 15 * time.Millisecond
+			})
+			extra := []string{"--marker", filepath.Join(t.TempDir(), "seen"), "--probe-after-bind", strconv.Itoa(tc.status)}
+			if tc.failNext {
+				extra = append(extra, "--fail-next", "1")
+			}
+			cfg := makeExtConfig("addr-in-use-once", config.ExternalHealthConfig{Path: "/health"}, extra...)
+			adapter, w := makeExtAdapterAndWorkload(t, "bind-probe", cfg, "ext-bind-probe")
+			mustRegister(t, reg, adapter)
+			h, err := sup.Start(t.Context(), w)
+			if h != nil {
+				t.Cleanup(func() { stopHandle(t, h) })
+			}
+			if tc.attempts == 1 || tc.failNext {
+				var failure *StartError
+				wantAttempt, wantClass := 1, adapters.ErrClassAddressInUse
+				if tc.failNext {
+					wantAttempt, wantClass = 2, adapters.ErrClassInsufficientMemory
+				}
+				if !errors.As(err, &failure) || failure.Attempt != wantAttempt || failure.Classified.Class != wantClass {
+					t.Fatalf("want attempt %d and %s: %v", wantAttempt, wantClass, err)
+				}
+				if len(readLeases(t, paths)) != 0 {
+					t.Fatal("failure leaked a lease")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			log, err := sup.ReadLogFile(h.ID(), 0)
+			if err != nil || strings.Count(log, "retrying with a fresh ephemeral port") != 1 {
+				t.Fatalf("expected one retry: %q %v", log, err)
+			}
+			if strings.Contains(log, "unrelated listener") {
+				t.Error("copied the unrelated health response into the engine log")
+			}
+			if leases := readLeases(t, paths); len(leases) != 1 || leases[0].PID != h.PID() {
+				t.Fatalf("unexpected leases: %+v", leases)
+			}
+		})
 	}
 }
 
