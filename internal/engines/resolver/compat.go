@@ -67,7 +67,7 @@ func buildPool(req Request) []candidate {
 		in := req.Inventory.Installs[d]
 		install := in
 		pool = append(pool, candidate{
-			artifact:  synthesizedArtifact(in),
+			artifact:  synthesizedArtifact(in, req.Revoked),
 			install:   &install,
 			synthetic: in.Compatibility == nil,
 		})
@@ -75,12 +75,9 @@ func buildPool(req Request) []candidate {
 	return pool
 }
 
-// synthesizedArtifact projects an install record onto the registry
-// artifact shape. Fields the install record does not carry (formats,
-// supported architectures, features, CPU features, glibc, CUDA/Vulkan/SYCL/
-// ROCm blocks, OS/arch) stay empty; stage 1 skips the checks that need them
-// and records the caveat.
-func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
+// synthesizedArtifact projects an unlisted install onto a registry artifact.
+// Keep unknown features absent unless the exact installed build is reviewed.
+func synthesizedArtifact(in store.EngineInstall, revoked map[string]bool) store.RegistryArtifact {
 	a := store.RegistryArtifact{
 		Name:             in.Name,
 		Variant:          in.Variant,
@@ -99,6 +96,9 @@ func synthesizedArtifact(in store.EngineInstall) store.RegistryArtifact {
 	if c := in.Compatibility; c != nil {
 		a.OS, a.Arch, a.CPUFeatures, a.GlibcMin, a.Formats, a.CUDA, a.Vulkan = c.OS, c.Arch, c.CPUFeatures, c.GlibcMin, c.Formats, c.CUDA, c.Vulkan
 		a.SYCL, a.ROCM = c.SYCL, c.ROCM
+	}
+	if release.OfflineEmbeddings(in, revoked) {
+		a.Features = []string{"embeddings"}
 	}
 	return a
 }
