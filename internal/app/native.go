@@ -36,7 +36,7 @@ var reviewedBuilds = map[string]struct {
 		"prism-b12335-2a9effa-r1", "prism-b12368-cefef7c-r1", "prism-b12387-38ae4ab-r1",
 		"prism-b12389-d9963a7-r1",
 	}, router.AllNativeAPIs},
-	"llamAmpere":           {llama.AdapterName, []string{"v0.9.2.4-r1", "v0.9.3-r1"}, router.AllNativeAPIs},
+	"llamAmpere":           {llama.AdapterName, []string{"v0.9.2.4-r1", "v0.9.3-r1", "v0.9.3.2-r1"}, router.AllNativeAPIs},
 	"llama-cpp-turboquant": {llama.AdapterName, []string{"tqp-v0.3.0-r1", "tqp-v0.4.0-r1"}, router.AllNativeAPIs},
 	"ik_llama.cpp":         {ikllama.AdapterName, []string{"main-d3d432da-r1"}, router.AllNativeAPIs},
 	"mistral.rs":           {mistralrs.AdapterName, []string{"v0.9.4-r1", "v0.9.5-r1"}, router.AllNativeAPIs},

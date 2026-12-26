@@ -7,10 +7,10 @@ pins. The runtime results below apply only to the named builds and fixtures.
 
 | Workload | Strongest recorded check | Remaining limits |
 | --- | --- | --- |
-| Reranking | Four paths through the router, including document restoration | Qwen3 on llama.cpp b13449 CPU AVX2 |
+| Reranking | Four paths through the router, including document restoration | Qwen3 on llama.cpp b13449 CPU AVX2 and llamAmpere v0.9.3.2 CUDA |
 | Audio and Realtime | WAV upload, generated audio and WebSocket session update | No full conversation or quality measurement |
-| Raw completion | Real llama.cpp and ik_llama.cpp CPU requests | No GPU result for these checks |
-| Infill | JSON and SSE on a resident Qwen3-Coder | No assessment of generated code |
+| Raw completion | llama.cpp and ik_llama.cpp on CPU, llamAmpere on CUDA | Only the tested builds and fixtures |
+| Infill | JSON and SSE on resident Qwen3-Coder and Qwen3-VL models | No assessment of generated code |
 | SD.cpp WebUI | Source, simulated success and binary route registration | No image generated with real weights |
 
 Run the [optional integration tests](../../internal/app/expanded_real_test.go)
@@ -49,6 +49,7 @@ cover each reviewed recipe revision. All use `-r1`.
 | llama.cpp | b13494, b13665, b13673, b13675–b13683 | Source |
 | prism-llama.cpp | Prism 10831, 12128, 12178, 12220, 12232, 12303, 12335, 12368, 12387, 12389 | Source |
 | llamAmpere | v0.9.2.4, v0.9.3 | Source |
+| llamAmpere | v0.9.3.2 | Source and supervised CUDA inference |
 | llama-cpp-turboquant | tqp-v0.3.0, tqp-v0.4.0 | Source |
 
 Each pin registers all four paths with the same handler. The pins share the
@@ -152,14 +153,14 @@ On b13449-r1 CPU AVX2, [the optional integration test](../../internal/app/expand
 For the exact commits see the [engine matrix](../engine-native-matrix.md#source-pins).
 The reviewed generation builds are llama.cpp b13449, b13494, b13665, b13673
 and b13675–b13683, Prism b10831, b12128, b12178, b12220, b12232, b12303,
-b12335, b12368, b12387 and b12389, llamAmpere v0.9.2.4 and v0.9.3,
+b12335, b12368, b12387 and b12389, llamAmpere v0.9.2.4, v0.9.3 and v0.9.3.2,
 llama-cpp-turboquant tqp-v0.3.0 and tqp-v0.4.0, and ik_llama.cpp
 main-d3d432da. All require recipe revision r1, the corresponding managed
 v1 adapter, readable GGUF metadata matching the catalog architecture,
 generation mode, no decision declaration and no extra engine arguments. The alias `unknown` is
 reserved because [ik_llama.cpp replaces it with a path](https://github.com/ikawrakow/ik_llama.cpp/blob/d3d432da88ac67a9a16b1d7be8ed7da0b85e319b/examples/server/server.cpp#L552-L554).
 
-For the 27 builds using the llama-server adapter, source inspection covered
+For the 28 builds using the llama-server adapter, source inspection covered
 `tools/server/server.cpp`, `server-context.cpp`, `server-task.cpp` and
 `src/llama-vocab.cpp` at each listed pin. The [native handlers](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/server-context.cpp#L6355-L6444)
 share the [completion result format](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/server-task.cpp#L342-L365).
@@ -188,8 +189,14 @@ used the local Qwen3-Coder-30B-A3B-Instruct Q4_K_M GGUF on llama.cpp
 b13449-r1 CPU AVX2. Catalog resolution detected the Qwen tokens. A text
 completion, a JSON infill with autoload disabled and an SSE infill all
 succeeded on one cold load through the router and supervisor. The test
-checks response markers and residency. Code quality, other builds and GPU
-inference remain unverified.
+checks response markers and residency.
+
+The same ranking and infill cases ran with a test-only Go overlay using
+the registry's `llamAmpere/prebuilt-cuda12-sm86` v0.9.3.2-r1 server on
+an RTX 3090. Qwen3-Reranker-0.6B Q8_0 passed all four paths
+and the alternate model ID check. Qwen3-VL-8B-Instruct Q4_K_M passed
+raw completion, JSON infill and SSE infill. These checks cover the
+protocol and resident reuse. They do not evaluate generated code.
 
 To repeat with local weights and the matching CPU binary under `build/out`,
 set the absolute path to your GGUF file and run
