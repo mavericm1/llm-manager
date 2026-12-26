@@ -322,6 +322,7 @@ func (o streamOutcome) metrics(promptTokens int) Metrics {
 // sseChunk is one llama-server / OpenAI-compatible streaming chunk: the
 // content delta plus the optional llama-server timings object.
 type sseChunk struct {
+	Error   *json.RawMessage `json:"error"`
 	Choices []struct {
 		Delta struct {
 			Content string `json:"content"`
@@ -377,6 +378,9 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 	firstSeen := false
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
+		if event, ok := strings.CutPrefix(line, "event:"); ok && strings.TrimSpace(event) == "error" {
+			return outcome, errors.New("bench: engine reported a streaming error")
+		}
 		if !strings.HasPrefix(line, "data:") {
 			// SSE comments (": ping"), empty keep-alive lines and
 			// non-data fields carry no content.
@@ -393,6 +397,12 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 		var chunk sseChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return outcome, fmt.Errorf("bench: malformed SSE data frame: %w", err)
+		}
+		// A server may signal failure after sending HTTP 200 and some
+		// content. Do not expose the engine's raw diagnostic or rank the
+		// partial response as a successful measurement.
+		if chunk.Error != nil {
+			return outcome, errors.New("bench: engine reported a streaming error")
 		}
 		if chunk.Timings != nil {
 			outcome.timings = chunk.Timings
@@ -412,6 +422,9 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 	}
 	if !done {
 		return outcome, errors.New("bench: completion stream ended without \"data: [DONE]\"")
+	}
+	if !firstSeen {
+		return outcome, errors.New("bench: completion stream produced no content to measure")
 	}
 	outcome.e2eMs = msSince(start)
 	return outcome, nil

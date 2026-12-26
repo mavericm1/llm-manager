@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +17,36 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestStreamingBenchmarkRequiresGeneratedContent(t *testing.T) {
+	const role = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+	const content = "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
+	const failure = "data: {\"error\":{\"message\":\"private engine diagnostic\"}}\n\n"
+	for _, tc := range []struct{ name, frames, wantError string }{
+		{"heartbeat followed by content", ": ping\n\n" + role + content, ""},
+		{"role alone", role, "no content"},
+		{"empty stream", "", "no content"},
+		{"error object", failure, "error"},
+		{"error after partial content", content + failure, "error"},
+		{"named SSE error", content + "event: error\ndata: {\"message\":\"private engine diagnostic\"}\n\n", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.frames+"data: [DONE]\n\n")
+			}))
+			defer srv.Close()
+			got, err := runStreamingCompletion(t.Context(), srv.Client(), srv.URL, "model", "prompt", 8, time.Second)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "private engine diagnostic") {
+					t.Fatalf("want a safe %q diagnostic, got %v", tc.wantError, err)
+				}
+			} else if err != nil || got.deltas != 1 || got.ttftMs <= 0 {
+				t.Fatalf("expected one measured content delta: %+v %v", got, err)
+			}
+		})
+	}
+}
 
 // testWorkload builds a minimal valid workload for the fake loader: the
 // model file never exists (the fake engine never reads it), but every
@@ -60,8 +93,8 @@ func testWorkload(t *testing.T) adapters.Workload {
 func TestRunServerBenchmarkBasic(t *testing.T) {
 	loader, err := fake.NewLoader(fake.LoaderConfig{
 		Server: fake.ServerConfig{
-			ModelID:     "bench",
-			ChatReply:   "one two three four five six seven eight nine ten",
+			ModelID:      "bench",
+			ChatReply:    "one two three four five six seven eight nine ten",
 			StreamChunks: 0,
 		},
 		StartDelay: 5 * time.Millisecond,

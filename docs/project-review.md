@@ -48,8 +48,10 @@ where the time goes between accepting a request and delivering a token.
 - **Optimization.** The CLI constructed candidate paths from inventory
   while the TUI called the installer. Both now use the installer. Cache
   lookup uses the same full key as measurement, including executable,
-  protocol and driver. JSON reports remain parseable with profile warnings
-  and save confirmations.
+  protocol and driver. The server benchmark rejects empty streams and
+  in-band errors, including errors after partial output. The optimizer skips
+  cached responses with no first content measurement. JSON reports remain
+  parseable with profile warnings and save confirmations.
 - **Releases.** Tests now directly exercise numeric ordering, retained
   build names and hardware identity in `internal/engines/release`. Real
   backend qualification remains specific to a build and host. See
@@ -86,13 +88,14 @@ active SSE stream. The preview names the lost chat route. Preview starts no
 process and changes no state. A failed reload keeps the old catalog and the
 stream finishes. A valid reload affects new requests.
 
-### 2. Measure time to the first generated content
+### 2. Compare time to first content through the router and directly
 
-[Endpoint metrics](../internal/router/metrics.go) cover total lifetime.
-The timing branch adds transport and scheduling measurements. Follow up
-with an opt-in benchmark client that understands each stream protocol and
-can distinguish a heartbeat, a role change and the first generated content.
-Keep prompt and session data out of labels.
+The [server benchmark](../internal/bench/server.go) already measures the
+first nonempty chat content delta directly from the engine. The timing
+branch measures transport and scheduling at the router. Extend the benchmark
+to target a routed public ID and compare the same workload through both
+paths. Add explicit parsers for other stream protocols. Keep prompts and
+session data out of labels.
 
 **Acceptance test.** A fake engine sends an immediate SSE comment, then a
 role event and a delayed text delta. The router records the first write

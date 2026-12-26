@@ -523,4 +523,19 @@ func TestOptimizeReusesOnlyExactServerKeys(t *testing.T) {
 	}
 	run(3)
 	run(3)
+	// Older servers could finish a stream without generating any text.
+	// An exact key alone must not make that an eligible measurement.
+	records, err := cfg.Store.List(t.Context(), QueryFilter{})
+	if err != nil || len(records) != 3 {
+		t.Fatalf("got %d recorded measurements: %v", len(records), err)
+	}
+	cfg.Store = NewStoreAt(t.TempDir())
+	for _, r := range records {
+		r.Metrics.TTFTMs = 0
+		if err := cfg.Store.Save(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(4)
+	run(4)
 }

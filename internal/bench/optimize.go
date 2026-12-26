@@ -549,6 +549,10 @@ func RunOptimize(ctx context.Context, cfg OptimizeConfig) (OptimizeReport, error
 		}
 		cached = make(map[BenchmarkKey]Record, len(previous))
 		for _, r := range previous {
+			// Legacy empty streams have no first content measurement.
+			if r.Metrics.TTFTMs <= 0 {
+				continue
+			}
 			if _, ok := cached[r.Key]; !ok {
 				cached[r.Key] = r
 			}
