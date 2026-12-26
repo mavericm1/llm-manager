@@ -250,6 +250,11 @@ func captureState(t *testing.T, inst *Installer) string {
 // rejection error and that BOTH persisted state files are untouched.
 func importRejects(t *testing.T, key bundleTestKey, bundlePath string, wantErr error) {
 	t.Helper()
+	importRejectsContaining(t, key, bundlePath, wantErr, "")
+}
+
+func importRejectsContaining(t *testing.T, key bundleTestKey, bundlePath string, wantErr error, wantSubstr string) {
+	t.Helper()
 	inst, _ := bundleInstaller(t, key, false)
 	before := captureState(t, inst)
 	_, err := inst.ImportBundle(context.Background(), bundlePath, ImportBundleOptions{Activate: true})
@@ -258,6 +263,9 @@ func importRejects(t *testing.T, key bundleTestKey, bundlePath string, wantErr e
 	}
 	if wantErr != nil && !errors.Is(err, wantErr) {
 		t.Fatalf("expected error %v, got %v", wantErr, err)
+	}
+	if wantSubstr != "" && !strings.Contains(err.Error(), wantSubstr) {
+		t.Fatalf("expected error containing %q, got %v", wantSubstr, err)
 	}
 	if after := captureState(t, inst); after != before {
 		t.Fatalf("a rejected import must leave engineList.json and engineInventory.json untouched\nbefore: %s\nafter:  %s", before, after)
@@ -961,10 +969,15 @@ func TestBundleImportRejectsBadManifests(t *testing.T) {
 
 	// (d) unknown manifest field.
 	unknown := filepath.Join(t.TempDir(), "unknown.tar.zst")
-	manifestRaw := mustMarshalIndent(t, bundleManifestFor(store.ChannelStable, artifact))
-	manifestRaw = append(append([]byte{}, manifestRaw...), []byte(`{"extra": true}`)...)
-	// Splice the unknown key into the JSON object.
-	manifestRaw = bytes.Replace(manifestRaw, []byte("{\n  \"schema\""), []byte("{\n  \"extra\": true,\n  \"schema\""), 1)
+	var manifestObj map[string]any
+	if err := json.Unmarshal(mustMarshalIndent(t, bundleManifestFor(store.ChannelStable, artifact)), &manifestObj); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	manifestObj["extra"] = true
+	manifestRaw := mustMarshalIndent(t, manifestObj)
+	if !json.Valid(manifestRaw) {
+		t.Fatalf("manifestRaw must be valid JSON: %s", manifestRaw)
+	}
 	writeRawBundle(t, unknown,
 		[]string{BundleManifestFile, BundleSnapshotFile, BundleSignatureFile, bundleArchiveFilename(artifact)},
 		map[string][]byte{
@@ -973,7 +986,7 @@ func TestBundleImportRejectsBadManifests(t *testing.T) {
 			BundleSignatureFile:             sigRaw,
 			bundleArchiveFilename(artifact): archive,
 		})
-	importRejects(t, key, unknown, ErrBundleInvalid)
+	importRejectsContaining(t, key, unknown, ErrBundleInvalid, `unknown field "extra"`)
 }
 
 // TestBundleImportRejectsChannelMismatch verifies a bundle whose manifest

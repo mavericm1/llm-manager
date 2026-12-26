@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/config"
@@ -345,16 +346,33 @@ func TestConcurrentUpdatesSerialize(t *testing.T) {
 func TestMultiProcessConcurrentUpdates(t *testing.T) {
 	dir := t.TempDir()
 	const procs, iters = 4, 10
+	type procResult struct {
+		out []byte
+		err error
+	}
+	results := make([]procResult, procs)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
 	for p := 0; p < procs; p++ {
-		cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
-		cmd.Env = append(os.Environ(),
-			"LLMMGR_TEST_HELPER=1",
-			"LLMMGR_TEST_STORE_DIR="+dir,
-			"LLMMGR_TEST_ITERS="+strconv.Itoa(iters),
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("helper process %d failed: %v\n%s", p, err, out)
+		wg.Add(1)
+		go func(p int) {
+			defer wg.Done()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperProcess$")
+			cmd.Env = append(os.Environ(),
+				"LLMMGR_TEST_HELPER=1",
+				"LLMMGR_TEST_STORE_DIR="+dir,
+				"LLMMGR_TEST_ITERS="+strconv.Itoa(iters),
+			)
+			<-start
+			out, err := cmd.CombinedOutput()
+			results[p] = procResult{out: out, err: err}
+		}(p)
+	}
+	close(start)
+	wg.Wait()
+	for p, res := range results {
+		if res.err != nil {
+			t.Fatalf("helper process %d failed: %v\n%s", p, res.err, res.out)
 		}
 	}
 	m := NewManager(config.PathsFromRoot(dir))
@@ -366,11 +384,16 @@ func TestMultiProcessConcurrentUpdates(t *testing.T) {
 		t.Fatalf("lost updates across processes: %d leases, want %d", len(doc.Leases), procs*iters)
 	}
 	seen := map[string]bool{}
+	pidCounts := map[int]int{}
 	for _, l := range doc.Leases {
 		if seen[l.LeaseID] {
 			t.Fatalf("duplicate lease id across processes: %q", l.LeaseID)
 		}
 		seen[l.LeaseID] = true
+		pidCounts[l.PID]++
+	}
+	if len(pidCounts) != procs {
+		t.Fatalf("saw %d distinct helper PIDs, want %d (%v)", len(pidCounts), procs, pidCounts)
 	}
 }
 
