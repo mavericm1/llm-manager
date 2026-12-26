@@ -5,9 +5,9 @@
 //
 // Hard rules honored here:
 //
-//   - Counters are atomic.Uint64 (lock-free, race-free under -race); gauges
-//     are snapshotted cleanly under the scheduler mutex so a scrape never
-//     observes a torn residency state.
+//   - Standalone counters are atomic. Each histogram protects its own sum
+//     and bins. Gauges use the scheduler mutex so a scrape never observes
+//     a torn residency state.
 //   - The endpoint NEVER leaks credentials or filesystem paths: the snapshot
 //     carries only counts, public IDs' aggregate sizes and canonical device
 //     IDs — never model BaseDir/AbsPath values, engine paths or the API key.
@@ -21,11 +21,10 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
-// routerMetrics is the thread-safe counter set of one router. Every counter
-// is an atomic.Uint64: increments happen from request goroutines, the
-// scheduler and the catalog reload path without any lock.
+// routerMetrics is shared by request goroutines, the scheduler and reloads.
 type routerMetrics struct {
 	routes [len(inferenceRoutes)]routeMetrics
 	// requestsTotal counts every inference request that passed the bounded
@@ -41,7 +40,9 @@ type routerMetrics struct {
 	requestsFailed atomic.Uint64
 	// coldLoads counts every scheduler-initiated cold load (one per
 	// single-flight coalesced group, not per waiting request).
-	coldLoads atomic.Uint64
+	coldLoads  atomic.Uint64
+	coldLoad   latencyHistogram
+	failedLoad latencyHistogram
 	// loadFailures counts every loader.Start invocation that returned an
 	// error (spawn/readiness failure or an aborted load).
 	loadFailures atomic.Uint64
@@ -59,18 +60,22 @@ type routerMetrics struct {
 type routeMetrics struct {
 	total, failed, canceled, streams, duration atomic.Uint64
 	active                                     atomic.Int64
+	admission, firstBody, stream               latencyHistogram
 }
 
 // EndpointMetrics describes one registered inference route, including requests
 // rejected before admission. DurationSeconds sums complete request lifetimes.
 type EndpointMetrics struct {
-	Path            string  `json:"path"`
-	Requests        uint64  `json:"requests"`
-	Errors          uint64  `json:"errors"`
-	Canceled        uint64  `json:"canceled"`
-	Streams         uint64  `json:"streams"`
-	Active          int64   `json:"active"`
-	DurationSeconds float64 `json:"duration_seconds"`
+	Path            string            `json:"path"`
+	Requests        uint64            `json:"requests"`
+	Errors          uint64            `json:"errors"`
+	Canceled        uint64            `json:"canceled"`
+	Streams         uint64            `json:"streams"`
+	Active          int64             `json:"active"`
+	DurationSeconds float64           `json:"duration_seconds"`
+	Admission       *LatencyHistogram `json:"admission_seconds,omitempty"`
+	FirstBody       *LatencyHistogram `json:"first_body_seconds,omitempty"`
+	Stream          *LatencyHistogram `json:"stream_seconds,omitempty"`
 }
 
 // DeviceMetrics is one bookable device's live capacity gauge triple, taken
@@ -104,7 +109,9 @@ type MetricsSnapshot struct {
 	// RequestsFailed is the total requests not completed below HTTP 400.
 	RequestsFailed uint64 `json:"requests_failed"`
 	// ColdLoadsTotal is the total scheduler-started cold loads.
-	ColdLoadsTotal uint64 `json:"cold_loads_total"`
+	ColdLoadsTotal uint64            `json:"cold_loads_total"`
+	ColdLoad       *LatencyHistogram `json:"cold_load_seconds,omitempty"`
+	FailedLoad     *LatencyHistogram `json:"failed_load_seconds,omitempty"`
 	// LoadFailuresTotal is the total loader.Start failures/aborts.
 	LoadFailuresTotal uint64 `json:"load_failures_total"`
 	// EvictionsTotal is the total scheduler-initiated resident stops
@@ -146,6 +153,8 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 		RequestsSucceeded:   rt.metrics.requestsSucceeded.Load(),
 		RequestsFailed:      rt.metrics.requestsFailed.Load(),
 		ColdLoadsTotal:      rt.metrics.coldLoads.Load(),
+		ColdLoad:            rt.metrics.coldLoad.snapshot(),
+		FailedLoad:          rt.metrics.failedLoad.snapshot(),
 		LoadFailuresTotal:   rt.metrics.loadFailures.Load(),
 		EvictionsTotal:      rt.metrics.evictions.Load(),
 		QueueRejectsTotal:   rt.metrics.queueRejects.Load(),
@@ -159,6 +168,7 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 			Path: route.path, Requests: m.total.Load(), Errors: m.failed.Load(),
 			Canceled: m.canceled.Load(), Streams: m.streams.Load(), Active: m.active.Load(),
 			DurationSeconds: float64(m.duration.Load()) / 1e9,
+			Admission:       m.admission.snapshot(), FirstBody: m.firstBody.snapshot(), Stream: m.stream.snapshot(),
 		})
 	}
 	// Live gauges: snapshotted cleanly under the scheduler mutex so a
@@ -216,29 +226,48 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 // telemetry wrapper.
 type statusRecorder struct {
 	http.ResponseWriter
-	status   int
-	admitted bool
-	metrics  *routeMetrics
+	status        int
+	admitted      bool
+	metrics       *routeMetrics
+	started       time.Time
+	streamStarted time.Time
+	wroteBody     bool
+}
+
+func (r *statusRecorder) beginStream() {
+	r.streamStarted = time.Now()
+	r.metrics.streams.Add(1)
 }
 
 // WriteHeader records the status (first write wins) and forwards it.
 func (r *statusRecorder) WriteHeader(code int) {
+	r.recordStatus(code)
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) recordStatus(code int) {
 	if r.status == 0 && code >= 200 {
 		mediaType, _, _ := strings.Cut(r.Header().Get("Content-Type"), ";")
-		if r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
-			r.metrics.streams.Add(1)
+		if code < 300 && r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
+			r.beginStream()
 		}
 		r.status = code
 	}
-	r.ResponseWriter.WriteHeader(code)
 }
 
 // Write records an implicit 200 OK if WriteHeader has not been called yet.
 func (r *statusRecorder) Write(p []byte) (int, error) {
 	if r.status == 0 {
-		r.status = http.StatusOK
+		r.recordStatus(http.StatusOK)
 	}
-	return r.ResponseWriter.Write(p)
+	n, err := r.ResponseWriter.Write(p)
+	// Measure transport progress without parsing or buffering SSE, audio,
+	// images or JSON. A heartbeat can be the first body write.
+	if !r.wroteBody && n > 0 && r.status >= 200 && r.status < 300 && r.metrics != nil && !r.started.IsZero() {
+		r.wroteBody = true
+		r.metrics.firstBody.observe(time.Since(r.started))
+	}
+	return n, err
 }
 
 // Flush delegates to the underlying writer when it supports flushing (the
@@ -327,6 +356,7 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 			fmt.Fprintf(&b, "%s{endpoint=%q} %v\n", name, m.Path, metric.value(m))
 		}
 	}
+	renderLatencyMetrics(&b, s)
 	return b.String()
 }
 

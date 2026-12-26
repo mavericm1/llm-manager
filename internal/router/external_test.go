@@ -458,7 +458,7 @@ func TestExternalColdLoadCoalescing(t *testing.T) {
 	})
 	entry := newExternalEntry(t, "ext-cold", a, 4096)
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 120 * time.Millisecond})
-	_, srv := testRouter(t, Config{MaxLoaded: 1, LoadTimeout: 10 * time.Second}, loader, entry)
+	rt, srv := testRouter(t, Config{MaxLoaded: 1, LoadTimeout: 10 * time.Second}, loader, entry)
 
 	const n = 6
 	var wg sync.WaitGroup
@@ -482,6 +482,11 @@ func TestExternalColdLoadCoalescing(t *testing.T) {
 	}
 	if got := loader.startCount(); got != 1 {
 		t.Errorf("loader starts = %d, want 1 (single-flight coalescing)", got)
+	}
+	snap := rt.MetricsSnapshot()
+	ep := endpointTiming(t, snap, "/v1/chat/completions")
+	if snap.ColdLoad == nil || snap.ColdLoad.Count != 1 || snap.ColdLoad.SumSeconds < .1 || ep.Admission == nil || ep.Admission.Count != n {
+		t.Fatalf("expected one startup and %d admissions, got load %+v, admission %+v", n, snap.ColdLoad, ep.Admission)
 	}
 }
 

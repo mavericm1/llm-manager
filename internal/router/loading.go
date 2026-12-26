@@ -34,11 +34,15 @@ func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Res
 // waiters and installs the resulting resident, or fails the group. Every
 // exit path releases the ledger reservation before the waiters are woken.
 func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
+	started := time.Now()
 	h, err := s.loader.Start(g.loadCtx, slot.workload)
 	if err != nil {
+		s.metrics.failedLoad.observe(time.Since(started))
 		// Telemetry: every loader.Start failure or abort counts (the
 		// waiters still receive the classified outcome below).
 		s.metrics.loadFailures.Add(1)
+	} else {
+		s.metrics.coldLoad.observe(time.Since(started))
 	}
 
 	s.mu.Lock()

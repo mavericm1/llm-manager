@@ -80,6 +80,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 		}
 		// The scheduler owns shutdown for queued waiters. A canceled client
 		// context would otherwise hide the router_closing response.
+		started := time.Now()
 		lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{forwarded: forwarded, origin: r.Header.Get(originHeader)})
 		if err != nil {
 			if forwarded && errors.Is(err, ErrQueueTimeout) {
@@ -88,6 +89,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 			route.writeAcquireError(w, entry, err)
 			return
 		}
+		w.metrics.admission.observe(time.Since(started))
 		defer lease.Release()
 		if lease.workload.PublicModelID != id {
 			route.writeError(w, 409, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
@@ -184,7 +186,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	}
 	_ = client.SetDeadline(time.Time{})
 	w.status = 101
-	w.metrics.streams.Add(1)
+	w.beginStream()
 	// A peer can half-close after its Close frame. Give the other direction
 	// a bounded opportunity to return the final frame before closing both.
 	relay := func(dst io.Writer, src io.Reader) {

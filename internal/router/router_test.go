@@ -162,6 +162,13 @@ func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
 	if !gotFirst {
 		t.Fatal("no SSE chunk received before cancellation")
 	}
+	active := waitMetrics(t, rt, "first response while streaming", func(s MetricsSnapshot) bool {
+		return endpointTiming(t, s, "/v1/chat/completions").FirstBody != nil
+	})
+	before := endpointTiming(t, active, "/v1/chat/completions")
+	if before.Stream != nil || before.FirstBody.Count != 1 {
+		t.Fatalf("premature stream completion or duplicate first body: %+v", before)
+	}
 	cancel()
 	_ = resp.Body.Close()
 
@@ -187,6 +194,14 @@ func TestStreamCancellationPropagatesAndReleasesInFlight(t *testing.T) {
 			t.Fatalf("inFlight = %d after cancellation, want 0", inFlightOf(t, rt))
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+
+	ended := waitMetrics(t, rt, "interrupted stream lifetime", func(s MetricsSnapshot) bool {
+		return endpointTiming(t, s, "/v1/chat/completions").Stream != nil
+	})
+	after := endpointTiming(t, ended, "/v1/chat/completions")
+	if after.Stream.Count != 1 || after.FirstBody.Count != 1 || after.FirstBody.SumSeconds != before.FirstBody.SumSeconds {
+		t.Fatalf("first body changed on disconnect: %+v", after)
 	}
 
 	// The resident stays usable afterwards (no replay, no stuck lease).
