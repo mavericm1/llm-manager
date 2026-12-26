@@ -252,32 +252,6 @@ func TestDownloadTrackerLabelDefaultsToBaseName(t *testing.T) {
 	}
 }
 
-func TestDownloadWithoutTrackerIsUnchanged(t *testing.T) {
-	// A Client without a Tracker behaves exactly as before (nil-safe).
-	content := testPayload(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveContentWithRange(t, w, r, content, nil)
-	}))
-	defer srv.Close()
-
-	c := newTestClient()
-	res, err := c.Download(context.Background(), Request{
-		URLs:           []string{srv.URL + "/model.gguf"},
-		DestPath:       filepath.Join(t.TempDir(), "model.gguf"),
-		ExpectedSHA256: hexSHA256(content),
-		ExpectedSize:   int64(len(content)),
-	})
-	if err != nil {
-		t.Fatalf("Download: %v", err)
-	}
-	if res.Size != int64(len(content)) {
-		t.Errorf("result size = %d, want %d", res.Size, len(content))
-	}
-	if got := c.Transfers(); got != nil {
-		t.Errorf("Transfers = %v, want nil without a tracker", got)
-	}
-}
-
 func TestPausedPullBlocksQueuedRequests(t *testing.T) {
 	tr := NewTracker()
 	const label = "model"

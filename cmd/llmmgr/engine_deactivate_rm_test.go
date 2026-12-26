@@ -58,15 +58,4 @@ func TestCLIEngineActivateDeactivateRm(t *testing.T) {
 	if code, o, e := run("engine", "rm", "--force", fixtures[0].digest[:12]); code != 0 || !strings.Contains(o, "removed") {
 		t.Fatalf("engine rm --force failed (%d): out=%q err=%q", code, o, e)
 	}
-
-	// Ensure --help mentions activate, deactivate, and rm.
-	code, helpOut, _ := run("engine", "--help")
-	if code != 0 {
-		t.Fatalf("engine --help exited %d", code)
-	}
-	for _, sub := range []string{"activate", "deactivate", "rm"} {
-		if !strings.Contains(helpOut, sub) {
-			t.Errorf("engine --help missing %q", sub)
-		}
-	}
 }

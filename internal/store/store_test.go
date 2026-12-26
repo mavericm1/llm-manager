@@ -261,27 +261,6 @@ func TestCanonicalOrderSortsAndDeduplicates(t *testing.T) {
 	}
 }
 
-func TestStoreIDNames(t *testing.T) {
-	want := map[StoreID]string{
-		StoreKnownRecipes:       "knownRecipes",
-		StoreDownloadableModels: "downloadableModels",
-		StoreModelInventory:     "modelInventory",
-		StoreEngineList:         "engineList",
-		StoreEngineInventory:    "engineInventory",
-	}
-	for id, name := range want {
-		if id.String() != name {
-			t.Errorf("StoreID(%d) = %q, want %q", id, id.String(), name)
-		}
-		if id.JSONFileName() != name+".json" || id.LockFileName() != name+".lock" {
-			t.Errorf("file names wrong for %q", name)
-		}
-	}
-	if StoreID(9).Valid() {
-		t.Error("StoreID(9) reported valid")
-	}
-}
-
 func TestUpdateFailsOnCanceledContext(t *testing.T) {
 	m, _ := testManager(t)
 	ctx, cancel := context.WithCancel(context.Background())

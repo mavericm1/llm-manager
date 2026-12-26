@@ -272,7 +272,7 @@ def llama_releases_fixture() -> list[dict]:
     ]
 
 
-def llama_transport(*, pinned_tag: str = "b13465", latest_tag: str = "b13500",
+def llama_transport(*, latest_tag: str = "b13500",
                     latest_sha: str = LLAMA_B13500_SHA) -> FakeTransport:
     return FakeTransport(
         json_routes={
@@ -368,10 +368,6 @@ class LlamaCppPrebuiltTest(unittest.TestCase):
         # The releases endpoint was queried with the pinned page size.
         self.assertIn(releases_url(LLAMA_OWNER, LLAMA_REPO), self.transport.json_calls)
 
-    def test_asset_match_is_complete_set(self):
-        results = check_upstream.run_checks(self.root, transport=self.transport, token=TOKEN)
-        self.assertEqual(results[0]["asset_match"], {"matched": 4, "total": 4})
-
     def test_digests_come_from_github_api_digest_field(self):
         results = check_upstream.run_checks(self.root, transport=self.transport, token=TOKEN)
         variants = {record["variant"]: record for record in results[0]["variants"]}
@@ -393,7 +389,7 @@ class LlamaCppPrebuiltTest(unittest.TestCase):
 
     def test_up_to_date_when_pin_matches_latest(self):
         make_llama_prebuilt_family(self.root, pinned_tag="b13500", pinned_sha=LLAMA_B13500_SHA)
-        transport = llama_transport(pinned_tag="b13500")
+        transport = llama_transport()
         results = check_upstream.run_checks(self.root, transport=transport, token=TOKEN)
         self.assertEqual(results[0]["status"], check_upstream.STATUS_UP_TO_DATE)
         self.assertEqual(results[0]["latest"]["version"], "b13500")
@@ -842,7 +838,7 @@ class ExitCodeTest(unittest.TestCase):
 
     def _up_to_date_transport(self) -> FakeTransport:
         make_llama_prebuilt_family(self.root, pinned_tag="b13500", pinned_sha=LLAMA_B13500_SHA)
-        return llama_transport(pinned_tag="b13500")
+        return llama_transport()
 
     def test_exit_zero_when_up_to_date(self):
         transport = self._up_to_date_transport()

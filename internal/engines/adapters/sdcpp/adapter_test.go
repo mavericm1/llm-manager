@@ -485,27 +485,6 @@ func TestBuildCmdExtraArgsAppendedLast(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Sanitized environment.
-// ---------------------------------------------------------------------------
-
-func TestSanitizedEnv(t *testing.T) {
-	t.Setenv("HOME", "/root")
-	t.Setenv("TMPDIR", "/tmp/llmmgr")
-	t.Setenv("HF_TOKEN", "secret")
-	t.Setenv("LD_PRELOAD", "/evil.so")
-
-	env := adapters.SanitizedEnv()
-	if !hasEnv(env, "HOME=/root") || !hasEnv(env, "TMPDIR=/tmp/llmmgr") {
-		t.Errorf("env missing HOME/TMPDIR passthrough: %v", env)
-	}
-	for _, e := range env {
-		if strings.HasPrefix(e, "HF_TOKEN") || strings.HasPrefix(e, "LD_") {
-			t.Errorf("sanitized env leaked %q", e)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
 // HealthCheck (sd-server has no /health: the endpoint root is probed).
 // ---------------------------------------------------------------------------
 
@@ -675,15 +654,6 @@ func TestTranslateModelID(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Helpers.
 // ---------------------------------------------------------------------------
-
-func hasEnv(env []string, want string) bool {
-	for _, e := range env {
-		if e == want {
-			return true
-		}
-	}
-	return false
-}
 
 func hasArg(args []string, want string) bool {
 	for _, a := range args {

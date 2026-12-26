@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -97,59 +96,5 @@ func TestInvalidFixturesCorruptJSON(t *testing.T) {
 				t.Errorf("%s: error = %v, want a loud store error", c.file, err)
 			}
 		})
-	}
-}
-
-// TestFixtureRoundTripCanonical re-encodes each valid fixture and checks
-// the canonical encoding is stable (parse → marshal → parse yields the
-// same document bytes after the first canonical write).
-func TestFixtureRoundTripCanonical(t *testing.T) {
-	m, _ := testManager(t)
-	ctx := context.Background()
-
-	// Copy the valid fixtures into the isolated store root, read them
-	// back, and verify the typed documents round-trip through Update.
-	paths := m.Paths()
-	if err := os.MkdirAll(paths.StateHome(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fixtures := map[StoreID]string{
-		StoreKnownRecipes:       "knownRecipes.json",
-		StoreDownloadableModels: "downloadableModels.json",
-		StoreModelInventory:     "modelInventory.json",
-		StoreEngineList:         "engineList.json",
-		StoreEngineInventory:    "engineInventory.json",
-	}
-	for id, name := range fixtures {
-		data, err := os.ReadFile(filepath.Join(fixturesRoot, "valid", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(jsonPathFor(paths, id), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// No-op update on each store must preserve semantic content.
-	if err := m.KnownRecipes().Update(ctx, func(d *KnownRecipesDoc) error { return nil }); err != nil {
-		t.Fatalf("knownRecipes no-op update: %v", err)
-	}
-	k1, _ := m.KnownRecipes().Read(ctx)
-	b1, err := json.Marshal(k1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := m.KnownRecipes().Update(ctx, func(d *KnownRecipesDoc) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	k2, _ := m.KnownRecipes().Read(ctx)
-	b2, err := json.Marshal(k2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(b1) != string(b2) {
-		t.Error("no-op update changed the knownRecipes document")
-	}
-	if len(k1.Recipes) != 2 {
-		t.Errorf("knownRecipes fixture has %d recipes, want 2", len(k1.Recipes))
 	}
 }

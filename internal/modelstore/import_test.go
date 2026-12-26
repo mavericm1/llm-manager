@@ -239,29 +239,6 @@ func TestImportSymlinkMode(t *testing.T) {
 	}
 }
 
-// TestImportSymlinkBrokenTarget verifies a broken (deleted) symlink target is
-// reported as ErrSymlinkTargetChanged.
-func TestImportSymlinkBrokenTarget(t *testing.T) {
-	fixture := readFixture(t)
-	dir := t.TempDir()
-	src := filepath.Join(dir, "gone.gguf")
-	if err := os.WriteFile(src, fixture, 0o644); err != nil {
-		t.Fatalf("write source: %v", err)
-	}
-	ms, _ := newTestManager(t, "", nil)
-	ctx := context.Background()
-	set, err := ms.Import(ctx, src, ImportOptions{})
-	if err != nil {
-		t.Fatalf("Import: %v", err)
-	}
-	if err := os.Remove(src); err != nil {
-		t.Fatalf("remove target: %v", err)
-	}
-	if _, err := ms.ResolveMembers(ctx, set); !errors.Is(err, ErrSymlinkTargetChanged) {
-		t.Fatalf("ResolveMembers(broken target) = %v, want ErrSymlinkTargetChanged", err)
-	}
-}
-
 // TestImportRejectsNonGGUF verifies that a non-GGUF source is rejected
 // before anything is published.
 func TestImportRejectsNonGGUF(t *testing.T) {

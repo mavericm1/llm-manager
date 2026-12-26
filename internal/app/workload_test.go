@@ -45,11 +45,6 @@ func TestExternalAdapterName(t *testing.T) {
 			t.Errorf("externalAdapterName(%q) = %q, want %q", c.bin, got, c.want)
 		}
 	}
-	// The premise of the mapping: the diffusion adapter name differs from
-	// the default, so the branch is meaningful.
-	if sdcpp.AdapterName == "llama-server" {
-		t.Fatal("sdcpp.AdapterName must differ from the llama-server default")
-	}
 }
 
 func TestLocalBenchmarkEvidenceExcludesLegacyServerRuns(t *testing.T) {

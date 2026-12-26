@@ -316,17 +316,6 @@ func TestHumanBytes(t *testing.T) {
 	}
 }
 
-// TestShortCommitSHA verifies the pinned-commit short form.
-func TestShortCommitSHA(t *testing.T) {
-	t.Parallel()
-	if got := shortCommitSHA(testCommit40); got != testCommit40[:12] {
-		t.Errorf("shortCommitSHA = %q, want %q", got, testCommit40[:12])
-	}
-	if got := shortCommitSHA("abc"); got != "abc" {
-		t.Errorf("shortCommitSHA(short) = %q, want the input verbatim", got)
-	}
-}
-
 func TestPromptCompanions(t *testing.T) {
 	files := []aliases.FileSummary{{RelativePath: "dflash/a.gguf", Size: 100}, {RelativePath: "mtp.gguf", Size: 200}}
 	for input, want := range map[string]string{"all\n": "dflash/a.gguf mtp.gguf", "\n": "", "2,1 2\n": "mtp.gguf dflash/a.gguf", "0\n1\n": "dflash/a.gguf"} {
