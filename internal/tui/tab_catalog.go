@@ -24,6 +24,8 @@ import (
 // catalogState is the catalog tab state.
 type catalogState struct {
 	warming        chan struct{} // coalesced cache updates until the startup job ends
+	reloads        int           // outstanding reload jobs own the follow-up preview
+	reloadChanged  bool          // metrics changed before the job result arrived
 	refreshPending bool
 	refreshForced  bool
 	forcePending   bool

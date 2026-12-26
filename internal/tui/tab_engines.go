@@ -916,24 +916,11 @@ func (m *Model) refreshEngineCatalog() tea.Cmd {
 }
 
 func (m *Model) refreshCatalogAndRouter() tea.Cmd {
-	catalog := m.refreshCatalog()
-	rt := m.rt
-	if !rt.ServerStatus().Running {
-		return catalog
+	if !m.rt.ServerStatus().Running {
+		m.svc.prober.InvalidateFailedVulkan()
+		return m.refreshCatalog()
 	}
-	status := m.statusMsg
-	reload := m.startJob("reload server catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
-		_, _, err := rt.ReloadServerCatalog(ctx)
-		return nil, err
-	}, func(_ any, err error) tea.Cmd {
-		if err != nil {
-			m.setStatusErr("Server catalog reload failed: %v", err)
-		} else if !m.statusIsErr && m.statusMsg == status {
-			m.setStatus("%s · server catalog reload requested", status)
-		}
-		return nil
-	})
-	return tea.Batch(catalog, reload)
+	return m.reloadCatalog(true)
 }
 
 // openRemoveEngineConfirm confirms deleting one installed engine package.

@@ -322,33 +322,57 @@ func (m *Model) reloadServerCatalog() tea.Cmd {
 		m.setStatusErr("the router server is not running")
 		return nil
 	}
+	return m.reloadCatalog(false)
+}
+
+// After a local edit, rebuild the preview even if the router rejects it.
+// An explicit reload of unchanged settings can reuse the current display.
+func (m *Model) reloadCatalog(afterEdit bool) tea.Cmd {
 	rt := m.rt
 	svc := m.svc
+	status := m.statusMsg
 	onCatalog := m.tab == TabCatalog
+	m.catalog.reloads++
 	return m.startJob("catalog reload", func(ctx context.Context, _ jobEmitter) (any, error) {
 		total, prov, err := rt.ReloadServerCatalog(ctx)
 		if err != nil {
 			return nil, err
 		}
 		result := catalogReloadResult{total: total, provisioned: prov}
-		if onCatalog && svc.catalogPreview.FilesUnchanged(ctx, svc.workloads()) {
+		if !afterEdit && onCatalog && svc.catalogPreview.FilesUnchanged(ctx, svc.workloads()) {
 			// A missing snapshot forces a normal recheck which surfaces the
 			// read error without misreporting the outcome of the reload.
 			result.saved, _ = svc.Stores().DownloadableModels().Read(ctx)
 		}
 		return result, nil
 	}, func(value any, err error) tea.Cmd {
+		m.catalog.reloads--
+		changed := m.refreshServerStatus()
 		if err != nil {
-			m.setStatusErr("reload: %v", err)
+			m.setStatusErr("Server catalog reload failed: %v", err)
+			if afterEdit || (changed && m.tab == TabCatalog) {
+				return m.refreshCatalog()
+			}
 			return nil
 		}
 		result := value.(catalogReloadResult)
+		if afterEdit {
+			if !m.statusIsErr && m.statusMsg == status {
+				m.setStatus("%s · server catalog reloaded", status)
+			}
+			return m.refreshCatalog()
+		}
 		m.setStatus("catalog reloaded: %d model(s), %d provisioned", result.total, result.provisioned)
-		m.refreshServerStatus()
 		// The router already checked hardware. Only repeat the local
 		// preview when the displayed catalog needs to change.
 		if m.tab == TabCatalog && !m.catalog.matchesReload(result, m.server.Metrics.CatalogModelsVerifying) {
+			if result.saved == nil {
+				return m.refreshCatalog()
+			}
 			return m.recheckTab()
+		}
+		if m.hw.Vulkan.ProbeFailed() {
+			return m.loadHardware()
 		}
 		return nil
 	})
@@ -376,18 +400,21 @@ func (m *Model) probeServer() tea.Cmd {
 		}
 		return strings.Join(parts, "\n"), nil
 	}, func(value any, err error) tea.Cmd {
-		m.refreshServerStatus()
+		var refresh tea.Cmd
+		if m.refreshServerStatus() && m.tab == TabCatalog {
+			refresh = m.refreshCatalog()
+		}
 		if !listener.sameListener(m.server) {
-			return nil
+			return refresh
 		}
 		if err != nil {
 			m.dash.probe = ""
 			m.setStatusErr("probe: %v", err)
-			return nil
+			return refresh
 		}
 		m.dash.probe, _ = value.(string)
 		m.setStatus("probe ok")
-		return nil
+		return refresh
 	})
 }
 

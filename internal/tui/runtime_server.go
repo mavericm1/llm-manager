@@ -412,6 +412,9 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	key := r.serverAPIKey
 	r.mu.Unlock()
 	if detached != nil {
+		// The child refreshes its own prober. Let the next local display
+		// scan retry a failed probe too, retaining successful snapshots.
+		r.svc.prober.InvalidateFailedVulkan()
 		return r.reloadDetachedServer(ctx, *detached, key)
 	}
 	if rt == nil {

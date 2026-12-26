@@ -18,6 +18,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -269,6 +270,57 @@ func TestDetachedExternalReloadRefreshesOpenCatalogOnce(t *testing.T) {
 	drainTUICmds(t, m, cmd)
 	if _, next := m.Update(detachedRefreshedMsg{}); next != nil || !m.catalog.loaded {
 		t.Fatal("unchanged poll should reuse the refreshed catalog")
+	}
+	m.rt.detachedMetrics.CatalogReloadFailuresTotal++
+	if _, next := m.Update(detachedRefreshedMsg{}); next != nil || !m.statusIsErr || !strings.Contains(m.statusMsg, "reload failed") {
+		t.Fatal("external rejection should be visible without replacing catalog rows")
+	}
+}
+
+func TestDetachedEngineRefreshWaitsForReloadAndRecoversHardware(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeHelperEnv, "1")
+	m.svc.cfg.SelfBinary = exe
+	zero := 0
+	ctx := t.Context()
+	if err := m.rt.StartServer(ctx, ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.rt.StopServer(ctx) }()
+	m.refreshServerStatus()
+	seedLocalModelSet(t, m, "org", "repo", strings.Repeat("a", 40), "q4_k_m", "", false, nil)
+	if err := m.svc.UpsertCatalogEntry(ctx, store.DownloadableModel{ID: "chat", HFRef: "hf:org/repo", Quant: "q4_k_m", EnginePolicy: "auto", RouterExposed: true}); err != nil {
+		t.Fatal(err)
+	}
+	runner := &recoveringBadgeRunner{}
+	m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: runner}
+	m.Update(m.loadHardware()())
+	m.setStatus("Switched engine")
+	reload := m.refreshCatalogAndRouter()
+	if m.catalog.duringRefresh != nil {
+		t.Fatal("started catalog preview before reload confirmation")
+	}
+	// A tick between publication and job completion must not start a
+	// second preview or consume the confirmation.
+	result := reload()
+	if _, cmd := m.Update(detachedRefreshedMsg{}); cmd != nil {
+		t.Fatal("poll raced the local reload callback")
+	}
+	_, cmd := m.Update(result)
+	drainTUICmds(t, m, cmd)
+	if m.statusIsErr || !strings.Contains(m.statusMsg, "server catalog reloaded") ||
+		m.server.Metrics.CatalogReloadsTotal != 1 || !m.catalog.loaded ||
+		runner.calls != 2 || acceleratorLabel(m.hw) != "Recovered GPU" {
+		t.Fatalf("after update: %q, reloads %d, loaded %t, calls %d, badge %q", m.statusMsg, m.server.Metrics.CatalogReloadsTotal, m.catalog.loaded, runner.calls, acceleratorLabel(m.hw))
+	}
+	m.catalog.loaded = false
+	drainTUICmds(t, m, m.refreshCatalogAndRouter())
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "reload failed") || !m.catalog.loaded {
+		t.Fatalf("rejected reload lost error or hid local edit: %q, loaded %t", m.statusMsg, m.catalog.loaded)
 	}
 }
 

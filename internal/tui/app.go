@@ -268,9 +268,18 @@ func (m *Model) refreshServerStatus() bool {
 		current.Metrics.CatalogReloadsTotal != m.server.Metrics.CatalogReloadsTotal
 	if !current.sameListener(m.server) {
 		m.dash.probe = ""
+	} else if m.catalog.reloads == 0 && current.Metrics.CatalogReloadFailuresTotal > m.server.Metrics.CatalogReloadFailuresTotal {
+		m.setStatusErr("Server catalog reload failed. Previous catalog kept. Check the server log.")
+		m.addActivity(m.statusMsg)
 	}
 	m.server = current
 	m.clampClusterCursor()
+	if m.catalog.reloads > 0 {
+		m.catalog.reloadChanged = m.catalog.reloadChanged || changed
+		return false
+	}
+	changed = changed || m.catalog.reloadChanged
+	m.catalog.reloadChanged = false
 	return changed
 }
 
