@@ -36,11 +36,13 @@ func (s *scheduler) beginLoadLocked(g *waitGroup, wl adapters.Workload, res *Res
 func (s *scheduler) runLoad(slot *residentSlot, g *waitGroup) {
 	started := time.Now()
 	h, err := s.loader.Start(g.loadCtx, slot.workload)
-	s.metrics.coldLoad.observe(time.Since(started))
 	if err != nil {
+		s.metrics.failedLoad.observe(time.Since(started))
 		// Telemetry: every loader.Start failure or abort counts (the
 		// waiters still receive the classified outcome below).
 		s.metrics.loadFailures.Add(1)
+	} else {
+		s.metrics.coldLoad.observe(time.Since(started))
 	}
 
 	s.mu.Lock()

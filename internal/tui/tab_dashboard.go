@@ -484,6 +484,9 @@ func writeRouterTimings(b *strings.Builder, snap router.MetricsSnapshot) {
 	if load := row("Engine start", snap.ColdLoad); load != "" {
 		fmt.Fprintln(b, load)
 	}
+	if failed := row("Failed start", snap.FailedLoad); failed != "" {
+		fmt.Fprintln(b, failed)
+	}
 	for _, ep := range snap.Endpoints {
 		var fields []string
 		for _, field := range []string{row("admission", ep.Admission), row("first body", ep.FirstBody), row("stream", ep.Stream)} {

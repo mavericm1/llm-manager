@@ -395,8 +395,11 @@ func TestMetricsLoadFailureCounter(t *testing.T) {
 		t.Errorf("LoadFailuresTotal = %d, want 1", snap.LoadFailuresTotal)
 	}
 	ep := endpointTiming(t, snap, "/v1/chat/completions")
-	if snap.ColdLoad == nil || snap.ColdLoad.Count != 1 || ep.Admission != nil || ep.FirstBody != nil {
-		t.Fatalf("failed startup was counted as a successful response: %+v, load %+v", ep, snap.ColdLoad)
+	if snap.ColdLoad != nil || snap.FailedLoad == nil || snap.FailedLoad.Count != 1 || ep.Admission != nil || ep.FirstBody != nil {
+		t.Fatalf("wrong startup outcome: %+v, ready %+v, failed %+v", ep, snap.ColdLoad, snap.FailedLoad)
+	}
+	if !strings.Contains(renderPrometheusMetrics(snap), "\nllmmgr_router_failed_load_seconds_count 1\n") {
+		t.Fatal("failed startup duration missing from scrape")
 	}
 	if snap.ActiveResidents != 0 {
 		t.Errorf("ActiveResidents = %d, want 0 after a failed load", snap.ActiveResidents)

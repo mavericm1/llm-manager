@@ -5,9 +5,9 @@
 //
 // Hard rules honored here:
 //
-//   - Counters are atomic.Uint64 (lock-free, race-free under -race); gauges
-//     are snapshotted cleanly under the scheduler mutex so a scrape never
-//     observes a torn residency state.
+//   - Standalone counters are atomic. Each histogram protects its own sum
+//     and bins. Gauges use the scheduler mutex so a scrape never observes
+//     a torn residency state.
 //   - The endpoint NEVER leaks credentials or filesystem paths: the snapshot
 //     carries only counts, public IDs' aggregate sizes and canonical device
 //     IDs — never model BaseDir/AbsPath values, engine paths or the API key.
@@ -24,9 +24,7 @@ import (
 	"time"
 )
 
-// routerMetrics is the thread-safe counter set of one router. Every counter
-// is an atomic.Uint64: increments happen from request goroutines, the
-// scheduler and the catalog reload path without any lock.
+// routerMetrics is shared by request goroutines, the scheduler and reloads.
 type routerMetrics struct {
 	routes [len(inferenceRoutes)]routeMetrics
 	// requestsTotal counts every inference request that passed the bounded
@@ -42,8 +40,9 @@ type routerMetrics struct {
 	requestsFailed atomic.Uint64
 	// coldLoads counts every scheduler-initiated cold load (one per
 	// single-flight coalesced group, not per waiting request).
-	coldLoads atomic.Uint64
-	coldLoad  latencyHistogram
+	coldLoads  atomic.Uint64
+	coldLoad   latencyHistogram
+	failedLoad latencyHistogram
 	// loadFailures counts every loader.Start invocation that returned an
 	// error (spawn/readiness failure or an aborted load).
 	loadFailures atomic.Uint64
@@ -112,6 +111,7 @@ type MetricsSnapshot struct {
 	// ColdLoadsTotal is the total scheduler-started cold loads.
 	ColdLoadsTotal uint64            `json:"cold_loads_total"`
 	ColdLoad       *LatencyHistogram `json:"cold_load_seconds,omitempty"`
+	FailedLoad     *LatencyHistogram `json:"failed_load_seconds,omitempty"`
 	// LoadFailuresTotal is the total loader.Start failures/aborts.
 	LoadFailuresTotal uint64 `json:"load_failures_total"`
 	// EvictionsTotal is the total scheduler-initiated resident stops
@@ -154,6 +154,7 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 		RequestsFailed:      rt.metrics.requestsFailed.Load(),
 		ColdLoadsTotal:      rt.metrics.coldLoads.Load(),
 		ColdLoad:            rt.metrics.coldLoad.snapshot(),
+		FailedLoad:          rt.metrics.failedLoad.snapshot(),
 		LoadFailuresTotal:   rt.metrics.loadFailures.Load(),
 		EvictionsTotal:      rt.metrics.evictions.Load(),
 		QueueRejectsTotal:   rt.metrics.queueRejects.Load(),
@@ -247,7 +248,7 @@ func (r *statusRecorder) WriteHeader(code int) {
 func (r *statusRecorder) recordStatus(code int) {
 	if r.status == 0 && code >= 200 {
 		mediaType, _, _ := strings.Cut(r.Header().Get("Content-Type"), ";")
-		if r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
+		if code < 300 && r.metrics != nil && strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 			r.beginStream()
 		}
 		r.status = code

@@ -3,7 +3,7 @@ package router
 import (
 	"fmt"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -18,17 +18,21 @@ var latencyBounds = [...]time.Duration{
 }
 
 type latencyHistogram struct {
-	bins  [len(latencyBounds) + 1]atomic.Uint64
-	nanos atomic.Uint64
+	mu    sync.Mutex
+	bins  [len(latencyBounds) + 1]uint64
+	nanos uint64
 }
 
 func (h *latencyHistogram) observe(d time.Duration) {
+	d = max(0, d)
 	i := 0
 	for i < len(latencyBounds) && d > latencyBounds[i] {
 		i++
 	}
-	h.nanos.Add(uint64(d))
-	h.bins[i].Add(1)
+	h.mu.Lock()
+	h.nanos += uint64(d)
+	h.bins[i]++
+	h.mu.Unlock()
 }
 
 // LatencyHistogram contains cumulative counts at finite upper bounds in
@@ -45,19 +49,21 @@ type LatencyBucket struct {
 }
 
 func (h *latencyHistogram) snapshot() *LatencyHistogram {
-	var counts [len(latencyBounds)]uint64
+	// Copy the sum and bins together, then allocate outside the lock.
+	h.mu.Lock()
+	bins, nanos := h.bins, h.nanos
+	h.mu.Unlock()
 	var total uint64
-	for i := range latencyBounds {
-		total += h.bins[i].Load()
-		counts[i] = total
+	for i, n := range bins {
+		total += n
+		bins[i] = total
 	}
-	total += h.bins[len(latencyBounds)].Load()
 	if total == 0 {
 		return nil
 	}
-	snap := &LatencyHistogram{Count: total, SumSeconds: float64(h.nanos.Load()) / 1e9, Buckets: make([]LatencyBucket, len(latencyBounds))}
+	snap := &LatencyHistogram{Count: total, SumSeconds: float64(nanos) / 1e9, Buckets: make([]LatencyBucket, len(latencyBounds))}
 	for i, bound := range latencyBounds {
-		snap.Buckets[i] = LatencyBucket{LE: bound.Seconds(), Count: counts[i]}
+		snap.Buckets[i] = LatencyBucket{LE: bound.Seconds(), Count: bins[i]}
 	}
 	return snap
 }
@@ -69,7 +75,7 @@ func renderLatencyMetrics(b *strings.Builder, snap MetricsSnapshot) {
 		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s histogram\n", name, help, name)
 	}
 	write := func(name, endpoint string, h *LatencyHistogram) {
-		if h == nil {
+		if h == nil || h.Count == 0 {
 			return
 		}
 		var labels, prefix string
@@ -85,15 +91,18 @@ func renderLatencyMetrics(b *strings.Builder, snap MetricsSnapshot) {
 	}
 
 	const cold = "llmmgr_router_cold_load_seconds"
-	header(cold, "Time spent in each local engine start, including failed and canceled starts.")
+	header(cold, "Time spent in each successful local engine start.")
 	write(cold, "", snap.ColdLoad)
+	const failed = "llmmgr_router_failed_load_seconds"
+	header(failed, "Time spent in each failed or canceled local engine start.")
+	write(failed, "", snap.FailedLoad)
 	for _, metric := range []struct {
 		suffix, help string
 		value        func(EndpointMetrics) *LatencyHistogram
 	}{
 		{"admission", "Time to acquire a local engine lease, including queueing and cold loads.", func(m EndpointMetrics) *LatencyHistogram { return m.Admission }},
 		{"first_body", "Time from request start to the first nonempty 2xx response body write.", func(m EndpointMetrics) *LatencyHistogram { return m.FirstBody }},
-		{"stream", "Lifetime of SSE responses and WebSocket sessions, including interrupted streams.", func(m EndpointMetrics) *LatencyHistogram { return m.Stream }},
+		{"stream", "Lifetime of 2xx SSE responses and WebSocket sessions, including interrupted streams.", func(m EndpointMetrics) *LatencyHistogram { return m.Stream }},
 	} {
 		name := "llmmgr_router_endpoint_" + metric.suffix + "_seconds"
 		header(name, metric.help)

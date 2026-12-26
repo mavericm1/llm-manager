@@ -53,13 +53,37 @@ func TestLatencyHistogramBoundsAndExposition(t *testing.T) {
 	}
 }
 
+func TestLatencyIgnoresErrorStreams(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusBadRequest, http.StatusBadGateway} {
+		m := &routeMetrics{}
+		rec := &statusRecorder{ResponseWriter: httptest.NewRecorder(), metrics: m, started: time.Now()}
+		rec.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		rec.WriteHeader(code)
+		_, _ = rec.Write([]byte("data: error\n\n"))
+		if rec.status != code || !rec.streamStarted.IsZero() || m.streams.Load() != 0 || m.firstBody.snapshot() != nil {
+			t.Errorf("status %d was counted as a successful stream or body write", code)
+		}
+	}
+}
+
+func TestLatencyInvalidDurationAndEmptySeries(t *testing.T) {
+	var h latencyHistogram
+	h.observe(-time.Nanosecond)
+	if s := h.snapshot(); s == nil || s.Count != 1 || s.SumSeconds != 0 || s.Buckets[0].Count != 1 {
+		t.Fatalf("negative sample corrupted the histogram: %+v", s)
+	}
+	if strings.Contains(renderPrometheusMetrics(MetricsSnapshot{ColdLoad: &LatencyHistogram{}}), "cold_load_seconds_count ") {
+		t.Fatal("rendered an empty series")
+	}
+}
+
 func TestLatencyHistogramConcurrent(t *testing.T) {
 	var h latencyHistogram
 	var wg sync.WaitGroup
-	for i := range 8 {
+	for range 8 {
 		wg.Go(func() {
 			for range 1000 {
-				h.observe(time.Duration(i) * time.Second)
+				h.observe(time.Second)
 			}
 		})
 	}
@@ -67,6 +91,9 @@ func TestLatencyHistogramConcurrent(t *testing.T) {
 		s := h.snapshot()
 		if s == nil {
 			continue
+		}
+		if s.SumSeconds != float64(s.Count) {
+			t.Fatalf("sum and count disagree: %+v", s)
 		}
 		var previous uint64
 		for _, b := range s.Buckets {
@@ -77,7 +104,7 @@ func TestLatencyHistogramConcurrent(t *testing.T) {
 		}
 	}
 	wg.Wait()
-	if s := h.snapshot(); s.Count != 8000 || s.SumSeconds != 28000 {
+	if s := h.snapshot(); s.Count != 8000 || s.SumSeconds != 8000 {
 		t.Fatalf("lost observations: %+v", s)
 	}
 }
