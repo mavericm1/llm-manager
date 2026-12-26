@@ -9,6 +9,7 @@ llmmgr import testdata/models/stories260K-f32.gguf --copy --alias tiny
 llmmgr import testdata/models/stories260K-f32.gguf --copy --alias demo
 llmmgr inspect tiny
 llmmgr inspect demo --json
+llmmgr verify tiny
 llmmgr list
 llmmgr rm demo --yes
 ```
@@ -43,5 +44,24 @@ A Qwen4 file ending in `-PLE-Q4.gguf` or `-PLE-Q8_0.gguf` contains a lookup tabl
 ## Verify and remove
 
 Use `llmmgr inspect <ref>` before removal. It compares presence and size and displays stored hashes. A matching size alone cannot prove that content is unchanged. Symlink targets are revalidated before use.
+
+### Check file contents offline
+
+Run `llmmgr verify tiny` after moving a library or restoring a backup.
+Use `llmmgr verify --all --json` to check every set in inventory order.
+Verification reads every correctly sized regular file, including external
+targets of managed links. Large libraries can take time. Ctrl+C cancels the
+check. It never downloads, repairs or launches anything.
+
+The JSON array contains a set digest, an `ok` flag and per-member results.
+Exit 0 means every check passed (including an empty array for an empty
+library). Exit 1 means a failed check or runtime error. Exit 2 means invalid
+arguments. Look for `missing`, `link_mismatch`, `size_mismatch` and
+`digest_mismatch` to distinguish a missing file, a changed managed link,
+a truncated or enlarged file and a same-size change. Compare expected and
+actual hashes in the JSON. A match establishes consistency with the local
+inventory. For local imports, the original file is the baseline.
+
+### Remove a model
 
 Stop active runs first. `llmmgr rm <ref>` prompts before removing the selected set. Other sets keep files they share at the same managed path. Review `llmmgr catalog list` separately and remove obsolete public IDs with `llmmgr catalog rm <id>`.
