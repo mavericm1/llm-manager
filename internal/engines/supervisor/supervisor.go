@@ -493,6 +493,7 @@ func (s *Supervisor) startAttempt(
 	watchWorkers := w.Engine.Linkage == store.LinkageManagedPython || w.Engine.Linkage == adapters.LinkageExternal
 	if s.checkLaunchRevocations != nil {
 		if err := s.checkLaunchRevocations(ctx, s.store, w.Engine); err != nil {
+			lw.Note("supervisor: launch revocation check failed: %v", err)
 			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: check launch revocations: %w", instanceID, err)}
 		}
 	}
@@ -602,6 +603,9 @@ func (s *Supervisor) startAttempt(
 			case adapters.HealthFailed:
 				if ctx.Err() != nil {
 					return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err()))
+				}
+				if errors.Is(res.Err, errListenerCheck) {
+					lw.Note("supervisor: %v", res.Err)
 				}
 				outcome, stopped := s.abortLiveAttempt(child, leaseID)
 				classified := classifyStartFailure(adapter, lw, port, res.Err)

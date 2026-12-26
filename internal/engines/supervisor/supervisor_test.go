@@ -274,6 +274,10 @@ func TestSupervisorRechecksRevocationsBeforeEverySpawn(t *testing.T) {
 			if !errors.Is(err, revoked) || checks != revokedAt || len(readLeases(t, paths)) != 0 {
 				t.Fatalf("checks=%d, expected rejection on attempt %d without leases: %v", checks, revokedAt, err)
 			}
+			log, err := sup.ReadLogFile("cached-engine-1", 0)
+			if err != nil || !strings.Contains(log, revoked.Error()) {
+				t.Fatalf("missing pre-launch diagnostic: %q, %v", log, err)
+			}
 			if _, err := os.Stat(marker); (revokedAt == 1 && !os.IsNotExist(err)) || (revokedAt == 2 && err != nil) {
 				t.Fatalf("unexpected spawn marker on attempt %d: %v", revokedAt, err)
 			}

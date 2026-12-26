@@ -736,6 +736,9 @@ func TestExternalSupervisorProbeBeforeBindExit(t *testing.T) {
 			if err != nil || strings.Count(log, "retrying with a fresh ephemeral port") != 1 {
 				t.Fatalf("expected one retry: %q %v", log, err)
 			}
+			if !strings.Contains(log, errForeignListener.Error()) {
+				t.Errorf("missing listener ownership diagnostic: %q", log)
+			}
 			if strings.Contains(log, "unrelated listener") {
 				t.Error("copied the unrelated health response into the engine log")
 			}

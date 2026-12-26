@@ -54,7 +54,10 @@ func endpointURL(port int) string {
 	return fmt.Sprintf("http://%s:%d", loopbackHost, port)
 }
 
-var errForeignListener = errors.New("assigned port is listening outside the engine process group")
+var (
+	errListenerCheck   = errors.New("listener ownership check failed")
+	errForeignListener = errors.New("assigned port is listening outside the engine process group")
+)
 
 // Check the first connection before the adapter sends its HTTP request.
 // The child might still be loading when another process binds the port.
@@ -64,11 +67,17 @@ var errForeignListener = errors.New("assigned port is listening outside the engi
 func pollHealth(ctx context.Context, adapter adapters.Adapter, pid, port int, interval time.Duration) adapters.HealthResult {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	check := func() error {
+		if err := verifyListener(ctx, pid, port); err != nil {
+			return fmt.Errorf("%w on port %d: %w", errListenerCheck, port, err)
+		}
+		return nil
+	}
 	var first sync.Once
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) {
 			first.Do(func() {
-				if err := verifyListener(ctx, pid, port); err != nil {
+				if err := check(); err != nil {
 					cancel(err)
 				}
 			})
@@ -79,7 +88,7 @@ func pollHealth(ctx context.Context, adapter adapters.Adapter, pid, port int, in
 		res := adapter.HealthCheck(ctx, endpoint)
 		err := context.Cause(ctx)
 		if err == nil && res.State == adapters.HealthReady {
-			err = verifyListener(ctx, pid, port)
+			err = check()
 		}
 		if err != nil {
 			return adapters.HealthResult{State: adapters.HealthFailed, Message: err.Error(), Err: err}
