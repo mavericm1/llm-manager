@@ -155,6 +155,8 @@ type InstanceInfo struct {
 	Source string
 	// ModelLabel is the model identity.
 	ModelLabel string
+	// ModelSetDigest identifies the exact local model set, independent of aliases.
+	ModelSetDigest string
 	// EngineLabel is the engine identity.
 	EngineLabel string
 	// State is the instance state.
@@ -372,19 +374,22 @@ func (r *RuntimeManager) StopExternalLease(ctx context.Context, lease store.Proc
 // reattached) with the reconciled external leases into unified instance rows.
 func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	r.mu.Lock()
-	managed := make(map[string]InstanceInfo, len(r.runs)+len(r.detachedRuns))
-	// suppressedLeases deduplicates external engineInventory leases that
-	// belong to one of our detached `llmmgr run` sessions.
-	suppressedLeases := make(map[string]bool, len(r.runs)+len(r.detachedRuns))
+	out := make([]InstanceInfo, 0, len(r.runs)+len(r.detachedRuns)+4)
+	// A detached run has a session ID distinct from its engine lease ID.
+	leaseOwners := make(map[string]int, len(r.runs)+len(r.detachedRuns))
 	for id, rh := range r.runs {
 		info := rh.info
 		info.State = string(rh.handle.State())
 		info.PID = rh.handle.PID()
-		managed[id] = info
-		suppressedLeases[id] = true
+		leaseOwners[id] = len(out)
+		out = append(out, info)
 	}
 	for id, ds := range r.detachedRuns {
-		managed[id] = InstanceInfo{
+		leaseOwners[id] = len(out)
+		if ds.InstanceID != "" {
+			leaseOwners[ds.InstanceID] = len(out)
+		}
+		out = append(out, InstanceInfo{
 			InstanceID:  ds.ID,
 			LogID:       ds.LogID,
 			Source:      "tui-run",
@@ -395,11 +400,7 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 			Endpoint:    ds.Address,
 			CreatedAt:   ds.StartedAt,
 			Managed:     true,
-		}
-		suppressedLeases[id] = true
-		if ds.InstanceID != "" {
-			suppressedLeases[ds.InstanceID] = true
-		}
+		})
 	}
 	serverRunning := r.serverRunning
 	serverAddress := ""
@@ -422,7 +423,6 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	serverStartedAt := r.startedAt
 	r.mu.Unlock()
 
-	out := make([]InstanceInfo, 0, len(managed)+4)
 	if serverRunning {
 		catalog := fmt.Sprintf("%d local catalog", serverMetrics.CatalogModelsTotal)
 		residents := fmt.Sprintf("%d local resident, %d in-flight", serverMetrics.ActiveResidents, serverMetrics.InFlightRequests)
@@ -442,57 +442,45 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 			Managed:     true,
 		})
 	}
-	for _, info := range managed {
-		out = append(out, info)
-	}
-
-	// External leases: every persisted lease NOT owned by this TUI.
+	// Enrich managed runs and only emit separate rows for external leases.
 	sup, err := r.supervisor()
 	if err == nil {
 		if leases, lerr := sup.ListLeases(ctx); lerr == nil && len(leases) > 0 {
-			// Check whether any lease survives suppression before reading
-			// modelInventory + engineInventory for display labels.
-			hasExternal := false
-			for i := range leases {
-				if !suppressedLeases[leases[i].LeaseID] {
-					hasExternal = true
-					break
+			var modelByDigest, engineByDigest map[string]string
+			for _, l := range leases {
+				if owner, ok := leaseOwners[l.LeaseID]; ok {
+					out[owner].ModelSetDigest = l.ModelSetDigest
+					continue
 				}
-			}
-			if hasExternal {
-				modelByDigest, engineByDigest := r.svc.digestLabels(ctx)
-
-				for i := range leases {
-					l := leases[i]
-					if suppressedLeases[l.LeaseID] {
-						continue
-					}
-					leaseCopy := l
-
-					modelLabel := ShortDigest(l.ModelSetDigest)
-					if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
-						modelLabel = name
-					}
-
-					engineLabel := ShortDigest(l.EngineDigest)
-					if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
-						engineLabel = name
-					}
-
-					out = append(out, InstanceInfo{
-						InstanceID:  l.LeaseID,
-						LogID:       l.LeaseID,
-						Source:      "external",
-						ModelLabel:  modelLabel,
-						EngineLabel: engineLabel,
-						State:       l.State,
-						PID:         l.PID,
-						Endpoint:    l.Endpoint,
-						CreatedAt:   l.CreatedAt,
-						Managed:     false,
-						Lease:       &leaseCopy,
-					})
+				if modelByDigest == nil {
+					modelByDigest, engineByDigest = r.svc.digestLabels(ctx)
 				}
+				leaseCopy := l
+
+				modelLabel := ShortDigest(l.ModelSetDigest)
+				if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
+					modelLabel = name
+				}
+
+				engineLabel := ShortDigest(l.EngineDigest)
+				if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
+					engineLabel = name
+				}
+
+				out = append(out, InstanceInfo{
+					InstanceID:     l.LeaseID,
+					LogID:          l.LeaseID,
+					Source:         "external",
+					ModelLabel:     modelLabel,
+					ModelSetDigest: l.ModelSetDigest,
+					EngineLabel:    engineLabel,
+					State:          l.State,
+					PID:            l.PID,
+					Endpoint:       l.Endpoint,
+					CreatedAt:      l.CreatedAt,
+					Managed:        false,
+					Lease:          &leaseCopy,
+				})
 			}
 		}
 	}

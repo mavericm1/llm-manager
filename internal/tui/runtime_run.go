@@ -164,15 +164,16 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 	}
 
 	info := InstanceInfo{
-		InstanceID:  handle.ID(),
-		Source:      "tui-run",
-		ModelLabel:  ModelDisplayID(set),
-		EngineLabel: fmt.Sprintf("%s %s (%s)", w.Engine.Name, w.Engine.Variant, ShortDigest(w.Engine.Digest)),
-		State:       string(handle.State()),
-		PID:         handle.PID(),
-		Endpoint:    handle.Endpoint(),
-		CreatedAt:   nowRFC3339(),
-		Managed:     true,
+		InstanceID:     handle.ID(),
+		Source:         "tui-run",
+		ModelLabel:     ModelDisplayID(set),
+		ModelSetDigest: set.SetDigest,
+		EngineLabel:    fmt.Sprintf("%s %s (%s)", w.Engine.Name, w.Engine.Variant, ShortDigest(w.Engine.Digest)),
+		State:          string(handle.State()),
+		PID:            handle.PID(),
+		Endpoint:       handle.Endpoint(),
+		CreatedAt:      nowRFC3339(),
+		Managed:        true,
 	}
 	r.mu.Lock()
 	r.runs[info.InstanceID] = &runHandle{info: info, handle: handle, cancel: cancel}

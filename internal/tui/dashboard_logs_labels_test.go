@@ -100,6 +100,34 @@ func TestExternalLeaseResolvesModelAndEngineNames(t *testing.T) {
 	if inst.EngineLabel != "llamAmpere/cuda12" {
 		t.Errorf("EngineLabel = %q, want %q", inst.EngineLabel, "llamAmpere/cuda12")
 	}
+
+	m := newTestModel(t, TabModels)
+	m.models.loaded = true
+	m.models.sets = []store.ModelSet{
+		{SetDigest: modelDigest, Org: "demo", Repo: "one"},
+		{SetDigest: engineDigest, Org: "demo", Repo: "two"},
+	}
+	m.Update(instancesMsg{instances: instances})
+	if view := m.viewModels(); !strings.Contains(view, "loaded demo/one") || strings.Contains(view, "loaded demo/two") {
+		t.Errorf("wrong inventory residency for external lease:\n%s", view)
+	}
+
+	// Reattaching replaces the external row with the direct run. The lease
+	// still identifies the exact set, even when the displayed name differs.
+	rt.detachedRuns["session"] = DetachedSession{ID: "session", InstanceID: inst.InstanceID, ModelLabel: "other-label"}
+	instances = rt.ListInstances(ctx)
+	if len(instances) != 1 || instances[0].Source != "tui-run" {
+		t.Fatalf("expected one direct run, got %+v", instances)
+	}
+	m.Update(instancesMsg{instances: instances})
+	if view := m.viewModels(); !strings.Contains(view, "loaded demo/one") {
+		t.Errorf("missing direct run in inventory:\n%s", view)
+	}
+	instances[0].State = "stopping"
+	m.Update(instancesMsg{instances: instances})
+	if view := m.viewModels(); strings.Contains(view, "loaded demo/one") {
+		t.Errorf("stale inventory residency:\n%s", view)
+	}
 }
 
 // TestDashboardInstanceDetailsRendersAndClampsHeight verifies the Instance

@@ -35,13 +35,40 @@ func clusterSummary(c *router.ClusterStatus) string {
 	return string(c.Role) + " · " + count(len(c.Nodes), "node") + " · " + count(len(c.Models), "cluster model")
 }
 
+// Direct runs have their own endpoints. Keep them separate from router
+// offers even if their labels match a catalog ID exactly.
+func (m *Model) readyDirectRuns() []InstanceInfo {
+	var runs []InstanceInfo
+	for _, inst := range m.instances {
+		if inst.Source == "tui-run" && inst.State == "ready" {
+			runs = append(runs, inst)
+		}
+	}
+	return runs
+}
+
+func (m *Model) nodeReadyModels(address string) string {
+	var names []string
+	if address == "local" {
+		for _, run := range m.readyDirectRuns() {
+			names = append(names, "direct: "+displayID(run.ModelLabel))
+		}
+	}
+	for _, model := range m.server.Metrics.Cluster.Models {
+		if slices.Contains(model.Ready, address) {
+			names = append(names, displayID(model.ID))
+		}
+	}
+	return orDash(strings.Join(names, ", "))
+}
+
 func (m *Model) clusterRowCount() int {
 	c := m.server.Metrics.Cluster
 	if c == nil {
 		return 0
 	}
 	if m.dash.models {
-		return len(c.Models)
+		return len(m.readyDirectRuns()) + len(c.Models)
 	}
 	return len(c.Nodes)
 }
@@ -59,25 +86,25 @@ func displayID(id string) string {
 
 func (m *Model) clusterSelection() string {
 	c := m.server.Metrics.Cluster
-	if c == nil || m.clusterRowCount() == 0 {
+	count := m.clusterRowCount()
+	if count == 0 {
 		return ""
 	}
-	idx := min(m.dash.clusterCursor, m.clusterRowCount()-1)
+	idx := min(m.dash.clusterCursor, count-1)
 	if m.dash.models {
-		model := c.Models[idx]
+		runs := m.readyDirectRuns()
+		if idx < len(runs) {
+			run := runs[idx]
+			return fmt.Sprintf("%s · ready\nLocal direct run · outside the router\nInstance   %s", displayID(run.ModelLabel), displayID(run.InstanceID))
+		}
+		model := c.Models[idx-len(runs)]
 		if model.Status == router.StatusConflict {
 			return fmt.Sprintf("%s · conflicting model digests\nWorkers   %s\nUse distinct model IDs or matching weights.", displayID(model.ID), strings.Join(model.Conflicts, ", "))
 		}
 		return fmt.Sprintf("%s · %s\nReady on   %s\nAvailable  %s", displayID(model.ID), model.Status, orDash(strings.Join(model.Ready, ", ")), strings.Join(model.Providers, ", "))
 	}
 	node := c.Nodes[idx]
-	var models []string
-	for _, model := range c.Models {
-		if slices.Contains(model.Ready, node.Address) {
-			models = append(models, displayID(model.ID))
-		}
-	}
-	return fmt.Sprintf("%s · %d/%d slots · %d active · %d queued\nReady on this node   %s", node.Address, node.Occupied, node.MaxLoaded, node.Active, node.Queued, orDash(strings.Join(models, ", ")))
+	return fmt.Sprintf("%s · %d/%d slots · %d active · %d queued\nReady on this node   %s", node.Address, node.Occupied, node.MaxLoaded, node.Active, node.Queued, m.nodeReadyModels(node.Address))
 }
 
 func (m *Model) clusterDetail() tea.Cmd {
@@ -106,6 +133,9 @@ func (m *Model) viewCluster() string {
 	if m.dash.models {
 		title = "Models"
 		headers = []string{"model", "status", "ready on", "available on"}
+		for _, run := range m.readyDirectRuns() {
+			rows = append(rows, []string{displayID(run.ModelLabel), badge("ok", "ready"), "local (direct)", "—"})
+		}
 		for _, model := range c.Models {
 			if model.Status == router.StatusConflict {
 				rows = append(rows, []string{displayID(model.ID), badge("err", "conflict"), "—", "hidden"})
@@ -116,13 +146,7 @@ func (m *Model) viewCluster() string {
 		}
 	} else {
 		for _, n := range c.Nodes {
-			var ready []string
-			for _, model := range c.Models {
-				if slices.Contains(model.Ready, n.Address) {
-					ready = append(ready, displayID(model.ID))
-				}
-			}
-			rows = append(rows, []string{n.Address, clusterSeen(n), fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued), orDash(strings.Join(ready, ", "))})
+			rows = append(rows, []string{n.Address, clusterSeen(n), fmt.Sprintf("%d/%d", n.Occupied, n.MaxLoaded), fmt.Sprint(n.Active), fmt.Sprint(n.Queued), m.nodeReadyModels(n.Address)})
 		}
 	}
 	width := m.paneTableWidth()

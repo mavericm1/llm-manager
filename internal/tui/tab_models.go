@@ -543,6 +543,12 @@ func (m *Model) viewModels() string {
 	if m.models.filter != "" {
 		header = mutedStyle.Render(truncateLine("filter: "+m.models.filter+"  (/ to edit, Esc clears)", m.paneTableWidth())) + "\n"
 	}
+	loaded := make(map[string]bool)
+	for _, inst := range m.instances {
+		if inst.State == "ready" && inst.ModelSetDigest != "" {
+			loaded[inst.ModelSetDigest] = true
+		}
+	}
 	rows := make([][]string, 0, len(m.models.sets))
 	for _, s := range m.models.sets {
 		var total int64
@@ -551,6 +557,9 @@ func (m *Model) viewModels() string {
 		}
 		aliases := strings.Join(unionStrings(s.Aliases, m.models.catalogIDsFor(s)), ", ")
 		name := ModelDisplayID(s)
+		if loaded[s.SetDigest] {
+			name = badge("ok", "loaded") + " " + name
+		}
 		if problem := m.models.unavailable[s.SetDigest]; problem != "" {
 			name = errStyle.Render(problem) + " " + name
 		}
