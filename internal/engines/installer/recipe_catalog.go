@@ -2,15 +2,18 @@ package installer
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -18,6 +21,59 @@ import (
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+// embeddedRecipeCacheKey uniquely identifies a (compile-time immutable
+// embed.FS, root) discovery call so repeated CLI/TUI/sync invocations do
+// not re-parse and re-hash all embedded recipe TOML files.
+type embeddedRecipeCacheKey struct {
+	fsys embed.FS
+	root string
+}
+
+var (
+	embeddedRecipeCacheMu sync.RWMutex
+	embeddedRecipeCache   = map[embeddedRecipeCacheKey][]RecipeEntry{}
+)
+
+// cloneRecipeEntries returns an independent deep copy of entries so
+// callers cannot mutate slices or pointer sub-structs in cached results.
+func cloneRecipeEntries(entries []RecipeEntry) []RecipeEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]RecipeEntry, len(entries))
+	for i, e := range entries {
+		e.Compatibility = cloneCompatibilitySummary(e.Compatibility)
+		out[i] = e
+	}
+	return out
+}
+
+func cloneCompatibilitySummary(c store.CompatibilitySummary) store.CompatibilitySummary {
+	c.GPUTargets = slices.Clone(c.GPUTargets)
+	c.CPUFeatures = slices.Clone(c.CPUFeatures)
+	c.Formats = slices.Clone(c.Formats)
+	if c.CUDA != nil {
+		cp := *c.CUDA
+		cp.SMTargets = slices.Clone(cp.SMTargets)
+		cp.PTXTargets = slices.Clone(cp.PTXTargets)
+		c.CUDA = &cp
+	}
+	if c.Vulkan != nil {
+		cp := *c.Vulkan
+		c.Vulkan = &cp
+	}
+	if c.SYCL != nil {
+		cp := *c.SYCL
+		c.SYCL = &cp
+	}
+	if c.ROCM != nil {
+		cp := *c.ROCM
+		cp.GFXTargets = slices.Clone(cp.GFXTargets)
+		c.ROCM = &cp
+	}
+	return c
+}
 
 // This file implements the embedded recipe catalog surface: FS-based
 // discovery of the Recipe Schema v1 recipes (BOTH mode = "prebuilt" and
@@ -129,6 +185,27 @@ func DiscoverRecipes(fsys fs.FS, root string) ([]RecipeEntry, error) {
 	if strings.TrimSpace(root) == "" {
 		root = "."
 	}
+	if efs, ok := fsys.(embed.FS); ok && fs.ValidPath(root) {
+		key := embeddedRecipeCacheKey{fsys: efs, root: root}
+		embeddedRecipeCacheMu.RLock()
+		cached, hit := embeddedRecipeCache[key]
+		embeddedRecipeCacheMu.RUnlock()
+		if hit {
+			return cloneRecipeEntries(cached), nil
+		}
+		entries, err := discoverRecipesUncached(fsys, root)
+		if err != nil {
+			return nil, err
+		}
+		embeddedRecipeCacheMu.Lock()
+		embeddedRecipeCache[key] = cloneRecipeEntries(entries)
+		embeddedRecipeCacheMu.Unlock()
+		return entries, nil
+	}
+	return discoverRecipesUncached(fsys, root)
+}
+
+func discoverRecipesUncached(fsys fs.FS, root string) ([]RecipeEntry, error) {
 	top, err := fs.ReadDir(fsys, root)
 	if err != nil {
 		return nil, fmt.Errorf("installer: recipe catalog: read %s: %w", root, err)
@@ -145,10 +222,17 @@ func DiscoverRecipes(fsys fs.FS, root string) ([]RecipeEntry, error) {
 		if dirName == "schema" || strings.HasPrefix(dirName, ".") || strings.HasPrefix(dirName, "_") {
 			continue
 		}
-		files, err := fs.ReadDir(fsys, path.Join(root, dirName))
+		dirPath := path.Join(root, dirName)
+		files, err := fs.ReadDir(fsys, dirPath)
 		if err != nil {
-			return nil, fmt.Errorf("installer: recipe catalog: read %s: %w", path.Join(root, dirName), err)
+			return nil, fmt.Errorf("installer: recipe catalog: read %s: %w", dirPath, err)
 		}
+		var (
+			sourceLoaded bool
+			sourcePath   string
+			sourceData   []byte
+			src          recipeSourceDoc
+		)
 		for _, fileEnt := range files {
 			if fileEnt.IsDir() || !strings.HasSuffix(fileEnt.Name(), ".toml") {
 				continue
@@ -156,16 +240,23 @@ func DiscoverRecipes(fsys fs.FS, root string) ([]RecipeEntry, error) {
 			if fileEnt.Name() == "source.toml" {
 				continue // the shared source identity is loaded as a sibling
 			}
-			sourcePath := path.Join(root, dirName, "source.toml")
-			variantPath := path.Join(root, dirName, fileEnt.Name())
-			entry, err := discoverRecipeEntry(fsys, sourcePath, variantPath)
+			if !sourceLoaded {
+				sourcePath = path.Join(dirPath, "source.toml")
+				sourceData, src, err = loadValidatedRecipeSource(fsys, sourcePath)
+				if err != nil {
+					return nil, err
+				}
+				sourceLoaded = true
+			}
+			variantPath := path.Join(dirPath, fileEnt.Name())
+			entry, err := discoverRecipeEntryWithSource(fsys, sourcePath, sourceData, &src, variantPath)
 			if err != nil {
 				return nil, err
 			}
 			if prev, ok := seen[entry.Key()]; ok {
-				return nil, fmt.Errorf("installer: recipe catalog: duplicate recipe %q in %s and %s", entry.Key(), prev, path.Dir(variantPath))
+				return nil, fmt.Errorf("installer: recipe catalog: duplicate recipe %q in %s and %s", entry.Key(), prev, dirPath)
 			}
-			seen[entry.Key()] = path.Dir(variantPath)
+			seen[entry.Key()] = dirPath
 			entries = append(entries, entry)
 		}
 	}
@@ -191,29 +282,34 @@ func modeSortRank(mode string) int {
 	return 1
 }
 
-// discoverRecipeEntry reads, parses and validates the two TOML documents
-// of one recipe (the sibling source.toml and the given <variant>.toml)
-// and projects them onto a RecipeEntry.
-func discoverRecipeEntry(fsys fs.FS, sourcePath, variantPath string) (RecipeEntry, error) {
+// loadValidatedRecipeSource reads, parses and validates a shared source.toml
+// once for all sibling variant TOML files in the same recipe directory.
+func loadValidatedRecipeSource(fsys fs.FS, sourcePath string) ([]byte, recipeSourceDoc, error) {
 	sourceData, err := fs.ReadFile(fsys, sourcePath)
 	if err != nil {
-		return RecipeEntry{}, fmt.Errorf("installer: recipe catalog: read %s: %w", sourcePath, err)
+		return nil, recipeSourceDoc{}, fmt.Errorf("installer: recipe catalog: read %s: %w", sourcePath, err)
 	}
-	variantData, err := fs.ReadFile(fsys, variantPath)
-	if err != nil {
-		return RecipeEntry{}, fmt.Errorf("installer: recipe catalog: read %s: %w", variantPath, err)
-	}
-
 	var src recipeSourceDoc
 	srcMD, err := toml.Decode(string(sourceData), &src)
 	if err != nil {
-		return RecipeEntry{}, fmt.Errorf("installer: recipe catalog: parse %s: %w", sourcePath, err)
+		return nil, recipeSourceDoc{}, fmt.Errorf("installer: recipe catalog: parse %s: %w", sourcePath, err)
 	}
 	if err := rejectUndecoded(srcMD, sourcePath); err != nil {
-		return RecipeEntry{}, err
+		return nil, recipeSourceDoc{}, err
 	}
 	if err := validateRecipeSource(&src, sourcePath); err != nil {
-		return RecipeEntry{}, err
+		return nil, recipeSourceDoc{}, err
+	}
+	return sourceData, src, nil
+}
+
+// discoverRecipeEntryWithSource reads, parses and validates one
+// <variant>.toml against an already-validated sibling source.toml and
+// projects them onto a RecipeEntry.
+func discoverRecipeEntryWithSource(fsys fs.FS, sourcePath string, sourceData []byte, src *recipeSourceDoc, variantPath string) (RecipeEntry, error) {
+	variantData, err := fs.ReadFile(fsys, variantPath)
+	if err != nil {
+		return RecipeEntry{}, fmt.Errorf("installer: recipe catalog: read %s: %w", variantPath, err)
 	}
 
 	var v catalogVariantDoc

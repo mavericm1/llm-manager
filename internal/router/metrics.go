@@ -158,6 +158,7 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 		EvictionsTotal:      rt.metrics.evictions.Load(),
 		QueueRejectsTotal:   rt.metrics.queueRejects.Load(),
 		CatalogReloadsTotal: rt.metrics.catalogReloads.Load(),
+		Endpoints:           make([]EndpointMetrics, 0, len(inferenceRoutes)),
 		Devices:             []DeviceMetrics{},
 	}
 
@@ -189,14 +190,8 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 	snap.QueuedWaiters = s.queuedCountLocked()
 	s.mu.Unlock()
 
-	// Catalog gauges (under the catalog's own RLock via List/Get).
-	entries := rt.catalog.List()
-	snap.CatalogModelsTotal = len(entries)
-	for _, e := range entries {
-		if e.Provisioned {
-			snap.CatalogModelsProvisioned++
-		}
-	}
+	// Catalog gauges (lock-free atomic snapshot read).
+	snap.CatalogModelsTotal, snap.CatalogModelsProvisioned = rt.catalog.counts()
 
 	// Per-device ledger gauges (only when a ledger is configured).
 	if s.ledger != nil {

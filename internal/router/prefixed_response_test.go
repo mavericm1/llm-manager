@@ -1067,3 +1067,50 @@ func TestPrefixedResponseBoundedMemoryAndEdgeCases(t *testing.T) {
 		_ = resp.Body.Close()
 	})
 }
+
+func TestSSEModelRewriterBufferReuseNoAliasing(t *testing.T) {
+	t.Parallel()
+	quoted := []byte(`"node/m"`)
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "unchanged_then_expanded",
+			in: "data: {\"model\":\"node/m\",\"text\":\"padding\"}\n\n" +
+				"data: {\"model\":\"m\",\"text\":\"ok\"}\n\n",
+			want: "data: {\"model\":\"node/m\",\"text\":\"padding\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"ok\"}\n\n",
+		},
+		{
+			name: "malformed_then_valid",
+			in: "data: {not-valid-json-padding}\n\n" +
+				"data: {\"model\":\"m\",\"text\":\"ok\"}\n\n",
+			want: "data: {not-valid-json-padding}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"ok\"}\n\n",
+		},
+		{
+			name: "escaped_key_then_unchanged_then_changed",
+			in: "data: {\"m\\u006fdel\":\"m\",\"text\":\"first\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"second-with-longer-padding\"}\n\n" +
+				"data: {\"model\":\"m\",\"text\":\"third\"}\n\n",
+			want: "data: {\"m\\u006fdel\":\"node/m\",\"text\":\"first\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"second-with-longer-padding\"}\n\n" +
+				"data: {\"model\":\"node/m\",\"text\":\"third\"}\n\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rw := newSSEModelRewriter(io.NopCloser(strings.NewReader(tc.in)), quoted, "", defaultMaxPrefixedSSEEventBytes)
+			got, err := io.ReadAll(rw)
+			_ = rw.Close()
+			if err != nil {
+				t.Fatalf("ReadAll: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}

@@ -2,12 +2,24 @@ package router
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
+	"io"
 )
 
 // Observe only explicit failures. Different backends have different success
 // markers, and a proxy must never synthesize, delay or replay stream bytes.
 const maxOutcomeEvent = 16 << 10
+
+var (
+	sseUTF8BOM          = []byte("\ufeff")
+	sseDataPrefix       = []byte("data:")
+	sseEventPrefix      = []byte("event:")
+	sseColon            = []byte(":")
+	sseSpace            = []byte(" ")
+	sseErrorNeedle      = []byte("error")
+	sseRespFailedNeedle = []byte("response.failed")
+	sseUnicodeEscNeedle = []byte(`\u`)
+)
 
 type streamOutcome struct {
 	line, data                  []byte
@@ -19,43 +31,63 @@ type streamOutcome struct {
 // observe sees only bytes already written. Bound both the partial line and
 // the joined data fields, even for a backend that never sends a delimiter.
 func (s *streamOutcome) observe(p []byte) {
-	for _, b := range p {
-		if s.failed {
+	for len(p) > 0 && !s.failed {
+		if s.afterCR {
+			s.afterCR = false
+			if p[0] == '\n' {
+				p = p[1:]
+				continue
+			}
+		}
+		idx := bytes.IndexAny(p, "\r\n")
+		if idx < 0 {
+			s.appendLineChunk(p)
 			return
 		}
-		crlf := s.afterCR && b == '\n'
-		s.afterCR = b == '\r'
-		if crlf {
-			continue
+		if idx > 0 {
+			s.appendLineChunk(p[:idx])
 		}
-		if b != '\n' && b != '\r' {
-			if len(s.line) < maxOutcomeEvent {
-				s.line = append(s.line, b)
-			} else {
-				s.skipLine = true
-			}
-			continue
-		}
-		// SSE strips exactly one UTF-8 BOM at the start of the stream.
-		// Inspect the assembled line so split writes work too. Prefix
-		// trimming only changes this observer's view of the bytes.
-		if !s.seenLine {
-			s.seenLine = true
-			s.line = bytes.TrimPrefix(s.line, []byte("\ufeff"))
-		}
-		if s.skipLine {
-			if bytes.HasPrefix(s.line, []byte("data:")) {
-				s.hasData = true
-				s.skipData = true
-			} else if bytes.HasPrefix(s.line, []byte("event:")) {
-				s.errorEvent = false
-			}
-			s.skipLine = false
-		} else {
-			s.consumeLine()
-		}
-		s.line = s.line[:0]
+		s.afterCR = p[idx] == '\r'
+		p = p[idx+1:]
+		s.finishLine()
 	}
+}
+
+func (s *streamOutcome) appendLineChunk(chunk []byte) {
+	if s.skipLine {
+		return
+	}
+	avail := maxOutcomeEvent - len(s.line)
+	if len(chunk) <= avail {
+		s.line = append(s.line, chunk...)
+		return
+	}
+	if avail > 0 {
+		s.line = append(s.line, chunk[:avail]...)
+	}
+	s.skipLine = true
+}
+
+func (s *streamOutcome) finishLine() {
+	// SSE strips exactly one UTF-8 BOM at the start of the stream.
+	// Inspect the assembled line so split writes work too. Prefix
+	// trimming only changes this observer's view of the bytes.
+	if !s.seenLine {
+		s.seenLine = true
+		s.line = bytes.TrimPrefix(s.line, sseUTF8BOM)
+	}
+	if s.skipLine {
+		if bytes.HasPrefix(s.line, sseDataPrefix) {
+			s.hasData = true
+			s.skipData = true
+		} else if bytes.HasPrefix(s.line, sseEventPrefix) {
+			s.errorEvent = false
+		}
+		s.skipLine = false
+	} else {
+		s.consumeLine()
+	}
+	s.line = s.line[:0]
 }
 
 func (s *streamOutcome) consumeLine() {
@@ -69,8 +101,8 @@ func (s *streamOutcome) consumeLine() {
 		s.errorEvent = false
 		return
 	}
-	name, value, _ := bytes.Cut(s.line, []byte(":"))
-	value = bytes.TrimPrefix(value, []byte(" "))
+	name, value, _ := bytes.Cut(s.line, sseColon)
+	value = bytes.TrimPrefix(value, sseSpace)
 	switch string(name) {
 	case "event":
 		s.errorEvent = string(value) == "error" || string(value) == "response.failed"
@@ -89,16 +121,58 @@ func (s *streamOutcome) consumeLine() {
 func streamErrorPayload(data []byte) bool {
 	// Most token deltas need no JSON decoding. Inspect only top-level
 	// protocol fields so generated text mentioning errors is harmless.
-	if !bytes.Contains(data, []byte("error")) && !bytes.Contains(data, []byte("response.failed")) && !bytes.Contains(data, []byte(`\u`)) {
+	if !bytes.Contains(data, sseErrorNeedle) && !bytes.Contains(data, sseRespFailedNeedle) && !bytes.Contains(data, sseUnicodeEscNeedle) {
 		return false
 	}
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(data, &obj) != nil {
+	p := acquireJSONDecoder(data)
+	defer releaseJSONDecoder(p)
+	dec := p.dec
+
+	if dec.PeekKind() != '{' {
 		return false
 	}
-	if e := obj["error"]; len(e) > 0 && !bytes.Equal(e, []byte("null")) {
-		return true
+	if _, err := dec.ReadToken(); err != nil {
+		return false
 	}
-	var kind string
-	return json.Unmarshal(obj["type"], &kind) == nil && (kind == "error" || kind == "response.failed")
+	hasError := false
+	hasErrorType := false
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return false
+		}
+		switch keyTok.String() {
+		case "error":
+			kind := dec.PeekKind()
+			if err := dec.SkipValue(); err != nil {
+				return false
+			}
+			hasError = kind != 'n'
+		case "type":
+			if dec.PeekKind() == '"' {
+				valTok, err := dec.ReadToken()
+				if err != nil {
+					return false
+				}
+				v := valTok.String()
+				hasErrorType = v == "error" || v == "response.failed"
+			} else {
+				if err := dec.SkipValue(); err != nil {
+					return false
+				}
+				hasErrorType = false
+			}
+		default:
+			if err := dec.SkipValue(); err != nil {
+				return false
+			}
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return false
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return false
+	}
+	return hasError || hasErrorType
 }

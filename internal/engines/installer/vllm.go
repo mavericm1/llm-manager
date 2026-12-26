@@ -37,7 +37,7 @@ var (
 func loadVLLMLockDigests() map[string]string {
 	vllmLockDigestsOnce.Do(func() {
 		vllmLockDigests = map[string]string{}
-		zr, err := zstd.NewReader(bytes.NewReader(vllmLocksArchive))
+		zr, err := zstd.NewReader(bytes.NewReader(vllmLocksArchive), zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			return
 		}
@@ -63,7 +63,7 @@ func loadVLLMLockDigests() map[string]string {
 }
 
 func readVLLMLockFromArchive(name string) ([]byte, bool) {
-	zr, err := zstd.NewReader(bytes.NewReader(vllmLocksArchive))
+	zr, err := zstd.NewReader(bytes.NewReader(vllmLocksArchive), zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return nil, false
 	}

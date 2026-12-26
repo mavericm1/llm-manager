@@ -14,9 +14,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/fileidentity"
 )
+
+var transferBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
 
 // Phase identifies a stage of a transfer (ProgressEvent.Phase).
 type Phase string
@@ -587,7 +595,9 @@ func streamToFile(ctx context.Context, resp *http.Response, partialPath string, 
 	redacted := RedactURL(rawURL)
 	lastEmit := int64(-progressEmitInterval) // force an emit on the first chunk
 	var written int64
-	buf := make([]byte, 256*1024)
+	bufp := transferBufPool.Get().(*[]byte)
+	defer transferBufPool.Put(bufp)
+	buf := *bufp
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -729,7 +739,9 @@ func redirectedCrossOrigin(requestedURL string, resp *http.Response) bool {
 // returns the lowercase hex digest and the exact byte count.
 func hashOpenFileCtx(ctx context.Context, f *os.File, gate func() error) (string, int64, error) {
 	h := sha256.New()
-	buf := make([]byte, 256*1024)
+	bufp := transferBufPool.Get().(*[]byte)
+	defer transferBufPool.Put(bufp)
+	buf := *bufp
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -752,7 +764,9 @@ func hashOpenFileCtx(ctx context.Context, f *os.File, gate func() error) (string
 			return "", 0, rerr
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), total, nil
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:]), total, nil
 }
 
 // promoteFile renames the verified, synced partial and syncs its parent.

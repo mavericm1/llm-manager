@@ -518,7 +518,9 @@ func stageCopyAndHash(ctx context.Context, src, dest string) (string, int64, err
 		return "", 0, fmt.Errorf("modelstore: create staged file %s: %w", dest, err)
 	}
 	h := sha256.New()
-	buf := make([]byte, 256*1024)
+	bufp := ioBufPool.Get().(*[]byte)
+	defer ioBufPool.Put(bufp)
+	buf := *bufp
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {

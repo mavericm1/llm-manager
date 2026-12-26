@@ -12,6 +12,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 func TestCatalogValidationAndListing(t *testing.T) {
@@ -415,5 +416,43 @@ func TestIncompatibleWeightsClientGuidance(t *testing.T) {
 				t.Errorf("unexpected %d: %s", res.StatusCode, body)
 			}
 		})
+	}
+}
+
+func TestCatalogClusterDigestIsolatesMemberMutations(t *testing.T) {
+	t.Parallel()
+	w := newTestWorkload(t, "model", "model")
+	w.ModelSet.Format = "gguf"
+	w.ModelSet.Members = []store.FileMember{
+		{Role: "weights", RelativePath: "model.gguf", Size: 1024, SHA256: strings.Repeat("a", 64)},
+	}
+	entry := CatalogEntry{PublicID: "model", Workload: w, Provisioned: true}
+	cat, err := NewCatalog(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origDigest := cat.clusterDigestFor(entry)
+	if origDigest != clusterDigest(entry.Workload) {
+		t.Fatalf("initial digest mismatch: got %q want %q", origDigest, clusterDigest(entry.Workload))
+	}
+
+	// Mutating the original slice passed to NewCatalog must not corrupt the snapshot.
+	entry.Workload.ModelSet.Members[0].SHA256 = strings.Repeat("b", 64)
+	if got := cat.clusterDigestFor(entry); got != clusterDigest(entry.Workload) || got == origDigest {
+		t.Fatalf("stale digest after original input mutation: got %q want %q", got, clusterDigest(entry.Workload))
+	}
+	gotEntry, ok := cat.Get("model")
+	if !ok {
+		t.Fatal("missing catalog entry")
+	}
+	if got := cat.clusterDigestFor(gotEntry); got != origDigest {
+		t.Fatalf("catalog snapshot mutated by original input: got %q want %q", got, origDigest)
+	}
+
+	// Mutating the slice returned from Get must still recompute the updated digest.
+	gotEntry.Workload.ModelSet.Members[0].SHA256 = strings.Repeat("c", 64)
+	wantMutated := clusterDigest(gotEntry.Workload)
+	if got := cat.clusterDigestFor(gotEntry); got != wantMutated || got == origDigest {
+		t.Fatalf("stale digest after Get mutation: got %q want %q", got, wantMutated)
 	}
 }

@@ -916,3 +916,14 @@ func TestROCmPythonLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverEmbeddedRecipesRejectsInvalidRootWhenCached(t *testing.T) {
+	if _, err := DiscoverRecipes(llmmanager.EmbeddedRecipes, "recipes"); err != nil {
+		t.Fatalf("warm embedded catalog: %v", err)
+	}
+	for _, invalid := range []string{"recipes/.", "other/../recipes", "/recipes"} {
+		if _, err := DiscoverRecipes(llmmanager.EmbeddedRecipes, invalid); err == nil {
+			t.Fatalf("DiscoverRecipes(%q) succeeded after warming cache, want invalid fs.FS path error", invalid)
+		}
+	}
+}

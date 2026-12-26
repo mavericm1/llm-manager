@@ -157,6 +157,8 @@ func (m *Model) handleInferStreamMsg(msg inferStreamMsg) tea.Cmd {
 	return waitInferStream(msg.ch)
 }
 
+var inferStreamClient = &http.Client{}
+
 // streamChatCompletion performs POST <endpoint>/v1/chat/completions and
 // streams SSE token deltas (or a fallback non-streaming JSON response) to ch.
 func streamChatCompletion(ctx context.Context, endpoint, apiKey string, direct bool, payload map[string]any, ch chan<- inferStreamEvent) {
@@ -187,7 +189,7 @@ func streamChatCompletion(ctx context.Context, endpoint, apiKey string, direct b
 	}
 
 	started := time.Now()
-	client := &http.Client{}
+	client := inferStreamClient
 	if direct {
 		client = localRouterHTTPClient(0)
 	}

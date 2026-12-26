@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // stubAdapter is a minimal Adapter implementation for registry tests.
@@ -80,5 +81,17 @@ func TestRegistryRegisterValidation(t *testing.T) {
 	}
 	if err := r.Register(stubAdapter{name: "x", version: 0}); err == nil {
 		t.Error("version-0 Register accepted")
+	}
+}
+
+func TestDefaultHTTPClientOwnership(t *testing.T) {
+	c1 := DefaultHTTPClient(nil)
+	c2 := DefaultHTTPClient(nil)
+	if c1 == c2 {
+		t.Fatal("DefaultHTTPClient(nil) returned a shared singleton client")
+	}
+	c1.Timeout = 123 * time.Millisecond
+	if c2.Timeout != 5*time.Second {
+		t.Fatalf("mutating first client affected second client timeout: got %v", c2.Timeout)
 	}
 }

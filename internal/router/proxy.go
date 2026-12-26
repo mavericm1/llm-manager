@@ -15,6 +15,45 @@ import (
 	"time"
 )
 
+// proxyDiscardLogger silences ReverseProxy transport errors (which can
+// contain private loopback URLs) without allocating a logger per request.
+var proxyDiscardLogger = log.New(io.Discard, "", 0)
+
+// proxyBufferPool implements httputil.BufferPool using a sync.Pool of
+// 32 KiB slices so ReverseProxy does not allocate a fresh 32 KiB copy
+// buffer on every proxied inference request.
+type proxyBufferPool struct {
+	pool sync.Pool
+}
+
+var sharedProxyBufPool httputil.BufferPool = &proxyBufferPool{
+	pool: sync.Pool{
+		New: func() any {
+			b := make([]byte, 32<<10)
+			return &b
+		},
+	},
+}
+
+func (p *proxyBufferPool) Get() []byte {
+	return *(p.pool.Get().(*[]byte))
+}
+
+func (p *proxyBufferPool) Put(b []byte) {
+	if cap(b) == 32<<10 {
+		b = b[:32<<10]
+		p.pool.Put(&b)
+	}
+}
+
+func copyHeaderValues(dst, src http.Header, key string) {
+	if vals := src.Values(key); len(vals) > 0 {
+		cp := make([]string, len(vals))
+		copy(cp, vals)
+		dst[key] = cp
+	}
+}
+
 // newProxyTransport builds a dedicated loopback HTTP transport shared across
 // proxied engine requests: generous per-host idle connection pooling avoids
 // ephemeral port churn under concurrent traffic, and DisableCompression avoids
@@ -166,15 +205,12 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	// Remove client credentials, forwarding metadata, upgrade requests and
 	// hop-by-hop controls before ReverseProxy inspects the request.
-	outReq.Header = make(http.Header)
-	allowed := []string{"Accept", "Content-Type"}
+	outReq.Header = make(http.Header, 6)
+	copyHeaderValues(outReq.Header, r.Header, "Accept")
+	copyHeaderValues(outReq.Header, r.Header, "Content-Type")
 	if route.anthropic() {
-		allowed = append(allowed, "Anthropic-Version", "Anthropic-Beta")
-	}
-	for _, key := range allowed {
-		for _, v := range r.Header.Values(key) {
-			outReq.Header.Add(key, v)
-		}
+		copyHeaderValues(outReq.Header, r.Header, "Anthropic-Version")
+		copyHeaderValues(outReq.Header, r.Header, "Anthropic-Beta")
 	}
 	dest.authorize(outReq.Header, rt.cluster)
 	// Hold a remote request's body budget across TCP dial so a dial failure can
@@ -192,11 +228,12 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		// FlushInterval -1: unbuffered SSE streaming — every engine flush
 		// reaches the client immediately.
 		FlushInterval: -1,
+		BufferPool:    sharedProxyBufPool,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
 		},
-		ErrorLog: log.New(io.Discard, "", 0), // transport errors can contain private URLs
+		ErrorLog: proxyDiscardLogger, // transport errors can contain private URLs
 		ModifyResponse: func(resp *http.Response) error {
 			stopHeaderTimer()
 			if dest.session != "" && releaseBody != nil {

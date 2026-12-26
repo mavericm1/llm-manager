@@ -5,7 +5,6 @@ package tui
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -32,7 +31,12 @@ func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
 	}
 	prefix := canonicalDir + string(os.PathSeparator)
 
-	procEntries, err := os.ReadDir("/proc")
+	procDir, err := os.Open("/proc")
+	if err != nil {
+		return nil
+	}
+	procNames, err := procDir.Readdirnames(-1)
+	_ = procDir.Close()
 	if err != nil {
 		return nil
 	}
@@ -40,29 +44,32 @@ func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
 	selfUID := uint32(os.Getuid())
 	writers := map[string]logWriterInfo{}
 
-	for _, pe := range procEntries {
-		if !pe.IsDir() {
+	for _, name := range procNames {
+		pid, ok := parsePositivePID(name)
+		if !ok {
 			continue
 		}
-		pid, err := strconv.Atoi(pe.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
+		procPath := "/proc/" + name
 		// Skip processes owned by other UIDs before opening /proc/<pid>/fd.
-		if pfi, serr := os.Stat(filepath.Join("/proc", pe.Name())); serr == nil {
+		if pfi, serr := os.Stat(procPath); serr == nil {
 			if st, ok := pfi.Sys().(*syscall.Stat_t); ok && st.Uid != selfUID {
 				continue
 			}
 		}
-		fdDir := filepath.Join("/proc", pe.Name(), "fd")
-		fds, err := os.ReadDir(fdDir)
+		fdDir := procPath + "/fd"
+		fdFile, err := os.Open(fdDir)
 		if err != nil {
 			continue // EACCES for other users or process exited
 		}
+		fdNames, err := fdFile.Readdirnames(-1)
+		_ = fdFile.Close()
+		if err != nil {
+			continue
+		}
 		var procName string
 		procLoaded := false
-		for _, fd := range fds {
-			fdPath := filepath.Join(fdDir, fd.Name())
+		for _, fdName := range fdNames {
+			fdPath := fdDir + "/" + fdName
 			info, err := os.Lstat(fdPath)
 			if err != nil {
 				continue
@@ -85,7 +92,7 @@ func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
 			}
 			stem := strings.TrimSuffix(rel, ".log")
 			if !procLoaded {
-				procName = readProcComm(pid)
+				procName = readProcComm(procPath)
 				procLoaded = true
 			}
 			// Prefer external child/daemon PIDs over selfPID if both happen
@@ -98,8 +105,23 @@ func findOpenLogWriters(logsDir string) map[string]logWriterInfo {
 	return writers
 }
 
-func readProcComm(pid int) string {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+func parsePositivePID(s string) (int, bool) {
+	if len(s) == 0 || len(s) > 10 {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, n > 0
+}
+
+func readProcComm(procPath string) string {
+	data, err := os.ReadFile(procPath + "/comm")
 	if err != nil {
 		return ""
 	}

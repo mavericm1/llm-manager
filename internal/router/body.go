@@ -3,6 +3,7 @@ package router
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"mime"
@@ -13,6 +14,47 @@ import (
 	"sync"
 	"unicode/utf8"
 )
+
+// permissiveJSONOpts matches encoding/json RFC 8259 tolerance (allowing
+// duplicate object keys and escaped unpaired surrogates) and disables
+// jsontext's internal object-namespace tracking so pooled decoders retain no
+// per-object key maps across resets.
+var permissiveJSONOpts = []jsontext.Options{
+	jsontext.AllowDuplicateNames(true),
+	jsontext.AllowInvalidUTF8(true),
+}
+
+type pooledJSONDecoder struct {
+	buf bytes.Buffer
+	dec *jsontext.Decoder
+}
+
+var jsonDecoderPool = sync.Pool{
+	New: func() any {
+		p := &pooledJSONDecoder{}
+		p.dec = jsontext.NewDecoder(&p.buf, permissiveJSONOpts...)
+		return p
+	},
+}
+
+func (p *pooledJSONDecoder) reset(data []byte) {
+	// Value-assigning *bytes.NewBuffer(data) points p.buf directly at data
+	// without allocating, enabling jsontext.Decoder's zero-copy *bytes.Buffer
+	// fast path. Calling reset(nil) on release drops all references to data.
+	p.buf = *bytes.NewBuffer(data)
+	p.dec.Reset(&p.buf, permissiveJSONOpts...)
+}
+
+func acquireJSONDecoder(data []byte) *pooledJSONDecoder {
+	p := jsonDecoderPool.Get().(*pooledJSONDecoder)
+	p.reset(data)
+	return p
+}
+
+func releaseJSONDecoder(p *pooledJSONDecoder) {
+	p.reset(nil)
+	jsonDecoderPool.Put(p)
+}
 
 // Default body bounds (ARCHITECTURE.md §9: "enforce a configurable request
 // body limit before extracting model. Bound concurrent body memory as well
@@ -227,119 +269,68 @@ type modelSpan struct {
 // "model" field.
 var ErrModelMissing = errors.New(`router: request body must carry a top-level string "model" field`)
 
-// extractModel scans body for the top-level "model" string value with a
-// minimal JSON structure walk: it tracks string/escape state and brace/bracket
-// depth so nested "model" keys (e.g. inside messages) never match, and
-// rejects duplicate selectors without decoding other values.
+// extractModel validates body as a complete UTF-8 JSON object and locates the
+// top-level "model" string value in a single streaming pass without copying or
+// materializing nested payloads (such as base64 vision images). Duplicate,
+// missing, empty, or non-string top-level "model" fields return ErrModelMissing;
+// non-object or syntactically invalid JSON returns errInvalidFields.
 func extractModel(body []byte) (modelSpan, error) {
-	i, n := 0, len(body)
-	skipJSONSpace(body, &i)
-	// The selector walk stops at the closing brace. Validate the complete
-	// document first, without materializing vision payloads or other fields.
-	if i >= n || body[i] != '{' || !utf8.Valid(body) || !json.Valid(body) {
+	if !utf8.Valid(body) {
 		return modelSpan{}, errInvalidFields
 	}
-	i++
+	p := acquireJSONDecoder(body)
+	defer releaseJSONDecoder(p)
+	dec := p.dec
+
+	if dec.PeekKind() != '{' {
+		return modelSpan{}, errInvalidFields
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return modelSpan{}, errInvalidFields
+	}
 	var found modelSpan
-	depth := 1
-	for i < n {
-		switch c := body[i]; c {
-		case '{', '[':
-			depth++
-			i++
-		case '}', ']':
-			depth--
-			i++
-			if depth == 0 {
-				if found.json {
-					return found, nil
+	badModel := false
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return modelSpan{}, errInvalidFields
+		}
+		if keyTok.String() == "model" {
+			if found.json || badModel || dec.PeekKind() != '"' {
+				badModel = true
+				if err := dec.SkipValue(); err != nil {
+					return modelSpan{}, errInvalidFields
 				}
-				return modelSpan{}, ErrModelMissing
+				continue
 			}
-		case '"':
-			_, next, err := scanJSONString(body, i)
+			val, err := dec.ReadValue()
 			if err != nil {
-				return modelSpan{}, err
+				return modelSpan{}, errInvalidFields
 			}
-			if depth == 1 {
-				// Confirm the string is a key: the next token is ':'.
-				j := next
-				skipJSONSpace(body, &j)
-				if j < n && body[j] == ':' && modelKey(body[i:next]) {
-					if found.json {
-						return modelSpan{}, ErrModelMissing
-					}
-					k := j + 1
-					skipJSONSpace(body, &k)
-					if k >= n {
-						return modelSpan{}, ErrModelMissing
-					}
-					if body[k] != '"' {
-						return modelSpan{}, ErrModelMissing
-					}
-					_, vNext, err := scanJSONString(body, k)
-					if err != nil {
-						return modelSpan{}, err
-					}
-					id, err := decodeJSONString(body, k, vNext)
-					if err != nil {
-						return modelSpan{}, err
-					}
-					if id == "" {
-						return modelSpan{}, ErrModelMissing
-					}
-					found = modelSpan{id: id, spanStart: k, spanEnd: vNext, json: true}
-					next = vNext
-				}
+			end := int(dec.InputOffset())
+			start := end - len(val)
+			id, err := decodeJSONString(body, start, end)
+			if err != nil || id == "" {
+				badModel = true
+				continue
 			}
-			i = next
-		default:
-			i++
+			found = modelSpan{id: id, spanStart: start, spanEnd: end, json: true}
+			continue
+		}
+		if err := dec.SkipValue(); err != nil {
+			return modelSpan{}, errInvalidFields
 		}
 	}
-	return modelSpan{}, ErrModelMissing
-}
-
-func modelKey(key []byte) bool {
-	// A five-letter key occupies at most five Unicode escapes plus quotes.
-	if len(key) == 7 {
-		return string(key) == `"model"`
+	if _, err := dec.ReadToken(); err != nil {
+		return modelSpan{}, errInvalidFields
 	}
-	if len(key) > 32 || bytes.IndexByte(key, '\\') < 0 {
-		return false
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return modelSpan{}, errInvalidFields
 	}
-	id, err := decodeJSONString(key, 0, len(key))
-	return err == nil && id == "model"
-}
-
-// skipJSONSpace advances i past any JSON whitespace.
-func skipJSONSpace(body []byte, i *int) {
-	for *i < len(body) {
-		switch body[*i] {
-		case ' ', '\t', '\r', '\n':
-			*i++
-		default:
-			return
-		}
+	if badModel || !found.json {
+		return modelSpan{}, ErrModelMissing
 	}
-}
-
-// scanJSONString scans the JSON string starting at body[i] (which must be
-// '"'), honoring backslash escapes. It returns the index of the closing
-// quote and the index just past it.
-func scanJSONString(body []byte, i int) (contentEnd, next int, err error) {
-	i++ // opening quote
-	for i < len(body) {
-		switch body[i] {
-		case '\\':
-			i += 2
-		case '"':
-			return i, i + 1, nil
-		default:
-			i++
-		}
-	}
-	return 0, 0, ErrModelMissing
+	return found, nil
 }
 
 // decodeJSONString decodes the quoted JSON string span [start, end).

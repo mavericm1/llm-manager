@@ -278,6 +278,8 @@ func (m *Model) fetchInferModels() tea.Cmd {
 	}
 }
 
+var inferModelClient = &http.Client{Timeout: 5 * time.Second}
+
 // queryOpenAIModels fetches /v1/models from an OpenAI-compatible server,
 // preserving availability status and capabilities when advertised (router).
 func queryOpenAIModels(endpoint, apiKey string, direct bool) ([]inferModelInfo, error) {
@@ -291,7 +293,7 @@ func queryOpenAIModels(endpoint, apiKey string, direct bool) ([]inferModelInfo, 
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := inferModelClient
 	if direct {
 		client = localRouterHTTPClient(5 * time.Second)
 	}

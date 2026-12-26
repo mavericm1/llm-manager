@@ -355,10 +355,11 @@ func (m *Model) setStatusErr(format string, args ...any) {
 
 // addActivity appends one event to the bounded activity feed.
 func (m *Model) addActivity(text string) {
-	m.activity = append([]string{text}, m.activity...)
-	if len(m.activity) > 200 {
-		m.activity = m.activity[:200]
+	if len(m.activity) < 200 {
+		m.activity = append(m.activity, "")
 	}
+	copy(m.activity[1:], m.activity[:len(m.activity)-1])
+	m.activity[0] = text
 }
 
 // openModal opens one modal.

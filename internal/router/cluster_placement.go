@@ -116,7 +116,7 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 // Only report the requesting router's share of the current load.
 func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 	s := rt.sched
-	state := nodeState{OriginAware: origin != "" && rt.cluster != nil && rt.cluster.cfg.MeshPeers != "", Models: make(map[string]offer)}
+	state := nodeState{OriginAware: origin != "" && rt.cluster != nil && rt.cluster.cfg.MeshPeers != "", Models: make(map[string]offer, len(entries))}
 	now := time.Now().Unix()
 	for _, e := range entries {
 		if !e.Provisioned || e.Downloading {
@@ -126,7 +126,7 @@ func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 		if len(model.Endpoints)+len(model.Operations) == 0 {
 			continue
 		}
-		o := offer{Model: model, Digest: clusterDigest(e.Workload)}
+		o := offer{Model: model, Digest: rt.catalog.clusterDigestFor(e)}
 		if s.placementHint(e, &o, origin) {
 			state.Models[e.PublicID] = o
 		}
