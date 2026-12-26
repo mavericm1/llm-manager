@@ -86,13 +86,7 @@ func (p *Prober) Detect(ctx context.Context) (Snapshot, error) {
 			return p.cached.clone(), nil
 		}
 	}
-	snap, err := p.probe(ctx)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	p.cached = &snap
-	p.cachedAt = p.now()
-	return snap.clone(), nil
+	return p.refreshLocked(ctx)
 }
 
 // DetectFresh bypasses the cache, re-probes and refreshes the cached
@@ -100,22 +94,26 @@ func (p *Prober) Detect(ctx context.Context) (Snapshot, error) {
 func (p *Prober) DetectFresh(ctx context.Context) (Snapshot, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	snap, err := p.probe(ctx)
-	if err != nil {
-		return Snapshot{}, err
+	return p.refreshLocked(ctx)
+}
+
+func (p *Prober) refreshLocked(ctx context.Context) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
+	}
+	snap := p.probe(ctx)
+	// Individual tool errors belong in the snapshot. If the caller
+	// canceled the whole scan, never publish its incomplete results.
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
 	}
 	p.cached = &snap
 	p.cachedAt = p.now()
 	return snap.clone(), nil
 }
 
-// probe builds one fresh snapshot. File-read failures degrade to notes on
-// the affected section (unknown confidence) instead of aborting the whole
-// snapshot; only context cancellation aborts.
-func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
-	}
+// probe builds a fresh snapshot, recording file and tool errors as notes.
+func (p *Prober) probe(ctx context.Context) Snapshot {
 	useDarwin := runtime.GOOS == OSDarwin && p.ReadFile == nil
 	osName := OSName
 	if useDarwin {
@@ -139,7 +137,7 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.Vulkan = VulkanInfo{Confidence: ConfidenceUnknown, Notes: []string{"Vulkan not probed on darwin"}}
 		snap.SYCL = SYCLInfo{Confidence: ConfidenceUnknown, Notes: []string{"SYCL not applicable on darwin"}}
 		snap.ROCM = ROCmInfo{Confidence: ConfidenceUnknown, Notes: []string{"ROCm not applicable on darwin"}}
-		return snap, nil
+		return snap
 	}
 
 	cpuData, err := p.readFile("/proc/cpuinfo")
@@ -167,7 +165,7 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.GPULibraries = probeGPULibraries(ctx, runner, stat, snap)
 	}
 	snap.Metal = MetalInfo{Confidence: ConfidenceUnknown, Notes: []string{"Metal not applicable on linux"}}
-	return snap, nil
+	return snap
 }
 
 func (p *Prober) now() time.Time {

@@ -62,8 +62,18 @@ running server.
 
 For Vulkan, run `vulkaninfo --summary` in the same environment as the
 router. On NixOS, `nix run .#llmmgr -- catalog check` supplies vulkan-tools.
-The portable `result/bin/llmmgr` relies on the caller’s PATH. A missing
-probe leaves Vulkan capability unverified.
+The portable `result/bin/llmmgr` relies on the caller’s PATH. A catalog
+check runs at most one Vulkan probe across all entries. It allows up to
+eight seconds for device enumeration. If the tool was missing, timed out
+or failed, fix the cause and reload the router to retry immediately.
+
+Each process reuses its hardware snapshot for ten seconds because it
+includes changing values such as free GPU memory. Expiry triggers no
+background work. The next hardware lookup refreshes the snapshot. The
+TUI and its detached router have separate snapshots. Canceling a refresh
+leaves the last completed snapshot intact. The [linked model verification
+cache](model-management.md#why-a-linked-model-may-need-another-check)
+is shared on disk and has no ten-second expiry.
 
 Use `llmmgr catalog check --json` for an array of results in ID order.
 A row can be `provisioned` and still have a `problem` when its required

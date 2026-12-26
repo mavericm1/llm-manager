@@ -179,6 +179,47 @@ func TestProberCacheDisabled(t *testing.T) {
 	}
 }
 
+func TestCanceledProbeDoesNotPublishPartialHardware(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		warm bool
+	}{{"initial detection", false}, {"forced refresh", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, missing := newTestProber(t, newFakeClock())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			probes, interrupt := 0, false
+			p.Runner = fakeRunnerFunc(func(runCtx context.Context, name string, args ...string) ([]byte, []byte, error) {
+				if name != "vulkaninfo" {
+					return missing.Run(runCtx, name, args...)
+				}
+				probes++
+				if interrupt {
+					cancel()
+					return nil, nil, runCtx.Err()
+				}
+				return []byte(vulkanSummary), nil, nil
+			})
+			detect := p.Detect
+			if tc.warm {
+				if _, err := p.Detect(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				detect = p.DetectFresh
+			}
+			interrupt = true
+			if _, err := detect(ctx); !errors.Is(err, context.Canceled) {
+				t.Errorf("canceled probe returned %v", err)
+			}
+			interrupt = false
+			snap, err := p.Detect(t.Context())
+			if err != nil || !snap.Vulkan.Available || probes != 2 {
+				t.Fatalf("next detection: Vulkan %+v, calls %d, error %v", snap.Vulkan, probes, err)
+			}
+		})
+	}
+}
+
 func TestProberDefaultTTL(t *testing.T) {
 	if DefaultCacheTTL != 10*time.Second {
 		t.Errorf("DefaultCacheTTL = %v, want 10s", DefaultCacheTTL)
