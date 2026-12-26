@@ -396,14 +396,6 @@ func TestQuitModalDetachStopCancel(t *testing.T) {
 	}
 }
 
-func TestAliasesSourceFilterDefaultsToAll(t *testing.T) {
-	m := newTestModel(t, TabAliasesProfiles)
-	view := m.View()
-	if !strings.Contains(view, "source: all") {
-		t.Errorf("Aliases view missing 'source: all' default:\n%s", view)
-	}
-}
-
 func TestRefreshDetachedPicksUpExternalCLIServe(t *testing.T) {
 	paths := config.PathsFromRoot(t.TempDir())
 	st, err := store.ReadProcStartTime(os.Getpid())

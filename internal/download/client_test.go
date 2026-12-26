@@ -14,26 +14,13 @@ import (
 // races (handlers run on their own goroutines).
 type headerRecorder struct {
 	mu     sync.Mutex
-	auths  []string
 	ranges []string
-}
-
-func (r *headerRecorder) addAuth(v string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.auths = append(r.auths, v)
 }
 
 func (r *headerRecorder) addRange(v string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ranges = append(r.ranges, v)
-}
-
-func (r *headerRecorder) authHeaders() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.auths...)
 }
 
 func (r *headerRecorder) rangeHeaders() []string {

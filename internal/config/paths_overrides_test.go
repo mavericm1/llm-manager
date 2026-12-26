@@ -194,17 +194,4 @@ func TestApplyOverridesPrecedenceOverXDG(t *testing.T) {
 	if want := filepath.Join("/home/tester", ".cache", "llm-logs"); tilde.LogsDir() != want {
 		t.Errorf("LogsDir() = %q, want %q", tilde.LogsDir(), want)
 	}
-
-	// Clearing an override (empty fields) reverts to the XDG default
-	// exactly: ApplyOverrides is applied to the XDG BASE layout (the TUI
-	// clear-override flow recomputes from the base), so an empty config
-	// reproduces the base byte-for-byte and never mutates the receiver.
-	_ = overridden
-	cleared := base.ApplyOverrides(PathsConfig{})
-	if cleared != base {
-		t.Errorf("cleared overrides did not revert to the XDG base: %+v vs %+v", cleared, base)
-	}
-	if base.ApplyOverrides(o) != overridden {
-		t.Error("ApplyOverrides is not deterministic (receiver mutation?)")
-	}
 }

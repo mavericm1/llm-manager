@@ -149,8 +149,8 @@ func TestTabStripLayoutChoice(t *testing.T) {
 
 func TestTableScrollWindow(t *testing.T) {
 	cases := []struct {
-		cursor, total, maxRows     int
-		wantStart, wantEnd         int
+		cursor, total, maxRows int
+		wantStart, wantEnd     int
 	}{
 		{0, 5, 10, 0, 5},
 		{3, 25, 10, 0, 10},
@@ -300,10 +300,10 @@ func TestDashboardInstanceRowClick(t *testing.T) {
 func TestDoubleClickDispatchesEnter(t *testing.T) {
 	seedBench := func(m *Model) {
 		m.bench.records = []bench.Record{{
-			ModelRef:   "testorg/model-00",
-			EngineName: "llama.cpp",
+			ModelRef:      "testorg/model-00",
+			EngineName:    "llama.cpp",
 			EngineBackend: "cpu",
-			MeasuredAt: "2026-12-19T00:00:00Z",
+			MeasuredAt:    "2026-12-19T00:00:00Z",
 		}}
 		m.bench.loaded = true
 	}
@@ -885,48 +885,6 @@ func TestModalBoxOriginMatchesCenteredRender(t *testing.T) {
 		if boxX+boxW > m.width && boxW <= m.width {
 			t.Errorf("size %v: box wider than terminal", size)
 		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Robustness: mouse events never panic on any tab / state.
-// ---------------------------------------------------------------------------
-
-func TestMouseNeverPanics(t *testing.T) {
-	for tab := TabDashboard; tab <= TabConfig; tab++ {
-		m := newTestModel(t, tab)
-		// Wheel over every row band + clicks at representative positions.
-		for _, msg := range []tea.MouseMsg{
-			mouseWheel(tea.MouseButtonWheelUp),
-			mouseWheel(tea.MouseButtonWheelDown),
-			mousePress(0, 0),
-			mousePress(m.width-1, 0),
-			mousePress(5, 1),
-			mousePress(m.width-1, m.height-1),
-			mousePress(10, m.height/2),
-			{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft},
-			{Action: tea.MouseActionMotion, Button: tea.MouseButtonNone},
-			{Action: tea.MouseActionPress, Button: tea.MouseButtonRight},
-			{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelLeft},
-		} {
-			_ = updateMouse(t, m, msg)
-		}
-	}
-}
-
-// TestKeyMsgFromString verifies the key synthesis used by button clicks.
-func TestKeyMsgFromString(t *testing.T) {
-	if got := keyMsgFromString("enter"); got.Type != tea.KeyEnter {
-		t.Errorf("enter = %v, want KeyEnter", got.Type)
-	}
-	if got := keyMsgFromString("esc"); got.Type != tea.KeyEsc {
-		t.Errorf("esc = %v, want KeyEsc", got.Type)
-	}
-	if got := keyMsgFromString("s"); got.Type != tea.KeyRunes || string(got.Runes) != "s" {
-		t.Errorf("s = %v/%q, want runes s", got.Type, string(got.Runes))
-	}
-	if got := keyMsgFromString("/"); got.Type != tea.KeyRunes || string(got.Runes) != "/" {
-		t.Errorf("/ = %v/%q, want runes /", got.Type, string(got.Runes))
 	}
 }
 

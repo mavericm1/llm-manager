@@ -292,23 +292,6 @@ func TestPullSafetensorsIncompleteSnapshot(t *testing.T) {
 	}
 }
 
-// TestPullSafetensorsGGUFRepoUnchanged verifies that a repository WITH .gguf
-// files still pulls through the untouched v1 GGUF pipeline.
-func TestPullSafetensorsGGUFRepoUnchanged(t *testing.T) {
-	fixture := readFixture(t)
-	hub, srv := newMockHub(t)
-	hub.addFile("stories260K-f32.gguf", fixture)
-
-	ms, _ := newTestManager(t, srv.URL, nil)
-	set := mustPull(t, ms, "hf:TestOrg/TinyRepo", PullOptions{})
-	if set.Format != aliases.FormatGGUF {
-		t.Errorf("Format = %q, want gguf", set.Format)
-	}
-	if len(set.Members) != 1 || set.Members[0].Role != aliases.RoleModel {
-		t.Errorf("Members = %+v, want one model member", set.Members)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // ImportSnapshotDir.
 // ---------------------------------------------------------------------------

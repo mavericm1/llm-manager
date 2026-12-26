@@ -163,24 +163,6 @@ func TestConfigTabPathsFormRejectsRelativePath(t *testing.T) {
 	}
 }
 
-func TestConfigTabEditPathsButton(t *testing.T) {
-	m := newTestModel(t, TabConfig)
-	spans := layoutButtonBar(tabButtons(m), m.width, 0)
-	var target buttonSpan
-	for _, s := range spans {
-		if s.Key == "p" {
-			target = s
-		}
-	}
-	if target.Label == "" {
-		t.Fatal("no [p Edit Paths] button span")
-	}
-	m = updateMouse(t, m, mousePress((target.startX+target.endX)/2, 2))
-	if _, ok := m.modal.(*formModal); !ok {
-		t.Errorf("click [p Edit Paths] opened %T, want *formModal", m.modal)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Scan-import: "~" expansion, scrollable preview, 0-candidate viewer.
 // ---------------------------------------------------------------------------

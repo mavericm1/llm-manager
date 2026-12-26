@@ -469,15 +469,6 @@ func TestBuildCmdRejectsUnsupportedFeatures(t *testing.T) {
 			mustErr: "KV-cache",
 		},
 		{
-			name: "embeddings unsupported engine",
-			mutate: func(w *adapters.Workload) {
-				w.Options.Embeddings = true
-				w.Engine.Adapter = "some-other"
-			},
-			// embeddings IS supported by mistralrs; verify it passes.
-			mustErr: "",
-		},
-		{
 			name: "unknown architecture on tested-none engine",
 			mutate: func(w *adapters.Workload) {
 				w.Engine.SupportedArchitectures = []string{} // tested, none

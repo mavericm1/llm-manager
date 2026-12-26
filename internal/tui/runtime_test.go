@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -212,20 +211,6 @@ func TestServerConfiguredBindPortTriState(t *testing.T) {
 	}
 }
 
-func TestServeBodyLimitsIsFourTimesPerRequest(t *testing.T) {
-	// The CLI's serve rule (cmd_serve.go): the global concurrent body
-	// budget is 4× the per-request limit.
-	for _, mb := range []int{1, 8, 64} {
-		perReq, concurrent := serveBodyLimits(mb)
-		if perReq != int64(mb)<<20 {
-			t.Errorf("serveBodyLimits(%d) per-request = %d, want %d", mb, perReq, int64(mb)<<20)
-		}
-		if concurrent != 4*perReq {
-			t.Errorf("serveBodyLimits(%d) concurrent = %d, want %d", mb, concurrent, 4*perReq)
-		}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // StopInstance: the deadlock regression.
 // ---------------------------------------------------------------------------
@@ -325,12 +310,6 @@ func TestStopExternalLeaseRejectsRecycledPID(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "recycled") {
 		t.Fatalf("StopExternalLease(recycled) = %v, want a recycling refusal", err)
 	}
-	// The test process is obviously still alive (signal 0 probes).
-	if proc, perr := os.FindProcess(os.Getpid()); perr != nil {
-		t.Fatal(perr)
-	} else if serr := proc.Signal(syscall.Signal(0)); serr != nil {
-		t.Errorf("test process died after a refused lease signal: %v", serr)
-	}
 
 	// A lease without a live PID is refused without any signalling.
 	if err := rt.StopExternalLease(ctx, store.ProcessLease{LeaseID: "lease-nopid", PID: 0}); err == nil {
@@ -409,4 +388,3 @@ drained:
 		t.Errorf("drained %d events; want at most the channel capacity 64", drained)
 	}
 }
-

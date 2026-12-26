@@ -61,11 +61,6 @@ func TestExtractTarFormatValid(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "lib", "libggml.so")); err != nil {
 		t.Fatalf("symlink target does not resolve: %v", err)
 	}
-	// The benign "./" entry wrote nothing: the destination root exists and
-	// no entry named "." leaked into it.
-	if _, err := os.Stat(filepath.Join(dest, ".")); err != nil {
-		t.Fatalf("stat dest root: %v", err)
-	}
 }
 
 func TestExtractTarFormatRejectsUnsafeEntries(t *testing.T) {

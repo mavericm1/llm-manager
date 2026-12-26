@@ -367,5 +367,3 @@ func TestVerifyMinisignOverlappingRotation(t *testing.T) {
 		t.Errorf("VerifyMinisign single-wrong-key error = %v, want ErrSignatureInvalid", err)
 	}
 }
-
-// ensure the unused-import guard stays honest if imports shift.

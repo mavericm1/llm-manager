@@ -16,8 +16,7 @@ import (
 // ---------------------------------------------------------------------------
 
 type ggufBuilder struct {
-	buf     bytes.Buffer
-	kvCount uint64
+	buf bytes.Buffer
 }
 
 func newBuilder(version uint32, tensorCount, kvCount uint64) *ggufBuilder {
@@ -62,7 +61,6 @@ func (b *ggufBuilder) kvString(key, val string) {
 	b.kvHead(key, TypeString)
 	putU64(b, uint64(len(val)))
 	b.writeString(val)
-	b.kvCount++
 }
 
 func (b *ggufBuilder) kvUint(key string, vt uint32, v uint64) {
@@ -79,25 +77,21 @@ func (b *ggufBuilder) kvUint(key string, vt uint32, v uint64) {
 	default:
 		panic(fmt.Sprintf("gguf test: kvUint with type %d", vt))
 	}
-	b.kvCount++
 }
 
 func (b *ggufBuilder) kvBool(key string, v byte) {
 	b.kvHead(key, TypeBool)
 	b.write([]byte{v})
-	b.kvCount++
 }
 
 func (b *ggufBuilder) kvFloat32(key string, f float32) {
 	b.kvHead(key, TypeFloat32)
 	putU32(b, math.Float32bits(f))
-	b.kvCount++
 }
 
 func (b *ggufBuilder) kvFloat64(key string, f float64) {
 	b.kvHead(key, TypeFloat64)
 	putU64(b, math.Float64bits(f))
-	b.kvCount++
 }
 
 // kvArray writes an array KV; encodeElem writes each element payload.
@@ -108,7 +102,6 @@ func (b *ggufBuilder) kvArray(key string, elemType uint32, count uint64, encodeE
 	for i := uint64(0); i < count; i++ {
 		encodeElem(b, i)
 	}
-	b.kvCount++
 }
 
 // encodeNestedArray returns an element encoder writing one nested array

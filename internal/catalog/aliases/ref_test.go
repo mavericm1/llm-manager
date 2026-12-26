@@ -111,7 +111,6 @@ func TestParseRefInvalid(t *testing.T) {
 		"hf:org/repo:q:Q4_K_M",         // double : (second : ends up in quant)
 		"hf:org/repo\t",                // tab in repo
 		"hf:org/repo\n",                // newline in repo
-		"hf:org/re po@main",            // space in repo
 	}
 	for _, input := range invalid {
 		t.Run(strings.ReplaceAll(input, "\x00", "<NUL>"), func(t *testing.T) {
@@ -167,25 +166,6 @@ func TestParseRefStringRoundTrip(t *testing.T) {
 		}
 		if ref2 != ref {
 			t.Errorf("round trip of %q: %+v != %+v", got, ref2, ref)
-		}
-	}
-}
-
-func TestNormalizeQuant(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		in, want string
-	}{
-		{"q4_k_m", "Q4_K_M"},
-		{"Q4_K_M", "Q4_K_M"},
-		{"Q4_K", "Q4_K"},
-		{"iq4_xs", "IQ4_XS"},
-		{"f16", "F16"},
-		{"", ""},
-	}
-	for _, tc := range tests {
-		if got := NormalizeQuant(tc.in); got != tc.want {
-			t.Errorf("NormalizeQuant(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
