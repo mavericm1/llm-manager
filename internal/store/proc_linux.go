@@ -43,7 +43,11 @@ func parseProcStartTime(pid int, stat string) (uint64, error) {
 	// field 20 (num_threads) still includes other threads.
 	switch fields[0] {
 	case "Z", "X", "x":
-		if fields[17] == "1" {
+		threads, err := strconv.ParseUint(fields[17], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("store: parse /proc/%d/stat num_threads: %w", pid, err)
+		}
+		if threads <= 1 {
 			return 0, fmt.Errorf("store: pid %d exited: %w", pid, os.ErrNotExist)
 		}
 	}

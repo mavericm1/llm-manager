@@ -22,7 +22,9 @@ func TestProcStartTimeAndThreadGroup(t *testing.T) {
 		{"T", 1, false},
 		{"Z", 2, false}, // the leader exited, a worker remains
 		{"Z", 1, true},
+		{"Z", 0, true},
 		{"X", 1, true},
+		{"X", 0, true},
 		{"x", 1, true},
 	} {
 		// A command name can itself contain a closing parenthesis and a
@@ -36,6 +38,10 @@ func TestProcStartTimeAndThreadGroup(t *testing.T) {
 		} else if err != nil || start != 12345 {
 			t.Errorf("state %s, threads %d: want live, got %d, %v", tc.state, tc.threads, start, err)
 		}
+	}
+	stat := "7 (worker) Z " + strings.Repeat("0 ", 16) + "invalid 0 12345 0"
+	if _, err := parseProcStartTime(7, stat); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid thread count should be a parse error: %v", err)
 	}
 }
 
@@ -80,7 +86,9 @@ func TestReconcileUnreapedLease(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), ") Z ") {
+		line := string(data)
+		fields := strings.Fields(line[strings.LastIndexByte(line, ')')+1:])
+		if len(fields) > 17 && fields[0] == "Z" && (fields[17] == "0" || fields[17] == "1") {
 			break
 		}
 		if time.Now().After(deadline) {

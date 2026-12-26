@@ -60,10 +60,12 @@ func TestAcceptanceS9SigKillNoOrphans(t *testing.T) {
 			alive = false
 			break
 		}
-		// A zombie (unreaped by init in some containers) still counts as
-		// dead for supervision purposes: no engine work can run.
+		// An unreaped leader is dead once no worker threads remain.
+		// The leader can reach zombie state before the last worker exits.
 		if data, rerr := os.ReadFile("/proc/" + pidText + "/stat"); rerr == nil {
-			if strings.Contains(string(data), ") Z") {
+			line := string(data)
+			fields := strings.Fields(line[strings.LastIndexByte(line, ')')+1:])
+			if len(fields) > 17 && fields[0] == "Z" && (fields[17] == "0" || fields[17] == "1") {
 				alive = false
 				break
 			}
