@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -257,7 +259,7 @@ func importCommand(app *App, args []string) int {
 		})
 	}
 	if err != nil {
-		return fail(app, fmt.Errorf("import %s: %w", src, err))
+		return fail(app, fmt.Errorf("import %s: %s", src, importErrorMessage(err)))
 	}
 	mode := "symlink"
 	if *copyMode {
@@ -297,6 +299,15 @@ func importCommand(app *App, args []string) int {
 	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: imported %s %s (%s mode, %d member(s), digest %s)\n",
 		kind, modelDisplayID(set), mode, len(set.Members), shortDigest(set.SetDigest))
 	return 0
+}
+
+func importErrorMessage(err error) string {
+	var space *download.DiskSpaceError
+	if errors.As(err, &space) {
+		return fmt.Sprintf("insufficient disk space in %q. This file needs %s more (%s required, %s available). Free space or use --symlink if the source will stay in place.",
+			space.Path, formatBytes(space.Required-space.Available), formatBytes(space.Required), formatBytes(space.Available))
+	}
+	return err.Error()
 }
 
 // scanImportOptions configures one `llmmgr import --scan` run.
@@ -374,7 +385,7 @@ func scanImportCommand(app *App, ctx context.Context, dir string, opts scanImpor
 		}
 		if ierr != nil {
 			failed++
-			results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Error: ierr.Error()})
+			results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Error: importErrorMessage(ierr)})
 			continue
 		}
 		status := "imported"

@@ -431,7 +431,9 @@ func stageCopyAndHash(ctx context.Context, src, dest string) (string, int64, err
 	if !fi.Mode().IsRegular() {
 		return "", 0, fmt.Errorf("modelstore: %s is not a regular file", src)
 	}
-	if err := download.CheckDiskSpace(dest, fi.Size()); err != nil {
+	// The staging directory is created directly under the models root.
+	// Measure its parent so diagnostics point to the persistent location.
+	if err := download.CheckDiskSpace(filepath.Dir(dest), fi.Size()); err != nil {
 		return "", 0, err
 	}
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
