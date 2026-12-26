@@ -13,9 +13,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
-
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -192,10 +193,15 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 			return store.ModelSet{}, fmt.Errorf("modelstore: import mmproj %q: %w", mmprojCanon, err)
 		}
 	}
+	return m.finishImport(ctx, stage, repo, aliases.FormatGGUF, aliases.NormalizeQuant(opts.Quant), info.Primary.ToStoreMetadata(), opts.Aliases)
+}
+
+// finishImport publishes either format under the same identity and locking rules.
+func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, format, quant string, metadata store.GGUFMetadata, names []string) (store.ModelSet, error) {
 	members := stage.members
 	setDigest, derr := store.ComputeSetDigest(members)
 	if derr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, derr)
+		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, derr)
 	}
 
 	// Include the projector and symlink target in the storage identity. A
@@ -205,23 +211,23 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 	// Per-model flock for the local identity; released on every exit path.
 	lock, lerr := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(LocalOrg, repo, rev))
 	if lerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, lerr)
+		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, lerr)
 	}
 	defer lock.Unlock()
 
 	baseDir := filepath.Join("models", LocalOrg, repo, rev)
 	baseAbs, berr := m.baseDirFor(store.ModelSet{SetDigest: setDigest, BaseDir: baseDir})
 	if berr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, berr)
+		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, berr)
 	}
 
 	// Reuse existing inventories (including legacy single-file revisions).
-	if existing, ok, err := m.reuseImport(ctx, setDigest, opts.Aliases); err != nil || ok {
+	if existing, ok, err := m.reuseImport(ctx, setDigest, names, stage.spaceErr); err != nil || ok {
 		return existing, err
 	}
 
 	if err := stage.materialize(ctx, baseAbs); err != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", canon, err)
+		return store.ModelSet{}, fmt.Errorf("modelstore: import %q: %w", repo, err)
 	}
 
 	now := nowRFC3339()
@@ -231,18 +237,18 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 		Org:       LocalOrg,
 		Repo:      repo,
 		Revision:  rev,
-		Quant:     aliases.NormalizeQuant(opts.Quant),
-		Format:    aliases.FormatGGUF,
+		Quant:     quant,
+		Format:    format,
 		Origin:    stage.origin,
 		BaseDir:   baseDir,
 		Members:   members,
-		Metadata:  info.Primary.ToStoreMetadata(),
+		Metadata:  metadata,
 
 		VerifiedOrigin: VerifiedOriginLocalImport,
 		CreatedAt:      now,
 		LastUsedAt:     now,
 	}
-	return m.publishImport(ctx, set, opts.Aliases)
+	return m.publishImport(ctx, set, names)
 }
 
 // importStage records members in canonical order. Copy imports read each
@@ -253,6 +259,7 @@ type importStage struct {
 	origin       string
 	members      []store.FileMember
 	destinations map[string]bool
+	spaceErr     error // insufficient staging space permits verified reuse only
 }
 
 func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
@@ -264,6 +271,9 @@ func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
 		return nil, fmt.Errorf("modelstore: create models directory: %w", err)
 	}
 	dir, err := os.MkdirTemp(root, ".import-stage-*")
+	if errors.Is(err, syscall.ENOSPC) {
+		return &importStage{origin: store.OriginImportCopy, spaceErr: err}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("modelstore: create import staging directory: %w", err)
 	}
@@ -273,6 +283,7 @@ func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
 func (s *importStage) cleanup() {
 	if s.dir != "" {
 		_ = os.RemoveAll(s.dir)
+		s.dir = ""
 	}
 }
 
@@ -290,10 +301,19 @@ func (s *importStage) add(ctx context.Context, role, rel, src string) error {
 	s.destinations[rel] = true
 	mem := store.FileMember{Role: role, RelativePath: rel}
 	var err error
-	if s.origin == store.OriginImportCopy {
+	if s.origin == store.OriginImportCopy && s.spaceErr == nil {
 		mem.SHA256, mem.Size, err = stageCopyAndHash(ctx, src, s.stagedPath(len(s.members)))
-	} else {
+		if errors.Is(err, download.ErrInsufficientDiskSpace) || errors.Is(err, syscall.ENOSPC) {
+			// Release any earlier shards now. Hash the remaining sources
+			// to see whether this is an idempotent reimport.
+			s.spaceErr = err
+			s.cleanup()
+		}
+	}
+	if s.origin == store.OriginImportSymlink {
 		mem.SymlinkTarget = src
+	}
+	if s.origin == store.OriginImportSymlink || s.spaceErr != nil {
 		mem.SHA256, mem.Size, err = hashFileCtx(ctx, src)
 	}
 	if err != nil {
@@ -357,7 +377,7 @@ func createImportLink(dest string, mem store.FileMember) error {
 
 // stageCopyAndHash streams src into dest (inside a staging directory on the
 // target filesystem) using a 256 KiB buffer while computing its SHA-256 in
-// the same pass, then fsyncs and chmods the staged file.
+// the same pass, then fsyncs the staged file.
 func stageCopyAndHash(ctx context.Context, src, dest string) (string, int64, error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -370,6 +390,9 @@ func stageCopyAndHash(ctx context.Context, src, dest string) (string, int64, err
 	}
 	if !fi.Mode().IsRegular() {
 		return "", 0, fmt.Errorf("modelstore: %s is not a regular file", src)
+	}
+	if err := download.CheckDiskSpace(dest, fi.Size()); err != nil {
+		return "", 0, err
 	}
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
@@ -500,4 +523,34 @@ func sanitizeRepoName(s string) string {
 		out = strings.Trim(out[:80], "-.")
 	}
 	return out
+}
+
+// checkExistingCopy validates a repeated import before reusing it. The
+// source digest alone cannot establish the managed copy's integrity.
+func (m *Manager) checkExistingCopy(ctx context.Context, set store.ModelSet) error {
+	base, err := m.baseDirFor(set)
+	if err != nil {
+		return err
+	}
+	for _, mem := range set.Members {
+		path, err := managedMemberPath(base, mem.RelativePath)
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("modelstore: check existing copy: %w", err)
+		}
+		if !fi.Mode().IsRegular() || fi.Size() != mem.Size {
+			return fmt.Errorf("modelstore: existing copy of %q changed", mem.RelativePath)
+		}
+		sha, size, err := hashFileCtx(ctx, path)
+		if err != nil {
+			return fmt.Errorf("modelstore: verify existing copy: %w", err)
+		}
+		if sha != mem.SHA256 || size != mem.Size {
+			return fmt.Errorf("modelstore: existing copy of %q changed", mem.RelativePath)
+		}
+	}
+	return nil
 }

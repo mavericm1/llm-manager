@@ -21,8 +21,9 @@ where the time goes between accepting a request and delivering a token.
   file. The transfer now rejects that write.
 - **Local storage.** A fresh safetensors copy previously hashed the source
   and then read it again to copy it. GGUF and safetensors now share staging.
-  The tradeoff is temporary disk space even for an identical reimport. A
-  nearly full disk deserves a specific follow-up below.
+  If staging runs out of space, a repeat import can reuse an existing copy
+  after checking its content against the source. A new set still needs room
+  for all its files.
 - **Serving.** A truncated request could reach parsing even when its body
   was shorter than the declared length. The router now fails the read and
   releases the reservation. A managed weight file with changed length is
@@ -100,16 +101,16 @@ No result exceeds reserved memory or routes a pinned model to the wrong
 host. Compare predictions with the existing contention suite before showing
 recommendations.
 
-### 4. Avoid staging an entire duplicate library on low-space disks
+### 4. Estimate peak disk use before a bulk copy
 
-For bulk copy, compare relative names and sizes to narrow possible matches.
-On low space, hash candidate sources without staging, then verify an existing
-managed copy before reusing it. Keep the current single-pass path for new
-imports with enough space. Never treat name and size alone as identity.
+Extend the existing scan preview with total logical input bytes, likely
+duplicates and the highest temporary space requirement on each destination.
+Use relative names and sizes only to narrow possible matches. A definitive
+duplicate requires content verification.
 
-**Acceptance test.** A repeated import with less free space than the model
-can reuse an intact copy. A same-size mutation fails reuse. Cancellation
-leaves neither a partial inventory entry nor a staging directory.
+**Acceptance test.** Scan two copies of a split model and one incomplete
+snapshot on a different filesystem. Show input size, a range for required
+space and the missing shard. A preview never stages files or updates aliases.
 
 ### 5. Make an engine update earn promotion
 

@@ -249,61 +249,16 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		}
 	}
 
-	members := stage.members
-	setDigest, derr := store.ComputeSetDigest(members)
-	if derr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, derr)
-	}
 	repo := opts.Name
 	if strings.TrimSpace(repo) == "" {
 		repo = filepath.Base(dirAbs)
 	}
 	repo = sanitizeRepoName(repo)
-	rev := "sha256-" + setDigest[:12]
+
 	quant := aliases.NormalizeQuant(opts.Quant)
 	if quant == "" {
 		quant = aliases.FormatSafetensors
 	}
 
-	// Per-model flock for the local identity; released on every exit path.
-	lock, lerr := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(LocalOrg, repo, rev))
-	if lerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, lerr)
-	}
-	defer lock.Unlock()
-
-	baseDir := filepath.Join("models", LocalOrg, repo, rev)
-	baseAbs, berr := m.baseDirFor(store.ModelSet{SetDigest: setDigest, BaseDir: baseDir})
-	if berr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, berr)
-	}
-
-	// Reuse existing inventories (including legacy single-file revisions).
-	if existing, ok, err := m.reuseImport(ctx, setDigest, opts.Aliases); err != nil || ok {
-		return existing, err
-	}
-
-	if err := stage.materialize(ctx, baseAbs); err != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, err)
-	}
-
-	now := nowRFC3339()
-	set := store.ModelSet{
-		SetDigest: setDigest,
-		Source:    "local:" + repo + "@" + rev,
-		Org:       LocalOrg,
-		Repo:      repo,
-		Revision:  rev,
-		Quant:     quant,
-		Format:    aliases.FormatSafetensors,
-		Origin:    stage.origin,
-		BaseDir:   baseDir,
-		Members:   members,
-		Metadata:  configInfo.ToStoreMetadata(),
-
-		VerifiedOrigin: VerifiedOriginLocalImport,
-		CreatedAt:      now,
-		LastUsedAt:     now,
-	}
-	return m.publishImport(ctx, set, opts.Aliases)
+	return m.finishImport(ctx, stage, repo, aliases.FormatSafetensors, quant, configInfo.ToStoreMetadata(), opts.Aliases)
 }

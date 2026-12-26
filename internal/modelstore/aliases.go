@@ -63,13 +63,21 @@ func (m *Manager) SetAliases(ctx context.Context, setDigest string, newAliases [
 }
 
 // reuseImport handles repeated imports without rewriting the model files.
-// Check for conflicts before copying large files, then check again at commit.
-func (m *Manager) reuseImport(ctx context.Context, digest string, names []string) (store.ModelSet, bool, error) {
+// A failed staging space check permits reuse of an intact managed copy only.
+func (m *Manager) reuseImport(ctx context.Context, digest string, names []string, spaceErr error) (store.ModelSet, bool, error) {
 	doc, err := m.stores.ModelInventory().Read(ctx)
 	if err != nil {
 		return store.ModelSet{}, false, err
 	}
 	set, ok := doc.Sets[digest]
+	if spaceErr != nil && (!ok || set.Origin != store.OriginImportCopy) {
+		return store.ModelSet{}, false, spaceErr
+	}
+	if ok && set.Origin == store.OriginImportCopy {
+		if err := m.checkExistingCopy(ctx, set); err != nil {
+			return store.ModelSet{}, false, err
+		}
+	}
 	if !ok {
 		return store.ModelSet{}, false, mergeImportAliases(doc, &store.ModelSet{SetDigest: digest}, names)
 	}

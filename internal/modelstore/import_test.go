@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -407,5 +408,54 @@ func TestImportRejectsDuplicateDestination(t *testing.T) {
 	}
 	if sets, err := ms.List(t.Context()); err != nil || len(sets) != 0 {
 		t.Fatalf("published duplicate: %v %v", sets, err)
+	}
+}
+
+func TestLowSpaceReimportRequiresVerifiedCopy(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	data := readFixture(t)
+	src := filepath.Join(t.TempDir(), "model.gguf")
+	if err := os.WriteFile(src, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	retry := func(alias string) (store.ModelSet, error) {
+		stage := &importStage{origin: store.OriginImportCopy, spaceErr: syscall.ENOSPC}
+		if err := stage.add(t.Context(), "model", "model.gguf", src); err != nil {
+			t.Fatal(err)
+		}
+		return ms.finishImport(t.Context(), stage, "repeat", "gguf", "F32", store.GGUFMetadata{}, []string{alias})
+	}
+	if _, err := retry("absent"); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("missing copy: %v", err)
+	}
+	set, err := ms.Import(t.Context(), src, ImportOptions{Name: "repeat", Copy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := retry("intact"); err != nil || got.SetDigest != set.SetDigest {
+		t.Fatalf("reuse: %+v %v", got, err)
+	}
+	if got, err := ms.Lookup(t.Context(), "intact"); err != nil || got.SetDigest != set.SetDigest {
+		t.Fatalf("alias after reuse: %+v %v", got, err)
+	}
+	base, err := ms.baseDirFor(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(filepath.Join(base, "model.gguf"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retry("damaged"); err == nil {
+		t.Fatal("accepted a changed copy")
+	}
+	if _, err := ms.Lookup(t.Context(), "damaged"); !errors.Is(err, ErrModelNotFound) {
+		t.Fatalf("alias published: %v", err)
+	}
+	if _, err := ms.Import(t.Context(), src, ImportOptions{Copy: true, Aliases: []string{"normal"}}); err == nil {
+		t.Fatal("normal reimport accepted a changed copy")
+	}
+	if _, err := ms.Lookup(t.Context(), "normal"); !errors.Is(err, ErrModelNotFound) {
+		t.Fatalf("normal reimport published alias: %v", err)
 	}
 }
