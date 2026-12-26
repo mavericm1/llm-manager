@@ -71,11 +71,12 @@ func ValidateHeader(r io.Reader) (HeaderSummary, error) {
 
 // ValidateFile validates the safetensors binary at path: it reads the
 // 8-byte little-endian header length, enforces 0 < headerLen <= MaxHeaderBytes
-// AND 8+headerLen < fileSize (a file whose header consumes everything has no
-// payload), parses the JSON header and verifies at least one valid tensor
-// entry whose data_offsets [start, end] satisfy 0 <= start <= end <=
-// payloadSize. Truncated or corrupt safetensors files are caught here BEFORE
-// any set is committed to modelInventory.json.
+// AND 8+headerLen < fileSize (a repository-specific model-acceptance policy
+// requiring non-empty tensor payload bytes; stream-mode ValidateHeader remains
+// permissive for 0-byte-tensor streams), parses the JSON header and verifies
+// at least one valid tensor entry whose data_offsets [start, end] satisfy
+// 0 <= start <= end <= payloadSize. Truncated or corrupt safetensors files are
+// caught here BEFORE any set is committed to modelInventory.json.
 func ValidateFile(path string) (HeaderSummary, error) {
 	f, err := os.Open(path)
 	if err != nil {

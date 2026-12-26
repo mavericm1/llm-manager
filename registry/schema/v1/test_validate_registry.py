@@ -315,8 +315,6 @@ class TestPrebuiltUpstream(unittest.TestCase):
     repo's TEST-ONLY public keys whose private halves no longer exist).
     """
 
-    FIXED_NOW = FIXED_NOW
-
     # Synthetic digests (sha256 of labels), same style as fixture_digests().
     def _digest(self, label: str) -> str:
         return hashlib.sha256(label.encode()).hexdigest()
@@ -422,7 +420,7 @@ class TestPrebuiltUpstream(unittest.TestCase):
                 "--index", str(index),
                 "--sig", str(sig),
                 "--pubkey", str(pub),
-                "--now", self.FIXED_NOW,
+                "--now", FIXED_NOW,
             )
 
     # -- valid cases ---------------------------------------------------------

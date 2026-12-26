@@ -243,7 +243,7 @@ func TestDownloadTrackerLabelDefaultsToBaseName(t *testing.T) {
 	c := newTestClient()
 	c.Tracker = tr
 	_, err := c.Download(context.Background(), Request{
-		URLs:           []string{srv.URL + "/model.gguf"},
+		URLs:           []string{srv.URL + "/remote-weights.bin"},
 		DestPath:       filepath.Join(t.TempDir(), "model.gguf"),
 		ExpectedSHA256: hexSHA256(content),
 		ExpectedSize:   int64(len(content)),

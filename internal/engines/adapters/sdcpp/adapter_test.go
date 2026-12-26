@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -174,10 +175,10 @@ func TestBuildCmdGGUF(t *testing.T) {
 	}
 	// Sanitized environment: HOME/TMPDIR passthrough only; poisoned loader
 	// overrides, secrets, and PATH must be stripped.
-	if !hasEnv(spec.Env, "HOME=/home/tester") {
+	if !slices.Contains(spec.Env, "HOME=/home/tester") {
 		t.Errorf("sanitized env missing HOME passthrough: %v", spec.Env)
 	}
-	if !hasEnv(spec.Env, "TMPDIR=/tmp/tester") {
+	if !slices.Contains(spec.Env, "TMPDIR=/tmp/tester") {
 		t.Errorf("sanitized env missing TMPDIR passthrough: %v", spec.Env)
 	}
 	for _, e := range spec.Env {

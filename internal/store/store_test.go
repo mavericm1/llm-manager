@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 )
@@ -345,13 +346,13 @@ func TestConcurrentUpdatesSerialize(t *testing.T) {
 // helper-process pattern (exec.Command(os.Args[0], "-test.run=...")).
 func TestMultiProcessConcurrentUpdates(t *testing.T) {
 	dir := t.TempDir()
+	barrierDir := t.TempDir()
 	const procs, iters = 4, 10
 	type procResult struct {
 		out []byte
 		err error
 	}
 	results := make([]procResult, procs)
-	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for p := 0; p < procs; p++ {
 		wg.Add(1)
@@ -362,14 +363,52 @@ func TestMultiProcessConcurrentUpdates(t *testing.T) {
 				"LLMMGR_TEST_HELPER=1",
 				"LLMMGR_TEST_STORE_DIR="+dir,
 				"LLMMGR_TEST_ITERS="+strconv.Itoa(iters),
+				"LLMMGR_TEST_BARRIER_DIR="+barrierDir,
+				"LLMMGR_TEST_PROC_ID="+strconv.Itoa(p),
 			)
-			<-start
 			out, err := cmd.CombinedOutput()
 			results[p] = procResult{out: out, err: err}
 		}(p)
 	}
-	close(start)
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	// Wait for all helper processes to finish startup before releasing them
+	// simultaneously so they actually contend on the OS file lock.
+	deadline := time.Now().Add(15 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		allReady := true
+		for p := 0; p < procs; p++ {
+			if _, err := os.Stat(filepath.Join(barrierDir, fmt.Sprintf("ready-%d", p))); err != nil {
+				allReady = false
+				break
+			}
+		}
+		if allReady {
+			ready = true
+			break
+		}
+		select {
+		case <-done:
+			deadline = time.Time{}
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if err := os.WriteFile(filepath.Join(barrierDir, "go"), []byte("go"), 0o600); err != nil {
+		t.Fatalf("write barrier release file: %v", err)
+	}
+	<-done
+	if !ready {
+		for p, res := range results {
+			if res.err != nil {
+				t.Fatalf("helper process %d failed before barrier: %v\n%s", p, res.err, res.out)
+			}
+		}
+		t.Fatalf("timed out waiting for %d helper processes to reach readiness barrier", procs)
+	}
 	for p, res := range results {
 		if res.err != nil {
 			t.Fatalf("helper process %d failed: %v\n%s", p, res.err, res.out)
@@ -408,6 +447,23 @@ func TestHelperProcess(t *testing.T) {
 	iters, err := strconv.Atoi(os.Getenv("LLMMGR_TEST_ITERS"))
 	if err != nil || iters <= 0 {
 		t.Fatalf("bad LLMMGR_TEST_ITERS: %q", os.Getenv("LLMMGR_TEST_ITERS"))
+	}
+	if barrierDir := os.Getenv("LLMMGR_TEST_BARRIER_DIR"); barrierDir != "" {
+		procID := os.Getenv("LLMMGR_TEST_PROC_ID")
+		if err := os.WriteFile(filepath.Join(barrierDir, "ready-"+procID), []byte("ready"), 0o600); err != nil {
+			t.Fatalf("write ready marker: %v", err)
+		}
+		goPath := filepath.Join(barrierDir, "go")
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			if _, err := os.Stat(goPath); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("helper %s timed out waiting for barrier release", procID)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	m := NewManager(config.PathsFromRoot(dir))
 	for i := 0; i < iters; i++ {

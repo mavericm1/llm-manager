@@ -209,6 +209,13 @@ func TestValidateFileHeaderNotSmallerThanFile(t *testing.T) {
 			if !strings.Contains(err.Error(), "not smaller than the file size") || !strings.Contains(err.Error(), "no payload") {
 				t.Errorf("ValidateFile(%s) error = %v, want file-size/no-payload error", tc.name, err)
 			}
+			// Contrast with stream-mode ValidateHeader, which permits a valid
+			// 0-byte-tensor stream even though ValidateFile enforces a non-empty payload.
+			if i == 0 {
+				if _, herr := ValidateHeader(bytes.NewReader(out.Bytes())); herr != nil {
+					t.Errorf("ValidateHeader(no-payload 0-byte tensor) = %v, want nil", herr)
+				}
+			}
 		})
 	}
 	// A file smaller than the 8-byte length prefix.
