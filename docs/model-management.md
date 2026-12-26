@@ -56,11 +56,21 @@ check. It never downloads, repairs or launches anything.
 The JSON array contains a set digest, an `ok` flag and per-member results.
 Exit 0 means every check passed (including an empty array for an empty
 library). Exit 1 means a failed check or runtime error. Exit 2 means invalid
-arguments. Look for `missing`, `link_mismatch`, `size_mismatch` and
-`digest_mismatch` to distinguish a missing file, a changed managed link,
-a truncated or enlarged file and a same-size change. Compare expected and
-actual hashes in the JSON. A match establishes consistency with the local
-inventory. For local imports, the original file is the baseline.
+arguments. Each member has one of the following statuses.
+
+| Status | Meaning |
+| --- | --- |
+| `ok` | The file matches the size and SHA-256 recorded in the local inventory. |
+| `invalid_path` | The managed directory or member path failed validation, for example because a parent directory became a symlink. |
+| `missing` | The managed file, managed link or external target is missing. |
+| `link_mismatch` | The managed link no longer points to its recorded absolute target or has been replaced by a non-link. |
+| `not_regular` | The managed copy or resolved link target is not a regular file, for example a directory. |
+| `unreadable` | Verification could not inspect or read the file, for example because of a permissions error. |
+| `size_mismatch` | The file is larger or smaller than expected. |
+| `digest_mismatch` | The size matches but the SHA-256 differs. |
+
+Compare expected and actual hashes in the JSON. A match establishes consistency
+with the local inventory. For local imports, the original file is the baseline.
 
 ### Remove a model
 
