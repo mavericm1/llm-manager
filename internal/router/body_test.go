@@ -251,3 +251,15 @@ func (r *slowReader) Read(p []byte) (int, error) {
 	r.read += n
 	return n, nil
 }
+
+func TestBodyLimiterRejectsTruncatedRequests(t *testing.T) {
+	for _, body := range []string{"", `{"model":"abc"}`} {
+		bl := NewBodyLimiter(64, 64)
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		r.ContentLength = 64
+		got, release, err := bl.Read(r)
+		if err != io.ErrUnexpectedEOF || got != nil || release != nil || bl.Reserved() != 0 {
+			t.Fatalf("truncated %q: body=%q err=%v reserved=%d", body, got, err, bl.Reserved())
+		}
+	}
+}
