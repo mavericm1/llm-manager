@@ -104,7 +104,13 @@ func (m *Manager) PreviewRemoval(ctx context.Context, query string) (RemovalPrev
 		}
 	}
 	refs := otherMemberRefs(doc, set)
+	seen := make(map[string]bool)
 	for _, mem := range set.Members {
+		// Legacy sets can record one file under more than one role.
+		if seen[mem.RelativePath] {
+			continue
+		}
+		seen[mem.RelativePath] = true
 		if err := ctx.Err(); err != nil {
 			return RemovalPreview{}, err
 		}

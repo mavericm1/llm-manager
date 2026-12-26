@@ -418,3 +418,28 @@ func TestPreviewLeavesStaleLeaseUntouched(t *testing.T) {
 		t.Fatalf("preview changed leases: %+v %v", engines, err)
 	}
 }
+
+func TestPreviewCountsLegacyDuplicatePathOnce(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "duplicate", "F32", readFixture(t))
+	original := set.SetDigest
+	extra := set.Members[0]
+	extra.Role = "mmproj"
+	set.Members = append(set.Members, extra)
+	digest, err := store.ComputeSetDigest(set.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.SetDigest = digest
+	if err := ms.Stores().ModelInventory().Update(t.Context(), func(doc *store.ModelInventoryDoc) error {
+		delete(doc.Sets, original)
+		doc.Sets[digest] = set
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ms.PreviewRemoval(t.Context(), digest)
+	if err != nil || plan.ManagedBytes != extra.Size || len(plan.Files) != 1 {
+		t.Fatalf("duplicate: %+v %v", plan, err)
+	}
+}
