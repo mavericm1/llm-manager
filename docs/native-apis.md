@@ -228,10 +228,12 @@ curl -fsS "$base/v1/audio/transcriptions" -H "Authorization: Bearer $LLMMGR_API_
   -F model=audio -F file=@sample.wav -F response_format=json
 curl -fsS "$base/v1/audio/speech" -H "Authorization: Bearer $LLMMGR_API_KEY" \
   -H 'Content-Type: application/json' --output speech.wav \
-  -d '{"model":"audio","voice":"female","input":"Hello.","response_format":"wav","stream_format":"audio"}'
+  -d '{"model":"audio","voice":"female","input":"Hello.","response_format":"wav"}'
 ```
 
-Upload one nonempty file with a plain filename up to 255 bytes. Do not send filenames containing path separators or directory references. Optional text fields are `prompt`, `language`, `response_format=json` and `stream=true|false`. The engine decodes the file. The router checks the entire form, rejects duplicate fields and preserves the original boundary and payload under its normal body limits. Speech requires a model-provided voice name and input text. The default is WAV. Explicit `pcm` uses the model's sample rate, which can differ from 24 kHz. Only `stream_format=audio` is accepted. Voice enrollment, speaker files, URL inputs, MP3 output and SSE speech are unavailable.
+Upload one nonempty file with a plain filename up to 255 bytes. Do not send filenames containing path separators or directory references. Optional text fields are `prompt`, `language`, `response_format=json` and `stream=true|false`. The engine decodes the file. The router checks the entire form, rejects duplicate fields and preserves the original boundary and payload under its normal body limits.
+
+Speech requires a model-provided voice name and input text. To save a WAV file with final RIFF and data lengths, omit `stream_format` as in the example. For live playback, `"stream_format":"audio"` lets llama.cpp start sending audio before it knows the length. Some file readers warn about the resulting unknown sizes. The router forwards the stream unchanged. Explicit `pcm` uses the model's sample rate, which can differ from 24 kHz. Voice enrollment, speaker files, URL inputs, MP3 output and SSE speech are unavailable.
 
 For a server-side Python client with `websockets` installed, use the following handshake. No browser Origin, subprotocol or first-event model selection is accepted. Authentication and the exact ID must be available before admission. The engine initiates the session, so deferring model selection until a client event would invert that order.
 
