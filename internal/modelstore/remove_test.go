@@ -499,3 +499,83 @@ func TestPreviewBeforeModelsDirOverride(t *testing.T) {
 		t.Fatalf("external target missing: %v", err)
 	}
 }
+
+func TestRemoveMatchesPreviewForMissingAndDuplicateSharedMembers(t *testing.T) {
+	q4 := buildSyntheticGGUF(t, "llama", 3, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 2) })
+	q8 := buildSyntheticGGUF(t, "llama", 4, func(b *ggufBuilder) { b.kvUint("llama.block_count", 4, 3) })
+	mmproj := buildMMProjGGUF(t)
+
+	hub, srv := newMockHub(t)
+	hub.addFile("model-Q4_K_M.gguf", q4)
+	hub.addFile("model-Q8_0.gguf", q8)
+	hub.addFile("mmproj-model-f16.gguf", mmproj)
+
+	ms, paths := newTestManager(t, srv.URL, nil)
+	ctx := t.Context()
+
+	setA := mustPull(t, ms, "hf:TestOrg/SharedEdge:Q4_K_M", PullOptions{IncludeVision: true})
+	setB := mustPull(t, ms, "hf:TestOrg/SharedEdge:Q8_0", PullOptions{IncludeVision: true})
+
+	modelDir, err := paths.ModelDir("TestOrg", "SharedEdge", hub.commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mmPath := filepath.Join(modelDir, "mmproj-model-f16.gguf")
+
+	// 1. Duplicate legacy shared member path should appear once in KeptSharedFiles.
+	origDigest := setA.SetDigest
+	for _, mem := range setA.Members {
+		if mem.RelativePath == "mmproj-model-f16.gguf" {
+			dup := mem
+			dup.Role = "aux"
+			setA.Members = append(setA.Members, dup)
+			break
+		}
+	}
+	dupDigest, err := store.ComputeSetDigest(setA.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setA.SetDigest = dupDigest
+	if err := ms.Stores().ModelInventory().Update(ctx, func(doc *store.ModelInventoryDoc) error {
+		delete(doc.Sets, origDigest)
+		doc.Sets[dupDigest] = setA
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resA, err := ms.Remove(ctx, dupDigest)
+	if err != nil {
+		t.Fatalf("Remove(dupDigest): %v", err)
+	}
+	if len(resA.KeptSharedFiles) != 1 || resA.KeptSharedFiles[0] != mmPath {
+		t.Fatalf("KeptSharedFiles = %v, want single [%s]", resA.KeptSharedFiles, mmPath)
+	}
+
+	// 2. Re-pull setA, delete the shared mmproj on disk, and verify Remove does
+	// not claim a missing file was kept.
+	setA2 := mustPull(t, ms, "hf:TestOrg/SharedEdge:Q4_K_M", PullOptions{IncludeVision: true})
+	if err := os.Remove(mmPath); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ms.PreviewRemoval(ctx, setA2.SetDigest)
+	if err != nil {
+		t.Fatalf("PreviewRemoval: %v", err)
+	}
+	for _, file := range plan.Files {
+		if file.RelativePath == "mmproj-model-f16.gguf" && file.Action != "missing" {
+			t.Fatalf("preview missing shared member: %+v", file)
+		}
+	}
+	resA2, err := ms.Remove(ctx, setA2.SetDigest)
+	if err != nil {
+		t.Fatalf("Remove(missing shared): %v", err)
+	}
+	if len(resA2.KeptSharedFiles) != 0 {
+		t.Fatalf("KeptSharedFiles = %v, want empty when shared file is missing", resA2.KeptSharedFiles)
+	}
+	if _, err := ms.Lookup(ctx, setB.SetDigest); err != nil {
+		t.Fatalf("setB should remain: %v", err)
+	}
+}
