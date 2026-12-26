@@ -133,6 +133,10 @@ nix run .#llmmgr -- --help                    # run straight from the flake
 nix flake check                               # the full verification gate
 ```
 
+The development shell defaults to `CGO_ENABLED=0` to match release builds.
+The race detector needs CGO, so the [verification checklist](#5-pr-verification-checklist)
+enables it for that test command alone.
+
 Native Nix runs with the **full sandbox** — this is the authoritative
 verification path (and what CI runs).
 
