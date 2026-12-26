@@ -55,6 +55,19 @@ func Resolve(req Request) (Decision, error) {
 		return dec, err
 	}
 
+	if req.PreferInstalled {
+		// Keep the full pool for diagnostics when nothing local can run.
+		var installed []feasible
+		for _, f := range feasibleList {
+			if f.install != nil {
+				installed = append(installed, f)
+			}
+		}
+		if len(installed) > 0 {
+			feasibleList = installed
+		}
+	}
+
 	// Stage 3: deterministic preference ranking with the exact 3-tier
 	// precedence of ARCHITECTURE.md §8 step 3: matching LOCAL benchmark
 	// evidence (tier 1, 2D) always ranks first; when no candidate

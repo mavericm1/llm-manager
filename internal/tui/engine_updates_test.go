@@ -130,8 +130,9 @@ func TestEngineUpdateRefreshesCatalogAndRouter(t *testing.T) {
 	m := newTestModel(t, TabEngines)
 	seedLocalModelSet(t, m, "org", "repo", strings.Repeat("a", 40), "q4_k_m", "", false, nil)
 	const policy = "llama.cpp/cpu-generic"
-	for _, id := range []string{"chat", "local"} {
-		if err := m.svc.UpsertCatalogEntry(ctx, store.DownloadableModel{ID: id, HFRef: "hf:org/repo", Quant: "q4_k_m", EnginePolicy: policy, RouterExposed: id == "chat"}); err != nil {
+	policies := map[string]string{"chat": "auto", "family": "llama.cpp", "local": policy}
+	for id, enginePolicy := range policies {
+		if err := m.svc.UpsertCatalogEntry(ctx, store.DownloadableModel{ID: id, HFRef: "hf:org/repo", Quant: "q4_k_m", EnginePolicy: enginePolicy, RouterExposed: id == "chat"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -147,7 +148,7 @@ func TestEngineUpdateRefreshesCatalogAndRouter(t *testing.T) {
 		}
 		if err := m.svc.Stores().EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
 			doc.Installs[digest] = in
-			doc.Pointers[policy] = store.EnginePointer{ActiveDigest: digest}
+			doc.Pointers[policy] = store.EnginePointer{ActiveDigest: digest, PinnedDigest: digest}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -156,7 +157,7 @@ func TestEngineUpdateRefreshesCatalogAndRouter(t *testing.T) {
 	}
 	old := activate("b10")
 	m.Update(m.refreshCatalog()())
-	if len(m.catalog.rows) != 2 || m.catalog.rows[0].Version != old.Version {
+	if len(m.catalog.rows) != len(policies) || m.catalog.rows[0].Version != old.Version {
 		t.Fatalf("initial catalog: %+v", m.catalog.rows)
 	}
 	port := 0
@@ -164,6 +165,20 @@ func TestEngineUpdateRefreshesCatalogAndRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = m.rt.StopServer(ctx) }()
+	// The refreshed snapshot still advertises a removed variant that
+	// sorts ahead of the installed one in automatic selection.
+	host, err := m.svc.DetectHardware(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.svc.Stores().EngineList().Update(ctx, func(doc *store.EngineListDoc) error {
+		doc.Channels["stable"] = store.ChannelState{LastSnapshot: 1, Expires: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Artifacts: []store.RegistryArtifact{
+			{Name: "llama.cpp", Variant: "cpu-baseline", Mode: store.ModePrebuilt, Backend: "cpu", Linkage: "fully-static", UpstreamVersion: "b10", SHA256: strings.Repeat("c", 64), OS: host.OS, Arch: host.Arch, Formats: []string{"gguf"}},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	next := activate("b11")
 	var run func(tea.Cmd)
 	run = func(cmd tea.Cmd) {
@@ -185,7 +200,7 @@ func TestEngineUpdateRefreshesCatalogAndRouter(t *testing.T) {
 		t.Fatal(m.statusMsg)
 	}
 	for _, row := range m.catalog.rows {
-		if row.Engine != policy || row.Version != next.Version || row.Model.EnginePolicy != policy {
+		if row.Engine != policy || row.Version != next.Version || row.Model.EnginePolicy != policies[row.Model.ID] {
 			t.Fatalf("catalog after update: %+v", row)
 		}
 	}

@@ -154,6 +154,9 @@ type Request struct {
 	// refresh never silently replaces a working engine (ARCHITECTURE.md
 	// §6).
 	AllowUpdate bool
+	// PreferInstalled ranks only feasible local builds when any exist.
+	// Otherwise keep the registry selection for installation guidance.
+	PreferInstalled bool
 	// HostFingerprint is the 2C hardware fingerprint of the host the
 	// local benchmark evidence was measured on. Stage 3 matches evidence
 	// ONLY when ev.HardwareFingerprint == HostFingerprint (and both are
