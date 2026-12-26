@@ -376,7 +376,7 @@ func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.E
 		return engineRef, nil
 	}
 
-	plan, err := a.selectEngine(ctx, req)
+	plan, err := a.selectEngine(ctx, req, !req.AllowAcquire && req.Variant == "")
 	if err != nil {
 		return adapters.EngineRef{}, err
 	}
@@ -680,7 +680,7 @@ type selection struct {
 	embedded   bool
 }
 
-func (a *Service) selectEngine(ctx context.Context, req Request) (selection, error) {
+func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled bool) (selection, error) {
 	channel := req.Channel
 	if channel == "" {
 		channel = a.ChannelOrDefault()
@@ -800,6 +800,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request) (selection, err
 		Options:               req.Options,
 		Host:                  host,
 		Candidates:            view.Artifacts,
+		PreferInstalled:       preferInstalled,
 		AuthorizesNewInstalls: view.AuthorizesNewInstalls,
 		Revoked:               revoked,
 		Inventory:             *inventory,
@@ -844,7 +845,7 @@ func (a *Service) ExplainWorkload(ctx context.Context, req Request) (string, err
 		}
 		return expl.FormatText(), nil
 	}
-	plan, err := a.selectEngine(ctx, req)
+	plan, err := a.selectEngine(ctx, req, false)
 	if err != nil {
 		return "", err
 	}

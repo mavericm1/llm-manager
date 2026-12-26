@@ -891,3 +891,25 @@ func TestVLLMRequiresExplicitSelection(t *testing.T) {
 		t.Fatal("selected vllm for GGUF")
 	}
 }
+
+func TestPreferInstalledKeepsInstallGuidance(t *testing.T) {
+	avx, generic := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.Candidates = []store.RegistryArtifact{avx, generic}
+	check := func(want store.RegistryArtifact, needsInstall bool) {
+		t.Helper()
+		dec, err := Resolve(req)
+		if err != nil || dec.Selected == nil || dec.Selected.Artifact.SHA256 != want.SHA256 || dec.Selected.NeedsInstall != needsInstall {
+			t.Fatalf("want %s needsInstall=%t, got %+v, err=%v", want.Variant, needsInstall, dec.Selected, err)
+		}
+	}
+	req.PreferInstalled = true
+	check(avx, true)
+	req.Inventory.Installs[generic.SHA256] = installRecord(generic)
+	check(generic, false)
+	req.PreferInstalled = false
+	check(avx, true)
+	req.PreferInstalled = true
+	req.Candidates[1].Formats = []string{"safetensors"}
+	check(avx, true)
+}
