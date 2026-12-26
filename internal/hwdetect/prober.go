@@ -62,6 +62,16 @@ type Prober struct {
 // NewProber returns a Prober with the documented defaults.
 func NewProber() *Prober { return &Prober{} }
 
+// InvalidateFailedVulkan lets an operator retry a failed probe immediately.
+// Keep successful snapshots, including a verified absence of devices.
+func (p *Prober) InvalidateFailedVulkan() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cached != nil && (p.cached.Vulkan.ProbeFailure != "" || p.cached.Vulkan.ToolMissing) {
+		p.cached = nil
+	}
+}
+
 // Detect returns the current hardware snapshot, reusing a cached snapshot
 // while it is within CacheTTL and re-probing otherwise. Concurrent callers
 // coalesce: the mutex serializes probes and the first completed probe is

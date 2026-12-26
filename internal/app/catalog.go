@@ -55,6 +55,11 @@ func (s *Service) PrepareServeCatalog(ctx context.Context) (*PreparedCatalog, er
 	if err != nil {
 		return nil, err
 	}
+	// A reload after fixing the driver or PATH should retry a failed
+	// vulkaninfo immediately. The batch still probes at most once.
+	if s.Prober != nil {
+		s.Prober.InvalidateFailedVulkan()
+	}
 	batched := s.withBatch()
 	batched.batch.cacheOnly = true
 	rows, provisioned, err := batched.buildServeCatalog(ctx, models)

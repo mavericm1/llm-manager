@@ -142,6 +142,47 @@ func TestForcedCatalogPreviewProbesHardwareOncePerBatch(t *testing.T) {
 	}
 }
 
+type recoveringVulkanRunner struct{ calls int }
+
+func (r *recoveringVulkanRunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	if name != "vulkaninfo" {
+		return previewCPURunner{}.Run(ctx, name, args...)
+	}
+	r.calls++
+	if r.calls == 1 {
+		return nil, nil, context.DeadlineExceeded
+	}
+	return []byte("Devices:\nGPU0:\n    deviceName = Recovered GPU\n"), nil, nil
+}
+
+func TestServeCatalogRetriesFailedVulkanButCachesSuccess(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	if err := b.stores.DownloadableModels().Update(t.Context(), func(doc *store.DownloadableModelsDoc) error {
+		for _, item := range items {
+			item.RouterExposed = true
+			doc.Models[item.ID] = item
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runner := &recoveringVulkanRunner{}
+	svc.Prober.Runner = runner
+	svc.Prober.ReadFile = os.ReadFile // exercise the Linux probes on every platform
+	now := time.Now()
+	svc.Prober.Clock = func() time.Time { return now }
+	for i, want := range []int{1, 2, 2} {
+		plan, err := svc.PrepareServeCatalog(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Provisioned != len(items) || runner.calls != want {
+			t.Fatalf("pass %d: %d provisioned, %d probes, want %d and %d", i, plan.Provisioned, runner.calls, len(items), want)
+		}
+	}
+}
+
 func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	path := b.activate(t, "b10")
