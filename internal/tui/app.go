@@ -333,6 +333,14 @@ type hardwareMsg struct {
 	err  error
 }
 
+// A catalog refresh or another job may have completed a newer scan before
+// a startup message arrives. Updating the badge must never start a probe.
+func (m *Model) syncHardwareBadge() {
+	if snap, ok := m.svc.prober.Latest(); ok {
+		m.hw, m.hwLoaded, m.hwErr = snap, true, ""
+	}
+}
+
 // startJob launches one background job with an optional completion
 // handler (invoked in Update, so tab state mutates safely). The handler's
 // returned tea.Cmd (e.g. a follow-up refresh) is chained into the next
@@ -456,6 +464,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.hwErr = ""
 			m.hwLoaded = true
 		}
+		m.syncHardwareBadge()
 		return m, nil
 
 	case runtimeEventMsg:
@@ -472,6 +481,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case jobResult:
+		m.syncHardwareBadge()
 		handler, ok := m.pending[msg.ID]
 		delete(m.pending, msg.ID)
 		if errors.Is(msg.Err, context.Canceled) {

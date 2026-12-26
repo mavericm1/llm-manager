@@ -259,13 +259,13 @@ func acceleratorLabel(snap hwdetect.Snapshot) string {
 		return cmp.Or(snap.SYCL.Devices[0].Name, "SYCL GPU")
 	}
 	if snap.Vulkan.Available {
-		for _, dev := range snap.Vulkan.Devices {
-			// vulkaninfo versions use both short and fully qualified
-			// enum names. Keep the raw value for benchmark fingerprints.
-			kind := strings.TrimPrefix(dev.DeviceType, "VK_")
-			switch strings.TrimPrefix(kind, "PHYSICAL_DEVICE_TYPE_") {
-			case "INTEGRATED_GPU", "DISCRETE_GPU", "VIRTUAL_GPU":
-				return cmp.Or(dev.Name, "Vulkan GPU")
+		for _, prefer := range []string{"DISCRETE_GPU", "INTEGRATED_GPU", "VIRTUAL_GPU"} {
+			for _, dev := range snap.Vulkan.Devices {
+				// Preserve the original enum for benchmark fingerprints.
+				kind := strings.TrimPrefix(dev.DeviceType, "VK_")
+				if strings.TrimPrefix(kind, "PHYSICAL_DEVICE_TYPE_") == prefer {
+					return cmp.Or(dev.Name, "Vulkan GPU")
+				}
 			}
 		}
 	}

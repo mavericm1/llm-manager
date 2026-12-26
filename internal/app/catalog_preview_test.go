@@ -23,6 +23,14 @@ import (
 type previewBackend struct {
 	*testAppBackend
 	verifications int
+	channel       string
+}
+
+func (b *previewBackend) ChannelOrDefault() string {
+	if b.channel != "" {
+		return b.channel
+	}
+	return b.testAppBackend.ChannelOrDefault()
 }
 
 func (b *previewBackend) Installer() (*installer.Installer, error) {
@@ -32,11 +40,17 @@ func (b *previewBackend) Installer() (*installer.Installer, error) {
 
 func (b *previewBackend) activate(t *testing.T, version string) string {
 	t.Helper()
+	return b.activateBackend(t, version, "cpu", "cpu-generic", nil)
+}
+
+func (b *previewBackend) activateBackend(t *testing.T, version, backend, variant string, compat *store.CompatibilitySummary) string {
+	t.Helper()
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(version)))
 	in := store.EngineInstall{
-		Name: "llama.cpp", Variant: "cpu-generic", Digest: digest, Version: version + "-r1", UpstreamVersion: version,
+		Name: "llama.cpp", Variant: variant, Digest: digest, Version: version + "-r1", UpstreamVersion: version,
 		RecipeRevision: 1, Adapter: "llama-server", AdapterVersion: 1, Executable: "llama-server",
-		ExecutableSHA256: digest, InstallDir: t.TempDir(), Origin: "registry", Backend: "cpu", Linkage: "fully-static",
+		ExecutableSHA256: digest, InstallDir: t.TempDir(), Origin: "registry", Backend: backend, Linkage: "fully-static",
+		Compatibility: compat,
 	}
 	path := filepath.Join(in.InstallDir, in.Executable)
 	if err := os.WriteFile(path, []byte(version), 0755); err != nil {
@@ -63,6 +77,7 @@ func newPreviewFixture(t *testing.T) (*Service, *previewBackend, []store.Downloa
 	b.idx, b.idxHits = idx, 0
 	b.inst = &installer.Installer{Paths: b.paths, Stores: b.stores, Index: idx}
 	svc.Backend = b
+	svc.Prober.ReadFile, svc.Prober.Runner = os.ReadFile, previewCPURunner{}
 	ref := store.RefPrefixSetDigest + set.SetDigest
 	return svc, b, []store.DownloadableModel{
 		{ID: "first", HFRef: ref, EnginePolicy: "llama.cpp/cpu-generic", RouterExposed: true},
@@ -183,6 +198,89 @@ func TestServeCatalogRetriesFailedVulkanButCachesSuccess(t *testing.T) {
 	}
 }
 
+func TestCatalogPreviewRetriesAutoAfterVulkanRecovery(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	items[0].EnginePolicy = "auto"
+	runner := &recoveringVulkanRunner{}
+	svc.Prober.Runner = runner
+	host, err := svc.Prober.Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.activateBackend(t, "b11", "vulkan", "prebuilt-vulkan", &store.CompatibilitySummary{
+		OS: host.OS, Arch: host.Arch, Backend: "vulkan", Linkage: "fully-static", Formats: []string{"gguf"},
+		Vulkan: &store.VulkanInfo{MinAPIVersion: "1.2", LoaderDiscovery: "volk"},
+	})
+	var preview CatalogPreview
+	check := func(want string) {
+		t.Helper()
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil || len(rows) != 2 || !rows[0].Provisioned || rows[0].Engine != "llama.cpp/"+want {
+			t.Fatalf("want %s, got %+v, %v", want, rows, err)
+		}
+	}
+	check("cpu-generic")
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("auto CPU fallback after a timeout wrongly survived reload")
+	}
+	check("prebuilt-vulkan")
+	if !preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("recovered Vulkan row not reusable")
+	}
+	// A different job has now published a verified absence, with the
+	// same engines, settings and number of provisioned models.
+	svc.Prober.Runner = previewCPURunner{}
+	if _, err := svc.Prober.DetectFresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("display ignored a different hardware snapshot")
+	}
+	check("cpu-generic")
+	if runner.calls != 2 {
+		t.Fatalf("want one failed scan and one retry, got %d", runner.calls)
+	}
+}
+
+func TestCatalogPreviewRejectsChangedSessionOrFailedHiddenRow(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	var preview CatalogPreview
+	check := func(ready bool) {
+		t.Helper()
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil || len(rows) != 2 || !rows[0].Provisioned || rows[1].Provisioned != ready {
+			t.Fatalf("want hidden ready=%t, got %+v, %v", ready, rows, err)
+		}
+	}
+	check(true)
+	base := svc.Paths
+	svc.Paths = config.PathsFromRoot(t.TempDir())
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("reused the old storage paths")
+	}
+	svc.Paths = base
+	b.channel = "experimental"
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("reused the old channel")
+	}
+	b.channel = ""
+	path := b.activateBackend(t, "b11", "cpu", "cpu-other", nil)
+	items[1].EnginePolicy = "llama.cpp/cpu-other"
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := os.WriteFile(path, []byte("b11"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("repair of a hidden engine could not be seen on reload")
+	}
+	check(true)
+}
+
 func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	path := b.activate(t, "b10")
@@ -203,7 +301,7 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	if err := b.stores.EngineInventory().Update(t.Context(), func(*store.EngineInventoryDoc) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if !preview.FilesUnchanged(t.Context(), b.stores) {
+	if !preview.FilesUnchanged(t.Context(), svc) {
 		t.Fatal("unchanged catalog requires a second preview")
 	}
 	// A same-size edit can leave the inode, permissions and mtime intact.
@@ -218,7 +316,7 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if preview.FilesUnchanged(t.Context(), b.stores) {
+	if preview.FilesUnchanged(t.Context(), svc) {
 		t.Fatal("reload missed a replaced engine")
 	}
 	check("")
@@ -230,7 +328,7 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	}
 	check("b10-r1")
 	b.activate(t, "b11")
-	if preview.FilesUnchanged(t.Context(), b.stores) {
+	if preview.FilesUnchanged(t.Context(), svc) {
 		t.Fatal("reload missed an engine inventory change")
 	}
 	check("b11-r1")
@@ -255,6 +353,9 @@ type previewCPURunner struct{}
 func (previewCPURunner) Run(_ context.Context, name string, _ ...string) ([]byte, []byte, error) {
 	if name == "ldd" {
 		return []byte("ldd (GNU libc) 2.39"), nil, nil
+	}
+	if name == "vulkaninfo" {
+		return []byte("Devices:\n"), nil, nil
 	}
 	return nil, nil, os.ErrNotExist
 }
@@ -378,7 +479,7 @@ func TestCatalogPreviewRechecksManagedPythonRuntime(t *testing.T) {
 		if len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want || b.verifications != i+1 {
 			t.Fatalf("scan %d, %d verifications, want provisioned=%t: %+v", i, b.verifications, want, rows)
 		}
-		if want && preview.FilesUnchanged(t.Context(), b.stores) {
+		if want && preview.FilesUnchanged(t.Context(), svc) {
 			t.Fatal("reload must recheck the complete managed Python install")
 		}
 	}
@@ -410,7 +511,7 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	if err := os.Remove(cfg.WorkingDirectory); err != nil {
 		t.Fatal(err)
 	}
-	if preview.FilesUnchanged(t.Context(), b.stores) {
+	if preview.FilesUnchanged(t.Context(), svc) {
 		t.Fatal("reload missed an external engine's missing working directory")
 	}
 	if row := resolve(); row.Provisioned || !strings.Contains(row.ProvisionError, "working_directory") {
@@ -439,7 +540,7 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	if err := os.Remove(files[len(files)-1].path); err != nil {
 		t.Fatal(err)
 	}
-	if preview.FilesUnchanged(t.Context(), b.stores) {
+	if preview.FilesUnchanged(t.Context(), svc) {
 		t.Fatal("reload missed a removed model file")
 	}
 	if row := resolve(); row.Provisioned {

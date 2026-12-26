@@ -331,7 +331,7 @@ func (m *Model) reloadServerCatalog() tea.Cmd {
 			return nil, err
 		}
 		result := catalogReloadResult{total: total, provisioned: prov}
-		if onCatalog && svc.catalogPreview.FilesUnchanged(ctx, svc.Stores()) {
+		if onCatalog && svc.catalogPreview.FilesUnchanged(ctx, svc.workloads()) {
 			// A missing snapshot forces a normal recheck which surfaces the
 			// read error without misreporting the outcome of the reload.
 			result.saved, _ = svc.Stores().DownloadableModels().Read(ctx)

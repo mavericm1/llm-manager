@@ -41,6 +41,30 @@ func TestCatalogReloadReusesMatchingPreview(t *testing.T) {
 	}
 }
 
+func TestCatalogRefreshAfterSessionEdits(t *testing.T) {
+	for _, edit := range []string{"paths", "registry"} {
+		t.Run(edit, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			seedCloneSource(t, m)
+			values := make(map[string]string)
+			switch edit {
+			case "paths":
+				m.openPathsForm()
+				values["state_dir"] = t.TempDir()
+			case "registry":
+				m.openRegistryOverrideForm()
+				values["channel"] = "experimental"
+			}
+			m.catalog.loaded = false
+			fm := m.modal.(*formModal)
+			drainTUICmds(t, m, fm.onSubmit(m, values, nil, nil))
+			if !m.catalog.loaded || (edit == "paths" && len(m.catalog.rows) != 0) {
+				t.Fatalf("catalog did not refresh after %s edit: loaded=%t, rows=%d, status=%q", edit, m.catalog.loaded, len(m.catalog.rows), m.statusMsg)
+			}
+		})
+	}
+}
+
 func TestCatalogToggleOnlyUpdatesSavedRow(t *testing.T) {
 	m := newTestModel(t, TabCatalog)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 64})

@@ -67,12 +67,24 @@ type probeRun struct {
 // NewProber returns a Prober with the documented defaults.
 func NewProber() *Prober { return &Prober{} }
 
+// Latest returns the last complete snapshot for display, even after its
+// TTL has expired. It never starts a scan. Use Detect for workload decisions.
+func (p *Prober) Latest() (Snapshot, bool) {
+	p.mu.Lock()
+	snap := p.cached
+	p.mu.Unlock()
+	if snap == nil {
+		return Snapshot{}, false
+	}
+	return snap.clone(), true
+}
+
 // InvalidateFailedVulkan lets an operator retry a failed probe immediately.
 // Keep successful snapshots, including a verified absence of devices.
 func (p *Prober) InvalidateFailedVulkan() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cached != nil && p.cached.Vulkan.unverified() {
+	if p.cached != nil && p.cached.Vulkan.ProbeFailed() {
 		p.cached = nil
 	}
 	if p.running != nil {
@@ -81,7 +93,9 @@ func (p *Prober) InvalidateFailedVulkan() {
 	}
 }
 
-func (v VulkanInfo) unverified() bool {
+// ProbeFailed reports an inconclusive vulkaninfo invocation. A successful
+// enumeration with no devices is a verified result.
+func (v VulkanInfo) ProbeFailed() bool {
 	return v.ProbeFailure != "" || v.ToolMissing
 }
 
@@ -127,7 +141,7 @@ func (p *Prober) detect(ctx context.Context, fresh bool) (Snapshot, error) {
 		// unrelated waiters. A live waiter can start the next scan.
 		err := ctx.Err()
 		if err == nil {
-			if run.retryFailedVulkan && snap.Vulkan.unverified() {
+			if run.retryFailedVulkan && snap.Vulkan.ProbeFailed() {
 				p.cached = nil
 			} else {
 				p.cached = &snap

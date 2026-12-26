@@ -309,6 +309,9 @@ func (m *Model) openPathsForm() tea.Cmd {
 			p := svc.Paths()
 			m.addActivity(fmt.Sprintf("storage paths updated: models=%s engines=%s state=%s",
 				p.ModelsDir(), p.EnginesDir(), p.StateHome()))
+			if m.tab == TabCatalog {
+				return tea.Batch(m.refreshModels(), m.refreshCatalog())
+			}
 			return m.refreshModels()
 		},
 	}
@@ -328,6 +331,9 @@ func (m *Model) openRegistryOverrideForm() tea.Cmd {
 		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
 			m.svc.SetRegistryOverrides(values["registry-url"], values["channel"], parseCSV(values["pubkeys"]))
 			m.setStatus("registry overrides updated: %s (channel %s)", m.svc.ResolvedRegistryURL(), m.svc.ChannelOrDefault())
+			if m.tab == TabCatalog {
+				return m.refreshCatalog()
+			}
 			return nil
 		},
 	}

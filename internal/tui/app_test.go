@@ -883,6 +883,39 @@ func TestProgressRotation(t *testing.T) {
 	}
 }
 
+type recoveringBadgeRunner struct{ calls int }
+
+func (r *recoveringBadgeRunner) Run(_ context.Context, name string, _ ...string) ([]byte, []byte, error) {
+	if name != "vulkaninfo" {
+		return nil, nil, os.ErrNotExist
+	}
+	r.calls++
+	if r.calls == 1 {
+		return nil, nil, context.DeadlineExceeded
+	}
+	return []byte("Devices:\nGPU0:\n    deviceName = Recovered GPU\n    deviceType = DISCRETE_GPU\n"), nil, nil
+}
+
+func TestHardwareBadgeFollowsLatestCompletedScan(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	runner := &recoveringBadgeRunner{}
+	m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: runner}
+	first := m.loadHardware()()
+	m.Update(first)
+	if !m.hwLoaded || acceleratorLabel(m.hw) != "" {
+		t.Fatalf("startup: %+v", m.hw.Vulkan)
+	}
+	drainTUICmds(t, m, m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
+		return m.svc.prober.DetectFresh(ctx)
+	}, nil))
+	for _, phase := range []string{"catalog refresh", "late startup message"} {
+		if got := acceleratorLabel(m.hw); got != "Recovered GPU" || runner.calls != 2 {
+			t.Errorf("%s: badge %q, calls %d", phase, got, runner.calls)
+		}
+		m.Update(first)
+	}
+}
+
 func TestHardwareBadgeAccelerators(t *testing.T) {
 	vulkan := func(devices ...hwdetect.VulkanDevice) hwdetect.Snapshot {
 		return hwdetect.Snapshot{Vulkan: hwdetect.VulkanInfo{Available: true, Devices: devices}}
@@ -899,6 +932,14 @@ func TestHardwareBadgeAccelerators(t *testing.T) {
 		), "Intel(R) Arc(tm) B390"},
 		{"software", vulkan(hwdetect.VulkanDevice{Name: "llvmpipe", DeviceType: "CPU"}), "CPU"},
 		{"discrete", vulkan(hwdetect.VulkanDevice{Name: "Radeon", DeviceType: "DISCRETE_GPU"}), "Radeon"},
+		{"hybrid", vulkan(
+			hwdetect.VulkanDevice{Name: "Integrated", DeviceType: "INTEGRATED_GPU"},
+			hwdetect.VulkanDevice{Name: "Discrete", DeviceType: "VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"},
+		), "Discrete"},
+		{"virtual first", vulkan(
+			hwdetect.VulkanDevice{Name: "Virtual", DeviceType: "VIRTUAL_GPU"},
+			hwdetect.VulkanDevice{Name: "Integrated", DeviceType: "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"},
+		), "Integrated"},
 		{"metal", hwdetect.Snapshot{Metal: hwdetect.MetalInfo{Available: true, DeviceName: "Apple M4"}}, "Apple M4"},
 		{"rocm", hwdetect.Snapshot{ROCM: hwdetect.ROCmInfo{Available: true, GPUs: []hwdetect.ROCmGPU{{MarketingName: "Radeon 890M"}}}}, "Radeon 890M"},
 		{"sycl", hwdetect.Snapshot{SYCL: hwdetect.SYCLInfo{Available: true, Devices: []hwdetect.SYCLDevice{{Name: "Intel Arc"}}}}, "Intel Arc"},
