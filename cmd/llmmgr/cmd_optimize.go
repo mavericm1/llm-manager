@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -188,7 +189,11 @@ func optimizeCommand(app *App, args []string) int {
 		if report.Recommended == nil {
 			return fail(app, fmt.Errorf("no candidate could be measured; --save-profile %q needs a recommendation", name))
 		}
-		if serr := saveOptimizeProfile(app, name, goal, *report.Recommended); serr != nil {
+		confirmation := app.Stdout
+		if *asJSON {
+			confirmation = app.Stderr
+		}
+		if serr := saveOptimizeProfile(app, name, goal, *report.Recommended, confirmation); serr != nil {
 			return fail(app, serr)
 		}
 	}
@@ -345,7 +350,7 @@ func optimizeProfiles(app *App, profilesFlag string) ([]optimizeProfileSet, erro
 // saveOptimizeProfile persists the winning options as a named profile in
 // profiles.toml (atomic write via profiles.SaveProfiles), with a
 // description citing the goal and the measured evidence.
-func saveOptimizeProfile(app *App, name string, goal bench.Goal, rec bench.RankedRecord) error {
+func saveOptimizeProfile(app *App, name string, goal bench.Goal, rec bench.RankedRecord, confirmation io.Writer) error {
 	if err := profiles.ValidateName(name); err != nil {
 		return err
 	}
@@ -368,7 +373,7 @@ func saveOptimizeProfile(app *App, name string, goal bench.Goal, rec bench.Ranke
 		return err
 	}
 	p, _ := profiles.Get(doc, name)
-	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: saved profile %s (fingerprint %s)\n", name, profiles.Fingerprint(p.Options))
+	_, _ = fmt.Fprintf(confirmation, "llmmgr: saved profile %s (fingerprint %s)\n", name, profiles.Fingerprint(p.Options))
 	return nil
 }
 

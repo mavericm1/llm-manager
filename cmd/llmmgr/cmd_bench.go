@@ -137,7 +137,14 @@ func benchRunCommand(app *App, args []string) int {
 		return fail(app, oerr)
 	}
 
-	w, resolvedAdapter, err := app.ResolveWorkloadWithAdapter(ctx, workloadRequest{
+	svc := app.workloads()
+	if *asJSON {
+		// Profile warnings and automatic engine installation can both
+		// produce human-readable output before the benchmark record.
+		svc.Stdout = app.Stderr
+		svc.ProfileWarning = func(w string) { svc.Warn("warning: %s", w) }
+	}
+	w, resolvedAdapter, err := resolveWorkloadWithAdapter(ctx, svc, workloadRequest{
 		Set:           set,
 		EngineBin:     *engineBin,
 		EngineFamily:  *engine,

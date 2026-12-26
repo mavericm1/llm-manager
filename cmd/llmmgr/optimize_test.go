@@ -180,9 +180,13 @@ func TestCLIOptimizeJSONAndFailures(t *testing.T) {
 		"--goal", "balanced",
 		"--prompt-tokens", "16", "--gen-tokens", "8",
 		"--runs", "1", "--warmup", "0",
+		"--save-profile", "saved-json",
 		"--json")
 	if code != 0 {
 		t.Fatalf("optimize --json = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "saved profile saved-json") {
+		t.Fatalf("expected save confirmation on stderr: %s", app.Stderr)
 	}
 	var report bench.OptimizeReport
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &report); err != nil {

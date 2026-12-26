@@ -237,9 +237,13 @@ func TestCLIBenchJSONOutput(t *testing.T) {
 	code := dispatchCLI(app, "bench", set.SetDigest,
 		"--engine-bin", engineBin,
 		"--llama-bench", benchBin,
+		"--ctx", "65536",
 		"--json")
 	if code != 0 {
 		t.Fatalf("bench --json = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "trained context length") {
+		t.Fatalf("expected context warning on stderr: %s", app.Stderr)
 	}
 	var rec bench.Record
 	if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &rec); err != nil {
