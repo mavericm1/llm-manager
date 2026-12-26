@@ -34,6 +34,7 @@ type CatalogPreview struct {
 	localBench  os.FileInfo
 	commBench   os.FileInfo
 	inputs      map[string]os.FileInfo
+	catalog     [32]byte
 	selection   [32]byte
 	hardware    [32]byte
 	retryVulkan bool
@@ -122,6 +123,11 @@ func (p *CatalogPreview) FilesUnchanged(ctx context.Context, svc *Service) bool 
 		return false
 	}
 	defer p.mu.Unlock()
+	return p.filesUnchanged(ctx, svc, nil)
+}
+
+// The caller holds p.mu. Reuse the inventory if the scan already read it.
+func (p *CatalogPreview) filesUnchanged(ctx context.Context, svc *Service, inv *store.EngineInventoryDoc) bool {
 	if p.inputs == nil || p.paths != svc.Paths || p.channel != svc.ChannelOrDefault() || !p.provenanceUnchanged() {
 		return false
 	}
@@ -133,8 +139,14 @@ func (p *CatalogPreview) FilesUnchanged(ctx context.Context, svc *Service) bool 
 	}
 	// Process lease maintenance rewrites the inventory even when no
 	// installed engine or active version changed.
-	inv, err := svc.Stores().EngineInventory().Read(ctx)
-	if err != nil || p.selection == [32]byte{} || previewKey(inv.Installs, inv.Pointers) != p.selection {
+	if inv == nil {
+		var err error
+		inv, err = svc.Stores().EngineInventory().Read(ctx)
+		if err != nil {
+			return false
+		}
+	}
+	if p.selection == [32]byte{} || previewKey(inv.Installs, inv.Pointers) != p.selection {
 		return false
 	}
 	for path, before := range p.inputs {
@@ -268,6 +280,20 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	inv, err := b.Stores().EngineInventory().Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read engine inventory: %w", err)
+	}
+	// Reopening an unchanged display needs no new placement decision. A
+	// display hit neither probes hardware nor renews the workload cache.
+	catalog := previewKey(items, b.ExternalEnginesConfig)
+	if !force && catalog != [32]byte{} && catalog == p.catalog &&
+		len(items) == len(p.rows) && p.filesUnchanged(ctx, b, inv) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		result := make([]PreviewEntry, len(items))
+		for i, item := range items {
+			result[i] = p.rows[item.ID].entry
+		}
+		return result, nil
 	}
 	sets, err := models.Stores().ModelInventory().Read(ctx)
 	if err != nil {
@@ -414,6 +440,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		}
 	}
 	p.inputs = inputs
+	p.catalog = catalog
 	p.selection = previewKey(inv.Installs, inv.Pointers)
 	p.rows, p.engines = rows, engines
 	return result, nil

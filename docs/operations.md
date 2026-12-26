@@ -69,9 +69,11 @@ or failed, fix the cause and reload the router to retry immediately.
 
 Each process reuses its hardware snapshot for ten seconds because it
 includes changing values such as free GPU memory. Expiry triggers no
-background work. The next hardware lookup refreshes the snapshot. The
-TUI and its detached router have separate snapshots. Canceling a refresh
-leaves the last completed snapshot intact. The [linked model verification
+background work. The next workload lookup refreshes the snapshot. Reopening
+an unchanged, fully verified Catalog view reuses the displayed results.
+Press F5 to request a fresh local check. The TUI and its detached router
+have separate snapshots. Canceling a refresh leaves the last completed
+snapshot intact. The [linked model verification
 cache](model-management.md#why-a-linked-model-may-need-another-check)
 is shared on disk and has no ten-second expiry.
 

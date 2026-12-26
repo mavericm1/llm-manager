@@ -157,6 +157,38 @@ func TestForcedCatalogPreviewProbesHardwareOncePerBatch(t *testing.T) {
 	}
 }
 
+func TestCatalogPreviewReopenAfterHardwareExpiry(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	now := time.Now()
+	svc.Prober.Clock = func() time.Time { return now }
+	runner := &recoveringVulkanRunner{}
+	svc.Prober.Runner = runner
+	var preview CatalogPreview
+	check := func(want int, force bool) {
+		t.Helper()
+		rows, err := preview.ResolveCached(t.Context(), svc, b.models, items, force)
+		if err != nil || len(rows) != 2 || !rows[0].Provisioned || !rows[1].Provisioned {
+			t.Fatalf("preview: %+v, %v", rows, err)
+		}
+		if runner.calls != want {
+			t.Fatalf("vulkaninfo ran %d times, want %d", runner.calls, want)
+		}
+	}
+	check(1, true) // initial timeout
+	check(2, true) // successful forced refresh
+	now = now.Add(time.Hour)
+	check(2, false)
+	// A display hit must not extend the prober TTL for real workloads.
+	if row := svc.ResolveCatalogEntry(t.Context(), b.models, items[0]); !row.Provisioned || runner.calls != 3 {
+		t.Fatalf("workload skipped the expired hardware check: %+v, %d calls", row, runner.calls)
+	}
+	now = now.Add(time.Hour)
+	items[0].RuntimeOptions = map[string]any{"context_size": 1024}
+	check(4, false)
+	check(5, true)
+}
+
 type recoveringVulkanRunner struct{ calls int }
 
 func (r *recoveringVulkanRunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
