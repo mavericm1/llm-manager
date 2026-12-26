@@ -107,7 +107,7 @@ func (cfg ServerConfig) benchmarkKey(opts adapters.RuntimeOptions) BenchmarkKey 
 		PromptTokens:        effectiveTokens(cfg.PromptTokens, DefaultPromptTokens),
 		GenTokens:           effectiveTokens(cfg.GenTokens, DefaultGenTokens),
 		BatchSize:           opts.BatchSize,
-		ProtocolVersion:     ProtocolVersion,
+		ProtocolVersion:     ServerProtocolVersion,
 		Method:              MethodServerAPI,
 	}
 }
@@ -376,8 +376,13 @@ func runStreamingCompletion(ctx context.Context, client *http.Client, endpoint, 
 	scanner.Buffer(make([]byte, 0, 64*1024), maxSSELineBytes)
 	done := false
 	firstSeen := false
+	firstLine := true
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
+		}
 		if event, ok := strings.CutPrefix(line, "event:"); ok && strings.TrimSpace(event) == "error" {
 			return outcome, errors.New("bench: engine reported a streaming error")
 		}

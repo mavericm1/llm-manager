@@ -290,7 +290,7 @@ curl -N -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/infill?autoload=false"
 
 ### Image output and sampling
 
-llmmgr starts managed `sd-server` processes with `--disable-image-metadata`. This keeps the generation program and its local file paths out of generated PNG, JPEG and WebP files. Restart existing image workers after upgrading. External image servers control their own [generation metadata](https://github.com/leejet/stable-diffusion.cpp/blob/0a45f1ec4c4dde81ac8fe1b231bed42756498649/docs/guides/generation_metadata.md#file-metadata).
+llmmgr starts managed `sd-server` processes with `--disable-image-metadata`. This keeps the generation program and its local file paths out of generated PNG, JPEG and WebP files. Restart existing image workers after upgrading. For an operator-supplied `--engine-bin /path/to/sd-server`, pass `--extra-arg=--disable-image-metadata` if the binary supports it. Otherwise generated files may include local paths. External image servers control their own [generation metadata](https://github.com/leejet/stable-diffusion.cpp/blob/0a45f1ec4c4dde81ac8fe1b231bed42756498649/docs/guides/generation_metadata.md#file-metadata).
 
 For an explicit step count, use the WebUI routes below when the model advertises them. The [OpenAI-style image routes in sd-server](https://github.com/leejet/stable-diffusion.cpp/blob/0a45f1ec4c4dde81ac8fe1b231bed42756498649/examples/server/api.md#openai-api-1) can ignore a top-level `steps` field. The router forwards the selected protocol without translating its options.
 

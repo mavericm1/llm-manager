@@ -454,6 +454,22 @@ func TestBuildCmdDisablesImageMetadata(t *testing.T) {
 	}
 }
 
+func TestExternalImageMetadataIsOperatorControlled(t *testing.T) {
+	w := testWorkload()
+	w.Engine.Name, w.Engine.Origin, w.Engine.Linkage = "external", adapters.OriginExternal, adapters.LinkageExternal
+	const flag = "--disable-image-metadata"
+	for _, extra := range [][]string{nil, {flag}} {
+		w.Options.ExtraArgs = extra
+		spec, err := NewAdapter(nil).BuildCmd(w, "127.0.0.1", 12345)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(strings.Join(spec.Args, " "), flag); got != len(extra) {
+			t.Errorf("extra_args=%v: unexpected metadata setting in %v", extra, spec.Args)
+		}
+	}
+}
+
 func TestBuildCmdExtraArgsAppendedLast(t *testing.T) {
 	a := NewAdapter(nil)
 	w := testWorkload()

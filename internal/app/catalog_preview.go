@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -24,6 +28,7 @@ type CatalogPreview struct {
 	paths      config.Paths
 	channel    string
 	registry   os.FileInfo
+	provenance map[string]os.FileInfo
 	localBench os.FileInfo
 	commBench  os.FileInfo
 	rows       map[string]previewRow
@@ -87,7 +92,7 @@ func samePreviewFile(a, b os.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return os.SameFile(a, b) && a.Size() == b.Size() && a.Mode() == b.Mode() && a.ModTime().Equal(b.ModTime())
+	return fileidentity.SameVersion(a, b)
 }
 
 func (f previewFile) unchanged() bool {
@@ -97,6 +102,34 @@ func (f previewFile) unchanged() bool {
 func (r previewRow) unchanged() bool {
 	for _, f := range r.files {
 		if !f.unchanged() {
+			return false
+		}
+	}
+	return true
+}
+
+// A provenance check can exclude a candidate as well as confirm the
+// selected engine. Watch those inputs once per scan, including optional
+// records that were absent and may appear before the next visit.
+func previewProvenance(inv *store.EngineInventoryDoc) map[string]os.FileInfo {
+	files := make(map[string]os.FileInfo)
+	for _, in := range inv.Installs {
+		inputs, loader := installer.ProvenanceFiles(in)
+		for _, file := range []string{inputs, loader} {
+			if file == "" {
+				continue
+			}
+			path := filepath.Join(in.InstallDir, file)
+			files[path], _ = os.Lstat(path)
+		}
+	}
+	return files
+}
+
+func (p *CatalogPreview) provenanceUnchanged() bool {
+	for path, info := range p.provenance {
+		current, err := os.Lstat(path)
+		if (err != nil && !os.IsNotExist(err)) || !samePreviewFile(info, current) {
 			return false
 		}
 	}
@@ -154,7 +187,7 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, err
 	}
 	if len(items) == 0 {
-		p.rows, p.engines = nil, nil
+		p.rows, p.engines, p.provenance = nil, nil, nil
 		return nil, nil
 	}
 	b := svc.withBatch()
@@ -167,12 +200,13 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, fmt.Errorf("read model inventory: %w", err)
 	}
 	b.batch.inventory = inv
+	b.batch.forceHardware = force
 	channel := b.ChannelOrDefault()
 	registry := previewStat(b.Paths.EngineListPath())
 	localBench := previewStat(bench.NewStore(b.Paths).RecordsPath())
 	commBench := previewStat(bench.NewCommunityStore(b.Paths).Path())
 	sameSession := !force && p.paths == b.Paths
-	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry)
+	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry) && p.provenanceUnchanged()
 	reuseRows := reuseEngines && samePreviewFile(p.localBench, localBench) && samePreviewFile(p.commBench, commBench)
 	// Separate unchanged executables from this scan's new checks. Those
 	// checks can include a failed verification for a previously cached ID.
@@ -240,7 +274,9 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		engine := entry.Workload.Engine
 		result[i] = PreviewEntry{Provisioned: true, Engine: engine.Name + "/" + engine.Variant,
 			Version: engine.Version, Endpoints: entry.InferenceEndpoints(), Operations: entry.Operations()}
-		if !cacheable {
+		// A managed Python install verifies multiple runtime files together.
+		// Recheck that set once per scan instead of caching just the interpreter.
+		if !cacheable || engine.Linkage == store.LinkageManagedPython {
 			continue
 		}
 		row := previewRow{key: key, entry: result[i]}
@@ -252,6 +288,11 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 			}
 		} else {
 			row.files = append(row.files, previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)})
+		}
+		if ext, ok := entry.Adapter.(*external.Adapter); ok {
+			if dir := ext.ExternalConfig().WorkingDirectory; dir != "" {
+				row.files = append(row.files, previewFile{path: dir, info: previewStat(dir)})
+			}
 		}
 		for _, member := range entry.Workload.Members {
 			f, ok := headers[member.AbsPath]
@@ -266,6 +307,12 @@ func (p *CatalogPreview) Resolve(ctx context.Context, svc *Service, models *mode
 		return nil, err
 	}
 	p.paths, p.channel, p.registry = b.Paths, channel, registry
+	if view, checked := b.batch.views[channel]; checked || !reuseEngines {
+		p.provenance = nil
+		if len(view.Revocations.Digests) > 0 {
+			p.provenance = previewProvenance(inv)
+		}
+	}
 	p.localBench, p.commBench = localBench, commBench
 	p.rows, p.engines = rows, engines
 	return result, nil

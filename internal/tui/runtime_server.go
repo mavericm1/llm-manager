@@ -148,13 +148,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		if explicitStartupTimeout {
 			supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(effectiveStartupTimeout))
 		}
-		sup, err = supervisor.NewSupervisor(supervisor.Config{
-			Paths:          r.svc.Paths(),
-			Store:          r.svc.Stores(),
-			Registry:       extReg,
-			StartupTimeout: effectiveStartupTimeout,
-			OnStateChange:  r.handleStateEvent,
-		}, supOpts...)
+		sup, err = r.svc.newSupervisor(extReg, effectiveStartupTimeout, r.handleStateEvent, supOpts...)
 	} else {
 		sup, err = r.supervisor()
 		if err == nil {

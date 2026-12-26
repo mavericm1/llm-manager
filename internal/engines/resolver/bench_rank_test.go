@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,6 +74,80 @@ func TestBenchmarkRanksMeasuredCandidateOverStatic(t *testing.T) {
 	if !strings.Contains(report, "ranking reason:") || !strings.Contains(report, "500.0 gen tok/s") {
 		t.Errorf("explain report lacks the measured evidence:\n%s", report)
 	}
+}
+
+func TestBenchmarkRanksOneLocalWorkload(t *testing.T) {
+	avx2, generic := cpuVariantArtifacts()
+	req := baseRequest(baseSnapshot(), smallModel())
+	req.Candidates = []store.RegistryArtifact{avx2, generic}
+	req.HostFingerprint, req.OptimizeGoal = dig("host"), OptimizeGoalThroughput
+	const older, newer = "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+	server := BenchmarkShape{Method: "server-api", ProtocolVersion: 2, PromptTokens: 64, GenTokens: 32}
+	kernel := BenchmarkShape{Method: "llama-bench", ProtocolVersion: 1, PromptTokens: 64, GenTokens: 32}
+	sample := func(a store.RegistryArtifact, shape BenchmarkShape, speed float64, date string) BenchmarkEvidence {
+		ev := withIdentity(evidenceFor(a, speed, date), req.Model, req.HostFingerprint)
+		ev.Shape = shape
+		return ev
+	}
+	winner := sample(generic, server, 200, older)
+	check := func(t *testing.T, r Request, records ...BenchmarkEvidence) {
+		t.Helper()
+		for range 2 {
+			r.LocalBenchmarks = records
+			dec, err := Resolve(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec.Selected.Artifact.SHA256 != generic.SHA256 || !strings.Contains(dec.RankReason, "200.0 gen tok/s") {
+				t.Fatalf("want the generic engine and its comparable sample, got %s: %s", dec.Selected.Artifact.Variant, dec.RankReason)
+			}
+			if !strings.Contains(dec.RankReason, "prompt=64, gen=32") {
+				t.Errorf("missing measured prompt and generation sizes: %s", dec.RankReason)
+			}
+			slices.Reverse(records)
+		}
+	}
+	t.Run("server beats newer kernel measurements", func(t *testing.T) {
+		check(t, req, winner, sample(avx2, kernel, 9000, newer), sample(generic, kernel, 8000, newer))
+	})
+	t.Run("ineligible server does not hide kernel results", func(t *testing.T) {
+		r := req
+		r.PreferInstalled = true
+		r.Inventory = store.NewEngineInventoryDoc()
+		r.Inventory.Installs[generic.SHA256] = installRecord(generic)
+		check(t, r, sample(generic, kernel, 200, older), sample(avx2, server, 9000, newer))
+	})
+	t.Run("revoked package with the same executable", func(t *testing.T) {
+		r := req
+		stale := sample(avx2, server, 9000, newer)
+		stale.EngineDigest = dig("revoked-release")
+		r.Revoked = map[string]bool{stale.EngineDigest: true}
+		check(t, r, sample(generic, kernel, 200, older), stale)
+	})
+	t.Run("latest measurement within the chosen workload", func(t *testing.T) {
+		check(t, req, winner, sample(avx2, server, 9000, older), sample(avx2, server, 100, newer))
+	})
+	t.Run("other profile cannot extend coverage", func(t *testing.T) {
+		other := sample(avx2, server, 9000, older)
+		other.ProfileFingerprint = "other"
+		check(t, req, sample(generic, server, 200, newer), other)
+	})
+	t.Run("coverage counts eligible engines once", func(t *testing.T) {
+		long := server
+		long.PromptTokens = 2048
+		check(t, req, winner, sample(avx2, server, 100, older),
+			sample(avx2, long, 9000, newer), sample(avx2, long, 9001, newer))
+	})
+	t.Run("newer shape wins equal coverage", func(t *testing.T) {
+		short := server
+		short.GenTokens = 4
+		check(t, req, sample(generic, server, 200, newer), sample(avx2, short, 9000, older))
+	})
+	t.Run("equal coverage and time use stable shape order", func(t *testing.T) {
+		long := server
+		long.GenTokens = 128
+		check(t, req, winner, sample(avx2, long, 9000, older))
+	})
 }
 
 // TestBenchmarkBalancedAndLatencyGoals verifies the balanced and latency

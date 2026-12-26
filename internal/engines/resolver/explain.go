@@ -77,6 +77,7 @@ func Resolve(req Request) (Decision, error) {
 	// measurements outrank comparable trusted community results
 	// (ARCHITECTURE.md §11 Phase 3 exit criterion), and no evidence tier
 	// ever bypasses stage-1/stage-2 invariants, pins or revocations.
+	req.LocalBenchmarks = comparableLocalBenchmarks(feasibleList, req)
 	sorted, measuredRanked := rankByLocalBenchmark(feasibleList, req)
 	if !measuredRanked {
 		if communityOrdered, communityRanked := rankByCommunityBenchmark(feasibleList, req); communityRanked {

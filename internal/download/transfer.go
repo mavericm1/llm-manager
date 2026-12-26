@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 )
 
 // Phase identifies a stage of a transfer (ProgressEvent.Phase).
@@ -99,6 +101,9 @@ type Request struct {
 type Result struct {
 	// DestPath is the atomically promoted destination file.
 	DestPath string
+	// PromotedFile identifies the verified file before completion callbacks
+	// can replace it. A nil identity rules out conditional cleanup.
+	PromotedFile os.FileInfo `json:"-"`
 	// SHA256 is the verified full-file SHA-256 (lowercase hex).
 	SHA256 string
 	// Size is the verified file size in bytes.
@@ -162,9 +167,9 @@ const (
 // steps 3–5) for one file: it streams the source to a sibling .partial file,
 // resumes with Range only when the recorded identity matches, re-hashes the
 // ENTIRE file (including resumed bytes), verifies size and SHA-256, and
-// promotes atomically only on success. On any integrity mismatch the corrupt
-// .partial and its bookkeeping entry are deleted and DestPath is never
-// touched.
+// promotes atomically only on success. A size or digest mismatch discards
+// the corrupt partial and its bookkeeping. A replacement discovered during
+// verification is left untouched.
 func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 	if err := c.validateRequest(req); err != nil {
 		return Result{}, err
@@ -460,10 +465,7 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 
 // verifyAndPromote re-reads and SHA-256 hashes the ENTIRE .partial file from
 // byte 0 (covering both resumed and newly downloaded bytes), verifies exact
-// size and digest, then promotes atomically: fsync, rename, fsync parent
-// directory, and bookkeeping cleanup. On ANY mismatch the corrupt .partial
-// and bookkeeping entry are deleted, DestPath is never touched, and the
-// typed ErrDigestMismatch / ErrSizeMismatch is returned.
+// size and digest, and checks ownership before promotion or discard.
 func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Result, outcome, error) {
 	// A complete recovered shard can enter verification without passing
 	// through the HTTP attempt loop, including while its pull is paused.
@@ -472,7 +474,18 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 			return Result{}, outcomeFatal, err
 		}
 	}
-	sizeNow := partialSize(ts.partial)
+	f, err := os.Open(ts.partial)
+	if err != nil {
+		ts.lastErr = fmt.Errorf("download: open %s for verification: %w", ts.partial, err)
+		return Result{}, outcomeRetry, nil
+	}
+	defer func() { _ = f.Close() }()
+	original, err := f.Stat()
+	if err != nil {
+		ts.lastErr = fmt.Errorf("download: stat %s: %w", ts.partial, err)
+		return Result{}, outcomeRetry, nil
+	}
+	sizeNow := original.Size()
 	progressTotal := ts.req.ExpectedSize
 	if progressTotal <= 0 {
 		progressTotal = sizeNow
@@ -485,13 +498,25 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 		TotalBytes:       progressTotal,
 	})
 
-	hash, size, err := hashFileCtx(ctx, ts.partial, ts.gate)
+	hash, size, err := hashOpenFileCtx(ctx, f, ts.gate)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, outcomeFatal, ctx.Err()
 		}
 		ts.lastErr = fmt.Errorf("download: hash %s: %w", ts.partial, err)
 		return Result{}, outcomeRetry, nil
+	}
+	if err := f.Sync(); err != nil {
+		ts.lastErr = fmt.Errorf("download: fsync %s: %w", ts.partial, err)
+		return Result{}, outcomeRetry, nil
+	}
+	// Never promote, discard or retry over another writer's replacement.
+	current, err := os.Lstat(ts.partial)
+	if err != nil {
+		return Result{}, outcomeFatal, fmt.Errorf("download: recheck %s: %w", ts.partial, err)
+	}
+	if !fileidentity.SameRegularFile(original, current) {
+		return Result{}, outcomeFatal, fmt.Errorf("download: %s changed during verification", ts.partial)
 	}
 	if ts.req.ExpectedSize > 0 && size != ts.req.ExpectedSize {
 		ts.discard()
@@ -505,7 +530,8 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 		ts.lastErr = err
 		return Result{}, outcomeFatal, err
 	}
-	if err := promoteFile(ts.partial, ts.dest); err != nil {
+	promoted, err := promoteFile(f, ts.dest)
+	if err != nil {
 		ts.lastErr = err
 		return Result{}, outcomeRetry, nil
 	}
@@ -520,12 +546,13 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 		TotalBytes:       progressTotal,
 	})
 	return Result{
-		DestPath:    ts.dest,
-		SHA256:      hash,
-		Size:        size,
-		ResumedFrom: ts.resumedFrom,
-		Attempts:    ts.attempts,
-		SourceURL:   RedactURL(rawURL),
+		DestPath:     ts.dest,
+		PromotedFile: promoted,
+		SHA256:       hash,
+		Size:         size,
+		ResumedFrom:  ts.resumedFrom,
+		Attempts:     ts.attempts,
+		SourceURL:    RedactURL(rawURL),
 	}, outcomeDone, nil
 }
 
@@ -697,15 +724,10 @@ func redirectedCrossOrigin(requestedURL string, resp *http.Response) bool {
 	return origin(resp.Request.URL) != origin(u)
 }
 
-// hashFileCtx SHA-256 hashes the ENTIRE file at path from byte 0 with a
+// hashOpenFileCtx SHA-256 hashes the entire newly opened file with a
 // 256 KiB read buffer while checking cancellation and pause between chunks, and
 // returns the lowercase hex digest and the exact byte count.
-func hashFileCtx(ctx context.Context, path string, gate func() error) (string, int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer func() { _ = f.Close() }()
+func hashOpenFileCtx(ctx context.Context, f *os.File, gate func() error) (string, int64, error) {
 	h := sha256.New()
 	buf := make([]byte, 256*1024)
 	var total int64
@@ -733,37 +755,29 @@ func hashFileCtx(ctx context.Context, path string, gate func() error) (string, i
 	return hex.EncodeToString(h.Sum(nil)), total, nil
 }
 
-// promoteFile atomically promotes the staged .partial to dest: fsync the
-// file, rename over the destination, then fsync the parent directory so the
-// rename is durable.
-func promoteFile(partialPath, dest string) error {
-	f, err := os.Open(partialPath)
-	if err != nil {
-		return fmt.Errorf("download: open %s for fsync: %w", partialPath, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("download: fsync %s: %w", partialPath, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("download: close %s: %w", partialPath, err)
-	}
+// promoteFile renames the verified, synced partial and syncs its parent.
+func promoteFile(f *os.File, dest string) (os.FileInfo, error) {
+	partialPath := f.Name()
 	if err := os.Rename(partialPath, dest); err != nil {
-		return fmt.Errorf("download: rename %s -> %s: %w", partialPath, dest, err)
+		return nil, fmt.Errorf("download: rename %s -> %s: %w", partialPath, dest, err)
 	}
+	// Renaming changes ctime. Take the snapshot afterwards, still using the
+	// descriptor that was hashed. Without this identity the model store
+	// can neither publish the download nor remove it as a duplicate.
+	promoted, _ := f.Stat()
 	dir := filepath.Dir(dest)
 	d, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("download: open dir %s for fsync: %w", dir, err)
+		return nil, fmt.Errorf("download: open dir %s for fsync: %w", dir, err)
 	}
 	if err := d.Sync(); err != nil {
 		_ = d.Close()
-		return fmt.Errorf("download: fsync dir %s: %w", dir, err)
+		return nil, fmt.Errorf("download: fsync dir %s: %w", dir, err)
 	}
 	if err := d.Close(); err != nil {
-		return fmt.Errorf("download: close dir %s: %w", dir, err)
+		return nil, fmt.Errorf("download: close dir %s: %w", dir, err)
 	}
-	return nil
+	return promoted, nil
 }
 
 // bookkeepingPath returns the bookkeeping file for dest under dir, keyed by

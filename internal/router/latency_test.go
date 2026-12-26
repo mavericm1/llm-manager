@@ -160,20 +160,30 @@ func TestLatencyMetricsJSON(t *testing.T) {
 }
 
 func TestMetricsSSEErrorAfterSuccessHeader(t *testing.T) {
+	t.Run("after heartbeat", func(t *testing.T) {
+		testMetricsSSEError(t, ": heartbeat\r\n\r\ndata: {\"choices\":[]}\n\n")
+	})
+	t.Run("split byte order mark", func(t *testing.T) {
+		testMetricsSSEError(t, "\xef", "\xbb", "\xbf")
+	})
+}
+
+func testMetricsSSEError(t *testing.T, prefix ...string) {
 	const path = "/v1/chat/completions"
-	const prefix = ": heartbeat\r\n\r\ndata: {\"choices\":[]}\n\n"
 	const failure = "data: {\"error\":{\"code\":503,\"message\":\"server is shutting down\",\"type\":\"unavailable_error\"}}\n\n"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		_, _ = io.WriteString(w, prefix)
-		w.(http.Flusher).Flush()
+		for _, chunk := range prefix {
+			_, _ = io.WriteString(w, chunk)
+			w.(http.Flusher).Flush()
+		}
 		_, _ = io.WriteString(w, failure)
 	}))
 	defer upstream.Close()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	rt, srv := testRouter(t, Config{}, nativeLoader{loader, upstream.URL}, nativeEntry(t, "x", AllNativeAPIs))
 	code, body := nativePost(t, srv, path, `{"model":"x","stream":true,"messages":[]}`, nil)
-	if code != 200 || body != prefix+failure {
+	if code != 200 || body != strings.Join(prefix, "")+failure {
 		t.Fatalf("stream changed: %d %q", code, body)
 	}
 	snap := waitMetrics(t, rt, "finished stream", func(s MetricsSnapshot) bool { return s.RequestsSucceeded+s.RequestsFailed == 1 })
@@ -189,6 +199,10 @@ func TestStreamOutcomeBoundaries(t *testing.T) {
 		name, body string
 		failed     bool
 	}{
+		{"initial BOM", "\ufeffdata: {\"error\":{}}\n\n", true},
+		{"initial BOM before event", "\ufeffevent: error\r\ndata: {}\r\n\r\n", true},
+		{"later BOM", ": ping\n\n\ufeffdata: {\"error\":{}}\n\n", false},
+		{"double BOM", "\ufeff\ufeffdata: {\"error\":{}}\n\n", false},
 		{"delta", "data: {\"choices\":[{\"delta\":{\"error\":true,\"content\":\"response.failed\"}}],\"error\":null}\n\ndata: [DONE]\n\n", false},
 		{"heartbeat", ": event: error\n\nevent: error\n\ndata: {}\n\n", false},
 		{"multiline", "data: {\r\ndata:  \"error\":{}\r\ndata: }\r\n\r\n", true},

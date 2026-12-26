@@ -4,16 +4,35 @@ Use a dedicated catalog ID for `POST /v1/embeddings`. Choose an embedding
 model with a supported pooling method. The example uses BGE small English
 v1.5 Q8_0 and a verified CPU build on Linux x86-64.
 
+The short name `llama.cpp/prebuilt-cpu` follows the latest release.
+For a reproducible install, run the following from a clone of this
+repository containing [the reviewed b13710 recipes](https://github.com/mavericm1/llm-manager/tree/d00bcfd6563ee2c24bc41cdd13ec99eed08f6222/recipes/llama.cpp-prebuilt).
+Use both original files. Renaming the variant for a retained release
+changes the direct install digest even when the upstream archive is identical.
+
 ```sh
-llmmgr engine install-prebuilt llama.cpp/prebuilt-cpu --activate
+(
+  set -e
+  recipe_dir=$(mktemp -d)
+  trap 'rm -f "$recipe_dir/source.toml" "$recipe_dir/prebuilt-cpu.toml" && rmdir "$recipe_dir"' EXIT
+  pin=d00bcfd6563ee2c24bc41cdd13ec99eed08f6222
+  git show "$pin:recipes/llama.cpp-prebuilt/source.toml" > "$recipe_dir/source.toml"
+  git show "$pin:recipes/llama.cpp-prebuilt/prebuilt-cpu.toml" > "$recipe_dir/prebuilt-cpu.toml"
+  llmmgr engine install-prebuilt "$recipe_dir/prebuilt-cpu.toml" --activate
+)
+```
+
+Import the [pinned BGE fixture](#verify-a-candidate-before-updating-the-records)
+from its local path and check the route before starting the router.
+
+```sh
 llmmgr import --alias bge /path/to/bge-small-en-v1.5-q8_0.gguf
 llmmgr catalog add --embeddings --engine-policy llama.cpp/prebuilt-cpu \
   --ctx 512 --threads 2 --slots 1 bge-small bge
-llmmgr catalog list --endpoints
+llmmgr catalog check bge-small --require /v1/embeddings
 ```
 
-Check that the installed version is listed below and that `bge-small` shows
-`/v1/embeddings`. [Start the router](native-apis.md#discover-the-models-routes)
+When the check succeeds, [start the router](native-apis.md#discover-the-models-routes)
 or reload its catalog, then send two inputs.
 
 ```sh
@@ -58,8 +77,10 @@ revision and executable SHA-256. Dynamic builds also require the matching
 archive or direct recipe install digest. NixOS may patch the loader and
 change the executable digest. A different patched binary or a newly rotated
 release needs its own verification. Unknown builds and legacy installs
-without compatibility records remain ineligible. Verification and
-revocation checks still apply at launch.
+without compatibility records remain ineligible. A known revocation in any
+channel blocks the reviewed package, including when it names the original
+archive or the executable before a loader patch. The manager checks again
+before launching a previously resolved engine.
 
 ## Verify a candidate before updating the records
 

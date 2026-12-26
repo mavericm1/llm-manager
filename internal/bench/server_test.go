@@ -24,6 +24,11 @@ func TestStreamingBenchmarkRequiresGeneratedContent(t *testing.T) {
 	const failure = "data: {\"error\":{\"message\":\"private engine diagnostic\"}}\n\n"
 	for _, tc := range []struct{ name, frames, wantError string }{
 		{"heartbeat followed by content", ": ping\n\n" + role + content, ""},
+		{"opening BOM before content", "\ufeff" + content, ""},
+		{"opening BOM before error", "\ufeff" + failure + content, "streaming error"},
+		{"opening BOM before named error", "\ufeffevent: error\ndata: {}\n\n" + content, "streaming error"},
+		{"later BOM", role + "\ufeff" + failure + content, ""},
+		{"double BOM", "\ufeff\ufeff" + failure + content, ""},
 		{"role alone", role, "no content"},
 		{"empty stream", "", "no content"},
 		{"error object", failure, "error"},
@@ -128,8 +133,8 @@ func TestRunServerBenchmarkBasic(t *testing.T) {
 	if rec.Key.Method != MethodServerAPI {
 		t.Errorf("key method = %q, want %q", rec.Key.Method, MethodServerAPI)
 	}
-	if rec.Key.ProtocolVersion != ProtocolVersion {
-		t.Errorf("key protocol = %d, want %d", rec.Key.ProtocolVersion, ProtocolVersion)
+	if rec.Key.ProtocolVersion != ServerProtocolVersion {
+		t.Errorf("key protocol = %d, want %d", rec.Key.ProtocolVersion, ServerProtocolVersion)
 	}
 	if rec.Key.PromptTokens != 16 || rec.Key.GenTokens != 8 {
 		t.Errorf("key prompt/gen = %d/%d, want 16/8", rec.Key.PromptTokens, rec.Key.GenTokens)

@@ -7,6 +7,8 @@
 | Import alias already belongs to another set | Inspect the existing alias. Choose a distinct alias for the second set or edit the original aliases in the TUI. |
 | No compatible engine | Check `llmmgr engine recipes --no-sync` for architecture, driver and library requirements. Install a compatible variant explicitly. See [hardware](hardware.md). |
 | Engine exits before readiness | Use `llmmgr logs` to find the failed instance and `llmmgr logs <instance>` to read stderr. Check memory, context size and required libraries. |
+| Launch revocation check fails | Inspect `llmmgr logs <instance>` and the `REVOKED` column in `llmmgr engine list`. A pin cannot override a known revocation. Select a verified replacement and recheck the catalog. |
+| Listener ownership check fails | Make sure the server uses its assigned port and stays in the supervisor's process group. Check [how the supervisor verifies the listener](external-engines.md#health-checks) on your platform. |
 | Router returns 404 | Match the public catalog ID exactly, check router exposure and reload the catalog. |
 | Responses or Messages returns 400 | Check the exact path in the model's `endpoints` and compare the [engine version](engine-native-matrix.md). Send uncompressed JSON with a single top-level string `model`. Try a [minimal request](native-apis.md) before adding tools or images. |
 | Messages works but token counting fails | Check `/v1/messages/count_tokens` separately. The router cannot estimate a missing native count. |

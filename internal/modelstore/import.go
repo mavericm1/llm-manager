@@ -18,6 +18,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -217,7 +218,7 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 
 	// An existing digest may belong to another name, a legacy revision
 	// or a Hub download. Verify the actual owner's files before aliasing.
-	if existing, ok, err := m.reuseImport(ctx, doc, setDigest, names, stage.spaceErr); err != nil || ok {
+	if existing, ok, err := m.reuseImport(ctx, doc, setDigest, names, stage); err != nil || ok {
 		return existing, err
 	}
 
@@ -250,9 +251,13 @@ func (m *Manager) finishImport(ctx context.Context, stage *importStage, repo, fo
 	if err != nil {
 		err = fmt.Errorf("modelstore: import %q: %w", repo, err)
 	} else {
-		published, err = m.publishImport(ctx, set, names)
+		published, err = m.publishImport(ctx, set, names, stage)
 	}
-	if err != nil && len(stage.created) > 0 {
+	if err == nil {
+		// The target lock is released. Seed only the identities captured
+		// during hashing, so a subsequent change still misses the cache.
+		m.seedSymlinkCache(stage)
+	} else if len(stage.created) > 0 {
 		if cleanupErr := m.rollbackImport(ctx, set, stage.created); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("modelstore: incomplete import cleanup: %w", cleanupErr))
 		}
@@ -269,6 +274,7 @@ type importStage struct {
 	origin       string
 	members      []store.FileMember
 	destinations map[string]bool
+	targets      map[string]os.FileInfo // symlink targets observed while hashing, by relative path
 	created      map[string]os.FileInfo // only files placed by this import
 	spaceErr     error                  // insufficient staging space permits verified reuse only
 	copySizes    map[copyMemberSize]bool
@@ -281,7 +287,7 @@ type copyMemberSize struct {
 
 func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
 	if !copyFiles {
-		return &importStage{origin: store.OriginImportSymlink}, nil
+		return &importStage{origin: store.OriginImportSymlink, targets: make(map[string]os.FileInfo)}, nil
 	}
 	root := m.paths.ModelsDir()
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -359,17 +365,42 @@ func (s *importStage) add(ctx context.Context, role, rel, src string) error {
 		if err := s.checkCopyCandidate(ctx, role, rel, src); err != nil {
 			return err
 		}
+		mem.SHA256, mem.Size, err = hashFileCtx(ctx, src)
 	}
 	if s.origin == store.OriginImportSymlink {
 		mem.SymlinkTarget = src
-	}
-	if s.origin == store.OriginImportSymlink || s.spaceErr != nil {
-		mem.SHA256, mem.Size, err = hashFileCtx(ctx, src)
+		var fi os.FileInfo
+		mem.SHA256, fi, err = hashSymlinkTarget(ctx, src)
+		if err == nil {
+			mem.Size = fi.Size()
+			s.targets[rel] = fi
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("hash %q: %w", rel, err)
 	}
 	s.members = append(s.members, mem)
+	return nil
+}
+
+// checkTargets takes only a stat per link after waiting for publication
+// locks. A fresh stat must never be substituted for the hashed identity.
+func (s *importStage) checkTargets(ctx context.Context) error {
+	if s.origin != store.OriginImportSymlink {
+		return nil
+	}
+	for _, mem := range s.members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		fi, err := os.Stat(mem.SymlinkTarget)
+		if err != nil {
+			return fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, mem.SymlinkTarget, err)
+		}
+		if !fileidentity.SameRegularFile(s.targets[mem.RelativePath], fi) {
+			return fmt.Errorf("%w: target %q changed during import", ErrSymlinkTargetChanged, mem.SymlinkTarget)
+		}
+	}
 	return nil
 }
 

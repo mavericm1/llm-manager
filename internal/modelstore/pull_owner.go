@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
+	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -85,30 +87,100 @@ func (m *Manager) reusePullOwner(ctx context.Context, candidate store.ModelSet) 
 	return owner, true, nil
 }
 
-// discardDuplicate runs under the requested revision and digest locks.
-// Remove only new, unreferenced model files from this transfer. Files
-// already present before the pull and optional companions stay in place.
-func (m *Manager) discardDuplicate(doc *store.ModelInventoryDoc, set store.ModelSet, plan aliases.MemberPlan, downloaded []int) error {
+// checkPullFiles revalidates the files used to construct the set digest.
+// An unavailable identity cannot establish that the file is still verified.
+func (m *Manager) checkPullFiles(ctx context.Context, set store.ModelSet, states map[string]pullMemberState) error {
 	base, err := m.baseDirFor(set)
 	if err != nil {
 		return err
 	}
-	refs := otherMemberRefs(doc, set)
-	var roots []string
-	for _, i := range downloaded {
-		mem := plan.Members[i]
-		if mem.Role == aliases.RoleCompanion || refs[mem.RelativePath] != 0 {
+	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, current, err := statManagedFile(base, mem.RelativePath)
+		if err != nil {
+			return fmt.Errorf("recheck %q: %w", mem.RelativePath, err)
+		}
+		if !fileidentity.SameRegularFile(states[mem.RelativePath].verified, current) {
+			return fmt.Errorf("member %q changed or could not be identified after verification", mem.RelativePath)
+		}
+	}
+	return nil
+}
+
+// discardDuplicate runs under the requested revision and digest locks.
+// Remove only new, unreferenced model files from this transfer. Files
+// already present before the pull and optional companions stay in place.
+func (m *Manager) discardDuplicate(ctx context.Context, set store.ModelSet, states map[string]pullMemberState) error {
+	lock, err := m.lockSymlinkTargets(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	// A link import may have published while waiting for the lock. Use a
+	// fresh snapshot and keep the lock until the last unlink.
+	doc, err := m.stores.ModelInventory().Read(ctx)
+	if err != nil {
+		return err
+	}
+	base, err := m.baseDirFor(set)
+	if err != nil {
+		return err
+	}
+	// A sibling shard can itself be a symlink. Protect both the recorded
+	// path and the file it currently names, even through another alias.
+	physicalBase, err := filepath.EvalSymlinks(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	targets := make(map[string]bool)
+	var targetFiles []os.FileInfo
+	for _, other := range doc.Sets {
+		if other.Origin != store.OriginImportSymlink {
 			continue
 		}
-		path, fi, err := statManagedFile(base, mem.RelativePath)
+		for _, mem := range other.Members {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			targets[mem.SymlinkTarget] = true
+			fi, err := os.Stat(mem.SymlinkTarget)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				// Cleanup is optional. Keep the downloads if a target
+				// cannot be checked.
+				return nil
+			}
+			targetFiles = append(targetFiles, fi)
+		}
+	}
+	refs := otherMemberRefs(doc, set)
+	var roots []string
+	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel := mem.RelativePath
+		state := states[rel]
+		if !state.downloaded || refs[rel] != 0 || targets[filepath.Join(physicalBase, rel)] {
+			continue
+		}
+		path, fi, err := statManagedFile(base, rel)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("unexpected file type at %q", path)
+		if !fileidentity.SameRegularFile(state.verified, fi) ||
+			slices.ContainsFunc(targetFiles, func(target os.FileInfo) bool { return os.SameFile(target, fi) }) {
+			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

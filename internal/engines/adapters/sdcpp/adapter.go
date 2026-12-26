@@ -207,7 +207,8 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	// model paths, in PNG text, JPEG comments and WebP XMP. Disable it at
 	// the encoder so both image endpoints can still stream the original bytes.
 	const disableMetadata = "--disable-image-metadata"
-	if !slices.Contains(o.ExtraArgs, disableMetadata) {
+	// An operator-supplied --engine-bin may predate this flag.
+	if w.Engine.Origin != adapters.OriginExternal && !slices.Contains(o.ExtraArgs, disableMetadata) {
 		args = append(args, disableMetadata)
 	}
 	if o.Threads > 0 {

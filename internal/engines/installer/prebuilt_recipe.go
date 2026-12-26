@@ -97,14 +97,8 @@ type PrebuiltRecipeProvenance struct {
 // from an install directory.
 func ReadPrebuiltRecipeProvenance(installDir string) (PrebuiltRecipeProvenance, error) {
 	var prov PrebuiltRecipeProvenance
-	data, err := os.ReadFile(filepath.Join(installDir, PrebuiltRecipeProvenanceName))
-	if err != nil {
-		return prov, fmt.Errorf("installer: read prebuilt-recipe provenance %s: %w", installDir, err)
-	}
-	if err := json.Unmarshal(data, &prov); err != nil {
-		return prov, fmt.Errorf("installer: parse prebuilt-recipe provenance %s: %w", installDir, err)
-	}
-	return prov, nil
+	err := readProvenance(installDir, PrebuiltRecipeProvenanceName, &prov)
+	return prov, err
 }
 
 // PrebuiltRecipeSHA256 returns the deterministic recipe identity digest:

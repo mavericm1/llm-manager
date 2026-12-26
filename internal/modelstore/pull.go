@@ -459,6 +459,15 @@ func (m *Manager) probeMissingMetadata(ctx context.Context, input string, plan *
 	return firstErr
 }
 
+// Each verified member keeps the file identity observed at verification.
+// Reused files participate in the publication check but never in cleanup.
+type pullMemberState struct {
+	sha256     string
+	size       int64
+	verified   os.FileInfo
+	downloaded bool
+}
+
 // pullRevision runs transaction steps 3–6 under the per-model flock.
 // A different owner is a candidate only. pullPlanned verifies it after
 // both locks have been released.
@@ -491,12 +500,7 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 	// recovery after an interrupted pull. Valid members are kept (no
 	// download); corrupt/mismatched members are removed and queued for
 	// download.
-	type memberState struct {
-		sha256 string
-		size   int64
-		reuse  bool
-	}
-	states := make([]memberState, total)
+	states := make(map[string]pullMemberState, total)
 	done := 0
 	var missing []int
 	var missingBytes int64
@@ -511,7 +515,7 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 				}
 				if size == mem.ExpectedSize && sha == mem.ExpectedSHA256 {
 					// Existing file matches the expected identity: keep it.
-					states[i] = memberState{sha256: sha, size: size, reuse: true}
+					states[mem.RelativePath] = pullMemberState{sha256: sha, size: size, verified: fi}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseReused,
@@ -528,7 +532,7 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 					// the file when its size matches; the recorded SHA-256
 					// is recomputed here and structured files are revalidated
 					// in step 5 before publication.
-					states[i] = memberState{sha256: sha, size: size, reuse: true}
+					states[mem.RelativePath] = pullMemberState{sha256: sha, size: size, verified: fi}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseReused,
@@ -652,7 +656,9 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 						return
 					}
 					mu.Lock()
-					states[i] = memberState{sha256: res.SHA256, size: res.Size}
+					states[mem.RelativePath] = pullMemberState{
+						sha256: res.SHA256, size: res.Size, verified: res.PromotedFile, downloaded: true,
+					}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseComplete,
@@ -719,17 +725,18 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 	// Step 6: build the canonical member records, compute the set digest
 	// with 1A ComputeSetDigest (never re-derived) and commit atomically.
 	members := make([]store.FileMember, 0, total)
-	for i, mem := range plan.Members {
+	for _, mem := range plan.Members {
 		// Optional downloads can be shared by many quants. Adding one must
 		// not change the catalog identity or pass it to an engine as weights.
 		if mem.Role == aliases.RoleCompanion {
 			continue
 		}
+		state := states[mem.RelativePath]
 		members = append(members, store.FileMember{
 			Role:         mem.Role,
 			RelativePath: mem.RelativePath,
-			Size:         states[i].size,
-			SHA256:       states[i].sha256,
+			Size:         state.size,
+			SHA256:       state.sha256,
 		})
 	}
 	setDigest, derr := store.ComputeSetDigest(members)
@@ -767,15 +774,24 @@ func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.M
 	if rerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: read inventory: %w", input, rerr)
 	}
-	if existing, ok := doc.Sets[setDigest]; ok {
-		if existing.BaseDir != set.BaseDir {
-			if err := m.discardDuplicate(doc, set, plan, missing); err != nil {
-				return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: clean up duplicate: %w", input, err)
-			}
+	existing, published := doc.Sets[setDigest]
+	if published && existing.BaseDir != set.BaseDir {
+		if err := m.discardDuplicate(ctx, set, states); err != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: clean up duplicate: %w", input, err)
 		}
 		return existing, nil
 	}
-	emit(PullProgress{Phase: PullPhaseCommitting, MembersDone: done, MembersTotal: total})
+	if !published {
+		emit(PullProgress{Phase: PullPhaseCommitting, MembersDone: done, MembersTotal: total})
+	}
+	// Recheck after parsing, lock waits and progress callbacks, including
+	// repairs of a set already owned by this revision.
+	if err := m.checkPullFiles(ctx, set, states); err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: %w", input, err)
+	}
+	if published {
+		return existing, nil
+	}
 	if uerr := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
 		d.Sets[setDigest] = set
 		return nil

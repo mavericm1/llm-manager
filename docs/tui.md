@@ -210,6 +210,11 @@ In the cluster monitor, press `v` to switch between nodes and models. Select
 a row with the mouse or `j` and `k`. Press Enter for details and Esc to go back.
 The master shows heartbeat age, occupied slots, requests, queues and model
 placement. A worker shows its own state and whether registration succeeded.
+The local node's **ready models** column also shows direct runs started or
+reattached by the TUI. These appear first in the cluster Models view as
+**local (direct)**. They use separate endpoints and leave router slot counts
+and mesh availability unchanged. The corresponding catalog entry can still
+show **unloaded**.
 See [cluster setup](cluster.md) for network and credential requirements.
 
 The serve form includes cluster role, join URL, host, **tri-state port**
@@ -237,6 +242,10 @@ each file exists at its configured location and matches its recorded size.
 It flags unavailable models and keeps their inventory entries. Press Enter
 to inspect the expected paths. Restore the files or correct the storage
 path in Config, then press F5 to recheck.
+
+The **loaded** badge marks a model set with a ready local engine, including
+direct runs and router residents. It follows the model set digest even when
+the engine uses a different alias.
 
 | Key | Action |
 | --- | --- |
