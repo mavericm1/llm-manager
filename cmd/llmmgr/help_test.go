@@ -157,6 +157,7 @@ func TestCLIReference(t *testing.T) {
 		{"quants"},
 		{"list"},
 		{"inspect"},
+		{"verify"},
 		{"rm"},
 		{"ps"},
 		{"tui"},
@@ -227,7 +228,7 @@ func TestOfflineWalkthrough(t *testing.T) {
 			t.Fatalf("unexpected example line %q", line)
 		}
 		switch fields[1] {
-		case "import", "inspect", "list", "rm":
+		case "import", "inspect", "verify", "list", "rm":
 		default:
 			t.Fatalf("unexpected command: %s", line)
 		}

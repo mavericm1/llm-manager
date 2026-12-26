@@ -40,7 +40,7 @@ Environment variables consumed by `llmmgr`:
 ## Top-level commands
 
 `version` · `run` · `serve` · `cluster status` · `search` · `quants` · `pull` · `import` ·
-`list` · `inspect` · `rm` · `ps` · `logs` · `bench` · `optimize` · `engine` ·
+`list` · `inspect` · `verify` · `rm` · `ps` · `logs` · `bench` · `optimize` · `engine` ·
 `catalog` · `profile` · `tui` · `help`
 
 ## Model discovery & acquisition
@@ -121,6 +121,7 @@ entries even for sets reported as `already-present`. Preview aliases with
 - `inspect <query> --json` — full report: members (role, relative_path,
   size, sha256, exists, status), parsed GGUF metadata (architecture, context
   length, quant type, layers), aliases, lease status, base dir.
+- `verify <query> --json` or `verify --all --json` — hash local files offline. Read the per-set results even on exit 1.
 - `rm <query> --yes` — remove a model set (interactive confirmation without
   `--yes`); shared files (e.g. mmproj referenced by another set) are kept.
 - `rm <query> --dry-run --json` — preview aliases, file actions and logical

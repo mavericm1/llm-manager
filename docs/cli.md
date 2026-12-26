@@ -21,6 +21,7 @@ Commands:
   import               Register a local GGUF or safetensors snapshot dir by copy or symlink; --scan bulk-imports a directory tree
   list                 List local model sets
   inspect              Show a resolved model set: members, hashes, metadata, aliases
+  verify               Check local model files against their recorded SHA-256 hashes
   rm                   Remove a model set
   ps                   Show managed instances, workload, engine digest, PID and state
   logs                 Read, prune, or delete engine logs (including the last failed start)
@@ -374,6 +375,16 @@ Usage of list:
 Usage of inspect:
   -json
     print the full inspection report as JSON
+```
+
+### llmmgr verify
+
+```text
+usage: llmmgr verify <query> | --all [--json]
+  -all
+    check every local model set
+  -json
+    print a JSON array of set and member results
 ```
 
 ### llmmgr rm
