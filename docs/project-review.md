@@ -18,14 +18,18 @@ where the time goes between accepting a request and delivering a token.
   The next download fetched the body again. With matching bookkeeping, size
   and expected digest, the transfer now rehashes the staged file locally.
   A chunked response previously wrote a 256 KiB chunk for a 16-byte expected
-  file. The transfer now rejects that write.
+  file. The transfer now rejects that write. On a bad size the next
+  configured mirror starts from byte zero. A digest mismatch stops the
+  transfer. Paused shards wait before verification, including local recovery.
 - **Local storage.** A fresh safetensors copy previously hashed the source
   and then read it again to copy it. GGUF and safetensors now share staging.
   If staging runs out of space, the importer rules out impossible matches
   using file names, roles and sizes. A repeat import verifies the existing
-  copy before attaching aliases. A new set still needs room for all its
-  files. A directory in place of a managed weight now blocks removal before
-  the inventory changes.
+  copy or link before attaching aliases, even when the content is also
+  present under another name or from the Hub. Concurrent imports under four
+  names produced one copy with all four aliases. A new set still needs room
+  for all its files. A directory in place of a managed weight now blocks
+  removal before the inventory changes.
 - **Serving.** A truncated request could reach parsing even when its body
   was shorter than the declared length. The router now fails the read and
   releases the reservation. A managed weight file with changed length is

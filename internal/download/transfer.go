@@ -133,7 +133,7 @@ type transferState struct {
 	bookkeepingPath string
 	urlOverride     string
 	emit            func(ProgressEvent)
-	// gate, when non-nil, blocks between chunk writes while the transfer is
+	// gate, when non-nil, blocks between writes or hash reads when the transfer is
 	// paused in the Tracker (nil when no Tracker is attached).
 	gate    func() error
 	lastErr error
@@ -214,12 +214,16 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 
 	// Record the transfer identity so a later run can resume safely.
 	var bkPath string
-	if req.BookkeepingDir != "" {
+	recordIdentity := func() error {
+		if req.BookkeepingDir == "" {
+			return nil
+		}
 		bkPath = bookkeepingPath(req.BookkeepingDir, dest)
 		bk := bookkeeping{ExpectedSHA256: expectedSHA, ExpectedSize: req.ExpectedSize, DestPath: dest}
-		if err := writeJSONFile(bkPath, bk); err != nil {
-			return Result{}, err
-		}
+		return writeJSONFile(bkPath, bk)
+	}
+	if err := recordIdentity(); err != nil {
+		return Result{}, err
 	}
 
 	ts := &transferState{
@@ -295,6 +299,16 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 			case outcomeDone:
 				return res, nil
 			case outcomeFatal:
+				// A bad size has already discarded this mirror's bytes and
+				// bookkeeping. Start the next pinned URL at zero with the
+				// original trusted identity. A digest mismatch stays fatal.
+				if errors.Is(err, ErrSizeMismatch) && mi+1 < len(req.URLs) {
+					ts.offset, ts.resumedFrom = 0, 0
+					if err := recordIdentity(); err != nil {
+						return Result{}, err
+					}
+					break attemptLoop
+				}
 				return Result{}, err
 			case outcomeRetry:
 				if attempt == c.maxRetries() {
@@ -451,6 +465,13 @@ func (c *Client) attemptOnce(ctx context.Context, ts *transferState, rawURL stri
 // and bookkeeping entry are deleted, DestPath is never touched, and the
 // typed ErrDigestMismatch / ErrSizeMismatch is returned.
 func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Result, outcome, error) {
+	// A complete recovered shard can enter verification without passing
+	// through the HTTP attempt loop, including while its pull is paused.
+	if ts.gate != nil {
+		if err := ts.gate(); err != nil {
+			return Result{}, outcomeFatal, err
+		}
+	}
 	sizeNow := partialSize(ts.partial)
 	progressTotal := ts.req.ExpectedSize
 	if progressTotal <= 0 {
@@ -464,7 +485,7 @@ func verifyAndPromote(ctx context.Context, ts *transferState, rawURL string) (Re
 		TotalBytes:       progressTotal,
 	})
 
-	hash, size, err := hashFileCtx(ctx, ts.partial)
+	hash, size, err := hashFileCtx(ctx, ts.partial, ts.gate)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Result{}, outcomeFatal, ctx.Err()
@@ -677,9 +698,9 @@ func redirectedCrossOrigin(requestedURL string, resp *http.Response) bool {
 }
 
 // hashFileCtx SHA-256 hashes the ENTIRE file at path from byte 0 with a
-// 256 KiB read buffer while checking ctx cancellation between chunks, and
+// 256 KiB read buffer while checking cancellation and pause between chunks, and
 // returns the lowercase hex digest and the exact byte count.
-func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
+func hashFileCtx(ctx context.Context, path string, gate func() error) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
@@ -691,6 +712,11 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", 0, err
+		}
+		if gate != nil {
+			if err := gate(); err != nil {
+				return "", 0, err
+			}
 		}
 		n, rerr := f.Read(buf)
 		if n > 0 {
