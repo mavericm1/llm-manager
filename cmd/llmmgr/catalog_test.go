@@ -289,6 +289,9 @@ func TestCatalogEndpointsUseResolvedBuild(t *testing.T) {
 }
 
 func TestCatalogCheckProvisioningAndRoutes(t *testing.T) {
+	// Both the whole catalog and individual IDs must be checkable offline
+	// even if the environment names an unusable Hub mirror.
+	t.Setenv("HF_ENDPOINT", "unsupported://invalid.example")
 	app := newTestApp(t)
 	check := func(want int, args ...string) []catalogCheck {
 		t.Helper()
