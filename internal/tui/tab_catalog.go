@@ -194,7 +194,7 @@ func (m *Model) toggleCatalogExposedJob(id string) tea.Cmd {
 }
 
 func (m *Model) showModelMismatch(row CatalogRow) tea.Cmd {
-	text := strings.TrimPrefix(row.Status, "Model mismatch · ") + "\n\nEdit the catalog entry to change the model ref or engine policy."
+	text := strings.TrimPrefix(row.Status, "Model mismatch · ") + "\n\nEdit the catalog entry to change the model ref, engine policy or runtime settings."
 	return m.openModal(newViewerModal("Model mismatch — "+row.Model.ID, strings.Join(wrapProseLines(text, m.width-12), "\n"), m.width, m.height))
 }
 

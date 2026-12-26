@@ -485,6 +485,9 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		// ProvisionError is for operators and may include private paths or
 		// process details. Only refer to the already-public catalog ID here.
 		detail := "Check the local engine and weights. For a matching Hub alias, use llmmgr pull " + entry.PublicID + ". For local weights, use llmmgr import."
+		if entry.ModelMismatch {
+			detail = "The model is incompatible with its engine or runtime settings. Run llmmgr catalog check " + entry.PublicID + " on the serving host for details."
+		}
 		route.writeError(rec, http.StatusServiceUnavailable, errTypeServer,
 			"model_unavailable", "model", detail)
 		return

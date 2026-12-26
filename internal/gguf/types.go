@@ -171,6 +171,9 @@ type Info struct {
 	// HasFIM reports explicit, distinct in-vocabulary fill-in-the-middle
 	// token IDs or all three Qwen markers. It is not persisted.
 	HasFIM bool
+	// MissingMTPBlock reports a declared Qwen4 prediction block that is
+	// absent from a complete tensor directory. False includes unknown layouts.
+	MissingMTPBlock bool
 	// IsDecision flags a decision model declaration, even an unknown
 	// decision type. A type declaration alone cannot establish support.
 	IsDecision bool

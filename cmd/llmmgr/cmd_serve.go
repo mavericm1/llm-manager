@@ -528,6 +528,9 @@ func catalogEntryStatus(e router.CatalogEntry) string {
 	if e.Provisioned {
 		return "provisioned"
 	}
+	if e.ModelMismatch {
+		return "model mismatch: " + e.ProvisionError
+	}
 	if e.ProvisionError != "" {
 		return "missing: " + e.ProvisionError
 	}

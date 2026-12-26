@@ -20,11 +20,13 @@ import (
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
@@ -352,6 +354,9 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 	if err := caps.CheckModel(w.Engine.Name, w.ModelSet.Format, w.ModelSet.Metadata.Architecture); err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
+	if err := checkEmbeddedMTP(w); err != nil {
+		return fmt.Errorf("llmmgr: %w", err)
+	}
 	hasMMProj := false
 	for _, m := range w.Members {
 		if m.Role == adapters.RoleMMProj {
@@ -375,6 +380,32 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 	if extAdapter, ok := adapter.(*external.Adapter); ok {
 		if err := extAdapter.ValidateWorkloadStatic(w); err != nil {
 			return fmt.Errorf("llmmgr: %w", err)
+		}
+	}
+	return nil
+}
+
+// An explicit embedded MTP request can abort llama.cpp before readiness
+// when the export kept the prediction metadata but omitted the block.
+func checkEmbeddedMTP(w adapters.Workload) error {
+	if w.Engine.Name != "llama.cpp" || w.Engine.Adapter != llama.AdapterName ||
+		w.ModelSet.Format != "gguf" || w.ModelSet.Metadata.Architecture != "qwen4exp" {
+		return nil
+	}
+	mode, draft, _ := profiles.SplitSpecArgs(w.Options.ExtraArgs)
+	if mode != "draft-mtp" || draft != "" {
+		return nil
+	}
+	for _, member := range w.Members {
+		if member.Role != adapters.RoleWeights {
+			continue
+		}
+		info, err := gguf.ParseFile(member.AbsPath)
+		if err != nil {
+			return fmt.Errorf("check embedded MTP: %w", err)
+		}
+		if info.MissingMTPBlock {
+			return &adapters.ModelMismatchError{Reason: "This Qwen4 GGUF declares an embedded MTP block but contains no tensors for it. Use --spec-type none or choose weights with embedded MTP."}
 		}
 	}
 	return nil

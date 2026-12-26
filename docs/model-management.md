@@ -58,6 +58,9 @@ The manager checks linked files again just before starting an engine.
 This catches changes after catalog startup or between an eviction and
 the next load. Requests to an already running engine do not repeat the
 check. Stop the engine before replacing files it may still have mapped.
+The check covers members of the selected model set. Passing a path in an
+engine argument does not add that file to the set. Use `llmmgr inspect`
+to see which files have recorded checksums.
 
 The disposable cache lives at `<CacheHome>/symlink-verify.json`. Schema 1
 could pair a digest with the identity of a replacement file. Schema 2

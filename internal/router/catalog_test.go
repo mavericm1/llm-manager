@@ -399,6 +399,26 @@ func TestUnprovisionedEntryIs503(t *testing.T) {
 	}
 }
 
+func TestModelMismatchClientGuidance(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:       "incompatible",
+		Workload:       newTestWorkload(t, "incompatible", "incompatible"),
+		ModelMismatch:  true,
+		ProvisionError: "incompatible /private/path/to/worker",
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+	res := postJSON(t, srv, "/v1/chat/completions", chatBody("incompatible", false))
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	msg := decodeError(t, body).Error.Message
+	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(msg, "catalog check incompatible") ||
+		strings.Contains(msg, "/private") || strings.Contains(msg, "pull") || loader.startCount() != 0 {
+		t.Fatalf("unexpected mismatch response: %d %s", res.StatusCode, body)
+	}
+}
+
 func TestEngineStartClientGuidance(t *testing.T) {
 	t.Parallel()
 	for class, hint := range map[adapters.ErrorClass]string{

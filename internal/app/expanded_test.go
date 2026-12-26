@@ -2,9 +2,11 @@ package app
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -14,10 +16,10 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
-func endpointFixture(t *testing.T, fields map[string]any) string {
+func endpointFixture(t *testing.T, fields map[string]any, tensors ...string) string {
 	t.Helper()
 	data := binary.LittleEndian.AppendUint32([]byte("GGUF"), 3)
-	data = binary.LittleEndian.AppendUint64(data, 1)
+	data = binary.LittleEndian.AppendUint64(data, uint64(max(1, len(tensors))))
 	data = binary.LittleEndian.AppendUint64(data, uint64(len(fields)))
 	add := func(s string) {
 		data = binary.LittleEndian.AppendUint64(data, uint64(len(s)))
@@ -50,11 +52,58 @@ func endpointFixture(t *testing.T, fields map[string]any) string {
 			t.Fatalf("unsupported fixture field %s", k)
 		}
 	}
+	for i, name := range tensors {
+		add(name)
+		data = binary.LittleEndian.AppendUint32(data, 1) // dimensions
+		data = binary.LittleEndian.AppendUint64(data, 8)
+		data = binary.LittleEndian.AppendUint32(data, 0) // F32
+		data = binary.LittleEndian.AppendUint64(data, uint64(i)*32)
+	}
 	path := filepath.Join(t.TempDir(), "model.gguf")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestEmbeddedMTPRequiresPredictionBlock(t *testing.T) {
+	svc, _, set := newTestExternalService(t)
+	set.Metadata.Architecture = "qwen4exp"
+	fields := map[string]any{
+		"general.architecture":          "qwen4exp",
+		"qwen4exp.block_count":          uint32(41),
+		"qwen4exp.nextn_predict_layers": uint32(1),
+	}
+	base := "blk.39.attn_norm.weight"
+	stripped := endpointFixture(t, fields, base)
+	complete := endpointFixture(t, fields, base, "blk.40.nextn.eh_proj.weight")
+	w := adapters.Workload{
+		Engine:   adapters.EngineRef{Name: "llama.cpp", Adapter: llama.AdapterName, AdapterVersion: 1, Origin: adapters.OriginRegistry},
+		ModelSet: set,
+		Members:  []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: stripped}},
+	}
+	w.Options.ExtraArgs = []string{"--spec-type", "draft-mtp", "--spec-draft-n-max", "2"}
+	var mismatch *adapters.ModelMismatchError
+	if err := svc.validateWorkloadCapabilities(w); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "--spec-type none") {
+		t.Fatalf("expected an actionable embedded MTP mismatch, got %v", err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		args       []string
+	}{
+		{"no speculation flags", stripped, nil},
+		{"disabled", stripped, []string{"--spec-type", "none"}},
+		{"separate draft", stripped, []string{"--spec-type=draft-mtp", "-md", complete}},
+		{"prediction block present", complete, []string{"--spec-type=draft-mtp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w.Members[0].AbsPath = tc.path
+			w.Options.ExtraArgs = tc.args
+			if err := svc.validateWorkloadCapabilities(w); err != nil {
+				t.Fatalf("unexpected rejection for %q: %v", tc.args, err)
+			}
+		})
+	}
 }
 
 func TestExtendedCatalogCapabilities(t *testing.T) {

@@ -259,6 +259,9 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		if errors.As(err, &mismatch) {
 			entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason))
 			entry.ModelMismatch = true
+			// A peer may have a usable engine or different settings, but
+			// its weights still need to match the requested model.
+			entry.Workload.ModelSet = set
 			return entry
 		}
 		var noFit *resolver.NoFitError
@@ -280,6 +283,9 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 			if match != nil {
 				entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason))
 				entry.ModelMismatch = match.ModelMismatch
+				if entry.ModelMismatch {
+					entry.Workload.ModelSet = set
+				}
 				return entry
 			}
 		}

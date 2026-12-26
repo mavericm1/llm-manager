@@ -218,6 +218,14 @@ func TestCatalogWarnsOnKnownModelMismatch(t *testing.T) {
 	if err != nil || doc.Models["tiny-api"].EnginePolicy != "test-engine" {
 		t.Fatalf("mismatched entry lost: %v", err)
 	}
+	rows, _, err := app.workloads().BuildServeCatalog(t.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("resolve mismatched catalog: %v", err)
+	}
+	entry := rows[0].Entry
+	if entry.Workload.ModelSet.SetDigest == "" || !strings.HasPrefix(catalogEntryStatus(entry), "model mismatch") {
+		t.Fatalf("expected a mismatch with a known model identity, got %q", catalogEntryStatus(entry))
+	}
 }
 
 func TestCatalogEndpointsUseResolvedBuild(t *testing.T) {
