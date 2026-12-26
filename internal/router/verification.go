@@ -47,11 +47,6 @@ func (rt *Router) VerifyPending(resolve func(context.Context, string) CatalogEnt
 				entry.Verifying = false
 				entry.ProvisionError = "invalid catalog verification result"
 			}
-			// The backend wasn't known when the startup ledger was built.
-			// Without a capacity measurement, use exclusive admission.
-			if entry.Provisioned && rt.sched.ledger != nil && !rt.sched.ledgerTracksBackend(entry.Workload.Engine.Backend) {
-				entry.ExclusiveAll = true
-			}
 			if beforePublish != nil {
 				beforePublish(entry)
 			}

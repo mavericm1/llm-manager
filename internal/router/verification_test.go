@@ -82,6 +82,35 @@ func TestPendingCatalogAvailability(t *testing.T) {
 	}
 }
 
+func TestVerifiedGPUWithoutVRAMSurvivesWarmReload(t *testing.T) {
+	for _, backend := range []string{"vulkan", "sycl", "rocm"} {
+		t.Run(backend, func(t *testing.T) {
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			cfg := Config{MaxLoaded: 2, Ledger: mustNewLedger(t, testHostRAM(16*testGib))}
+			entry := ledgerEntry(t, ledgerWorkload(t, "late", backend, testGib), nil)
+			rt, srv := testRouter(t, cfg, loader, pendingEntry(t, "late"))
+			rt.VerifyPending(func(context.Context, string) CatalogEntry { return entry }, nil)
+			waitVerification(t, rt)
+			if _, ok := rt.localState(rt.catalog.List()).Models["late"]; !ok {
+				t.Fatal("verified model missing from offers")
+			}
+			if err := rt.ReloadCatalog(entry); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := rt.localState(rt.catalog.List()).Models["late"]; !ok {
+				t.Fatal("warm reload dropped the verified model from offers")
+			}
+			clusterChat(t, srv, "late", http.StatusOK)
+			rt.sched.mu.Lock()
+			exclusive := rt.sched.hasExclusiveSlotLocked()
+			rt.sched.mu.Unlock()
+			if !exclusive {
+				t.Fatal("unmeasured GPU must run alone with the ledger enabled")
+			}
+		})
+	}
+}
+
 func TestPendingCatalogCannotUndoReload(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	original := provisionedEntry(t, "changed")

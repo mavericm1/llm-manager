@@ -508,6 +508,13 @@ func fitsWithEvictionsLocked(
 	return true
 }
 
+// tracksKind avoids copying the device inventory for every placement hint.
+func (l *ResourceLedger) tracksKind(kind DeviceKind) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return hasDeviceKind(l.devices, kind)
+}
+
 // Snapshot returns a deep copy of the current per-device inventory in
 // deterministic insertion order (observability / tests).
 func (l *ResourceLedger) Snapshot() []DeviceCapacity {
