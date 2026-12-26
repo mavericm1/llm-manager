@@ -422,6 +422,9 @@ func (s *importStage) materialize(ctx context.Context, base string) error {
 		if fi.Mode()&os.ModeSymlink == 0 {
 			return fmt.Errorf("managed link %s was replaced during import", dest)
 		}
+		if target, err := os.Readlink(dest); err != nil || target != mem.SymlinkTarget {
+			return fmt.Errorf("%w: managed link %s changed during import", ErrSymlinkTargetChanged, dest)
+		}
 		s.created[mem.RelativePath] = fi
 	}
 	for dir := range dirs {
@@ -542,31 +545,35 @@ func (m *Manager) rollbackImport(ctx context.Context, set store.ModelSet, create
 	}
 	refs := otherMemberRefs(doc, set)
 	var roots []string
+	var failures []error
 	for rel, original := range created {
 		if refs[rel] > 0 {
 			continue
 		}
 		path, err := managedMemberPath(base, rel)
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		current, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		if !os.SameFile(original, current) {
 			continue
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		roots = append(roots, filepath.Dir(path))
 	}
 	m.pruneEmptyDirs(roots)
-	return nil
+	return errors.Join(failures...)
 }
 
 // fsyncDir fsyncs an open directory handle so a rename is durable.
