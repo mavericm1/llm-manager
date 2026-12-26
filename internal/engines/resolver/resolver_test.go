@@ -892,3 +892,23 @@ func TestVulkanMissingToolDiagnostic(t *testing.T) {
 		t.Fatalf("failed probe: %q, ok=%t", note, ok)
 	}
 }
+
+func TestVulkanProbeFailureDiagnostics(t *testing.T) {
+	for failure, want := range map[hwdetect.VulkanProbeFailure]string{
+		hwdetect.VulkanProbeTimeout:  "vulkaninfo --summary timed out",
+		hwdetect.VulkanProbeCanceled: "vulkaninfo --summary was canceled",
+		hwdetect.VulkanProbeFailed:   "vulkaninfo --summary failed",
+		"":                           "no vulkaninfo result",
+	} {
+		host := baseSnapshot()
+		host.Vulkan = hwdetect.VulkanInfo{
+			Confidence:   hwdetect.ConfidenceUnknown,
+			ProbeFailure: failure,
+			Notes:        []string{"private command stderr"},
+		}
+		note, ok := checkVulkanBackend(store.RegistryArtifact{}, host)
+		if ok || !strings.Contains(note, want) || strings.Contains(note, "private") {
+			t.Errorf("%q: got %q, ok=%t", failure, note, ok)
+		}
+	}
+}

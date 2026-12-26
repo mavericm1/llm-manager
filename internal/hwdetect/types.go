@@ -235,10 +235,21 @@ type VulkanDevice struct {
 	DriverInfo string `json:"driver_info"`
 }
 
+// VulkanProbeFailure classifies errors from a vulkaninfo invocation without
+// exposing command output in catalog diagnostics.
+type VulkanProbeFailure string
+
+const (
+	VulkanProbeTimeout  VulkanProbeFailure = "timeout"
+	VulkanProbeCanceled VulkanProbeFailure = "canceled"
+	VulkanProbeFailed   VulkanProbeFailure = "failed"
+)
+
 // VulkanInfo is the Vulkan loader / device capability section.
 type VulkanInfo struct {
 	// ToolMissing distinguishes PATH problems from a failed device probe.
-	ToolMissing bool `json:"tool_missing,omitempty"`
+	ToolMissing  bool               `json:"tool_missing,omitempty"`
+	ProbeFailure VulkanProbeFailure `json:"probe_failure,omitempty"`
 	// Available reports verified Vulkan device availability. It is false
 	// both for verified absence (vulkaninfo ran cleanly, no devices) and
 	// for unknown capability — check Confidence to distinguish.
@@ -254,6 +265,23 @@ type VulkanInfo struct {
 	Devices []VulkanDevice `json:"devices"`
 	// Notes records probe caveats and fallbacks.
 	Notes []string `json:"notes,omitempty"`
+}
+
+// UnverifiedReason describes an inconclusive probe without repeating stderr.
+func (v VulkanInfo) UnverifiedReason() string {
+	if v.ToolMissing {
+		return "vulkaninfo not found on PATH"
+	}
+	switch v.ProbeFailure {
+	case VulkanProbeTimeout:
+		return "vulkaninfo --summary timed out"
+	case VulkanProbeCanceled:
+		return "vulkaninfo --summary was canceled"
+	case VulkanProbeFailed:
+		return "vulkaninfo --summary failed"
+	default:
+		return "no vulkaninfo result"
+	}
 }
 
 func (v VulkanInfo) clone() VulkanInfo {

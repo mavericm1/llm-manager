@@ -12,11 +12,12 @@ import (
 	"time"
 )
 
-// DefaultProbeTimeout is the strict per-probe deadline for external tools
-// (nvidia-smi, vulkaninfo, ldd, the dynamic loader). ARCHITECTURE.md §8:
-// these probes can cost 150–300 ms or more, so they must never run
-// unbounded.
+// DefaultProbeTimeout bounds external tools such as nvidia-smi and ldd.
 const DefaultProbeTimeout = 1500 * time.Millisecond
+
+// DefaultVulkanProbeTimeout allows for driver enumeration that serializes
+// across concurrent vulkaninfo processes, even on a healthy GPU.
+const DefaultVulkanProbeTimeout = 5 * time.Second
 
 // Bounded-output guards: probe output is external data and must not be
 // allowed to grow the snapshot without limit (ARCHITECTURE.md §8: bounded
@@ -63,6 +64,11 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			stderr = exitErr.Stderr
+		}
+		// CommandContext can report only "signal: killed" when its own
+		// deadline expires. Make the actual cause visible to the probes.
+		if cause := ctx.Err(); cause != nil {
+			err = cause
 		}
 		return stdout, stderr, err
 	}
@@ -274,9 +280,14 @@ func ProbeVulkan(ctx context.Context, runner CommandRunner, stat StatFunc) Vulka
 		case errors.Is(err, exec.ErrNotFound):
 			info.ToolMissing = true
 			info.Notes = append(info.Notes, "vulkaninfo not found: Vulkan device capability unknown (a missing tool does not prove absent hardware)")
-		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), ctx.Err() != nil:
-			info.Notes = append(info.Notes, fmt.Sprintf("vulkaninfo probe deadline exceeded: %v", err))
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+			info.ProbeFailure = VulkanProbeTimeout
+			info.Notes = append(info.Notes, "vulkaninfo probe deadline exceeded")
+		case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+			info.ProbeFailure = VulkanProbeCanceled
+			info.Notes = append(info.Notes, "vulkaninfo probe canceled")
 		default:
+			info.ProbeFailure = VulkanProbeFailed
 			info.Notes = append(info.Notes, fmt.Sprintf("vulkaninfo failed: %v: %s", err, truncateNote(string(stderr))))
 		}
 		return info

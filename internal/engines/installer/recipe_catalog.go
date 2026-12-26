@@ -589,7 +589,7 @@ func EvaluateRecipeCompatibility(entry RecipeEntry, host hwdetect.Snapshot) (com
 		}
 	case "vulkan":
 		if host.Vulkan.Confidence != hwdetect.ConfidenceVerified {
-			return false, "Vulkan capability unverified (vulkaninfo missing, failed or timed out)"
+			return false, "Vulkan capability unverified (" + host.Vulkan.UnverifiedReason() + ")"
 		}
 		if !host.Vulkan.Available || len(host.Vulkan.Devices) == 0 {
 			return false, "no verified Vulkan device available"

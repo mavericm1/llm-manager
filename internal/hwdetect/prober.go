@@ -26,8 +26,8 @@ const (
 //
 //   - CacheTTL: DefaultCacheTTL (10s). A negative CacheTTL disables cache
 //     reads (every Detect re-probes).
-//   - ProbeTimeout: DefaultProbeTimeout (1500 ms), applied by the default
-//     ExecRunner to every external probe.
+//   - ProbeTimeout: DefaultProbeTimeout (1500 ms), except vulkaninfo
+//     (DefaultVulkanProbeTimeout, 5s).
 //   - Clock: time.Now.
 //   - ReadFile: os.ReadFile.
 //   - Runner: ExecRunner{Timeout: ProbeTimeout}.
@@ -41,8 +41,7 @@ type Prober struct {
 	// CacheTTL is the cache lifetime of a snapshot (default 10s;
 	// negative disables caching).
 	CacheTTL time.Duration
-	// ProbeTimeout is the strict per-probe deadline of the default
-	// command runner (default 1500 ms).
+	// ProbeTimeout, when positive, overrides all default tool deadlines.
 	ProbeTimeout time.Duration
 	// Clock supplies the current time (default time.Now); tests inject a
 	// fake clock to exercise TTL expiry deterministically.
@@ -150,7 +149,7 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 	wg.Add(5)
 	go func() { defer wg.Done(); snap.Glibc = ProbeGlibc(ctx, runner) }()
 	go func() { defer wg.Done(); snap.CUDA = ProbeCUDA(ctx, runner) }()
-	go func() { defer wg.Done(); snap.Vulkan = ProbeVulkan(ctx, runner, stat) }()
+	go func() { defer wg.Done(); snap.Vulkan = ProbeVulkan(ctx, p.vulkanRunner(), stat) }()
 	go func() { defer wg.Done(); snap.SYCL = ProbeSYCL(ctx, runner, stat) }()
 	go func() { defer wg.Done(); snap.ROCM = ProbeROCm(ctx, runner, stat) }()
 	wg.Wait()
@@ -187,6 +186,13 @@ func (p *Prober) commandRunner() CommandRunner {
 		return p.Runner
 	}
 	return ExecRunner{Timeout: p.probeTimeout()}
+}
+
+func (p *Prober) vulkanRunner() CommandRunner {
+	if p.Runner != nil || p.ProbeTimeout > 0 {
+		return p.commandRunner()
+	}
+	return ExecRunner{Timeout: DefaultVulkanProbeTimeout}
 }
 
 func (p *Prober) cacheTTL() time.Duration {
