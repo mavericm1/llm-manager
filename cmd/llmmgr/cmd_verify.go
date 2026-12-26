@@ -65,6 +65,9 @@ func verifyCommand(app *App, args []string) int {
 		}
 		for _, member := range report.Members {
 			_, _ = fmt.Fprintf(app.Stdout, "  %-16s %s\n", member.Status, member.RelativePath)
+			if member.DefaultLink {
+				_, _ = fmt.Fprintln(app.Stdout, "    Import link found in the default data directory outside paths.models_dir.")
+			}
 		}
 	}
 	if *asJSON {

@@ -18,6 +18,7 @@ type Verification struct {
 }
 
 type MemberVerification struct {
+	DefaultLink    bool   `json:"default_link,omitempty"`
 	RelativePath   string `json:"relative_path"`
 	Status         string `json:"status"`
 	ExpectedSize   int64  `json:"expected_size"`
@@ -45,7 +46,7 @@ func (m *Manager) Verify(ctx context.Context, set store.ModelSet) (Verification,
 		if baseErr != nil {
 			row.Status = "invalid_path"
 		} else {
-			row.Status = verifyMember(ctx, base, set.Origin, mem, &row)
+			row.Status = m.verifyMember(ctx, base, set, mem, &row)
 		}
 		if err := ctx.Err(); err != nil {
 			return Verification{}, err
@@ -58,21 +59,25 @@ func (m *Manager) Verify(ctx context.Context, set store.ModelSet) (Verification,
 	return report, nil
 }
 
-func verifyMember(ctx context.Context, base, origin string, mem store.FileMember, row *MemberVerification) string {
+func (m *Manager) verifyMember(ctx context.Context, base string, set store.ModelSet, mem store.FileMember, row *MemberVerification) string {
 	path, err := managedMemberPath(base, mem.RelativePath)
 	if err != nil {
 		return "invalid_path"
 	}
 	fi, err := os.Lstat(path)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) && m.hasDefaultLink(set, mem) {
+		row.DefaultLink = true
+	} else if err != nil {
 		return verificationReadStatus(err)
 	}
-	if origin == store.OriginImportSymlink {
-		target, err := os.Readlink(path)
-		if err != nil || !filepath.IsAbs(target) || target != mem.SymlinkTarget {
-			return "link_mismatch"
+	if set.Origin == store.OriginImportSymlink {
+		if !row.DefaultLink {
+			target, err := os.Readlink(path)
+			if err != nil || !filepath.IsAbs(target) || target != mem.SymlinkTarget {
+				return "link_mismatch"
+			}
 		}
-		path = target
+		path = mem.SymlinkTarget
 		// A discovered split GGUF sibling may itself be a symlink.
 		// Follow the recorded target just as launch validation does.
 		fi, err = os.Stat(path)

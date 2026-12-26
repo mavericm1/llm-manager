@@ -54,6 +54,12 @@ Verification reads every correctly sized regular file, including external
 targets of managed links. Large libraries can take time. Ctrl+C cancels the
 check. It never downloads, repairs or launches anything.
 
+If an imported link is missing after changing `paths.models_dir`, verification
+also checks the original `<data>/models` location. Only a link to the exact
+recorded target qualifies. The report marks it with `default_link: true`
+and still checks the target size and SHA-256. An existing entry in the
+configured directory always takes precedence.
+
 The JSON array contains a set digest, an `ok` flag and per-member results.
 Exit 0 means every check passed (including an empty array for an empty
 library). Exit 1 means a failed check or runtime error. Exit 2 means invalid
