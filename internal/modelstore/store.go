@@ -156,12 +156,38 @@ func (m *Manager) baseDirFor(set store.ModelSet) (string, error) {
 		return "", fmt.Errorf("modelstore: set %q has base_dir %q outside the models directory", set.SetDigest, set.BaseDir)
 	}
 	modelsDir := m.paths.ModelsDir()
-	abs := filepath.Join(modelsDir, rel)
-	abs, err := config.EnsureWithinRoot(modelsDir, abs)
+	abs, err := managedDirectory(modelsDir, rel)
 	if err != nil {
 		return "", fmt.Errorf("modelstore: set %q base_dir %q: %w", set.SetDigest, set.BaseDir, err)
 	}
 	return abs, nil
+}
+
+// managedDirectory allows a configured storage root to be a symlink, but
+// inventory paths below it must have a unique physical directory. Even a
+// link within the root could redirect removal to a different revision.
+func managedDirectory(root, rel string) (string, error) {
+	dir := root
+	if rel == "" || rel == "." {
+		return dir, nil
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if err := config.ValidateSegment(part); err != nil {
+			return "", fmt.Errorf("%w: %w", config.ErrPathEscape, err)
+		}
+		dir = filepath.Join(dir, part)
+		fi, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("modelstore: check directory %q: %w", dir, err)
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%w: expected managed directory at %q", config.ErrPathEscape, dir)
+		}
+	}
+	return dir, nil
 }
 
 // hashFileCtx SHA-256 hashes the ENTIRE regular file at path with a 256 KiB

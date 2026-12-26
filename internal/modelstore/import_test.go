@@ -393,3 +393,19 @@ func TestReimportAliases(t *testing.T) {
 		t.Fatalf("alias conflict: %v", err)
 	}
 }
+
+func TestImportRejectsDuplicateDestination(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	src := filepath.Join(t.TempDir(), "weights.gguf")
+	if err := os.WriteFile(src, readFixture(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, copyFiles := range []bool{true, false} {
+		if _, err := ms.Import(t.Context(), src, ImportOptions{Copy: copyFiles, MMProjPath: src}); err == nil || !strings.Contains(err.Error(), "duplicate member destination") {
+			t.Fatalf("duplicate: %v", err)
+		}
+	}
+	if sets, err := ms.List(t.Context()); err != nil || len(sets) != 0 {
+		t.Fatalf("published duplicate: %v %v", sets, err)
+	}
+}

@@ -361,3 +361,29 @@ func TestRemoveValidatesNestedMemberBeforeUpdatingInventory(t *testing.T) {
 		t.Fatalf("relocated member changed: %v", err)
 	}
 }
+
+func TestRemoveRejectsRedirectToAnotherManagedSet(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	a := importLocalGGUF(t, ms, "first", "F32", readFixture(t))
+	b := importLocalGGUF(t, ms, "second", "F32", buildSyntheticGGUF(t, "llama", 0, nil))
+	first, err := ms.baseDirFor(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ms.baseDirFor(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(first, first+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.Remove(t.Context(), a.SetDigest); !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("redirected removal: %v", err)
+	}
+	if _, err := ms.ResolveMembers(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+}

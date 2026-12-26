@@ -464,6 +464,20 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 	}
 	defer lock.Unlock()
 
+	// Recheck directory identities under the lock after metadata probes.
+	base, err := managedDirectory(m.paths.ModelsDir(), filepath.Join(plan.Org, plan.Repo, plan.ResolvedCommit))
+	if err != nil {
+		return store.ModelSet{}, err
+	}
+	for i, mem := range plan.Members {
+		dest, err := managedMemberPath(base, mem.RelativePath)
+		if err != nil {
+			return store.ModelSet{}, err
+		}
+		if dest != dests[i] {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: destination changed for %q", input, mem.RelativePath)
+		}
+	}
 	total := len(plan.Members)
 
 	// Step 3: check existing files on disk — idempotent re-pull AND
@@ -768,7 +782,15 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 		return store.ModelSet{}, false, nil
 	}
 	for _, mem := range match.Members {
-		sha, size, herr := hashFileCtx(ctx, filepath.Join(absBase, mem.RelativePath))
+		path, err := config.SafeJoin(absBase, strings.Split(mem.RelativePath, "/")...)
+		if err != nil {
+			return store.ModelSet{}, false, err
+		}
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != mem.Size {
+			return store.ModelSet{}, false, nil
+		}
+		sha, size, herr := hashFileCtx(ctx, path)
 		if ctx.Err() != nil {
 			return store.ModelSet{}, false, ctx.Err()
 		}

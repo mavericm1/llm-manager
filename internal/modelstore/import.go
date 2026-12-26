@@ -15,7 +15,7 @@ import (
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
-	"github.com/mavericm1/llm-manager/internal/config"
+
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -249,9 +249,10 @@ func (m *Manager) Import(ctx context.Context, srcPath string, opts ImportOptions
 // source once, hashing while staging on the destination filesystem. Numeric
 // staging names keep nested snapshot paths out of the temporary directory.
 type importStage struct {
-	dir     string
-	origin  string
-	members []store.FileMember
+	dir          string
+	origin       string
+	members      []store.FileMember
+	destinations map[string]bool
 }
 
 func (m *Manager) newImportStage(copyFiles bool) (*importStage, error) {
@@ -280,6 +281,13 @@ func (s *importStage) stagedPath(i int) string {
 }
 
 func (s *importStage) add(ctx context.Context, role, rel, src string) error {
+	if s.destinations == nil {
+		s.destinations = make(map[string]bool)
+	}
+	if s.destinations[rel] {
+		return fmt.Errorf("duplicate member destination %q", rel)
+	}
+	s.destinations[rel] = true
 	mem := store.FileMember{Role: role, RelativePath: rel}
 	var err error
 	if s.origin == store.OriginImportCopy {
@@ -302,12 +310,12 @@ func (s *importStage) materialize(ctx context.Context, base string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		dest := filepath.Join(base, filepath.FromSlash(mem.RelativePath))
+		dest, err := managedMemberPath(base, mem.RelativePath)
+		if err != nil {
+			return err
+		}
 		dir := filepath.Dir(dest)
 		if !dirs[dir] {
-			if _, err := config.EnsureWithinRoot(base, dir); err != nil {
-				return err
-			}
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return fmt.Errorf("create %q: %w", dir, err)
 			}

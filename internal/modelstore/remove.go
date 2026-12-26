@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -34,14 +35,15 @@ type RemoveResult struct {
 // managedMemberPath validates the parent before any unlink. The final
 // component may itself be a managed import link pointing outside the store.
 func managedMemberPath(base, rel string) (string, error) {
-	if !fs.ValidPath(rel) || rel == "." {
+	if !fs.ValidPath(rel) || rel == "." || strings.ContainsAny(rel, "\\\x00") || strings.IndexFunc(rel, unicode.IsControl) >= 0 {
 		return "", fmt.Errorf("%w: invalid member path %q", config.ErrPathEscape, rel)
 	}
-	path := filepath.Join(base, filepath.FromSlash(rel))
-	if _, err := config.EnsureWithinRoot(base, filepath.Dir(path)); err != nil {
+	dir, err := managedDirectory(base, filepath.Dir(rel))
+	if err != nil {
 		return "", err
 	}
-	return path, nil
+	// Local GGUF imports preserve spaces in their original basename.
+	return filepath.Join(dir, filepath.Base(rel)), nil
 }
 
 // Remove deletes a model set lease-safely and shared-member-safely

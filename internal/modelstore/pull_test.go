@@ -705,3 +705,26 @@ func TestPreviewPullReusesPinnedTree(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedReuseRejectsRedirectedMember(t *testing.T) {
+	hub, srv := newMockHub(t)
+	hub.addFile("model.gguf", readFixture(t))
+	ms, _ := newTestManager(t, srv.URL, nil)
+	ref := "hf:TestOrg/Pinned@" + hub.commit
+	set := mustPull(t, ms, ref, PullOptions{})
+	base, err := ms.baseDirFor(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(base, set.Members[0].RelativePath)
+	moved := filepath.Join(t.TempDir(), "moved.gguf")
+	if err := os.Rename(src, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, src); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := ms.reusePinnedSet(t.Context(), ref, PullOptions{}); ok || !errors.Is(err, config.ErrPathEscape) {
+		t.Fatalf("reuse=%v err=%v", ok, err)
+	}
+}
