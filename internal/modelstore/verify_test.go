@@ -134,3 +134,38 @@ func TestVerifyBeforeModelsDirOverride(t *testing.T) {
 	}
 	check("missing")
 }
+
+func TestVerifyUnreadablePreservesActualSize(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read chmod 000 files")
+	}
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "unreadable", "F32", readFixture(t))
+	base, err := ms.baseDirFor(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(base, set.Members[0].RelativePath)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+
+	report, err := ms.Verify(t.Context(), set)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if report.OK || len(report.Members) != 1 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	got := report.Members[0]
+	if got.Status != "unreadable" {
+		t.Fatalf("status = %q, want unreadable", got.Status)
+	}
+	if got.ActualSize == nil || *got.ActualSize != set.Members[0].Size {
+		t.Fatalf("ActualSize = %v, want %d", got.ActualSize, set.Members[0].Size)
+	}
+	if got.ActualSHA256 != "" {
+		t.Fatalf("ActualSHA256 = %q, want empty on unreadable file", got.ActualSHA256)
+	}
+}

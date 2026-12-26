@@ -7,8 +7,17 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
+
+type offlineCatalogBackend struct {
+	*App
+}
+
+func (b offlineCatalogBackend) ModelManager() (*modelstore.Manager, error) {
+	return modelstore.NewManager(b.Paths, b.Stores(), nil, nil), nil
+}
 
 // Only export operator diagnostics. A resolved workload can contain local
 // paths, engine arguments and environment overrides.
@@ -61,6 +70,7 @@ func catalogCheckCommand(app *App, args []string) int {
 	ctx, cancel := app.commandContext()
 	defer cancel()
 	svc := app.workloads()
+	svc.Backend = offlineCatalogBackend{app}
 	svc.ProfileWarning = func(w string) { svc.Warn("warning: %s", w) }
 	rows := []catalogCheck{}
 	if id == "" {

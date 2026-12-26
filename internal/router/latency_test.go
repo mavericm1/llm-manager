@@ -199,6 +199,7 @@ func TestStreamOutcomeBoundaries(t *testing.T) {
 		{"large", "data: " + large + "\n\ndata: [DONE]\n\n", false},
 		{"recover", "data: " + large + "\n\ndata: {\"error\":{}}\n\n", true},
 		{"named large", "event: error\ndata: " + large + "\n\n", true},
+		{"large event override", "event: error\nevent: " + large + "\ndata: {}\n\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var s streamOutcome

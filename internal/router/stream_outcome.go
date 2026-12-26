@@ -39,6 +39,8 @@ func (s *streamOutcome) observe(p []byte) {
 			if bytes.HasPrefix(s.line, []byte("data:")) {
 				s.hasData = true
 				s.skipData = true
+			} else if bytes.HasPrefix(s.line, []byte("event:")) {
+				s.errorEvent = false
 			}
 			s.skipLine = false
 		} else {

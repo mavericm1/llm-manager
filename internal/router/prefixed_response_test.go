@@ -606,6 +606,69 @@ func TestClusterPrefixedWebUIModels(t *testing.T) {
 	}
 }
 
+func TestPrefixedWebUILargeResponse(t *testing.T) {
+	t.Parallel()
+	const pubID = "gpu-12345678/org/image"
+	// Exceeds defaultMaxPrefixedJSONBytes (4 MiB) while staying well under the
+	// 64 MiB WebUI response budget used by scrubSDResponse.
+	bigImage := strings.Repeat("A", defaultMaxPrefixedJSONBytes+1024)
+	payload := fmt.Sprintf(`{"images":["%s"],"parameters":{"model":"org/image","prompt":"big"},"info":"{}"}`, bigImage)
+	resp := &http.Response{
+		StatusCode:    http.StatusOK,
+		Header:        http.Header{"Content-Type": {"application/json"}},
+		ContentLength: int64(len(payload)),
+		Body:          io.NopCloser(strings.NewReader(payload)),
+	}
+	if err := rewritePrefixedResponse(inferenceRoute{path: "/sdapi/v1/txt2img", api: Txt2Img}, resp, pubID); err != nil {
+		t.Fatalf("rewritePrefixedResponse: %v", err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte(fmt.Sprintf(`"parameters":{"model":%q,"prompt":"big"}`, pubID))) {
+		t.Fatalf("large WebUI response did not rewrite parameters.model (len=%d)", len(got))
+	}
+}
+
+func TestLocalAliasSharedWebUIRewritesModel(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"images":["%s"],"parameters":{"model":"sd-primary","prompt":"cat"},"info":"{\"prompt\":\"cat\",\"model_path\":\"/secret/model.safetensors\"}"}`, sdTestPNG)
+	}))
+	defer upstream.Close()
+
+	primary := nativeEntry(t, "sd-primary", Txt2Img|Img2Img)
+	alias := primary
+	alias.PublicID, alias.Workload.PublicModelID = "sd-alias", "sd-alias"
+	if primary.Workload.ResidencyKey() != alias.Workload.ResidencyKey() {
+		t.Fatal("test setup requires shared ResidencyKey across primary and alias")
+	}
+
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	_, srv := testRouter(t, Config{}, nativeLoader{loader, upstream.URL}, primary, alias)
+
+	code, _ := nativePost(t, srv, "/sdapi/v1/txt2img", `{"model":"sd-primary","prompt":"cat"}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("primary status = %d", code)
+	}
+	code, raw := nativePost(t, srv, "/sdapi/v1/txt2img", `{"model":"sd-alias","prompt":"cat"}`, nil)
+	if code != http.StatusOK {
+		t.Fatalf("alias status = %d body=%s", code, raw)
+	}
+	if strings.Contains(raw, "/secret/model.safetensors") {
+		t.Fatalf("SD response was not scrubbed: %s", raw)
+	}
+	var out struct {
+		Parameters struct {
+			Model string `json:"model"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out.Parameters.Model != "sd-alias" {
+		t.Fatalf("alias parameters.model = %q, want sd-alias (err=%v raw=%s)", out.Parameters.Model, err, raw)
+	}
+}
+
 func TestClusterPrefixedResponseUntouchedCases(t *testing.T) {
 	const rawModel = "upstream-raw-id"
 	binaryPayload := append([]byte{0x52, 0x49, 0x46, 0x46, 0x00, 0xff}, []byte(`{"model":"org/model"}`)...)

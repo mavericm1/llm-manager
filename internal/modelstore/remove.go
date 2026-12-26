@@ -237,25 +237,31 @@ func (m *Manager) Remove(ctx context.Context, query string) (RemoveResult, error
 	//    files. Import-symlink members: unlink ONLY the managed symlink.
 	result := RemoveResult{Set: removedSet}
 	pruneRoots := []string{absBase}
+	seen := make(map[string]bool, len(removedSet.Members))
 	for _, mem := range removedSet.Members {
+		if seen[mem.RelativePath] {
+			continue
+		}
+		seen[mem.RelativePath] = true
+		path := filepath.Join(absBase, mem.RelativePath)
 		if refCounts[mem.RelativePath] > 0 {
-			// Still referenced by another published set: keep the file.
-			result.KeptSharedFiles = append(result.KeptSharedFiles, filepath.Join(absBase, mem.RelativePath))
+			// Still referenced by another published set: keep the file if present.
+			if _, lerr := os.Lstat(path); lerr == nil {
+				result.KeptSharedFiles = append(result.KeptSharedFiles, path)
+			}
 			continue
 		}
 		if removedSet.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
 			// Never delete the external target — only the managed link.
-			linkPath := filepath.Join(absBase, mem.RelativePath)
-			if fi, lerr := os.Lstat(linkPath); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-				if rerr := os.Remove(linkPath); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, linkPath, rerr)
+			if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+					return result, fmt.Errorf("modelstore: remove %q: unlink managed symlink %s: %w", query, path, rerr)
 				}
-				result.RemovedFiles = append(result.RemovedFiles, linkPath)
-				pruneRoots = append(pruneRoots, filepath.Dir(linkPath))
+				result.RemovedFiles = append(result.RemovedFiles, path)
+				pruneRoots = append(pruneRoots, filepath.Dir(path))
 			}
 			continue
 		}
-		path := filepath.Join(absBase, mem.RelativePath)
 		rerr := os.Remove(path)
 		if rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			return result, fmt.Errorf("modelstore: remove %q: delete %s: %w", query, path, rerr)
