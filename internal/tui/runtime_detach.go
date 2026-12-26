@@ -528,6 +528,24 @@ func (r *RuntimeManager) stopDetachedServer(ctx context.Context, sess DetachedSe
 	return err
 }
 
+// The signal was delivered, but a poll may be the first to observe its
+// outcome, even before the job result reaches the UI.
+type unconfirmedReload struct {
+	cause             error
+	reloads, failures uint64
+}
+
+func (u *unconfirmedReload) Error() string {
+	if u.cause == nil {
+		return "Catalog reload signalled but unconfirmed. Check access to /metrics and the server log."
+	}
+	return fmt.Sprintf("Catalog reload signalled but unconfirmed. Check the server log (%v).", u.cause)
+}
+
+func (u *unconfirmedReload) Unwrap() error { return u.cause }
+
+var errReloadRejected = errors.New("catalog reload failed. Previous catalog kept. Check the server log")
+
 func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess DetachedSession, key string) (int, int, error) {
 	// Read the live counters before signalling. The last dashboard poll can
 	// predate a reload by another client, and SIGHUP carries no reply.
@@ -542,10 +560,10 @@ func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess Detached
 		return 0, 0, fmt.Errorf("tui: reload server (SIGHUP pid %d): %w", sess.PID, err)
 	}
 	if !available {
-		return 0, 0, errors.New("reload signalled but unconfirmed. Check access to /metrics and the server log")
+		return 0, 0, &unconfirmedReload{}
 	}
 	snap, err := waitForCatalogReload(ctx, sess, key, before)
-	if err != nil {
+	if err != nil && !errors.Is(err, errReloadRejected) {
 		return 0, 0, err
 	}
 	r.mu.Lock()
@@ -557,6 +575,9 @@ func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess Detached
 		snap = r.detachedMetrics
 	}
 	r.mu.Unlock()
+	if err != nil {
+		return 0, 0, err
+	}
 	r.emit(EventServer, fmt.Sprintf("catalog reloaded: %d model(s), %d provisioned",
 		snap.CatalogModelsTotal, snap.CatalogModelsProvisioned), "")
 	return snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, nil
@@ -570,7 +591,9 @@ func waitForCatalogReload(ctx context.Context, sess DetachedSession, key string,
 	for {
 		select {
 		case <-ctx.Done():
-			return router.MetricsSnapshot{}, fmt.Errorf("reload signalled but unconfirmed. Check the server log (%w)", ctx.Err())
+			return router.MetricsSnapshot{}, &unconfirmedReload{
+				cause: ctx.Err(), reloads: before.CatalogReloadsTotal, failures: before.CatalogReloadFailuresTotal,
+			}
 		case <-ticker.C:
 			if !isSessionAlive(sess) {
 				return router.MetricsSnapshot{}, errors.New("server exited while reloading the catalog")
@@ -580,7 +603,7 @@ func waitForCatalogReload(ctx context.Context, sess DetachedSession, key string,
 				continue
 			}
 			if snap.CatalogReloadFailuresTotal > before.CatalogReloadFailuresTotal {
-				return router.MetricsSnapshot{}, errors.New("catalog reload failed. Previous catalog kept. Check the server log")
+				return snap, errReloadRejected
 			}
 			if snap.CatalogReloadsTotal > before.CatalogReloadsTotal {
 				return snap, nil

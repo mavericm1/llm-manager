@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -349,7 +350,10 @@ func (m *Model) reloadCatalog(afterEdit bool) tea.Cmd {
 		m.catalog.reloads--
 		changed := m.refreshServerStatus()
 		if err != nil {
-			m.setStatusErr("Server catalog reload failed: %v", err)
+			// A poll may already have resolved an unconfirmed SIGHUP.
+			if _, pending := errors.AsType[*unconfirmedReload](err); !pending && !errors.Is(err, errReloadRejected) {
+				m.setStatusErr("Server catalog reload failed: %v", err)
+			}
 			if afterEdit || (changed && m.tab == TabCatalog) {
 				return m.refreshCatalog()
 			}

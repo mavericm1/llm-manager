@@ -277,6 +277,62 @@ func TestDetachedExternalReloadRefreshesOpenCatalogOnce(t *testing.T) {
 	}
 }
 
+func TestLateCatalogReloadStatus(t *testing.T) {
+	for _, outcome := range []string{"success", "rejected", "new status", "poll before callback"} {
+		t.Run(outcome, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			m.rt.detachedServer = &DetachedSession{ID: "live", Address: "127.0.0.1:8765"}
+			m.rt.serverRunning = true
+			before := router.MetricsSnapshot{CatalogReloadsTotal: 3, CatalogReloadFailuresTotal: 2}
+			m.rt.detachedMetrics = before
+			m.refreshServerStatus()
+			// Deliver the real timeout error after the signal was sent.
+			ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			_, err := waitForCatalogReload(ctx, *m.rt.detachedServer, "", before)
+			cmd := m.reloadServerCatalog()
+			m.jobs.CancelAll()
+			msg := cmd().(jobResult)
+			msg.Err = err
+			if outcome == "poll before callback" {
+				m.rt.detachedMetrics.CatalogReloadsTotal++
+				m.Update(detachedRefreshedMsg{})
+			}
+			_, next := m.Update(msg)
+			if outcome != "poll before callback" {
+				if !strings.Contains(m.statusMsg, "unconfirmed") || strings.Contains(m.statusMsg, "failed") ||
+					strings.Contains(strings.Join(m.activity, "\n"), "failed") {
+					t.Fatalf("reported a rejection before the outcome was known: %q %v", m.statusMsg, m.activity)
+				}
+				if outcome == "new status" {
+					m.setStatusErr("download failed")
+				}
+				if outcome == "rejected" {
+					m.rt.detachedMetrics.CatalogReloadFailuresTotal++
+				} else {
+					m.rt.detachedMetrics.CatalogReloadsTotal++
+				}
+				_, next = m.Update(detachedRefreshedMsg{})
+			}
+			drainTUICmds(t, m, next)
+			switch outcome {
+			case "rejected":
+				if !m.statusIsErr || !strings.Contains(m.statusMsg, "reload failed") {
+					t.Fatalf("missed late rejection: %q", m.statusMsg)
+				}
+			case "new status":
+				if m.statusMsg != "download failed" {
+					t.Fatalf("late success erased an unrelated error: %q", m.statusMsg)
+				}
+			default:
+				if !m.catalog.loaded || m.statusIsErr || !strings.Contains(m.statusMsg, "catalog reloaded") {
+					t.Fatalf("missed late confirmation: %q, loaded %t", m.statusMsg, m.catalog.loaded)
+				}
+			}
+		})
+	}
+}
+
 func TestDetachedEngineRefreshWaitsForReloadAndRecoversHardware(t *testing.T) {
 	m := newTestModel(t, TabCatalog)
 	exe, err := os.Executable()

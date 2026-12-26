@@ -170,9 +170,10 @@ type Model struct {
 	inputMode string
 	input     textinput.Model
 
-	// statusMsg / statusIsErr form the footer status line.
-	statusMsg   string
-	statusIsErr bool
+	// Only replace an unconfirmed reload while it still owns the footer.
+	statusMsg     string
+	statusIsErr   bool
+	pendingReload *unconfirmedReload
 
 	// pending maps job IDs to their completion handlers (invoked in
 	// Update; the returned tea.Cmd is chained into the next batch).
@@ -268,9 +269,22 @@ func (m *Model) refreshServerStatus() bool {
 		current.Metrics.CatalogReloadsTotal != m.server.Metrics.CatalogReloadsTotal
 	if !current.sameListener(m.server) {
 		m.dash.probe = ""
-	} else if m.catalog.reloads == 0 && current.Metrics.CatalogReloadFailuresTotal > m.server.Metrics.CatalogReloadFailuresTotal {
-		m.setStatusErr("Server catalog reload failed. Previous catalog kept. Check the server log.")
-		m.addActivity(m.statusMsg)
+		m.pendingReload = nil
+	} else if m.catalog.reloads == 0 {
+		before := m.server.Metrics
+		// A timed-out job has a more precise baseline than the dashboard.
+		// With no baseline, only act on changes since the last poll.
+		if u := m.pendingReload; u != nil && u.cause != nil {
+			before.CatalogReloadsTotal, before.CatalogReloadFailuresTotal = u.reloads, u.failures
+		}
+		switch {
+		case current.Metrics.CatalogReloadFailuresTotal > before.CatalogReloadFailuresTotal && m.statusMsg != errReloadRejected.Error():
+			m.setStatusErr("%v", errReloadRejected)
+			m.addActivity(m.statusMsg)
+		case m.pendingReload != nil && current.Metrics.CatalogReloadsTotal > before.CatalogReloadsTotal:
+			m.setStatus("catalog reloaded: %d model(s), %d provisioned", current.TotalCatalogCount, current.ProvisionedCount)
+			m.addActivity(m.statusMsg)
+		}
 	}
 	m.server = current
 	m.clampClusterCursor()
@@ -366,13 +380,14 @@ func (m *Model) startJob(label string, fn func(ctx context.Context, emit jobEmit
 
 // setStatus records the footer status message.
 func (m *Model) setStatus(format string, args ...any) {
+	m.pendingReload = nil
 	m.statusMsg = fmt.Sprintf(format, args...)
 	m.statusIsErr = false
 }
 
 // setStatusErr records the footer error message.
 func (m *Model) setStatusErr(format string, args ...any) {
-	m.statusMsg = fmt.Sprintf(format, args...)
+	m.setStatus(format, args...)
 	m.statusIsErr = true
 }
 
@@ -495,7 +510,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncHardwareBadge()
 		handler, ok := m.pending[msg.ID]
 		delete(m.pending, msg.ID)
-		if errors.Is(msg.Err, context.Canceled) {
+		if u, ok := errors.AsType[*unconfirmedReload](msg.Err); ok || errors.Is(msg.Err, errReloadRejected) {
+			m.setStatusErr("%v", msg.Err)
+			m.pendingReload = u
+			m.addActivity(m.statusMsg)
+		} else if errors.Is(msg.Err, context.Canceled) {
 			m.setStatus("stopped %s", msg.Label)
 			m.addActivity(fmt.Sprintf("job %s stopped", msg.Label))
 		} else if msg.Err != nil {
