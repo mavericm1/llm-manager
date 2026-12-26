@@ -93,13 +93,15 @@ func (m *Manager) verifyMember(ctx context.Context, base string, set store.Model
 	if size != mem.Size {
 		return "size_mismatch"
 	}
-	row.ActualSHA256, size, err = hashFileCtx(ctx, path)
+	digest, hashedSize, err := hashFileCtx(ctx, path)
 	if err != nil {
 		return verificationReadStatus(err)
 	}
-	if size != mem.Size {
+	if hashedSize != mem.Size {
+		size = hashedSize
 		return "size_mismatch"
 	}
+	row.ActualSHA256 = digest
 	if row.ActualSHA256 != mem.SHA256 {
 		return "digest_mismatch"
 	}
