@@ -260,10 +260,12 @@ func (s ServerStatus) sameListener(other ServerStatus) bool {
 	return s.Running && other.Running && s.Address == other.Address && s.StartedAt.Equal(other.StartedAt)
 }
 
-// Return whether the catalog needs to reflect a verification transition.
+// A reload by another client (or a late SIGHUP) can replace the catalog
+// without changing a single count.
 func (m *Model) refreshServerStatus() bool {
 	current := m.rt.ServerStatus()
-	changed := current.Metrics.CatalogModelsVerifying != m.server.Metrics.CatalogModelsVerifying
+	changed := current.Metrics.CatalogModelsVerifying != m.server.Metrics.CatalogModelsVerifying ||
+		current.Metrics.CatalogReloadsTotal != m.server.Metrics.CatalogReloadsTotal
 	if !current.sameListener(m.server) {
 		m.dash.probe = ""
 	}
@@ -554,15 +556,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.drainWarnings()
-		verificationChanged := m.refreshServerStatus()
+		catalogChanged := m.refreshServerStatus()
 		m.tickCount++
 		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}
 		select {
 		case <-m.catalog.warming:
-			verificationChanged = true
+			catalogChanged = true
 		default:
 		}
-		if verificationChanged && m.tab == TabCatalog {
+		if catalogChanged && m.tab == TabCatalog {
 			cmds = append(cmds, m.refreshCatalog())
 		}
 		// Pace external-lease/instance store polling (every ~2s when idle,

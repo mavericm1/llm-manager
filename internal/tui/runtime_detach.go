@@ -123,6 +123,27 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 	return summary
 }
 
+// A delayed poll can finish after a confirmed SIGHUP. Within a single
+// successful catalog generation, pending verifications can only finish.
+func olderCatalogMetrics(next, current router.MetricsSnapshot) bool {
+	return next.CatalogReloadsTotal < current.CatalogReloadsTotal ||
+		next.CatalogReloadFailuresTotal < current.CatalogReloadFailuresTotal ||
+		(current.MaxLoaded > 0 && next.CatalogReloadsTotal == current.CatalogReloadsTotal &&
+			next.CatalogModelsVerifying > current.CatalogModelsVerifying)
+}
+
+// Called under r.mu after checking the detached session ID.
+func (r *RuntimeManager) acceptDetachedMetricsLocked(snap router.MetricsSnapshot) bool {
+	if olderCatalogMetrics(snap, r.detachedMetrics) {
+		return false
+	}
+	r.detachedMetrics = snap
+	r.metricsUnavailable = false
+	r.provisionedCount = snap.CatalogModelsProvisioned
+	r.catalogCount = snap.CatalogModelsTotal
+	return true
+}
+
 // RefreshDetached checks liveness of any detached/reattached server and run
 // sessions and refreshes the detached router's /metrics?format=json snapshot.
 // Safe to call asynchronously from the TUI tick.
@@ -130,6 +151,7 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 	r.mu.Lock()
 	var srvCopy *DetachedSession
 	serverRunning := r.serverRunning
+	before := r.detachedMetrics
 	if r.detachedServer != nil {
 		cp := *r.detachedServer
 		srvCopy = &cp
@@ -168,11 +190,7 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 		} else if snap, ok := fetchMetricsSnapshot(ctx, srvCopy.Address, key); ok {
 			var newFailureCount uint64
 			r.mu.Lock()
-			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
-				r.detachedMetrics = snap
-				r.metricsUnavailable = false
-				r.provisionedCount = snap.CatalogModelsProvisioned
-				r.catalogCount = snap.CatalogModelsTotal
+			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID && r.acceptDetachedMetricsLocked(snap) {
 				if snap.LoadFailuresTotal > r.lastLoadFailures {
 					r.lastLoadFailures = snap.LoadFailuresTotal
 					newFailureCount = snap.LoadFailuresTotal
@@ -190,7 +208,7 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 			}
 		} else {
 			r.mu.Lock()
-			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
+			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID && !olderCatalogMetrics(before, r.detachedMetrics) {
 				r.metricsUnavailable = true
 				r.detachedMetrics.Cluster = nil
 			}
@@ -535,10 +553,9 @@ func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess Detached
 		r.mu.Unlock()
 		return 0, 0, errors.New("server changed while waiting for the catalog reload")
 	}
-	r.detachedMetrics = snap
-	r.metricsUnavailable = false
-	r.provisionedCount = snap.CatalogModelsProvisioned
-	r.catalogCount = snap.CatalogModelsTotal
+	if !r.acceptDetachedMetricsLocked(snap) {
+		snap = r.detachedMetrics
+	}
 	r.mu.Unlock()
 	r.emit(EventServer, fmt.Sprintf("catalog reloaded: %d model(s), %d provisioned",
 		snap.CatalogModelsTotal, snap.CatalogModelsProvisioned), "")

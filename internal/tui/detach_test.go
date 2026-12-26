@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"strings"
@@ -207,6 +208,67 @@ func TestSessionsReconcilePrunesDeadAndRecycledPIDs(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "run-dead") || strings.Contains(string(raw), "run-recycled") {
 		t.Errorf("pruned sessions remained on disk:\n%s", string(raw))
+	}
+}
+
+func TestDetachedPollCannotUndoReload(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		old  router.MetricsSnapshot
+	}{
+		{"successful reload", router.MetricsSnapshot{CatalogReloadsTotal: 1, CatalogReloadFailuresTotal: 1}},
+		{"rejected reload", router.MetricsSnapshot{CatalogReloadsTotal: 2}},
+		{"completed verification", router.MetricsSnapshot{CatalogReloadsTotal: 2, CatalogReloadFailuresTotal: 1, CatalogModelsVerifying: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			started, release := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-release
+				_ = json.NewEncoder(w).Encode(tc.old)
+			}))
+			defer server.Close()
+			rt := m.rt
+			rt.detachedServer = &DetachedSession{ID: "live", PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+			rt.serverRunning = true
+			done := make(chan struct{})
+			go func() { rt.RefreshDetached(t.Context()); close(done) }()
+			<-started
+			// Publish a newer result while the old HTTP reply is held.
+			rt.mu.Lock()
+			rt.detachedMetrics = router.MetricsSnapshot{CatalogReloadsTotal: 2, CatalogReloadFailuresTotal: 1,
+				CatalogModelsTotal: 3, CatalogModelsProvisioned: 2, MaxLoaded: 1}
+			rt.provisionedCount, rt.catalogCount = 2, 3
+			rt.mu.Unlock()
+			close(release)
+			<-done
+			st := rt.ServerStatus()
+			if st.Metrics.CatalogReloadsTotal != 2 || st.Metrics.CatalogReloadFailuresTotal != 1 ||
+				st.Metrics.CatalogModelsVerifying != 0 || st.ProvisionedCount != 2 || st.TotalCatalogCount != 3 {
+				t.Fatalf("stale poll overwrote confirmed metrics: %+v", st)
+			}
+		})
+	}
+}
+
+func TestDetachedExternalReloadRefreshesOpenCatalogOnce(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	m.rt.detachedServer = &DetachedSession{ID: "live", Address: "127.0.0.1:8765"}
+	m.rt.serverRunning = true
+	m.refreshServerStatus()
+	m.rt.detachedMetrics.CatalogReloadsTotal++
+	_, cmd := m.Update(detachedRefreshedMsg{})
+	if cmd == nil {
+		t.Fatal("missed an external or late reload with unchanged counts")
+	}
+	drainTUICmds(t, m, cmd)
+	if _, next := m.Update(detachedRefreshedMsg{}); next != nil || !m.catalog.loaded {
+		t.Fatal("unchanged poll should reuse the refreshed catalog")
 	}
 }
 
