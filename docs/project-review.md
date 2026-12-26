@@ -54,8 +54,11 @@ where the time goes between accepting a request and delivering a token.
   same configuration finish in the same second, the last saved result wins.
   JSON reports remain parseable with profile warnings and save confirmations.
 - **Releases.** Tests now directly exercise numeric ordering, retained
-  build names and hardware identity in `internal/engines/release`. Real
-  backend qualification remains specific to a build and host. See
+  build names and hardware identity in `internal/engines/release`. The
+  upstream checker keeps its GitHub token on the original HTTPS request
+  and closes failed responses. Offline redirect and diagnostic tests use
+  a synthetic token. Real backend qualification remains specific to a build
+  and host. See
   [the evidence index](evidence/README.md).
 
 Reproduce the catalog measurement with the same benchmark file on both
