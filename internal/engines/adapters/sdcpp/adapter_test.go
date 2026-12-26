@@ -433,6 +433,27 @@ func TestBuildCmdInvalidInputs(t *testing.T) {
 	}
 }
 
+func TestBuildCmdDisablesImageMetadata(t *testing.T) {
+	for _, w := range []adapters.Workload{testWorkload(), safetensorsWorkload()} {
+		for _, extra := range [][]string{nil, {"--disable-image-metadata", "--offload-to-cpu"}} {
+			w.Options.ExtraArgs = extra
+			spec, err := NewAdapter(nil).BuildCmd(w, "127.0.0.1", 12345)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, arg := range spec.Args {
+				if arg == "--disable-image-metadata" {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Errorf("%s: want exactly one --disable-image-metadata, got %v", w.ModelSet.Format, spec.Args)
+			}
+		}
+	}
+}
+
 func TestBuildCmdExtraArgsAppendedLast(t *testing.T) {
 	a := NewAdapter(nil)
 	w := testWorkload()

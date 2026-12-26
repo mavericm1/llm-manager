@@ -205,7 +205,9 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 			resp.Header.Del("Set-Cookie")
 			resp.Header.Del("Location")
 			if dest.session == "" && (route.api == Txt2Img || route.api == Img2Img) {
-				return scrubSDResponse(resp)
+				if err := scrubSDResponse(resp); err != nil {
+					return err
+				}
 			}
 			if modify != nil && resp.StatusCode == http.StatusOK {
 				if err := modify(resp); err != nil {
