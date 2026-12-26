@@ -163,7 +163,7 @@ func (s *scheduler) watchExit(slot *residentSlot) {
 	result := <-slot.handle.Wait()
 	s.mu.Lock()
 	if cur, ok := s.slots[slot.key]; ok && cur == slot {
-		if result.Intentional {
+		if result.Intentional && !slot.unreachable {
 			s.history[slot.key] = StatusUnloaded
 		} else {
 			s.history[slot.key] = StatusFailed

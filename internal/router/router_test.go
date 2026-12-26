@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -349,6 +350,104 @@ func TestProxyFailuresAreVisibleWithoutPrivateDetails(t *testing.T) {
 				t.Fatalf("unexpected upstream diagnostic: %s", w.Body)
 			}
 		})
+	}
+}
+
+func TestLostResidentDrainsBeforeAdmittingWaiters(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := nativeEntry(t, "lost", 0)
+	entry.Workload.Options.ParallelSlots = 2
+	rt, srv := testRouter(t, Config{}, loader, entry)
+	// One stream is still draining. The listener has disappeared, but
+	// the supervisor hasn't finished reaping the child and releasing its lease.
+	stream, err := rt.sched.Acquire(t.Context(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Release()
+	first := loader.handle(0)
+	first.Server().Close()
+	status, _ := nativePost(t, srv, "/v1/chat/completions", chatBody("lost", false), nil)
+	if status != http.StatusBadGateway || rt.sched.statusFor(entry) != StatusFailed {
+		t.Fatalf("request = %d, model = %s, want 502 and failed", status, rt.sched.statusFor(entry))
+	}
+	if first.State() != adapters.StateReady || loader.startCount() != 1 {
+		t.Fatal("stopped an active stream or replayed the failed request")
+	}
+	if _, err := rt.sched.acquire(t.Context(), entry, admissionOptions{noAutoload: true}); !errors.Is(err, errNotLoaded) {
+		t.Fatalf("no-autoload acquire = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		next, err := rt.sched.Acquire(t.Context(), entry)
+		if err == nil {
+			next.Release()
+		}
+		done <- err
+	}()
+	waitMetrics(t, rt, "wait for failed resident to drain", func(m MetricsSnapshot) bool {
+		return m.QueuedWaiters == 1 && m.InFlightRequests == 1
+	})
+	stream.Release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if first.State() != adapters.StateStopped || loader.startCount() != 2 || rt.sched.statusFor(entry) != StatusReady {
+		t.Fatalf("first = %s, starts = %d, model = %s", first.State(), loader.startCount(), rt.sched.statusFor(entry))
+	}
+	status, _ = nativePost(t, srv, "/v1/chat/completions", chatBody("lost", false), nil)
+	if status != http.StatusOK || loader.startCount() != 2 {
+		t.Fatalf("next request = %d, starts = %d", status, loader.startCount())
+	}
+}
+
+func TestUnexpectedDisconnectKeepsListeningResident(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := nativeEntry(t, "healthy", 0)
+	rt, srv := testRouter(t, Config{}, loader, entry)
+	var calls atomic.Int32
+	rt.transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			return nil, io.EOF
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	for _, want := range []int{http.StatusBadGateway, http.StatusOK} {
+		status, _ := nativePost(t, srv, "/v1/chat/completions", chatBody("healthy", false), nil)
+		if status != want || loader.startCount() != 1 || rt.sched.statusFor(entry) != StatusReady {
+			t.Fatalf("request = %d, want %d, starts = %d, model = %s", status, want, loader.startCount(), rt.sched.statusFor(entry))
+		}
+	}
+}
+
+func TestLostResidentDuringStream(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := nativeEntry(t, "broken", 0)
+	backend := httptest.NewUnstartedServer(nil)
+	backend.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: first\n\n")
+		_ = http.NewResponseController(w).Flush()
+		_ = backend.Listener.Close()
+		panic(http.ErrAbortHandler)
+	})
+	backend.Start()
+	defer backend.Close()
+	rt, srv := testRouter(t, Config{}, nativeLoader{loader, backend.URL}, entry)
+	resp := postJSON(t, srv, "/v1/chat/completions", chatBody("broken", true))
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err == nil || resp.StatusCode != http.StatusOK || string(body) != "data: first\n\n" {
+		t.Fatalf("unexpected interrupted stream: %d, %q, %v", resp.StatusCode, body, err)
+	}
+	waitMetrics(t, rt, "interrupted stream", func(m MetricsSnapshot) bool {
+		return m.RequestsFailed == 1 && m.InFlightRequests == 0
+	})
+	if rt.sched.statusFor(entry) != StatusFailed || loader.startCount() != 1 {
+		t.Fatalf("model = %s, starts = %d, want failed without replay", rt.sched.statusFor(entry), loader.startCount())
 	}
 }
 

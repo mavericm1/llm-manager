@@ -177,6 +177,23 @@ func (l *Lease) Release() {
 	})
 }
 
+// A listener can disappear before the process waiter finishes cleaning up.
+// Stop granting leases before Release wakes queued requests. Existing streams
+// drain normally and watchExit still owns the reservation until the child exits.
+func (l *Lease) markUnreachable() {
+	s := l.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.slots[l.key]
+	if slot == nil || slot.handle != l.handle || slot.state != slotReady || slot.unreachable {
+		return
+	}
+	slot.unreachable = true
+	slot.draining = true
+	s.failNoAutoloadLocked(l.key)
+	s.notifyChange()
+}
+
 // ---------------------------------------------------------------------------
 // Scheduler internals.
 // ---------------------------------------------------------------------------
@@ -226,6 +243,7 @@ type residentSlot struct {
 	byOrigin            map[string]int
 	directInFlight      int // subset from clients connecting directly to a worker
 	draining            bool
+	unreachable         bool // listener lost before process exit was reported
 	exited              chan struct{}
 	exitedOnce          sync.Once
 	reservationReleased bool
@@ -412,6 +430,9 @@ func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if slot, ok := s.slots[key]; ok {
+		if slot.unreachable {
+			return StatusFailed
+		}
 		switch slot.state {
 		case slotLoading:
 			return StatusLoading

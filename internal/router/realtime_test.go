@@ -154,6 +154,27 @@ type zeroStream struct{}
 
 func (zeroStream) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
+func TestRealtimeLostListenerDuringUpgrade(t *testing.T) {
+	t.Parallel()
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := nativeEntry(t, "org/voice", Realtime)
+	rt, srv := testRouter(t, Config{APIKey: "test"}, loader, entry)
+	l, err := rt.sched.Acquire(t.Context(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader.handle(0).Server().Close()
+	l.Release()
+	resp, err := srv.Client().Do(realtimeRequest(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway || rt.sched.statusFor(entry) != StatusFailed || loader.startCount() != 1 {
+		t.Fatalf("upgrade = %d, model = %s, starts = %d", resp.StatusCode, rt.sched.statusFor(entry), loader.startCount())
+	}
+}
+
 func TestRealtimeQueuedShutdown(t *testing.T) {
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: time.Minute})
 	rt, srv := testRouter(t, Config{APIKey: "test"}, loader, nativeEntry(t, "org/voice", Realtime))

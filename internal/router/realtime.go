@@ -96,6 +96,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 			return
 		}
 		target.address = lease.Endpoint()
+		target.resident = lease
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -125,6 +126,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	defer transport.CloseIdleConnections()
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
+		target.checkDisconnect(ctx, err)
 		if remote != nil && ctx.Err() == nil {
 			rt.cluster.drop(remote)
 		}

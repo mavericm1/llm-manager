@@ -105,6 +105,37 @@ type proxyTarget struct {
 	address, session, digest string
 	publicID                 string
 	worker                   *peer
+	resident                 *Lease
+}
+
+func connectionClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// A single broken connection doesn't establish that the engine died.
+// Drain only when the resident's own listener refuses a TCP connection.
+// Never resend the request, probe peers, or act on a client cancellation.
+func (t proxyTarget) checkDisconnect(ctx context.Context, err error) {
+	if t.resident == nil || ctx.Err() != nil {
+		return
+	}
+	if connectionClosed(err) {
+		u, parseErr := url.Parse(t.address)
+		if parseErr != nil {
+			return
+		}
+		dialer := net.Dialer{Timeout: 250 * time.Millisecond}
+		conn, dialErr := dialer.DialContext(ctx, "tcp", u.Host)
+		if dialErr == nil {
+			_ = conn.Close()
+			return
+		}
+		err = dialErr
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		t.resident.markUnreachable()
+	}
 }
 
 func (p *peer) target(id string) proxyTarget {
@@ -277,6 +308,9 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 				return
 			}
 			message, failedToConnect := dest.proxyFailure(err, receivedResponse)
+			if !receivedResponse {
+				dest.checkDisconnect(r.Context(), err)
+			}
 			if dest.worker != nil && !errors.Is(err, context.Canceled) {
 				rt.cluster.drop(dest.worker)
 				if failedToConnect {
@@ -308,7 +342,7 @@ func (t proxyTarget) proxyFailure(err error, receivedResponse bool) (message str
 		return source + " request was canceled", false
 	case errors.As(err, &op) && op.Op == "dial":
 		return "could not connect to the " + source, true
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+	case connectionClosed(err):
 		return source + " closed the connection before responding", false
 	default:
 		return source + " request failed before a response was available", false

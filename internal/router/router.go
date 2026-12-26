@@ -547,11 +547,18 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// 7. Unbuffered reverse proxy with client-cancellation
 	//    propagation. release is called as soon as the request body
 	//    has been transmitted upstream (and guarded by defer release()).
-	dest := proxyTarget{address: lease.Endpoint()}
+	dest := proxyTarget{address: lease.Endpoint(), resident: lease}
 	// An engine shared by aliases may echo the ID used to start it.
 	if lease.workload.PublicModelID != entry.PublicID {
 		dest.publicID = entry.PublicID
 	}
+	// ReverseProxy aborts a truncated response without calling its error
+	// handler. Check the listener before releasing the lease in that case.
+	defer func() {
+		if !completed && rec.status != 0 {
+			dest.checkDisconnect(r.Context(), io.ErrUnexpectedEOF)
+		}
+	}()
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
 		rt.proxyTo(route, rec, r, dest, outBody, outLen, nil, rank.attachDocuments)
