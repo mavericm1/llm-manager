@@ -67,6 +67,8 @@ type Document struct {
 // QueryFilter narrows Store.List by comparability-key fields. Empty
 // fields match everything.
 type QueryFilter struct {
+	// ForRanking excludes obsolete protocols and incomplete measurements.
+	ForRanking bool
 	// ModelSetDigest matches BenchmarkKey.ModelSetDigest.
 	ModelSetDigest string
 	// HardwareFingerprint matches BenchmarkKey.HardwareFingerprint.
@@ -81,6 +83,9 @@ type QueryFilter struct {
 
 // matches reports whether rec satisfies every non-empty filter field.
 func (q QueryFilter) matches(rec Record) bool {
+	if q.ForRanking && !rec.rankable() {
+		return false
+	}
 	if q.ModelSetDigest != "" && rec.Key.ModelSetDigest != q.ModelSetDigest {
 		return false
 	}
@@ -180,6 +185,7 @@ func (s *Store) List(ctx context.Context, filter QueryFilter) ([]Record, error) 
 // hosts). found is false when no record matches.
 func (s *Store) LatestMatching(ctx context.Context, modelDigest, hardwareFingerprint, profileFingerprint string) (rec Record, found bool, err error) {
 	records, err := s.List(ctx, QueryFilter{
+		ForRanking:          true,
 		ModelSetDigest:      modelDigest,
 		HardwareFingerprint: hardwareFingerprint,
 		ProfileFingerprint:  profileFingerprint,

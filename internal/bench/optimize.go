@@ -89,7 +89,7 @@ type RankedRecord struct {
 
 // RankComparable ranks benchmark records that are strictly comparable:
 // identical ModelSetDigest and HardwareFingerprint (when the filter pins
-// them), protocol version ProtocolVersion, and one single measurement
+// them), current protocol for their method, and one single measurement
 // method (server-api preferred when present; records from different hosts,
 // models or methods are NEVER mixed). Records are deduplicated by
 // (EngineDigest, ProfileFingerprint), keeping the latest MeasuredAt.
@@ -110,7 +110,7 @@ func RankComparable(records []Record, filter CompareFilter, goal Goal) []RankedR
 	// 1. Strict comparability filter.
 	kept := make([]Record, 0, len(records))
 	for _, rec := range records {
-		if rec.Key.ProtocolVersion != ProtocolVersion {
+		if !rec.rankable() {
 			continue
 		}
 		if filter.ModelSetDigest != "" && rec.Key.ModelSetDigest != filter.ModelSetDigest {
@@ -543,16 +543,15 @@ func RunOptimize(ctx context.Context, cfg OptimizeConfig) (OptimizeReport, error
 	// Load the cache once per sweep. List returns newest first.
 	var cached map[BenchmarkKey]Record
 	if !cfg.Force {
-		previous, err := cfg.Store.List(ctx, QueryFilter{ModelSetDigest: report.ModelSetDigest, HardwareFingerprint: hwFingerprint, Method: MethodServerAPI})
+		previous, err := cfg.Store.List(ctx, QueryFilter{
+			ForRanking: true, ModelSetDigest: report.ModelSetDigest,
+			HardwareFingerprint: hwFingerprint, Method: MethodServerAPI,
+		})
 		if err != nil {
 			return report, fmt.Errorf("read benchmark cache: %w", err)
 		}
 		cached = make(map[BenchmarkKey]Record, len(previous))
 		for _, r := range previous {
-			// Legacy empty streams have no first content measurement.
-			if r.Metrics.TTFTMs <= 0 {
-				continue
-			}
 			if _, ok := cached[r.Key]; !ok {
 				cached[r.Key] = r
 			}

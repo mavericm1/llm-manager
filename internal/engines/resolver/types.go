@@ -146,6 +146,9 @@ type Request struct {
 	// revoked. Revocation applies EVEN to pinned and installed digests.
 	// A nil map means no revocations.
 	Revoked map[string]bool
+	// InstallInputFailures reports known revocations or unverifiable input
+	// records from the local package directory, keyed by install digest.
+	InstallInputFailures map[string]string
 	// Inventory is the local engineInventory.json document (installs,
 	// pointers/pins, leases).
 	Inventory store.EngineInventoryDoc
@@ -189,12 +192,26 @@ type Request struct {
 	CommunityBenchmarks []BenchmarkEvidence
 }
 
+// BenchmarkShape records the local measurement settings that must match
+// across engines in addition to the model, hardware and runtime profile.
+type BenchmarkShape struct {
+	Method          string
+	ProtocolVersion int
+	PromptTokens    int
+	GenTokens       int
+	BatchSize       int
+	DriverVersion   string
+}
+
 // BenchmarkEvidence is one benchmark measurement the resolver may use for
 // stage-3 preference ranking (workstream 2D for local records, 3H for
 // verified community submissions). It is the resolver-side projection of a
 // bench.Record or a bench.CommunitySubmission: identity fields match the
 // 2C comparability key, metric fields the median measurements.
 type BenchmarkEvidence struct {
+	// Shape applies to local records only. Signed community submissions
+	// keep their separate comparability contract.
+	Shape BenchmarkShape
 	// EngineDigest is the measured engine package/install digest
 	// (matched against the candidate artifact SHA256).
 	EngineDigest string

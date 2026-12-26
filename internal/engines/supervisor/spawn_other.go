@@ -3,6 +3,7 @@
 package supervisor
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 	"time"
@@ -11,6 +12,8 @@ import (
 // ErrUnsupportedPlatform marks process supervision on platforms without
 // Linux Pdeathsig or Darwin watchdog process-group semantics.
 var ErrUnsupportedPlatform = errors.New("supervisor: process supervision requires Linux or Darwin")
+
+func verifyListener(context.Context, int, int) error { return ErrUnsupportedPlatform }
 
 // startChild is the non-Linux stub: v1 targets Linux x86_64 only, and the
 // Pdeathsig guarantee cannot be approximated elsewhere, so every spawn

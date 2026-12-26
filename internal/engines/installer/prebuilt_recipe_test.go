@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mavericm1/llm-manager/internal/engines/release"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -19,6 +23,63 @@ import (
 // ---------------------------------------------------------------------------
 
 const prebuiltTestCommit = "0e66caddc718cfabf35b7c04c4097a8cfa26eb4e"
+
+// Exercise the guide against the reviewed recipe bytes even when the
+// working tree's rolling prebuilt-cpu variant points at a newer release.
+func TestEmbeddingsGuideUsesReviewedRecipe(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	data, err := os.ReadFile(filepath.Join(root, "docs", "embeddings.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := string(data)
+	pin := regexp.MustCompile(`(?m)^\s*pin=([0-9a-f]{40})$`).FindStringSubmatch(guide)
+	if pin == nil || !strings.Contains(guide, "/tree/"+pin[1]+"/recipes/llama.cpp-prebuilt") {
+		t.Fatal("embeddings guide must link to the same commit used by its install instructions")
+	}
+	const recipeDir = "recipes/llama.cpp-prebuilt/"
+	files := []string{"source.toml", "prebuilt-cpu.toml"}
+	for _, file := range files {
+		if !strings.Contains(guide, `git show "$pin:`+recipeDir+file+`" > "$recipe_dir/`+file+`"`) {
+			t.Fatalf("guide no longer extracts %s from the reviewed commit", file)
+		}
+	}
+	if !strings.Contains(guide, `llmmgr engine install-prebuilt "$recipe_dir/prebuilt-cpu.toml" --activate`) {
+		t.Fatal("guide does not install the extracted variant")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
+		t.Skip("source archive has no Git history")
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		path := recipeDir + file
+		raw, err := exec.CommandContext(t.Context(), "git", "-C", root, "show", pin[1]+":"+path).Output()
+		if err != nil {
+			shallow, _ := exec.CommandContext(t.Context(), "git", "-C", root, "rev-parse", "--is-shallow-repository").Output()
+			if strings.TrimSpace(string(shallow)) == "true" {
+				t.Skip("shallow checkout lacks the reviewed recipe")
+			}
+			t.Fatalf("read %s at %s: %v", path, pin[1], err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recipe, err := parsePrebuiltRecipe(filepath.Join(dir, "prebuilt-cpu.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := recipe.artifact
+	digest := PrebuiltRecipeDigest(a.SHA256, recipe.recipeSHA256)
+	inst, _ := testInstaller(t)
+	record, err := inst.commitPrebuiltRecipe(t.Context(), recipe, a, digest, VersionString(a), t.TempDir(), a.ExecutableSHA256, time.Now(), PrebuiltRecipeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !release.OfflineEmbeddings(record, nil) {
+		t.Fatalf("guide produces unreviewed %s installation %s", a.UpstreamVersion, digest)
+	}
+}
 
 // prebuiltFixture is one written recipe directory plus its asset files.
 type prebuiltFixture struct {
@@ -567,6 +628,68 @@ func TestInstallFromPrebuiltRecipeRevoked(t *testing.T) {
 	seedStableChannel(ctx, t, inst.Stores, []string{f.companionSHA})
 	if _, err := inst.InstallFromPrebuiltRecipe(ctx, f.variantPath, f.installOpts()); !errors.Is(err, ErrArtifactRevoked) {
 		t.Errorf("revoked companion = %v, want ErrArtifactRevoked", err)
+	}
+}
+
+func TestPrebuiltRecipeRevocationsAfterInstallation(t *testing.T) {
+	ctx := t.Context()
+	f := newPrebuiltFixture(t, prebuiltFixtureOpts{companion: true})
+	inst, _ := testInstaller(t)
+	rec, err := inst.InstallFromPrebuiltRecipe(ctx, f.variantPath, f.installOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := inst.ResolveExecutable(ctx, rec.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{f.archiveSHA, f.companionSHA, sha256Hex([]byte("unrelated"))} {
+		want := input == f.archiveSHA || input == f.companionSHA
+		seedStableChannel(ctx, t, inst.Stores, []string{input})
+		if _, err := inst.ResolveExecutable(ctx, rec.Digest); (err != nil) != want || errors.Is(err, ErrArtifactRevoked) != want {
+			t.Errorf("resolve after revocation of %s: %v", input, err)
+		}
+		if err := CheckLaunchRevocations(ctx, inst.Stores, ref); (err != nil) != want || errors.Is(err, ErrArtifactRevoked) != want {
+			t.Errorf("cached launch after revocation of %s: %v", input, err)
+		}
+		if list, err := inst.List(ctx); err != nil || len(list) != 1 || list[0].Revoked != want {
+			t.Errorf("list after revocation of %s: %+v, %v", input, list, err)
+		}
+	}
+
+	// Simulate an existing patched binary without requiring patchelf.
+	prov, err := ReadPrebuiltRecipeProvenance(rec.InstallDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prov.NixOSPatched = true
+	path := filepath.Join(rec.InstallDir, PrebuiltRecipeProvenanceName)
+	if err := writeJSONFile(path, prov); err != nil {
+		t.Fatal(err)
+	}
+	orig := sha256Hex([]byte("original executable"))
+	if err := writeNixOSCompatRecord(rec.InstallDir, NixOSCompatRecord{
+		Schema: 1, OriginalExecutableSHA256: orig, PatchedExecutableSHA256: rec.ExecutableSHA256,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedStableChannel(ctx, t, inst.Stores, []string{orig})
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrArtifactRevoked) {
+		t.Errorf("original executable revocation: %v", err)
+	}
+	if err := os.Remove(filepath.Join(rec.InstallDir, NixOSCompatFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err == nil {
+		t.Error("missing patch provenance bypassed launch check")
+	}
+	prov.ArchiveSHA256 = sha256Hex([]byte("other archive"))
+	prov.NixOSPatched = false
+	if err := writeJSONFile(path, prov); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.ResolveExecutable(ctx, rec.Digest); err == nil {
+		t.Error("accepted provenance for a different archive")
 	}
 }
 

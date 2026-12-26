@@ -91,45 +91,35 @@ func (c *Client) now() time.Time {
 // verified snapshot and its signature under Paths.IndexesCacheDir(), and
 // atomically commits the updated channel state (last_snapshot, last_sha256,
 // published_at, expires, snapshot_verified_at, merged known_revoked_sha256
-// and the verified active artifacts).
+// and verified artifact listings).
 //
 // On ANY verification failure the persisted engineList.json and the known
-// revocations remain UNTOUCHED: the store transaction only runs after a
-// snapshot passed every check.
+// revocations remain untouched. The final history checks and update share
+// one transaction so concurrent refreshes cannot lose a revocation.
 func (c *Client) VerifyAndCommit(ctx context.Context, channel string, rawIndex, rawSig []byte) (VerifiedResult, error) {
 	if err := validateChannelName(channel); err != nil {
 		return VerifiedResult{}, err
 	}
-	prior, err := c.channelState(ctx, channel)
+	snapshot, err := verifyContents(c.TrustedKeys, rawIndex, rawSig, channel, c.now())
 	if err != nil {
 		return VerifiedResult{}, err
-	}
-	result, err := VerifySnapshot(c.TrustedKeys, rawIndex, rawSig, VerifyOptions{
-		Channel: channel,
-		Prior:   prior,
-		Now:     c.now(),
-	})
-	if err != nil {
-		return VerifiedResult{}, err
-	}
-	// Cache the verified raw bytes (disposable; best-effort — the state
-	// commit below is the trust-critical, atomic operation).
-	if cacheErr := c.cacheSnapshot(channel, rawIndex, rawSig); cacheErr != nil {
-		// The cache is disposable (ARCHITECTURE.md §3: cache deletion must
-		// not remove trust history); a cache failure must not fail an
-		// otherwise verified and committed snapshot.
-		_ = cacheErr
 	}
 	verifiedAt := c.now().Format(time.RFC3339)
+	var result VerifiedResult
 	err = c.Stores.EngineList().Update(ctx, func(doc *store.EngineListDoc) error {
 		ch := doc.Channels[channel]
+		verified, err := snapshot.withHistory(&ch)
+		if err != nil {
+			return err
+		}
+		result = verified
 		ch.LastSnapshot = result.Snapshot
 		ch.LastSHA256 = result.SHA256
 		ch.KnownRevokedSHA256 = result.MergedRevokedSHA256
 		ch.PublishedAt = result.PublishedAt
 		ch.Expires = result.Expires
 		ch.SnapshotVerifiedAt = verifiedAt
-		ch.Artifacts = result.ActiveArtifacts
+		ch.Artifacts = channelArtifacts(doc, result)
 		if doc.Channels == nil {
 			doc.Channels = map[string]store.ChannelState{}
 		}
@@ -139,7 +129,45 @@ func (c *Client) VerifyAndCommit(ctx context.Context, channel string, rawIndex, 
 	if err != nil {
 		return VerifiedResult{}, fmt.Errorf("index: commit engineList for channel %q: %w", channel, err)
 	}
+	// The cache is disposable. Only the committed state carries trust history.
+	_ = c.cacheSnapshot(channel, rawIndex, rawSig)
 	return result, nil
+}
+
+// channelArtifacts keeps one signed listing per archive with a revoked
+// companion. Older native installs have no other record of their inputs.
+// A snapshot may revoke a library while dropping or replacing its package.
+// Never retain a retired listing that could pass the Candidates filter.
+func channelArtifacts(doc *store.EngineListDoc, result VerifiedResult) []store.RegistryArtifact {
+	revoked := revokedDigests(doc)
+	for _, d := range result.MergedRevokedSHA256 {
+		revoked[d] = true
+	}
+	artifacts := result.ActiveArtifacts
+	if len(revoked) == 0 {
+		return artifacts
+	}
+	retained := make(map[string]bool)
+	for _, a := range artifacts {
+		if a.Revoked(revoked) {
+			retained[a.SHA256] = true // revoked in another channel
+		}
+	}
+	for _, listings := range [][]store.RegistryArtifact{result.RevokedArtifacts, doc.Channels[result.Channel].Artifacts} {
+		for _, a := range listings {
+			if retained[a.SHA256] || revoked[a.SHA256] || a.Linkage == store.LinkageManagedPython {
+				continue
+			}
+			for _, comp := range a.Companions {
+				if revoked[comp.SHA256] {
+					artifacts = append(artifacts, a)
+					retained[a.SHA256] = true
+					break
+				}
+			}
+		}
+	}
+	return artifacts
 }
 
 // Refresh downloads <RegistryURL>/<channel>/snapshot.json and its .minisig
@@ -219,12 +247,22 @@ type CandidateView struct {
 	Stale bool
 	// AuthorizesNewInstalls is false exactly when the view is stale.
 	AuthorizesNewInstalls bool
-	// Artifacts are the persisted artifacts that survived revocation
-	// filtering (sha256 OR executable_sha256 in known_revoked_sha256).
+	// Artifacts are this channel's surviving artifacts after applying
+	// revocations from every channel to archives, binaries and companions.
 	Artifacts []store.RegistryArtifact
 	// KnownRevokedSHA256 are the channel's persisted known revocations
 	// (preserved across refresh failures).
 	KnownRevokedSHA256 []string
+	// Include all channels even when the requested channel has no snapshot.
+	Revocations Revocations
+}
+
+// Revocations distinguishes explicitly revoked digests from registry
+// packages containing a revoked input. A direct recipe may use the same
+// archive with a different companion and has its own provenance.
+type Revocations struct {
+	Digests          map[string]bool
+	RegistryPackages map[string]bool
 }
 
 // Candidates reads the persisted engineList.json channel state and returns
@@ -245,6 +283,7 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 		Channel:            channel,
 		Artifacts:          []store.RegistryArtifact{},
 		KnownRevokedSHA256: []string{},
+		Revocations:        revocations(doc),
 		Stale:              true,
 	}
 	if !ok || (ch.LastSnapshot == 0 && ch.LastSHA256 == "") {
@@ -259,15 +298,8 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 		view.Stale = !c.now().Before(expires)
 	}
 	view.AuthorizesNewInstalls = !view.Stale
-	// Filter out ALL revoked digests (archive sha256 OR executable
-	// sha256) across the channel's known revocations — revocations keep
-	// applying to already-listed artifacts (registry-schema.md §8 step 7).
-	revoked := make(map[string]bool, len(ch.KnownRevokedSHA256))
-	for _, d := range ch.KnownRevokedSHA256 {
-		revoked[d] = true
-	}
 	for _, a := range ch.Artifacts {
-		if a.Revoked(revoked) {
+		if a.Revoked(view.Revocations.Digests) {
 			continue
 		}
 		view.Artifacts = append(view.Artifacts, a)
@@ -278,19 +310,45 @@ func (c *Client) Candidates(ctx context.Context, channel string) (CandidateView,
 // RevokedDigests returns the set of all known_revoked_sha256 digests across
 // ALL channels of engineList.json in a single store read.
 func (c *Client) RevokedDigests(ctx context.Context) (map[string]bool, error) {
+	set, err := c.Revocations(ctx)
+	return set.Digests, err
+}
+
+// Revocations reads every channel once, including the artifact metadata
+// needed to identify inputs of older installed registry packages.
+func (c *Client) Revocations(ctx context.Context) (Revocations, error) {
 	doc, err := c.Stores.EngineList().Read(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("index: read engineList for revocation check: %w", err)
+		return Revocations{}, fmt.Errorf("index: read engineList for revocation check: %w", err)
 	}
-	revoked := make(map[string]bool)
+	return revocations(doc), nil
+}
+
+func revokedDigests(doc *store.EngineListDoc) map[string]bool {
+	digests := make(map[string]bool)
 	for _, ch := range doc.Channels {
 		for _, d := range ch.KnownRevokedSHA256 {
 			if d != "" {
-				revoked[d] = true
+				digests[d] = true
 			}
 		}
 	}
-	return revoked, nil
+	return digests
+}
+
+func revocations(doc *store.EngineListDoc) Revocations {
+	set := Revocations{Digests: revokedDigests(doc)}
+	if len(set.Digests) > 0 {
+		set.RegistryPackages = make(map[string]bool)
+		for _, ch := range doc.Channels {
+			for _, a := range ch.Artifacts {
+				if a.SHA256 != "" && a.Revoked(set.Digests) {
+					set.RegistryPackages[a.SHA256] = true
+				}
+			}
+		}
+	}
+	return set
 }
 
 // IsDigestRevoked reports whether digest appears in known_revoked_sha256

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -10,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -114,6 +117,31 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 	check(false, 4, 3)
 }
 
+func TestForcedCatalogPreviewProbesHardwareOncePerBatch(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	b.activate(t, "b10")
+	svc.Prober.Runner = previewCPURunner{}
+	now := time.Now()
+	svc.Prober.Clock = func() time.Time { return now }
+	probes := 0
+	svc.Prober.ReadFile = func(path string) ([]byte, error) {
+		if path == "/proc/cpuinfo" {
+			probes++
+		}
+		return os.ReadFile(path)
+	}
+	var preview CatalogPreview
+	for i, want := range []int{1, 1, 2, 3} {
+		force := i >= 2
+		if _, err := preview.Resolve(t.Context(), svc, b.models, items, force); err != nil {
+			t.Fatal(err)
+		}
+		if probes != want {
+			t.Fatalf("scan %d (force=%t): %d probes, want %d", i, force, probes, want)
+		}
+	}
+}
+
 func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	path := b.activate(t, "b10")
@@ -131,7 +159,16 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 		}
 	}
 	check("b10-r1")
-	if err := os.WriteFile(path, []byte("replacement"), 0755); err != nil {
+	// A same-size edit can leave the inode, permissions and mtime intact.
+	// Both rows must still discard their cached executable verification.
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("b20"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	check("")
@@ -160,13 +197,144 @@ func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	}
 }
 
+type previewCPURunner struct{}
+
+func (previewCPURunner) Run(_ context.Context, name string, _ ...string) ([]byte, []byte, error) {
+	if name == "ldd" {
+		return []byte("ldd (GNU libc) 2.39"), nil, nil
+	}
+	return nil, nil, os.ErrNotExist
+}
+
+func TestCatalogPreviewRechecksPackageProvenance(t *testing.T) {
+	for _, linkage := range []string{store.LinkagePrebuiltUpstream, store.LinkageFullyStatic, store.LinkageDriverDependent} {
+		t.Run(linkage, func(t *testing.T) {
+			testCatalogPreviewProvenance(t, linkage)
+		})
+	}
+}
+
+func testCatalogPreviewProvenance(t *testing.T, linkage string) {
+	svc, b, items := newPreviewFixture(t)
+	svc.Prober.Runner = previewCPURunner{}
+	path := b.activate(t, "b10")
+	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		for digest, in := range doc.Installs {
+			in.Linkage = linkage
+			doc.Installs[digest] = in
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stores.EngineList().Update(t.Context(), func(doc *store.EngineListDoc) error {
+		doc.Channels[store.ChannelExperimental] = store.ChannelState{KnownRevokedSHA256: []string{strings.Repeat("f", 64)}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var preview CatalogPreview
+	check := func(want bool) {
+		t.Helper()
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil || len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want {
+			t.Fatalf("want both rows provisioned=%t, got %+v, %v", want, rows, err)
+		}
+	}
+	check(true)
+	check(true)
+	if b.verifications != 1 {
+		t.Fatalf("checked the same engine %d times with unchanged inputs", b.verifications)
+	}
+	for _, name := range []string{installer.NixOSCompatFileName, installer.RegistryCompanionsName} {
+		// A newly present but damaged optional record invalidates both rows.
+		record := filepath.Join(filepath.Dir(path), name)
+		if err := os.WriteFile(record, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Loader patch metadata only applies to prebuilt-upstream.
+		check(name == installer.NixOSCompatFileName && linkage != store.LinkagePrebuiltUpstream)
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+	}
+}
+
+func TestCatalogPreviewRechecksManagedPythonRuntime(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	svc.Prober.ReadFile, svc.Prober.Runner = os.ReadFile, previewCPURunner{}
+	host, err := svc.Prober.Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(root, name string, data []byte) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := t.TempDir()
+	header := []byte(`{"weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}`)
+	buf := binary.LittleEndian.AppendUint64(nil, uint64(len(header)))
+	write(model, "model.safetensors", append(append(buf, header...), 0, 0, 0, 0))
+	write(model, "config.json", []byte(`{"model_type":"llama"}`))
+	write(model, "tokenizer.json", []byte("{}"))
+	set, err := b.models.ImportSnapshotDir(t.Context(), model, modelstore.ImportOptions{Copy: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The interpreter, vLLM entry point and package lock are verified together.
+	const exe = "python/bin/python3.12"
+	const entry = "python/lib/python3.12/site-packages/vllm/entrypoints/cli/main.py"
+	root := t.TempDir()
+	sum := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	write(root, exe, []byte(exe))
+	write(root, "requirements.txt", []byte("requirements"))
+	in := store.EngineInstall{
+		Name: "vllm", Variant: "prebuilt-cpu", Version: "v0.35.0-r1", Digest: sum("install"),
+		Adapter: "vllm", AdapterVersion: 1, Executable: "python3.12", ExecutablePath: exe,
+		ExecutableSHA256: sum(exe), PythonRuntimeSHA256: sum(sum(exe) + sum(entry) + sum("requirements")), InstallDir: root,
+		Backend: "cpu", Linkage: store.LinkageManagedPython, Origin: store.OriginRegistry,
+		Compatibility: &store.CompatibilitySummary{OS: host.OS, Arch: host.Arch, GlibcMin: "2.35",
+			Backend: "cpu", Linkage: store.LinkageManagedPython, Formats: []string{"safetensors"}},
+	}
+	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		doc.Installs[in.Digest] = in
+		doc.Pointers["vllm/prebuilt-cpu"] = store.EnginePointer{ActiveDigest: in.Digest}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range items {
+		items[i].HFRef, items[i].EnginePolicy = store.RefPrefixSetDigest+set.SetDigest, "vllm/prebuilt-cpu"
+	}
+	var preview CatalogPreview
+	for i, contents := range []string{entry, "changed", entry} {
+		write(root, entry, []byte(contents))
+		want := contents == entry
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want || b.verifications != i+1 {
+			t.Fatalf("scan %d, %d verifications, want provisioned=%t: %+v", i, b.verifications, want, rows)
+		}
+	}
+}
+
 func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	items = items[:1]
 	items[0].EnginePolicy = "external:local"
 	bin := writeFakeExternalBinary(t, t.TempDir(), "bin", filepath.Join(t.TempDir(), "unused"))
 	cfg := config.ExternalEngineConfig{
-		Executable: bin, Formats: []string{"gguf"}, Backend: "cpu",
+		Executable: bin, WorkingDirectory: t.TempDir(), Formats: []string{"gguf"}, Backend: "cpu",
 		Args:         []string{"--host", "${HOST}", "--port", "${PORT}", "--model", "${MODEL_PATH}"},
 		Capabilities: config.ExternalCapabilitiesConfig{ChatCompletions: true},
 	}
@@ -182,6 +350,18 @@ func TestCatalogPreviewExternalAndModelChanges(t *testing.T) {
 	}
 	if row := resolve(); !slices.Contains(row.Endpoints, "/v1/chat/completions") {
 		t.Fatalf("initial: %+v", row)
+	}
+	if err := os.Remove(cfg.WorkingDirectory); err != nil {
+		t.Fatal(err)
+	}
+	if row := resolve(); row.Provisioned || !strings.Contains(row.ProvisionError, "working_directory") {
+		t.Fatalf("missing working directory: %+v", row)
+	}
+	if err := os.Mkdir(cfg.WorkingDirectory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if row := resolve(); !row.Provisioned {
+		t.Fatalf("restored working directory: %+v", row)
 	}
 	cfg.Capabilities = config.ExternalCapabilitiesConfig{Embeddings: true}
 	svc.ExternalEnginesConfig.Engines["local"] = cfg

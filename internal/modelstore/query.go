@@ -555,21 +555,12 @@ func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMembe
 	}
 	// Fast path: a large target whose exact on-disk identity was verified
 	// against this very digest skips the full re-read (sub-millisecond).
-	if fi.Size() >= symlinkVerifyCacheThreshold {
-		if dev, ino, mtimeNs, ctimeNs, ok := statIdentity(fi); ok {
-			if entry, hit := m.lookupSymlinkCacheEntry(target); hit &&
-				entry.Target == target &&
-				entry.Size == mem.Size &&
-				entry.Dev == dev &&
-				entry.Ino == ino &&
-				entry.MtimeNs == mtimeNs &&
-				entry.CtimeNs == ctimeNs &&
-				entry.SHA256 == mem.SHA256 {
-				return target, nil
-			}
+	if current, ok := symlinkCacheEntryFor(target, fi, mem.SHA256); ok {
+		if entry, hit := m.lookupSymlinkCacheEntry(target); hit && entry == current {
+			return target, nil
 		}
 	}
-	sha, _, err := hashFileCtx(ctx, target)
+	sha, fi, err := hashSymlinkTarget(ctx, target)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

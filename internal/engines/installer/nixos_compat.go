@@ -122,14 +122,8 @@ type HostLibraryEntry struct {
 // install directory.
 func ReadNixOSCompatRecord(installDir string) (NixOSCompatRecord, error) {
 	var rec NixOSCompatRecord
-	data, err := os.ReadFile(filepath.Join(installDir, NixOSCompatFileName))
-	if err != nil {
-		return rec, fmt.Errorf("installer: read NixOS compat record %s: %w", installDir, err)
-	}
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return rec, fmt.Errorf("installer: parse NixOS compat record %s: %w", installDir, err)
-	}
-	return rec, nil
+	err := readProvenance(installDir, NixOSCompatFileName, &rec)
+	return rec, err
 }
 
 // writeNixOSCompatRecord writes the record as indented JSON with a

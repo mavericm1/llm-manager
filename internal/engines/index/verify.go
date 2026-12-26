@@ -98,8 +98,8 @@ type VerifiedResult struct {
 	Expires       string // RFC 3339 UTC, exactly as published
 	SHA256        string // SHA-256 of the exact raw snapshot bytes
 	ArtifactCount int
-	// ActiveArtifacts are the snapshot artifacts that survived revocation
-	// filtering: what engineList.json persists and Candidates exposes.
+	// ActiveArtifacts survived this channel's revocation filter. Candidates
+	// additionally checks known revocations from all other channels.
 	ActiveArtifacts []store.RegistryArtifact
 	// RevokedArtifacts are the filtered-out artifacts, reported for clean
 	// inspection — a revoked entry never fails the snapshot itself.
@@ -180,70 +180,93 @@ type envelopeData struct {
 //     history (rollback rejected; same number + different bytes rejected;
 //     same number + identical bytes is an idempotent accept)
 //  8. revocation union & filtering: persisted known revocations unioned
-//     with the snapshot's revoked_sha256; any artifact whose sha256 OR
-//     executable_sha256 is revoked is filtered out (never a snapshot
-//     failure)
+//     with the snapshot's revoked_sha256; any artifact with a revoked
+//     archive, executable or companion is filtered out
 func VerifySnapshot(keys []PublicKey, rawIndex, rawSig []byte, opts VerifyOptions) (VerifiedResult, error) {
+	snapshot, err := verifyContents(keys, rawIndex, rawSig, opts.Channel, opts.Now)
+	if err != nil {
+		return VerifiedResult{}, err
+	}
+	return snapshot.withHistory(opts.Prior)
+}
+
+// signedSnapshot has passed signature, schema and expiry checks. It must
+// still be checked against channel history before any listing can be used.
+type signedSnapshot struct {
+	data      envelopeData
+	env       snapshotEnvelope
+	sha256    string
+	artifacts []store.RegistryArtifact
+}
+
+func verifyContents(keys []PublicKey, rawIndex, rawSig []byte, channel string, now time.Time) (signedSnapshot, error) {
 	// Step 1: size bounds, enforced before any unbounded read or parse.
 	if len(rawIndex) > MaxSnapshotBytes {
-		return VerifiedResult{}, fmt.Errorf("%w: snapshot is %d bytes, exceeds the %d-byte bound", ErrSizeExceeded, len(rawIndex), MaxSnapshotBytes)
+		return signedSnapshot{}, fmt.Errorf("%w: snapshot is %d bytes, exceeds the %d-byte bound", ErrSizeExceeded, len(rawIndex), MaxSnapshotBytes)
 	}
 	if len(rawSig) == 0 {
-		return VerifiedResult{}, fmt.Errorf("%w: no detached signature provided for the snapshot", ErrSignatureMissing)
+		return signedSnapshot{}, fmt.Errorf("%w: no detached signature provided for the snapshot", ErrSignatureMissing)
 	}
 	if len(rawSig) > MaxSignatureBytes {
-		return VerifiedResult{}, fmt.Errorf("%w: signature is %d bytes, exceeds the %d-byte bound", ErrSizeExceeded, len(rawSig), MaxSignatureBytes)
+		return signedSnapshot{}, fmt.Errorf("%w: signature is %d bytes, exceeds the %d-byte bound", ErrSizeExceeded, len(rawSig), MaxSignatureBytes)
 	}
 
 	// Step 2: verify the detached Minisign signature over the exact raw
 	// bytes BEFORE parsing the JSON or inspecting any URL/digest.
 	if _, err := VerifyMinisign(keys, rawIndex, rawSig); err != nil {
-		return VerifiedResult{}, err
+		return signedSnapshot{}, err
 	}
 
 	// Step 3: strict JSON parse + envelope validation.
 	env, err := parseSnapshotEnvelope(rawIndex)
 	if err != nil {
-		return VerifiedResult{}, err
+		return signedSnapshot{}, err
 	}
 	data, err := validateEnvelope(env)
 	if err != nil {
-		return VerifiedResult{}, err
+		return signedSnapshot{}, err
 	}
 
 	// Step 4: expected channel match, when specified.
-	if opts.Channel != "" && data.Channel != opts.Channel {
-		return VerifiedResult{}, fmt.Errorf("%w: snapshot channel %q does not match the expected channel %q", ErrChannelMismatch, data.Channel, opts.Channel)
+	if channel != "" && data.Channel != channel {
+		return signedSnapshot{}, fmt.Errorf("%w: snapshot channel %q does not match the expected channel %q", ErrChannelMismatch, data.Channel, channel)
 	}
 
 	// Step 5: full artifact & cross-field validation.
 	artifacts, err := validateArtifacts(env.Artifacts)
 	if err != nil {
-		return VerifiedResult{}, err
+		return signedSnapshot{}, err
 	}
 
 	// Step 6: expiry — now < expires for authorizing new installations.
-	if !opts.Now.Before(data.Expires) {
-		return VerifiedResult{}, fmt.Errorf("%w: snapshot expires at %s, which is not after now %s; an expired index cannot authorize new installations",
-			ErrSnapshotExpired, env.Expires, opts.Now.UTC().Format(rfc3339UTCLayout))
+	if !now.Before(data.Expires) {
+		return signedSnapshot{}, fmt.Errorf("%w: snapshot expires at %s, which is not after now %s; an expired index cannot authorize new installations",
+			ErrSnapshotExpired, env.Expires, now.UTC().Format(rfc3339UTCLayout))
 	}
 
 	rawSHA := sha256.Sum256(rawIndex)
 	snapshotSHA := hex.EncodeToString(rawSHA[:])
 
+	return signedSnapshot{data: data, env: env, sha256: snapshotSHA, artifacts: artifacts}, nil
+}
+
+// Only these last two checks depend on state that a parallel refresh
+// can change. VerifyAndCommit runs them inside the store transaction.
+func (s signedSnapshot) withHistory(prior *store.ChannelState) (VerifiedResult, error) {
+	data, env, snapshotSHA, artifacts := s.data, s.env, s.sha256, s.artifacts
 	// Step 7: monotonicity & anti-equivocation against persisted history.
 	var knownRevoked []string
-	if opts.Prior != nil && opts.Prior.LastSnapshot > 0 {
-		if data.Snapshot < opts.Prior.LastSnapshot {
+	if prior != nil {
+		if data.Snapshot < prior.LastSnapshot {
 			return VerifiedResult{}, fmt.Errorf("%w: snapshot %d is below the persisted last_snapshot %d for channel %q; rollback is rejected",
-				ErrRollback, data.Snapshot, opts.Prior.LastSnapshot, data.Channel)
+				ErrRollback, data.Snapshot, prior.LastSnapshot, data.Channel)
 		}
-		if data.Snapshot == opts.Prior.LastSnapshot && snapshotSHA != opts.Prior.LastSHA256 {
+		if data.Snapshot == prior.LastSnapshot && snapshotSHA != prior.LastSHA256 {
 			return VerifiedResult{}, fmt.Errorf("%w: snapshot %d matches the persisted last_snapshot for channel %q but the raw bytes differ (snapshot sha256 %s != last_sha256 %s); equivocation is rejected",
-				ErrEquivocation, data.Snapshot, data.Channel, snapshotSHA, opts.Prior.LastSHA256)
+				ErrEquivocation, data.Snapshot, data.Channel, snapshotSHA, prior.LastSHA256)
 		}
 		// Snapshot == LastSnapshot with identical bytes: idempotent accept.
-		knownRevoked = opts.Prior.KnownRevokedSHA256
+		knownRevoked = prior.KnownRevokedSHA256
 	}
 
 	// Step 8: revocation union & filtering.

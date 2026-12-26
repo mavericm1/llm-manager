@@ -39,7 +39,7 @@ func seedBenchRecord(t *testing.T, app *App, key bench.BenchmarkKey, opts adapte
 	}
 	key.DriverVersion = snap.CUDA.DriverVersion
 	key.BatchSize = opts.BatchSize
-	key.ProtocolVersion = bench.ProtocolVersion
+	key.ProtocolVersion = bench.ServerProtocolVersion
 	key.Method = bench.MethodServerAPI
 	rec := bench.Record{
 		Schema:      bench.SchemaVersion,

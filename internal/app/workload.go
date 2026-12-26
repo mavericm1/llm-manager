@@ -82,10 +82,11 @@ type cachedExternal struct {
 }
 
 type resolveBatch struct {
+	forceHardware     bool // explicit catalog refresh bypasses the shared prober TTL
 	models            *store.ModelInventoryDoc
 	modelsErr         error
 	inventory         *store.EngineInventoryDoc
-	views             map[string]index.CandidateView
+	views             map[string]selectionView
 	host              *hwdetect.Snapshot
 	hwFingerprint     string
 	localBenchLoaded  bool
@@ -115,7 +116,7 @@ func (a *Service) withBatch() *Service {
 		Progress:                   a.Progress,
 		ExternalEnginesConfig:      a.ExternalEnginesConfig,
 		batch: &resolveBatch{
-			views:            map[string]index.CandidateView{},
+			views:            map[string]selectionView{},
 			execByDigest:     map[string]cachedExec{},
 			externalResolved: map[string]cachedExternal{},
 			externalAdapters: map[string]*external.Adapter{},
@@ -452,7 +453,7 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 			a.batch.localBenchLoaded = true
 			a.batch.localBenchByModel = map[string][]resolver.BenchmarkEvidence{}
 			st := bench.NewStore(a.Paths)
-			records, err := st.List(ctx, bench.QueryFilter{HardwareFingerprint: hwFingerprint})
+			records, err := st.List(ctx, bench.QueryFilter{ForRanking: true, HardwareFingerprint: hwFingerprint})
 			if err != nil {
 				a.Warn("warning: read benchmark cache: %v", err)
 			} else {
@@ -466,6 +467,7 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 	}
 	st := bench.NewStore(a.Paths)
 	records, err := st.List(ctx, bench.QueryFilter{
+		ForRanking:          true,
 		ModelSetDigest:      modelSetDigest,
 		HardwareFingerprint: hwFingerprint,
 	})
@@ -485,6 +487,11 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 
 func benchmarkEvidenceFromRecord(rec bench.Record) resolver.BenchmarkEvidence {
 	return resolver.BenchmarkEvidence{
+		Shape: resolver.BenchmarkShape{
+			Method: rec.Key.Method, ProtocolVersion: rec.Key.ProtocolVersion,
+			PromptTokens: rec.Key.PromptTokens, GenTokens: rec.Key.GenTokens,
+			BatchSize: rec.Key.BatchSize, DriverVersion: rec.Key.DriverVersion,
+		},
 		EngineDigest:        rec.Key.EngineDigest,
 		ExecutableSHA256:    rec.Key.ExecutableSHA256,
 		ModelSetDigest:      rec.Key.ModelSetDigest,
@@ -682,6 +689,32 @@ type selection struct {
 	embedded   bool
 }
 
+type selectionView struct {
+	index.CandidateView
+	inputFailures map[string]string
+}
+
+// Collect provenance checks alongside the channel snapshot, once per batch.
+// Keep filesystem access outside the resolver and exclude only the affected
+// package when its inputs are revoked or cannot be verified.
+func selectionCandidates(ctx context.Context, idx *index.Client, channel string, inventory *store.EngineInventoryDoc) (selectionView, error) {
+	candidates, err := idx.Candidates(ctx, channel)
+	view := selectionView{CandidateView: candidates}
+	if err != nil || len(candidates.Revocations.Digests) == 0 {
+		return view, err
+	}
+	view.inputFailures = make(map[string]string)
+	for digest, in := range inventory.Installs {
+		if err := installer.CheckInstalledInputs(ctx, in, candidates.Revocations); err != nil {
+			if ctx.Err() != nil {
+				return selectionView{}, ctx.Err()
+			}
+			view.inputFailures[digest] = err.Error()
+		}
+	}
+	return view, nil
+}
+
 func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled bool) (selection, error) {
 	channel := req.Channel
 	if channel == "" {
@@ -689,7 +722,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 	}
 	var (
 		inventory *store.EngineInventoryDoc
-		view      index.CandidateView
+		view      selectionView
 		host      hwdetect.Snapshot
 		err       error
 	)
@@ -713,7 +746,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 			if ierr != nil {
 				return selection{}, ierr
 			}
-			view, err = idx.Candidates(ctx, channel)
+			view, err = selectionCandidates(ctx, idx, channel, inventory)
 			if err != nil {
 				return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
 			}
@@ -725,7 +758,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		if ierr != nil {
 			return selection{}, ierr
 		}
-		view, err = idx.Candidates(ctx, channel)
+		view, err = selectionCandidates(ctx, idx, channel, inventory)
 		if err != nil {
 			return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
 		}
@@ -740,7 +773,7 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		// failing the command.
 		if req.AllowAcquire && len(view.Artifacts) == 0 && len(keys) > 0 && len(inventory.Installs) == 0 {
 			if _, rerr := idx.Refresh(ctx, channel); rerr == nil {
-				if view, err = idx.Candidates(ctx, channel); err != nil {
+				if view, err = selectionCandidates(ctx, idx, channel, inventory); err != nil {
 					return selection{}, fmt.Errorf("llmmgr: read registry candidates: %w", err)
 				}
 			}
@@ -750,7 +783,11 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 	if a.batch != nil && a.batch.host != nil {
 		host = *a.batch.host
 	} else {
-		host, err = a.Prober.Detect(ctx)
+		if a.batch != nil && a.batch.forceHardware {
+			host, err = a.Prober.DetectFresh(ctx)
+		} else {
+			host, err = a.Prober.Detect(ctx)
+		}
 		if err != nil {
 			return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
 		}
@@ -759,10 +796,6 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 			a.batch.host = &hcopy
 			a.batch.hwFingerprint = bench.HardwareFingerprint(host)
 		}
-	}
-	revoked := make(map[string]bool, len(view.KnownRevokedSHA256))
-	for _, d := range view.KnownRevokedSHA256 {
-		revoked[d] = true
 	}
 
 	family := req.EngineFamily
@@ -804,7 +837,8 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		Candidates:            view.Artifacts,
 		PreferInstalled:       preferInstalled,
 		AuthorizesNewInstalls: view.AuthorizesNewInstalls,
-		Revoked:               revoked,
+		Revoked:               view.Revocations.Digests,
+		InstallInputFailures:  view.inputFailures,
 		Inventory:             *inventory,
 		AllowUpdate:           false, // an index refresh never silently replaces a working engine
 		HostFingerprint:       hwFingerprint,

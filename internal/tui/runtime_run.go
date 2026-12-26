@@ -132,13 +132,7 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 	extReg := r.svc.AdapterRegistryForExternal(extSnap)
 	var sup *supervisor.Supervisor
 	if opts.StartupTimeout > 0 {
-		sup, err = supervisor.NewSupervisor(supervisor.Config{
-			Paths:          r.svc.Paths(),
-			Store:          r.svc.Stores(),
-			Registry:       extReg,
-			StartupTimeout: opts.StartupTimeout,
-			OnStateChange:  r.handleStateEvent,
-		}, supervisor.WithExplicitStartupTimeout(opts.StartupTimeout))
+		sup, err = r.svc.newSupervisor(extReg, opts.StartupTimeout, r.handleStateEvent, supervisor.WithExplicitStartupTimeout(opts.StartupTimeout))
 	} else {
 		sup, err = r.supervisor()
 		if err == nil {

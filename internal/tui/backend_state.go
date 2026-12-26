@@ -545,13 +545,7 @@ func (s *Service) benchLoaderForExternal(
 	if startupTimeout > 0 {
 		supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(startupTimeout))
 	}
-	sup, err := supervisor.NewSupervisor(supervisor.Config{
-		Paths:          s.effPaths(),
-		Store:          s.Stores(),
-		Registry:       s.AdapterRegistryForExternal(extSnap),
-		StartupTimeout: startupTimeout,
-		OnStateChange:  nil,
-	}, supOpts...)
+	sup, err := s.newSupervisor(s.AdapterRegistryForExternal(extSnap), startupTimeout, nil, supOpts...)
 	if err != nil {
 		return nil, err
 	}

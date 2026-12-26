@@ -232,6 +232,10 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
+	return hashOpenFileCtx(ctx, f)
+}
+
+func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
 	h := sha256.New()
 	buf := make([]byte, 256*1024)
 	var total int64

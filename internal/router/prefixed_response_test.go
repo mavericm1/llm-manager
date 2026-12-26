@@ -918,6 +918,32 @@ func TestPrefixedResponseBoundedMemoryAndEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("sse_opening_bom", func(t *testing.T) {
+		const local = "data: {\"model\":\"local\",\"text\":\"local\"}\r\n\r\n"
+		public := fmt.Sprintf("data: {\"model\":%s,\"text\":\"local\"}\r\n\r\n", quoted)
+		for _, tc := range []struct{ input, want string }{
+			{"\ufeff" + local, "\ufeff" + public},
+			{"\ufeff\ufeff" + local, "\ufeff\ufeff" + local},
+			{": ping\n\n\ufeff" + local, ": ping\n\n\ufeff" + local},
+		} {
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body: &chunkedReader{chunks: [][]byte{
+					[]byte(tc.input[:1]), []byte(tc.input[1:2]), []byte(tc.input[2:] + local),
+				}},
+			}
+			if err := rewritePrefixedResponse(chatRoute, resp, pubID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || string(got) != tc.want+public {
+				t.Errorf("got %q, %v, want %q", got, err, tc.want+public)
+			}
+		}
+	})
+
 	t.Run("sse_multiline_and_crlf_and_no_space", func(t *testing.T) {
 		input := strings.Join([]string{
 			": keepalive\n",

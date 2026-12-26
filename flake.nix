@@ -71,6 +71,7 @@
             ./testdata
             ./registry/keys
             ./docs/cli.md
+            ./docs/embeddings.md
             ./docs/model-management.md
             (fs.fileFilter (file: file.hasExt "toml") ./recipes)
           ];

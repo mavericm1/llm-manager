@@ -12,6 +12,7 @@ const maxOutcomeEvent = 16 << 10
 type streamOutcome struct {
 	line, data                  []byte
 	afterCR, skipLine, skipData bool
+	seenLine                    bool
 	hasData, errorEvent, failed bool
 }
 
@@ -34,6 +35,13 @@ func (s *streamOutcome) observe(p []byte) {
 				s.skipLine = true
 			}
 			continue
+		}
+		// SSE strips exactly one UTF-8 BOM at the start of the stream.
+		// Inspect the assembled line so split writes work too. Prefix
+		// trimming only changes this observer's view of the bytes.
+		if !s.seenLine {
+			s.seenLine = true
+			s.line = bytes.TrimPrefix(s.line, []byte("\ufeff"))
 		}
 		if s.skipLine {
 			if bytes.HasPrefix(s.line, []byte("data:")) {

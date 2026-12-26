@@ -28,6 +28,11 @@ func sampleRecord(t *testing.T, modelDigest, hwFP, profileFP, method string, mea
 		ProtocolVersion:     ProtocolVersion,
 		Method:              method,
 	}
+	metrics := Metrics{GenTokensPerSec: 10}
+	if method == MethodServerAPI {
+		key.ProtocolVersion = ServerProtocolVersion
+		metrics.TTFTMs = 1
+	}
 	return Record{
 		Schema:     SchemaVersion,
 		KeyHash:    key.KeyHash(),
@@ -35,8 +40,8 @@ func sampleRecord(t *testing.T, modelDigest, hwFP, profileFP, method string, mea
 		EngineName: "llama.cpp",
 		ModelRef:   "testorg/benchmodel:f32",
 		Runs:       3,
-		Metrics:    Metrics{GenTokensPerSec: 10},
-		Samples:    []Metrics{{GenTokensPerSec: 10}},
+		Metrics:    metrics,
+		Samples:    []Metrics{metrics},
 		MeasuredAt: measuredAt.Format(time.RFC3339),
 	}
 }
@@ -296,5 +301,30 @@ func TestStoreSaveContextCancellation(t *testing.T) {
 		// before locking; that is legitimate. Only a lock-holding path
 		// must honor cancellation.
 		t.Log("List short-circuited on a missing store (acceptable)")
+	}
+}
+
+func TestLatestMatchingIgnoresUnusableServerRuns(t *testing.T) {
+	st := NewStoreAt(t.TempDir())
+	model, hw, profile := strings.Repeat("a", 64), strings.Repeat("e", 64), strings.Repeat("d", 64)
+	sample := func(sec int64) Record { return sampleRecord(t, model, hw, profile, MethodServerAPI, time.Unix(sec, 0)) }
+	good, legacy, empty := sample(100), sample(101), sample(102)
+	legacy.Key.ProtocolVersion = 1
+	legacy.KeyHash = legacy.Key.KeyHash()
+	empty.Metrics.TTFTMs = 0
+	empty.Key.GenTokens++
+	empty.KeyHash = empty.Key.KeyHash()
+	for _, record := range []Record{good, legacy, empty} {
+		if err := st.Save(t.Context(), record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err := st.List(t.Context(), QueryFilter{})
+	if err != nil || len(history) != 3 {
+		t.Fatalf("history=%d err=%v", len(history), err)
+	}
+	got, ok, err := st.LatestMatching(t.Context(), model, hw, profile)
+	if err != nil || !ok || got.KeyHash != good.KeyHash {
+		t.Fatalf("wanted older eligible server run, got %v, ok=%t err=%v", got.Key, ok, err)
 	}
 }

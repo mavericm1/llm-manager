@@ -158,6 +158,9 @@ type Config struct {
 	Store *store.Manager
 	// Registry resolves the workload's adapter by (name, version).
 	Registry *adapters.Registry
+	// CheckLaunchRevocations rechecks a resolved workload against current
+	// trust state immediately before each spawn, including port retries.
+	CheckLaunchRevocations func(context.Context, *store.Manager, adapters.EngineRef) error
 	// StartupTimeout bounds readiness waiting and defaults to DefaultStartupTimeout.
 	StartupTimeout time.Duration
 	// HealthPollInterval is the gap between health probes (default 50ms).
@@ -208,6 +211,7 @@ type Supervisor struct {
 	healthPollInterval     time.Duration
 	shutdownGrace          time.Duration
 	maxPortRetries         int
+	checkLaunchRevocations func(context.Context, *store.Manager, adapters.EngineRef) error
 	onStateChange          func(adapters.StateEvent)
 
 	mu              sync.Mutex
@@ -226,17 +230,18 @@ func NewSupervisor(cfg Config, opts ...Option) (*Supervisor, error) {
 		return nil, errors.New("supervisor: Config.Paths resolves an empty state/logs directory")
 	}
 	s := &Supervisor{
-		paths:              cfg.Paths,
-		store:              cfg.Store,
-		registry:           cfg.Registry,
-		digestAdapters:     map[string]adapters.Adapter{},
-		startupTimeout:     cfg.StartupTimeout,
-		healthPollInterval: cfg.HealthPollInterval,
-		shutdownGrace:      cfg.ShutdownGrace,
-		maxPortRetries:     cfg.MaxPortRetries,
-		onStateChange:      cfg.OnStateChange,
-		handles:            map[string]*Handle{},
-		startingDigests:    map[string]int{},
+		paths:                  cfg.Paths,
+		store:                  cfg.Store,
+		registry:               cfg.Registry,
+		digestAdapters:         map[string]adapters.Adapter{},
+		startupTimeout:         cfg.StartupTimeout,
+		healthPollInterval:     cfg.HealthPollInterval,
+		shutdownGrace:          cfg.ShutdownGrace,
+		maxPortRetries:         cfg.MaxPortRetries,
+		checkLaunchRevocations: cfg.CheckLaunchRevocations,
+		onStateChange:          cfg.OnStateChange,
+		handles:                map[string]*Handle{},
+		startingDigests:        map[string]int{},
 	}
 	if s.startupTimeout <= 0 {
 		s.startupTimeout = DefaultStartupTimeout
@@ -486,6 +491,12 @@ func (s *Supervisor) startAttempt(
 	cmd.Stderr = lw.StderrWriter()
 
 	watchWorkers := w.Engine.Linkage == store.LinkageManagedPython || w.Engine.Linkage == adapters.LinkageExternal
+	if s.checkLaunchRevocations != nil {
+		if err := s.checkLaunchRevocations(ctx, s.store, w.Engine); err != nil {
+			lw.Note("supervisor: launch revocation check failed: %v", err)
+			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: check launch revocations: %w", instanceID, err)}
+		}
+	}
 	child := startChild(cmd, watchWorkers, s.shutdownGrace)
 
 	var startErr error
@@ -551,18 +562,7 @@ func (s *Supervisor) startAttempt(
 	probeResults := make(chan adapters.HealthResult, 1)
 	probeCtx, cancelProbe := context.WithCancel(ctx)
 	go func() {
-		for {
-			res := adapter.HealthCheck(probeCtx, endpoint)
-			if res.State != adapters.HealthLoading {
-				probeResults <- res
-				return
-			}
-			select {
-			case <-probeCtx.Done():
-				return
-			case <-time.After(s.healthPollInterval):
-			}
-		}
+		probeResults <- pollHealth(probeCtx, adapter, pid, port, s.healthPollInterval)
 	}()
 	startupTimeout := s.effectiveStartupTimeoutForAdapter(w, adapter)
 	timer := time.NewTimer(startupTimeout)
@@ -577,12 +577,6 @@ func (s *Supervisor) startAttempt(
 	for {
 		select {
 		case res := <-probeResults:
-			// A different listener can answer the probe after winning the
-			// port. A confirmed bind failure overrides even a healthy reply.
-			if res.State == adapters.HealthReady && classifyExit(adapter, lw, false).Class == adapters.ErrClassAddressInUse {
-				res.State = adapters.HealthFailed
-				res.Message = "listener responded after engine reported a bind conflict"
-			}
 			switch res.State {
 			case adapters.HealthReady:
 				if leaseRecorded {
@@ -610,8 +604,11 @@ func (s *Supervisor) startAttempt(
 				if ctx.Err() != nil {
 					return s.abortStart(child, leaseID, fmt.Errorf("supervisor: instance %q: %w", instanceID, ctx.Err()))
 				}
+				if errors.Is(res.Err, errListenerCheck) {
+					lw.Note("supervisor: %v", res.Err)
+				}
 				outcome, stopped := s.abortLiveAttempt(child, leaseID)
-				classified := classifyExit(adapter, lw, false)
+				classified := classifyStartFailure(adapter, lw, port, res.Err)
 				if classified.Class == adapters.ErrClassNone || (stopped && classified.Class == adapters.ErrClassUnknown) {
 					classified.Class = adapters.ErrClassUnknown
 					classified.Summary = "engine reported a terminal health failure before readiness"
@@ -645,7 +642,7 @@ func (s *Supervisor) startAttempt(
 			// The child exited before readiness (ARCHITECTURE.md §7 step
 			// 4: return its exit status and classified stderr tail
 			// immediately).
-			classified := classifyExit(adapter, lw, false)
+			classified := classifyStartFailure(adapter, lw, port, nil)
 			exit := buildExitResult(outcome, false, classified)
 			if leaseRecorded {
 				s.removeLeaseDetached(instanceID)

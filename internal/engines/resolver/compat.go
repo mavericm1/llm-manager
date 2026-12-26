@@ -142,8 +142,11 @@ func checkCandidate(req Request, c candidate) (survivor, []Rejection) {
 
 	// Trust policy: revocation applies EVEN to pinned and installed
 	// digests (ARCHITECTURE.md §6 step 3, registry-schema.md §8 step 7).
-	if a.Revoked(req.Revoked) || (c.install != nil && c.install.Revoked(req.Revoked)) {
+	if a.Revoked(req.Revoked) || (c.install != nil && release.InstallRevoked(*c.install, req.Revoked)) {
 		return fail(StagePolicy, "digest is revoked; revocations reject pinned and installed engines too")
+	}
+	if reason := req.InstallInputFailures[a.SHA256]; c.install != nil && reason != "" {
+		return fail(StagePolicy, "%s", reason)
 	}
 
 	// Explicit user filters (ARCHITECTURE.md §2: an explicit engine

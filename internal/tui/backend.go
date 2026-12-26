@@ -572,12 +572,19 @@ func (s *Service) NewSupervisorWithTimeout(startupTimeout time.Duration, onState
 	if startupTimeout > 0 {
 		opts = append(opts, supervisor.WithExplicitStartupTimeout(startupTimeout))
 	}
+	return s.newSupervisor(s.AdapterRegistry(), startupTimeout, onState, opts...)
+}
+
+// Use the same launch-time trust check for runs, benchmarks and router
+// starts, including supervisors created for a custom startup timeout.
+func (s *Service) newSupervisor(reg *adapters.Registry, startupTimeout time.Duration, onState func(adapters.StateEvent), opts ...supervisor.Option) (*supervisor.Supervisor, error) {
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:          s.effPaths(),
-		Store:          s.Stores(),
-		Registry:       s.AdapterRegistry(),
-		StartupTimeout: startupTimeout,
-		OnStateChange:  onState,
+		Paths:                  s.effPaths(),
+		Store:                  s.Stores(),
+		CheckLaunchRevocations: installer.CheckLaunchRevocations,
+		Registry:               reg,
+		StartupTimeout:         startupTimeout,
+		OnStateChange:          onState,
 	}, opts...)
 }
 
