@@ -82,6 +82,8 @@ type cachedExternal struct {
 }
 
 type resolveBatch struct {
+	models            *store.ModelInventoryDoc
+	modelsErr         error
 	inventory         *store.EngineInventoryDoc
 	views             map[string]index.CandidateView
 	host              *hwdetect.Snapshot
