@@ -457,22 +457,46 @@ func TestQuitGate(t *testing.T) {
 	}
 }
 
-func TestWarningSinkDrainsIntoActivity(t *testing.T) {
+func TestVerificationActivity(t *testing.T) {
 	m := newTestModel(t, TabDashboard)
-	ch := make(chan string, 4)
-	ch <- "warning: disk almost full"
-	ch <- "warning: cache stale"
-	m.AttachWarningSink(ch)
+	manager, err := m.svc.ModelManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.OnVerification("cache missing", 32<<20)
+	manager.OnCacheWarning("cache write failed")
+	m.drainActivity()
+	if len(m.activity) < 2 || m.activity[0] != "warning: imported model verification: cache write failed" ||
+		!strings.HasPrefix(m.activity[1], "verifying imported file (") || !strings.Contains(m.activity[1], "cache missing") {
+		t.Fatalf("expected one warning followed by ordinary progress, got %v", m.activity)
+	}
+	n := len(m.activity)
+	m.drainActivity()
+	if len(m.activity) != n {
+		t.Fatal("drained messages appeared twice")
+	}
+}
 
-	m.drainWarnings()
-	if len(m.activity) < 2 {
-		t.Fatalf("activity = %v, want both warnings", m.activity)
+func TestServiceActivityBurst(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 60 {
+				m.svc.recordActivity("verifying imported file")
+			}
+		})
 	}
-	if !strings.Contains(m.activity[0], "cache stale") || !strings.Contains(m.activity[1], "disk almost full") {
-		t.Errorf("activity = %v, want newest-first warnings", m.activity)
+	wg.Wait()
+	m.svc.warn("warning: cache write failed")
+	m.drainActivity()
+	if len(m.activity) != activityLimit || !strings.Contains(m.activity[0], "42 earlier") || m.activity[1] != "warning: cache write failed" {
+		t.Fatalf("burst hid the latest failure or omitted the overflow count: %d events, %v", len(m.activity), m.activity[:min(len(m.activity), 2)])
 	}
-	if len(ch) != 0 {
-		t.Error("sink not drained")
+	m.svc.warn("update last-used: %s", "failed")
+	m.drainActivity()
+	if m.activity[0] != "warning: update last-used: failed" {
+		t.Fatalf("overflow notice repeated or lost the next warning: %v", m.activity[0])
 	}
 }
 

@@ -179,11 +179,6 @@ type Model struct {
 	// Update; the returned tea.Cmd is chained into the next batch).
 	pending map[int]func(value any, err error) tea.Cmd
 
-	// warnSink receives non-fatal service warnings (the ServiceConfig.Warn
-	// channel, attached by the embedder after New); drained on each tick
-	// into the activity feed.
-	warnSink chan string
-
 	// quitting gates the final tea.Quit; detached marks an exit that leaves
 	// detached `serve`/`run` subprocesses running for automatic reattach.
 	quitting            bool
@@ -221,12 +216,6 @@ func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 	m.infer = initInferState()
 	return m
 }
-
-// AttachWarningSink wires a warnings channel into the model: the embedder
-// (cmd/llmmgr) routes the Service's Warn callback into it and the tick
-// drains it into the activity feed — warnings never touch stderr while the
-// alternate screen is active.
-func (m *Model) AttachWarningSink(ch chan string) { m.warnSink = ch }
 
 // Detached reports whether the user exited by detaching rather than
 // stopping the active background server/model runs.
@@ -322,22 +311,22 @@ func (m *Model) refreshDetachedCmd() tea.Cmd {
 	}
 }
 
-// drainWarnings moves every pending service warning into the activity
-// feed (non-blocking; called from the tick).
-func (m *Model) drainWarnings() {
-	if m.warnSink == nil {
+// Only the event loop writes to the visible feed.
+func (m *Model) drainActivity() {
+	if m.svc == nil {
 		return
 	}
-	for {
-		select {
-		case w, ok := <-m.warnSink:
-			if !ok {
-				return
-			}
-			m.addActivity(w)
-		default:
-			return
-		}
+	q := &m.svc.pendingActivity
+	q.Lock()
+	lines, omitted := q.lines, q.omitted
+	q.lines, q.omitted = nil, 0
+	q.Unlock()
+	for _, line := range lines {
+		m.addActivity(line)
+	}
+	if omitted > 0 {
+		// The notice itself takes one of the available feed lines.
+		m.addActivity(fmt.Sprintf("warning: %d earlier service messages omitted", omitted+1))
 	}
 }
 
@@ -400,9 +389,11 @@ func (m *Model) setStatusErr(format string, args ...any) {
 	m.statusIsErr = true
 }
 
+const activityLimit = 200
+
 // addActivity appends one event to the bounded activity feed.
 func (m *Model) addActivity(text string) {
-	if len(m.activity) < 200 {
+	if len(m.activity) < activityLimit {
 		m.activity = append(m.activity, "")
 	}
 	copy(m.activity[1:], m.activity[:len(m.activity)-1])
@@ -592,7 +583,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleInferStreamMsg(msg)
 
 	case tickMsg:
-		m.drainWarnings()
+		m.drainActivity()
 		catalogChanged := m.refreshServerStatus()
 		m.tickCount++
 		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}

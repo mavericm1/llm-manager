@@ -58,7 +58,7 @@ func (s *Service) verifyCatalogImports(ctx context.Context, emit jobEmitter, upd
 		seen[set.SetDigest] = true
 		emit("checking", id, -1, 0, 0)
 		models.OnVerification = func(reason string, total int64) func(int64) {
-			s.warn("verifying imported files for %s: %s", id, reason)
+			s.recordActivity("verifying imported files for %s: %s", id, reason)
 			detail := id + " · " + reason
 			return func(done int64) {
 				emit("verifying", detail, 100*float64(done)/float64(total), done, total)

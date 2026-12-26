@@ -86,10 +86,6 @@ type ServiceConfig struct {
 	// launch. Empty (the unit-test default) runs the router and supervisor
 	// in-process.
 	SelfBinary string
-
-	// Warn, when non-nil, receives non-fatal warnings (best-effort
-	// bookkeeping failures) instead of printing to stderr.
-	Warn func(format string, args ...any)
 }
 
 // Service is the TUI backend: every llmmgr operation the interface
@@ -100,6 +96,14 @@ type Service struct {
 	stores         *store.Manager
 	registryClock  func() time.Time // optional fixed time for signed test fixtures
 	catalogPreview internalapp.CatalogPreview
+
+	// Startup and background jobs can report diagnostics before the first
+	// tick or while holding the configuration lock.
+	pendingActivity struct {
+		sync.Mutex
+		lines   []string
+		omitted int
+	}
 
 	// dlTracker is the shared live transfer registry every DownloadClient
 	// reports into (the Downloads tab reads its snapshot for live progress,
@@ -441,11 +445,24 @@ func (s *Service) RedactedSecrets() map[string]string {
 	return s.Secrets().Redacted()
 }
 
-// warn reports one non-fatal warning through the optional sink.
+// Some shared CLI services already supply the warning prefix.
 func (s *Service) warn(format string, args ...any) {
-	if s.cfg.Warn != nil {
-		s.cfg.Warn(format, args...)
+	s.recordActivity("warning: "+strings.TrimPrefix(format, "warning: "), args...)
+}
+
+// Keep the newest messages so a burst of progress cannot hide a later
+// failure. Producers never wait for the event loop to consume a message.
+func (s *Service) recordActivity(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	q := &s.pendingActivity
+	q.Lock()
+	defer q.Unlock()
+	if len(q.lines) == activityLimit {
+		q.lines[0] = ""
+		q.lines = q.lines[1:]
+		q.omitted++
 	}
+	q.lines = append(q.lines, line)
 }
 
 // ---------------------------------------------------------------------------
@@ -492,11 +509,11 @@ func (s *Service) ModelManager() (*modelstore.Manager, error) {
 	mgr := modelstore.NewManager(paths, s.Stores(), resolver, s.DownloadClient())
 	mgr.SetMaxConcurrent(cfg.Concurrent)
 	mgr.OnVerification = func(reason string, total int64) func(int64) {
-		s.warn("verifying imported file (%s, %s)", humanBytesSimple(total), reason)
+		s.recordActivity("verifying imported file (%s, %s)", humanBytesSimple(total), reason)
 		return nil
 	}
 	mgr.OnCacheWarning = func(reason string) {
-		s.warn("warning: imported model verification: %s", reason)
+		s.warn("imported model verification: %s", reason)
 	}
 	return mgr, nil
 }

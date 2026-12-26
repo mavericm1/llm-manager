@@ -69,11 +69,6 @@ func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse boo
 		selfBin = exe
 	}
 
-	// Non-fatal service warnings are routed into the TUI activity feed
-	// (never stderr — the alternate screen owns it). The buffered channel
-	// is drained by the model's tick; a full sink drops warnings instead
-	// of blocking the producer.
-	warnCh := make(chan string, 64)
 	svc, err := tui.NewService(tui.ServiceConfig{
 		// The XDG BASE layout: the TUI applies the config.toml [paths]
 		// overrides itself (from app.Config) and re-applies them on every
@@ -94,12 +89,6 @@ func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse boo
 		DisableEmbeddedKeys:   app.DisableEmbeddedKeys,
 		LoaderOverride:        app.loaderOverride,
 		SelfBinary:            selfBin,
-		Warn: func(format string, args ...any) {
-			select {
-			case warnCh <- "warning: " + fmt.Sprintf(format, args...):
-			default: // sink full: dropping a warning beats blocking.
-			}
-		},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: %v\n", err)
@@ -115,7 +104,6 @@ func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse boo
 
 	model := tui.New(svc, rt, startTab)
 	defer model.CancelJobs()
-	model.AttachWarningSink(warnCh)
 	model.NotifyReattached(reattached)
 	if profilesView {
 		model.SetAliasesProfilesView(1) // --tab profiles opens the profiles sub-view
