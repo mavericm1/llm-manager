@@ -33,10 +33,8 @@ const (
 //   - Runner: ExecRunner{Timeout: ProbeTimeout}.
 //   - Stat: os.Stat.
 //
-// Concurrency: the mutex serializes probe runs; concurrent Detect callers
-// coalesce onto one probe because the first result is cached before the
-// lock is released. Returned snapshots are deep copies: callers may mutate
-// them without corrupting the cache.
+// Concurrent callers share an in-flight scan and can stop waiting through
+// their own contexts. Returned snapshots are deep copies.
 type Prober struct {
 	// CacheTTL is the cache lifetime of a snapshot (default 10s;
 	// negative disables caching).
@@ -57,6 +55,13 @@ type Prober struct {
 	mu       sync.Mutex
 	cached   *Snapshot
 	cachedAt time.Time
+	running  *probeRun
+}
+
+type probeRun struct {
+	done              chan struct{}
+	result            *Snapshot // immutable after done closes; nil means a waiter should retry
+	retryFailedVulkan bool
 }
 
 // NewProber returns a Prober with the documented defaults.
@@ -67,49 +72,77 @@ func NewProber() *Prober { return &Prober{} }
 func (p *Prober) InvalidateFailedVulkan() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cached != nil && (p.cached.Vulkan.ProbeFailure != "" || p.cached.Vulkan.ToolMissing) {
+	if p.cached != nil && p.cached.Vulkan.unverified() {
 		p.cached = nil
 	}
+	if p.running != nil {
+		// An older probe may not have reported its failure yet.
+		p.running.retryFailedVulkan = true
+	}
 }
 
-// Detect returns the current hardware snapshot, reusing a cached snapshot
-// while it is within CacheTTL and re-probing otherwise. Concurrent callers
-// coalesce: the mutex serializes probes and the first completed probe is
-// cached for everyone else.
+func (v VulkanInfo) unverified() bool {
+	return v.ProbeFailure != "" || v.ToolMissing
+}
+
+// Detect reuses a complete snapshot while it is within CacheTTL.
 func (p *Prober) Detect(ctx context.Context) (Snapshot, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	ttl := p.cacheTTL()
-	if ttl > 0 && p.cached != nil {
-		age := p.now().Sub(p.cachedAt)
-		if age >= 0 && age < ttl {
-			return p.cached.clone(), nil
+	return p.detect(ctx, false)
+}
+
+// DetectFresh bypasses completed results but can join a running scan.
+func (p *Prober) DetectFresh(ctx context.Context) (Snapshot, error) {
+	return p.detect(ctx, true)
+}
+
+func (p *Prober) detect(ctx context.Context, fresh bool) (Snapshot, error) {
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		if run := p.running; run != nil {
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-run.done:
+				if ctx.Err() == nil && run.result != nil {
+					return run.result.clone(), nil
+				}
+			}
+			continue
+		}
+		if !fresh && p.cached != nil {
+			age := p.now().Sub(p.cachedAt)
+			if age >= 0 && age < p.cacheTTL() {
+				snap := p.cached
+				p.mu.Unlock()
+				return snap.clone(), nil
+			}
+		}
+		run := &probeRun{done: make(chan struct{})}
+		p.running = run
+		p.mu.Unlock()
+
+		snap := p.probe(ctx)
+		p.mu.Lock()
+		// A canceled owner must not publish a partial scan or cancel
+		// unrelated waiters. A live waiter can start the next scan.
+		err := ctx.Err()
+		if err == nil {
+			if run.retryFailedVulkan && snap.Vulkan.unverified() {
+				p.cached = nil
+			} else {
+				p.cached = &snap
+				p.cachedAt = p.now()
+				run.result = &snap
+			}
+		}
+		p.running = nil
+		close(run.done)
+		p.mu.Unlock()
+		if err == nil {
+			return snap.clone(), nil
 		}
 	}
-	return p.refreshLocked(ctx)
-}
-
-// DetectFresh bypasses the cache, re-probes and refreshes the cached
-// snapshot with the result.
-func (p *Prober) DetectFresh(ctx context.Context) (Snapshot, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.refreshLocked(ctx)
-}
-
-func (p *Prober) refreshLocked(ctx context.Context) (Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
-	}
-	snap := p.probe(ctx)
-	// Individual tool errors belong in the snapshot. If the caller
-	// canceled the whole scan, never publish its incomplete results.
-	if err := ctx.Err(); err != nil {
-		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
-	}
-	p.cached = &snap
-	p.cachedAt = p.now()
-	return snap.clone(), nil
+	return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", ctx.Err())
 }
 
 // probe builds a fresh snapshot, recording file and tool errors as notes.

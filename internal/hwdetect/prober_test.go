@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -218,6 +219,125 @@ func TestCanceledProbeDoesNotPublishPartialHardware(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProberWaitersCanCancelAndInvalidateDuringVulkan(t *testing.T) {
+	p, missing := newTestProber(t, newFakeClock())
+	started, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	p.Runner = fakeRunnerFunc(func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+		if name != "vulkaninfo" {
+			return missing.Run(ctx, name, args...)
+		}
+		calls++
+		if calls == 1 {
+			close(started)
+			<-release
+			return nil, nil, context.DeadlineExceeded
+		}
+		return []byte(vulkanSummary), nil, nil
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Detect(t.Context())
+		done <- err
+	}()
+	<-started
+	waiters := make(chan error, 3)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	go func() { _, err := p.Detect(ctx); waiters <- err }()
+	go func() { _, err := p.DetectFresh(ctx); waiters <- err }()
+	go func() { p.InvalidateFailedVulkan(); waiters <- nil }()
+	deadline := time.After(2 * time.Second)
+	canceled := 0
+	for range 3 {
+		select {
+		case err := <-waiters:
+			if errors.Is(err, context.DeadlineExceeded) {
+				canceled++
+			}
+		case <-deadline:
+			close(release)
+			t.Fatal("a canceled waiter or invalidation blocked behind vulkaninfo")
+		}
+	}
+	close(release)
+	if err := <-done; err != nil || canceled != 2 {
+		t.Fatalf("original probe: %v, canceled waiters: %d", err, canceled)
+	}
+	if snap, err := p.Detect(t.Context()); err != nil || !snap.Vulkan.Available || calls != 2 {
+		t.Fatalf("in-flight failure survived invalidation: %v, %+v, calls %d", err, snap.Vulkan, calls)
+	}
+}
+
+func TestProberConcurrentFreshScansShareOneResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, missing := newTestProber(t, newFakeClock())
+		release := make(chan struct{})
+		calls := 0
+		p.Runner = fakeRunnerFunc(func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+			if name != "vulkaninfo" {
+				return missing.Run(ctx, name, args...)
+			}
+			calls++
+			<-release
+			return []byte(vulkanSummary), nil, nil
+		})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				snap, err := p.DetectFresh(t.Context())
+				if err != nil || !snap.Vulkan.Available {
+					t.Errorf("fresh result: %v, %+v", err, snap.Vulkan)
+					return
+				}
+				snap.Vulkan.Devices[0].Name = "mutated"
+			})
+		}
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+		snap, err := p.Detect(t.Context())
+		if err != nil || snap.Vulkan.Devices[0].Name == "mutated" || calls != 1 {
+			t.Fatalf("shared probe: %v, %+v, calls %d", err, snap.Vulkan, calls)
+		}
+	})
+}
+
+func TestProberCanceledOwnerDoesNotCancelWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, missing := newTestProber(t, newFakeClock())
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan struct{})
+		calls := 0
+		p.Runner = fakeRunnerFunc(func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+			if name != "vulkaninfo" {
+				return missing.Run(ctx, name, args...)
+			}
+			calls++
+			if calls == 1 {
+				close(started)
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			}
+			return []byte(vulkanSummary), nil, nil
+		})
+		done := make(chan error, 1)
+		go func() { _, err := p.Detect(ctx); done <- err }()
+		<-started
+		waiter := make(chan Snapshot, 1)
+		go func() { snap, _ := p.Detect(t.Context()); waiter <- snap }()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("probe owner: %v", err)
+		}
+		if snap := <-waiter; !snap.Vulkan.Available || calls != 2 {
+			t.Fatalf("waiter got partial result: %+v, calls %d", snap.Vulkan, calls)
+		}
+	})
 }
 
 func TestProberDefaultTTL(t *testing.T) {
