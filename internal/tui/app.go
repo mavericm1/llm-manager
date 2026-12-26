@@ -784,6 +784,7 @@ func (m *Model) paletteActions() []paletteAction {
 		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
 		paletteAction{Title: "Add external engine", Hint: "external-engines.toml", Run: func(m *Model) tea.Cmd { return m.openExternalEngineForm("") }},
 		paletteAction{Title: "Edit storage paths (config.toml overrides)", Hint: "config", Run: func(m *Model) tea.Cmd { return m.openPathsForm() }},
+		paletteAction{Title: "Edit session registry overrides", Hint: "Config R", Run: func(m *Model) tea.Cmd { return m.openRegistryOverrideForm() }},
 		paletteAction{Title: "Search Hugging Face", Hint: "search", Run: func(m *Model) tea.Cmd { return m.openSearchForm() }},
 		paletteAction{Title: "Quant browser", Hint: "quants", Run: func(m *Model) tea.Cmd { return m.openQuantsForm("") }},
 		paletteAction{Title: "Run a model", Hint: "run", Run: func(m *Model) tea.Cmd { return m.openRunForm("") }},

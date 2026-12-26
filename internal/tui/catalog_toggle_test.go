@@ -42,23 +42,27 @@ func TestCatalogReloadReusesMatchingPreview(t *testing.T) {
 }
 
 func TestCatalogRefreshAfterSessionEdits(t *testing.T) {
-	for _, edit := range []string{"paths", "registry"} {
+	for _, edit := range []string{"storage paths", "registry overrides"} {
 		t.Run(edit, func(t *testing.T) {
 			m := newTestModel(t, TabCatalog)
 			seedCloneSource(t, m)
-			values := make(map[string]string)
-			switch edit {
-			case "paths":
-				m.openPathsForm()
-				values["state_dir"] = t.TempDir()
-			case "registry":
-				m.openRegistryOverrideForm()
-				values["channel"] = "experimental"
+			m.Update(key(':'))
+			for _, r := range edit {
+				m.Update(key(r))
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			fm, ok := m.modal.(*formModal)
+			if !ok || !strings.Contains(strings.ToLower(fm.title), edit) {
+				t.Fatalf("palette did not open %s from Catalog", edit)
+			}
+			values := map[string]string{"channel": "experimental"}
+			if edit == "storage paths" {
+				values = map[string]string{"state_dir": t.TempDir()}
 			}
 			m.catalog.loaded = false
-			fm := m.modal.(*formModal)
 			drainTUICmds(t, m, fm.onSubmit(m, values, nil, nil))
-			if !m.catalog.loaded || (edit == "paths" && len(m.catalog.rows) != 0) {
+			if !m.catalog.loaded || (edit == "storage paths" && len(m.catalog.rows) != 0) ||
+				(edit == "registry overrides" && m.svc.ChannelOrDefault() != "experimental") {
 				t.Fatalf("catalog did not refresh after %s edit: loaded=%t, rows=%d, status=%q", edit, m.catalog.loaded, len(m.catalog.rows), m.statusMsg)
 			}
 		})
