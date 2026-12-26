@@ -394,6 +394,10 @@ func TestMetricsLoadFailureCounter(t *testing.T) {
 	if snap.LoadFailuresTotal != 1 {
 		t.Errorf("LoadFailuresTotal = %d, want 1", snap.LoadFailuresTotal)
 	}
+	ep := endpointTiming(t, snap, "/v1/chat/completions")
+	if snap.ColdLoad == nil || snap.ColdLoad.Count != 1 || ep.Admission != nil || ep.FirstBody != nil {
+		t.Fatalf("failed startup was counted as a successful response: %+v, load %+v", ep, snap.ColdLoad)
+	}
 	if snap.ActiveResidents != 0 {
 		t.Errorf("ActiveResidents = %d, want 0 after a failed load", snap.ActiveResidents)
 	}

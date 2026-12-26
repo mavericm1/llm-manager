@@ -183,7 +183,7 @@ cluster summary.
 | `x` | stop the router server |
 | `R` | hot-reload the running server catalog (no dropped streams) |
 | `t` | probe the server (`/healthz` + `/v1/models`) |
-| `m` | all client URLs and router metrics (residents, in-flight, queued, requests) |
+| `m` | all client URLs and router metrics, including [mean startup, admission, first body and stream timings](operations.md#find-out-where-a-request-spent-its-time) with sample counts |
 | `n` | start a model run (every `llmmgr run` flag) |
 | `X` | stop the selected instance |
 | `l` | open the logs tab for the selected instance |

@@ -453,6 +453,7 @@ func renderMetricsSnapshot(snap router.MetricsSnapshot) string {
 	fmt.Fprintf(&b, "local slots:     %d/%d resident · %d loading · %d stopping\n", snap.ActiveResidents, snap.MaxLoaded, snap.LoadingSlots, snap.StoppingSlots)
 	fmt.Fprintf(&b, "in-flight:       %d · queued waiters: %d\n", snap.InFlightRequests, snap.QueuedWaiters)
 	fmt.Fprintf(&b, "local catalog:   %d model(s), %d provisioned\n", snap.CatalogModelsTotal, snap.CatalogModelsProvisioned)
+	writeRouterTimings(&b, snap)
 	if len(snap.Devices) > 0 {
 		b.WriteString("\ndevices:\n")
 		for _, d := range snap.Devices {
@@ -461,6 +462,39 @@ func renderMetricsSnapshot(snap router.MetricsSnapshot) string {
 		}
 	}
 	return b.String()
+}
+
+func writeRouterTimings(b *strings.Builder, snap router.MetricsSnapshot) {
+	started := false
+	row := func(name string, h *router.LatencyHistogram) string {
+		if h == nil || h.Count == 0 {
+			return ""
+		}
+		if !started {
+			b.WriteString("\nMean timings since startup (samples)\n")
+			started = true
+		}
+		mean := time.Duration(h.SumSeconds / float64(h.Count) * float64(time.Second))
+		elapsed := mean.Round(time.Millisecond).String()
+		if mean < time.Millisecond {
+			elapsed = "<1ms"
+		}
+		return fmt.Sprintf("%s %s (%d)", name, elapsed, h.Count)
+	}
+	if load := row("Engine start", snap.ColdLoad); load != "" {
+		fmt.Fprintln(b, load)
+	}
+	for _, ep := range snap.Endpoints {
+		var fields []string
+		for _, field := range []string{row("admission", ep.Admission), row("first body", ep.FirstBody), row("stream", ep.Stream)} {
+			if field != "" {
+				fields = append(fields, field)
+			}
+		}
+		if len(fields) != 0 {
+			fmt.Fprintf(b, "%s\n  %s\n", ep.Path, strings.Join(fields, " · "))
+		}
+	}
 }
 
 // yesNo renders a boolean presence flag.
