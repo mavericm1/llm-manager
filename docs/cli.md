@@ -389,7 +389,11 @@ usage: llmmgr verify <query> | --all [--json]
 ### llmmgr rm
 
 ```text
-Usage of rm:
+usage: llmmgr rm <query> [--dry-run [--json] | --yes]
+  -dry-run
+    preview managed bytes, shared files and links without removing anything
+  -json
+    print the removal preview as JSON (requires --dry-run)
   -yes
     skip the confirmation prompt
 ```

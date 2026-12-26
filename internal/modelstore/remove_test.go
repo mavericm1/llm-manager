@@ -48,6 +48,58 @@ func TestRemoveSharedMember(t *testing.T) {
 		}
 	}
 
+	// Even a shared member must pass the same path and type checks as
+	// actual removal before the preview can promise to keep it.
+	if err := os.Rename(mmPath, mmPath+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := ms.PreviewRemoval(ctx, setA.SetDigest)
+	if err != nil || missing.ManagedBytes != int64(len(q4)) || len(missing.Files) != 2 {
+		t.Fatalf("preview with missing projector: %+v, %v", missing, err)
+	}
+	for _, file := range missing.Files {
+		if file.RelativePath == filepath.Base(mmPath) && file.Action != "missing" {
+			t.Errorf("missing shared projector: %+v", file)
+		}
+	}
+	if err := os.Mkdir(mmPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ms.PreviewRemoval(ctx, setA.SetDigest); err == nil {
+		t.Error("preview accepted a directory in place of the shared projector")
+	}
+	if _, err := ms.Remove(ctx, setA.SetDigest); err == nil {
+		t.Fatal("removal accepted a directory in place of the shared projector")
+	}
+	if sets, err := ms.List(ctx); err != nil || len(sets) != 2 {
+		t.Fatalf("inventory changed after failed removal: %d sets, %v", len(sets), err)
+	}
+	for _, path := range []string{q4Path, q8Path} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("weight file after failed removal: %v", err)
+		}
+	}
+	if err := os.Remove(mmPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(mmPath+".saved", mmPath); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := ms.PreviewRemoval(ctx, setA.SetDigest)
+	if err != nil || plan.Active || plan.ManagedBytes != int64(len(q4)) || len(plan.Files) != 2 {
+		t.Fatalf("preview of shared set: %+v, %v", plan, err)
+	}
+	for _, file := range plan.Files {
+		want := "remove"
+		if file.RelativePath == filepath.Base(mmPath) {
+			want = "keep_shared"
+		}
+		if file.Action != want {
+			t.Errorf("preview: %+v, want %s", file, want)
+		}
+	}
+
 	// Remove set A (Q4_K_M): its weight file goes, the shared mmproj stays.
 	resA, err := ms.Remove(ctx, "hf:TestOrg/SharedRepo:Q4_K_M")
 	if err != nil {
@@ -163,6 +215,9 @@ func TestRemoveActiveLease(t *testing.T) {
 	}
 	seedLease(t, ms, set.SetDigest, os.Getpid(), startTime)
 
+	if plan, err := ms.PreviewRemoval(ctx, set.SetDigest); err != nil || !plan.Active {
+		t.Fatalf("preview of leased set: %+v, %v", plan, err)
+	}
 	if _, err := ms.Remove(ctx, set.SetDigest); !errors.Is(err, ErrModelSetActive) {
 		t.Fatalf("Remove(active) = %v, want ErrModelSetActive", err)
 	}
@@ -385,5 +440,44 @@ func TestRemoveRejectsRedirectToAnotherManagedSet(t *testing.T) {
 	}
 	if _, err := ms.ResolveMembers(t.Context(), b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPreviewLeavesStaleLeaseUntouched(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "stale", "F32", readFixture(t))
+	seedLease(t, ms, set.SetDigest, deadProcessPID(t), 1)
+	plan, err := ms.PreviewRemoval(t.Context(), set.SetDigest)
+	if err != nil || plan.Active {
+		t.Fatalf("preview: %+v %v", plan, err)
+	}
+	engines, err := ms.Stores().EngineInventory().Read(t.Context())
+	if err != nil || len(engines.Leases) != 1 {
+		t.Fatalf("preview changed leases: %+v %v", engines, err)
+	}
+}
+
+func TestPreviewCountsLegacyDuplicatePathOnce(t *testing.T) {
+	ms, _ := newTestManager(t, "", nil)
+	set := importLocalGGUF(t, ms, "duplicate", "F32", readFixture(t))
+	original := set.SetDigest
+	extra := set.Members[0]
+	extra.Role = "mmproj"
+	set.Members = append(set.Members, extra)
+	digest, err := store.ComputeSetDigest(set.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.SetDigest = digest
+	if err := ms.Stores().ModelInventory().Update(t.Context(), func(doc *store.ModelInventoryDoc) error {
+		delete(doc.Sets, original)
+		doc.Sets[digest] = set
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := ms.PreviewRemoval(t.Context(), digest)
+	if err != nil || plan.ManagedBytes != extra.Size || len(plan.Files) != 1 {
+		t.Fatalf("duplicate: %+v %v", plan, err)
 	}
 }

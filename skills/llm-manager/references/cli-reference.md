@@ -124,6 +124,8 @@ entries even for sets reported as `already-present`. Preview aliases with
 - `verify <query> --json` or `verify --all --json` — hash local files offline. Read the per-set results even on exit 1.
 - `rm <query> --yes` — remove a model set (interactive confirmation without
   `--yes`); shared files (e.g. mmproj referenced by another set) are kept.
+- `rm <query> --dry-run --json` — preview aliases, file actions and logical
+  managed bytes. Check `active` for live leases. Omit `--yes` when previewing.
 
 ## Engine management — `llmmgr engine <sub>`
 

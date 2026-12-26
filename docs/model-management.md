@@ -11,6 +11,7 @@ llmmgr inspect tiny
 llmmgr inspect demo --json
 llmmgr verify tiny
 llmmgr list
+llmmgr rm demo --dry-run
 llmmgr rm demo --yes
 ```
 
@@ -75,3 +76,21 @@ with the local inventory. For local imports, the original file is the baseline.
 ### Remove a model
 
 Stop active runs first. `llmmgr rm <ref>` prompts before removing the selected set. Other sets keep files they share at the same managed path. Review `llmmgr catalog list` separately and remove obsolete public IDs with `llmmgr catalog rm <id>`.
+
+
+### Preview a removal
+
+Run `llmmgr rm demo --dry-run` before deleting a set. The preview lists its
+aliases and each file action. `remove` counts the logical size of an owned
+file. `unlink` leaves the external target intact. `keep_shared` identifies
+members another set still needs. `missing` marks an absent member and
+`keep_non_link` marks a replacement found in place of an expected link.
+Both contribute zero bytes. Preview and removal both reject a directory
+in place of a managed weight or projector file, even when it is shared.
+
+For scripts, use `llmmgr rm demo --dry-run --json`. A successful preview
+returns exit 0 even when `active` is true and removal is blocked.
+`managed_bytes` sums logical file sizes. The space actually released can
+differ on compressed filesystems or when hard links exist. Removal checks
+leases and shared references again. Omit both preview flags to remove a
+set. Combining `--dry-run` with `--yes` is a usage error.
