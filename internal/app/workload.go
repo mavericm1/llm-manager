@@ -82,6 +82,8 @@ type cachedExternal struct {
 }
 
 type resolveBatch struct {
+	// The initial router pass must never wait on a cold imported file.
+	cacheOnly         bool
 	forceHardware     bool // explicit catalog refresh bypasses the shared prober TTL
 	models            *store.ModelInventoryDoc
 	modelsErr         error
@@ -249,7 +251,11 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 	if err != nil {
 		return adapters.Workload{}, err
 	}
-	members, err := models.ResolveMembers(ctx, req.Set)
+	resolve := models.ResolveMembers
+	if a.batch != nil && a.batch.cacheOnly {
+		resolve = models.ResolveCachedMembers
+	}
+	members, err := resolve(ctx, req.Set)
 	if err != nil {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: resolve model members: %w", err)
 	}

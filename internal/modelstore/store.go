@@ -63,6 +63,9 @@ var (
 	// match the target content (ARCHITECTURE.md §3: "Record its target,
 	// revalidate changes before use").
 	ErrSymlinkTargetChanged = errors.New("modelstore: symlink target changed")
+	// ErrVerificationPending means a large imported file needs a full
+	// recheck. No resolved paths are returned until that check passes.
+	ErrVerificationPending = errors.New("modelstore: imported file verification pending")
 	// ErrMemberMissing marks a member file that is not present on disk.
 	ErrMemberMissing = errors.New("modelstore: member file missing")
 )
@@ -97,6 +100,13 @@ type Manager struct {
 	resolver      *aliases.Resolver
 	download      *download.Client
 	maxConcurrent int
+
+	// OnVerification starts a large imported-file check. The optional
+	// callback receives byte counts for this file, starting at zero.
+	OnVerification func(reason string, total int64) func(done int64)
+	// OnCacheWarning receives non-fatal verification cache diagnostics.
+	// Neither callback exposes model paths or digests.
+	OnCacheWarning func(reason string)
 }
 
 // NewManager builds the model store manager. stores must not be nil;
@@ -244,6 +254,11 @@ var ioBufPool = sync.Pool{
 }
 
 func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
+	return hashOpenFileProgress(ctx, f, nil)
+}
+
+func hashOpenFileProgress(ctx context.Context, f *os.File, progress func(int64)) (string, int64, error) {
+	last := time.Now()
 	h := sha256.New()
 	bufp := ioBufPool.Get().(*[]byte)
 	defer ioBufPool.Put(bufp)
@@ -257,6 +272,10 @@ func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
 		if n > 0 {
 			_, _ = h.Write(buf[:n])
 			total += int64(n)
+			if progress != nil && time.Since(last) >= 2*time.Second {
+				progress(total)
+				last = time.Now()
+			}
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {

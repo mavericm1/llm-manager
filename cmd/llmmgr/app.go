@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -58,6 +59,7 @@ type App struct {
 	// while external engine commands surface the error cleanly.
 	ExternalEnginesErr error
 	extMu              sync.RWMutex
+	verificationFiles  atomic.Int64
 
 	// Stdout, Stderr and Stdin are the process streams; tests redirect
 	// them. Never print secrets (API keys, tokens) to any of them.
@@ -380,7 +382,7 @@ func (a *App) ModelManager() (*modelstore.Manager, error) {
 	}
 	mgr := modelstore.NewManager(a.Paths, a.Stores(), aliases.NewResolver(a.Aliases, hub), a.DownloadClient())
 	mgr.SetMaxConcurrent(a.Config.Download.Concurrent)
-	return mgr, nil
+	return a.withVerificationProgress(mgr), nil
 }
 
 // Installer builds the verified engine installer over the index client

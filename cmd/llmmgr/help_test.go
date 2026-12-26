@@ -183,7 +183,9 @@ func TestCLIReference(t *testing.T) {
 	}
 	for _, cmd := range leafCmds {
 		app := newTestApp(t)
-		_ = dispatchCLI(app, append(append([]string(nil), cmd...), "--help")...)
+		if code := dispatchCLI(app, append(append([]string(nil), cmd...), "--help")...); code != 0 {
+			t.Errorf("llmmgr %s --help exited %d, want 0", strings.Join(cmd, " "), code)
+		}
 		text := strings.TrimSpace(app.Stdout.(*safeBuffer).String())
 		if text == "" {
 			text = strings.TrimSpace(app.Stderr.(*safeBuffer).String())
@@ -255,5 +257,21 @@ func TestOfflineWalkthrough(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLeafHelpExitStatus(t *testing.T) {
+	for _, command := range []string{"engine list", "engine activate", "engine deactivate", "engine pin", "engine unpin", "engine rollback", "engine rm", "engine prune", "profile list", "profile show", "profile rm", "catalog rm"} {
+		for _, form := range []string{"-h", "--help"} {
+			app := newTestApp(t)
+			if code := dispatchCLI(app, append(strings.Fields(command), form)...); code != 0 {
+				t.Errorf("%s %s exited %d", command, form, code)
+			}
+		}
+	}
+	for _, args := range [][]string{{"serve", "--port", "--help"}, {"run", "--invalid"}, {"catalog", "add", "--", "--help"}} {
+		if code := dispatchCLI(newTestApp(t), args...); code != 2 {
+			t.Errorf("%v exited %d, want usage error", args, code)
+		}
 	}
 }

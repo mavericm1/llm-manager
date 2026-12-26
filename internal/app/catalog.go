@@ -32,7 +32,54 @@ type CatalogEntryStatus struct {
 // router catalog entry with strict no-download resolution: a missing model
 // set or engine keeps the entry registered but unprovisioned.
 func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, int, error) {
-	doc, err := s.Stores().DownloadableModels().Read(ctx)
+	models, err := s.ModelManager()
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.withBatch().buildServeCatalog(ctx, models)
+}
+
+// PreparedCatalog is the initial snapshot and the resolver for its cold
+// entries. The resolver runs serially, with the same pinned external
+// configuration and inventory snapshot as the initial pass.
+type PreparedCatalog struct {
+	Entries     []router.CatalogEntry
+	Provisioned int
+	Resolve     func(context.Context, string) router.CatalogEntry
+}
+
+// PrepareServeCatalog leaves only expensive, uncached imports pending.
+// Offline catalog checks and direct launches continue to verify synchronously.
+func (s *Service) PrepareServeCatalog(ctx context.Context) (*PreparedCatalog, error) {
+	models, err := s.ModelManager()
+	if err != nil {
+		return nil, err
+	}
+	batched := s.withBatch()
+	batched.batch.cacheOnly = true
+	rows, provisioned, err := batched.buildServeCatalog(ctx, models)
+	if err != nil {
+		return nil, err
+	}
+	batched.batch.cacheOnly = false
+	prepared := &PreparedCatalog{Entries: make([]router.CatalogEntry, len(rows)), Provisioned: provisioned}
+	pending := make(map[string]store.DownloadableModel)
+	for i, row := range rows {
+		prepared.Entries[i] = row.Entry
+		if row.Entry.Verifying {
+			pending[row.Model.ID] = row.Model
+		}
+	}
+	if len(pending) != 0 {
+		prepared.Resolve = func(ctx context.Context, id string) router.CatalogEntry {
+			return batched.ResolveCatalogEntry(ctx, models, pending[id])
+		}
+	}
+	return prepared, nil
+}
+
+func (batched *Service) buildServeCatalog(ctx context.Context, models *modelstore.Manager) ([]CatalogEntryStatus, int, error) {
+	doc, err := batched.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("llmmgr: read downloadableModels: %w", err)
 	}
@@ -42,12 +89,6 @@ func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, 
 	}
 	sort.Strings(ids)
 
-	models, err := s.ModelManager()
-	if err != nil {
-		return nil, 0, err
-	}
-
-	batched := s.withBatch()
 	out := make([]CatalogEntryStatus, 0, len(ids))
 	provisioned := 0
 	for _, id := range ids {
@@ -56,6 +97,11 @@ func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, 
 			continue
 		}
 		entry := batched.ResolveCatalogEntry(ctx, models, m)
+		// Cancellation during verification is a failed catalog build, not a
+		// missing model. Never publish a partially resolved batch on reload.
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
 		if entry.Provisioned {
 			provisioned++
 		}
@@ -196,6 +242,17 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		PublicModelID: m.ID,
 	})
 	if err != nil {
+		if errors.Is(err, modelstore.ErrVerificationPending) || errors.Is(err, modelstore.ErrSymlinkTargetChanged) {
+			entry := unprovisionedCatalogEntry(m.ID, "")
+			// Retain the expected content for replica matching even while
+			// the local files cannot be used for inference.
+			entry.Workload.ModelSet = set
+			entry.Verifying = errors.Is(err, modelstore.ErrVerificationPending)
+			if !entry.Verifying {
+				entry.ProvisionError = fmt.Sprintf("import verification for %s: %v", m.ID, err)
+			}
+			return entry
+		}
 		// For explicit policies, explain the selected engine's rejection
 		// instead of listing unrelated variants rejected by the filter.
 		var mismatch *adapters.ModelMismatchError

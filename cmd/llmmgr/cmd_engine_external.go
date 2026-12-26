@@ -93,7 +93,7 @@ func engineExternalListCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine external list: takes no positional arguments")
@@ -196,7 +196,7 @@ func engineExternalShowCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine external show: exactly one external engine name is required")
@@ -358,7 +358,7 @@ func engineExternalValidateCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine external validate: takes no positional arguments")
@@ -484,7 +484,7 @@ func engineExternalExplainCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 2 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine external explain: an external engine <name> and a <model-ref> are required")

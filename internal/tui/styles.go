@@ -13,7 +13,9 @@ package tui
 //   - gray:     stopped / muted / unknown
 
 import (
+	"cmp"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
@@ -214,22 +216,60 @@ func statusClass(state string) string {
 
 // hardwareBadge renders the compact live hardware badge of the header.
 func hardwareBadge(snap hwdetect.Snapshot) string {
-	ram := uint64(0)
-	if snap.Memory.TotalBytes > 0 {
-		ram = snap.Memory.TotalBytes
+	device := sanitizeLogLine(acceleratorLabel(snap))
+	ram := snap.Memory.TotalBytes
+	if device == "" && ram == 0 {
+		return badge("muted", "hardware: unknown")
 	}
-	vram := BestGPUVRAMBytes(snap)
-	if vram > 0 {
-		gpuName := "GPU"
-		if len(snap.CUDA.GPUs) > 0 && snap.CUDA.GPUs[0].Name != "" {
-			gpuName = snap.CUDA.GPUs[0].Name
-		}
-		return badge("active", fmt.Sprintf("%s %s VRAM · %s RAM", gpuName, humanBytesSimple(int64(vram)), humanBytesSimple(int64(ram))))
+	class := "active"
+	if device == "" {
+		device = "CPU"
+		class = "muted"
 	}
 	if ram > 0 {
-		return badge("muted", fmt.Sprintf("CPU · %s RAM", humanBytesSimple(int64(ram))))
+		device += " · " + humanBytesSimple(int64(ram)) + " RAM"
 	}
-	return badge("muted", "hardware: unknown")
+	return badge(class, device)
+}
+
+// Use the name of the device that supplied the VRAM figure. Integrated
+// GPUs can share system memory without reporting a dedicated VRAM size.
+func acceleratorLabel(snap hwdetect.Snapshot) string {
+	if len(snap.CUDA.GPUs) > 0 {
+		best := snap.CUDA.GPUs[0]
+		for _, gpu := range snap.CUDA.GPUs[1:] {
+			if gpu.TotalVRAMBytes > best.TotalVRAMBytes {
+				best = gpu
+			}
+		}
+		name := cmp.Or(best.Name, "CUDA GPU")
+		if best.TotalVRAMBytes > 0 {
+			name += " " + humanBytesSimple(int64(best.TotalVRAMBytes)) + " VRAM"
+		}
+		return name
+	}
+	if snap.Metal.Available {
+		return cmp.Or(snap.Metal.DeviceName, "Metal GPU")
+	}
+	if snap.ROCM.Available && len(snap.ROCM.GPUs) > 0 {
+		g := snap.ROCM.GPUs[0]
+		return cmp.Or(g.MarketingName, g.Name, "ROCm GPU")
+	}
+	if snap.SYCL.Available && len(snap.SYCL.Devices) > 0 {
+		return cmp.Or(snap.SYCL.Devices[0].Name, "SYCL GPU")
+	}
+	if snap.Vulkan.Available {
+		for _, dev := range snap.Vulkan.Devices {
+			// vulkaninfo versions use both short and fully qualified
+			// enum names. Keep the raw value for benchmark fingerprints.
+			kind := strings.TrimPrefix(dev.DeviceType, "VK_")
+			switch strings.TrimPrefix(kind, "PHYSICAL_DEVICE_TYPE_") {
+			case "INTEGRATED_GPU", "DISCRETE_GPU", "VIRTUAL_GPU":
+				return cmp.Or(dev.Name, "Vulkan GPU")
+			}
+		}
+	}
+	return ""
 }
 
 // humanBytesSimple renders bytes without the external helper dependency

@@ -541,8 +541,12 @@ func (m *Model) dashboardServerLines() []string {
 		if st.MetricsUnavailable {
 			serverLines = append(serverLines, "Metrics unavailable")
 		} else {
+			catalog := fmt.Sprintf("Local catalog: %d · %d provisioned", st.TotalCatalogCount, st.ProvisionedCount)
+			if mt.CatalogModelsVerifying > 0 {
+				catalog += fmt.Sprintf(" · %d verifying", mt.CatalogModelsVerifying)
+			}
 			serverLines = append(serverLines,
-				fmt.Sprintf("Local catalog: %d · %d provisioned", st.TotalCatalogCount, st.ProvisionedCount),
+				catalog,
 				fmt.Sprintf("Local resident: %d/%d · %d in-flight", mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests),
 				fmt.Sprintf("%d queued · %d requests", mt.QueuedWaiters, mt.RequestsTotal))
 		}

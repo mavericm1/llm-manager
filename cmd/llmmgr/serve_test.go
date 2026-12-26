@@ -14,6 +14,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/router"
 )
 
 // waitForServeURL polls the captured stdout until serve prints its listening
@@ -462,4 +465,100 @@ func TestServeReplicateOnBusyOverride(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServeDefersOnlyColdExposedImports(t *testing.T) {
+	app := newTestApp(t)
+	run := func(args ...string) {
+		t.Helper()
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("%v returned %d: %s", args, code, app.Stderr.(*safeBuffer).String())
+		}
+	}
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte("#!/bin/sh\nexit 0\n"))
+	run("engine", "build", "--staged-dir", staged, "--activate")
+	data, err := os.ReadFile(realModelFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "large.gguf")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 16<<20); err != nil {
+		t.Fatal(err)
+	}
+	run("import", path, "--alias", "linked")
+	run("import", realModelFixture(t), "--alias", "copied", "--copy")
+	run("catalog", "add", "cold", "linked")
+	run("catalog", "add", "warm", "copied")
+	run("catalog", "add", "off", "linked", "--no-router")
+	cache := filepath.Join(app.Paths.CacheHome(), "symlink-verify.json")
+	if err := os.WriteFile(cache, []byte(`{"schema":1,"entries":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := app.ExternalEnginesSnapshot()
+	plan, err := app.prepareServeCatalog(t.Context(), &snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Entries) != 2 || plan.Provisioned != 1 || plan.Resolve == nil || !plan.Entries[0].Verifying || !plan.Entries[1].Provisioned {
+		t.Fatalf("incorrect startup catalog: %+v", plan)
+	}
+	if !strings.Contains(app.Stdout.(*safeBuffer).String(), "cold: temporarily unavailable") {
+		t.Fatal("missing startup diagnostic")
+	}
+	pending := plan.Entries[0].Workload.ModelSet
+	if pending.SetDigest == "" || len(pending.Members) == 0 {
+		t.Fatal("pending entry lost the inventory identity needed for replica matching")
+	}
+	if got := plan.Resolve(t.Context(), "cold"); !got.Provisioned || got.Verifying {
+		t.Fatalf("cold entry did not become available: %+v", got)
+	}
+	stderr := app.Stderr.(*safeBuffer).String()
+	if !strings.Contains(stderr, "cache schema 1 requires rebuild for schema 2") || !strings.Contains(stderr, "16777216/16777216 bytes") || strings.Contains(stderr, path) {
+		t.Fatalf("unexpected progress output: %s", stderr)
+	}
+	warm, err := app.prepareServeCatalog(t.Context(), &snap)
+	if err != nil || warm.Provisioned != 2 || warm.Resolve != nil {
+		t.Fatalf("unexpected warm catalog: %+v %v", warm, err)
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = app.prepareServeCatalog(t.Context(), &snap)
+	if err != nil || plan.Resolve == nil {
+		t.Fatalf("expected cache miss: %v", err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{1}, (16<<20)-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Resolve(t.Context(), "cold"); got.Provisioned || got.Verifying || !strings.Contains(got.ProvisionError, "sha256") {
+		t.Fatalf("changed import was accepted: %+v", got)
+	} else if got.Workload.ModelSet.SetDigest != pending.SetDigest {
+		t.Fatal("failed verification lost the expected model identity")
+	}
+}
+
+// These helpers expose the same initial snapshot used by serve in tests
+// which inspect the selected adapter or the pinned external configuration.
+func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int, error) {
+	snap := a.ExternalEnginesSnapshot()
+	return a.buildServeCatalogWithExternal(ctx, &snap)
+}
+
+func (a *App) buildServeCatalogWithExternal(ctx context.Context, ext *config.ExternalEnginesConfig) ([]router.CatalogEntry, int, error) {
+	plan, err := a.prepareServeCatalog(ctx, ext)
+	if err != nil {
+		return nil, 0, err
+	}
+	return plan.Entries, plan.Provisioned, nil
 }

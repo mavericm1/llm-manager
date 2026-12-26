@@ -23,6 +23,7 @@ import (
 
 // catalogState is the catalog tab state.
 type catalogState struct {
+	warming        chan struct{} // coalesced cache updates until the startup job ends
 	refreshPending bool
 	refreshForced  bool
 	forcePending   bool
@@ -88,8 +89,9 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 	m.catalog.duringRefresh = make(map[string]store.DownloadableModel)
 	m.catalog.refreshForced = force
 	svc := m.svc
+	cacheOnly := m.catalog.warming != nil || m.server.Metrics.CatalogModelsVerifying > 0
 	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
-		return svc.listCatalog(ctx, force)
+		return svc.listCatalog(ctx, force, cacheOnly)
 	}, func(value any, err error) tea.Cmd {
 		saved := m.catalog.duringRefresh
 		m.catalog.duringRefresh = nil
@@ -1028,7 +1030,11 @@ func (m *Model) viewCatalog() string {
 	for _, row := range filtered {
 		exposed := badge("muted", "no")
 		if row.Model.RouterExposed {
-			exposed = badge("ok", "yes")
+			if row.Verifying {
+				exposed = badge("warn", "wait")
+			} else {
+				exposed = badge("ok", "yes")
+			}
 		}
 		status := badge("ok", "provisioned")
 		if !row.Provisioned {

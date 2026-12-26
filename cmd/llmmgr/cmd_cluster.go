@@ -24,10 +24,7 @@ func clusterCommand(app *App, args []string) int {
 	addr := fs.String("address", app.Config.Router.Bind, "local router IP:port (default router.bind)")
 	asJSON := fs.Bool("json", false, "print the cluster snapshot as JSON")
 	if err := fs.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		fs.Usage()

@@ -9,6 +9,26 @@ For [multi-server routing](cluster.md), choose `--mesh URL,URL`, `--cluster-mast
 `--join URL` instead of `--standalone`. Use `llmmgr cluster status --json`
 on each entry node to see which providers have ready copies.
 
+## While linked models are being verified
+
+On startup and reload, `serve` makes verified entries available while it
+checks [uncached linked files](model-management.md#why-a-linked-model-may-need-another-check)
+in the background. The CLI reports the reason and byte counts on stderr.
+Each verified entry becomes available as soon as its remaining provisioning
+checks pass. You don't need to reload or change its router toggle.
+
+- `/healthz` can return 200 during verification. The local `/v1/models`
+  record shows `"status":"loading"` and `"verifying":true` with no advertised
+  inference routes. The JSON metrics field `catalog_models_verifying` and
+  Prometheus gauge `llmmgr_router_catalog_models_verifying` count pending IDs.
+- A pending copy is never offered to peers. A verified peer with the same
+  public ID and matching model content can still handle requests. Without an
+  available copy, the local router returns HTTP 503 with `Retry-After` and
+  leaves the inference queue free.
+- A rejected reload keeps the current catalog and verification work active.
+  A successful reload supersedes the previous checks. A failed check leaves
+  the affected model unavailable and logs the reason for the operator.
+
 ## Check local provisioning before serving
 
 Run `llmmgr catalog check` to check every exposed local ID or name a

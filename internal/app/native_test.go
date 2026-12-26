@@ -106,3 +106,31 @@ func TestNativeAPIsRequireCompatibleWorkload(t *testing.T) {
 		}
 	}
 }
+
+func TestForwardCompatibleLlamaBuild(t *testing.T) {
+	a := llama.NewAdapter(nil)
+	for _, version := range []string{"b13684-r1", "b13721-r1", "b100000-r1"} {
+		for _, origin := range []string{adapters.OriginRegistry, adapters.OriginPrebuiltUpstream} {
+			w := adapters.Workload{Engine: adapters.EngineRef{Name: "llama.cpp", Version: version, Adapter: a.Name(), AdapterVersion: 1, Origin: origin}}
+			if got := nativeAPIs(a, w); got != router.AllNativeAPIs {
+				t.Errorf("%s %s got %b", version, origin, got)
+			}
+			w.Options.Embeddings = true
+			if got := nativeAPIs(a, w); got != 0 {
+				t.Errorf("embedding mode advertised %b", got)
+			}
+		}
+	}
+	for _, version := range []string{"b13674-r1", "b13683-r2", "b13721", "b13721-r0", "b13721-r2", "b013721-r1", "b+13721-r1", "b13721-rc1-r1", "b13721-r1-custom", "b4294967296-r1"} {
+		e := adapters.EngineRef{Name: "llama.cpp", Version: version, Adapter: a.Name(), AdapterVersion: 1, Origin: adapters.OriginRegistry}
+		if got := compatibleAPIs(a, e); got != 0 {
+			t.Errorf("unexpected version %s advertised %b", version, got)
+		}
+	}
+	for _, origin := range []string{"", adapters.OriginExternal, adapters.OriginLocalBuild} {
+		e := adapters.EngineRef{Name: "llama.cpp", Version: "b13721-r1", Adapter: a.Name(), AdapterVersion: 1, Origin: origin}
+		if got := compatibleAPIs(a, e); got != 0 {
+			t.Errorf("unexpected origin %s advertised %b", origin, got)
+		}
+	}
+}

@@ -55,7 +55,10 @@ func clusterDigest(w adapters.Workload) string {
 type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
-	resident    map[string]bool
+	resident map[string]bool
+	// A local import awaiting or failing verification can constrain replica
+	// identity without ever being offered as a provider on the wire.
+	expected    map[string]string
 	MaxLoaded   int              `json:"max_loaded"`
 	Queued      int              `json:"queued"`
 	Models      map[string]offer `json:"models"`
@@ -120,6 +123,12 @@ func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 	now := time.Now().Unix()
 	for _, e := range entries {
 		if !e.Provisioned || e.Downloading {
+			if e.Verifying || (!e.Provisioned && e.Workload.ModelSet.SetDigest != "") {
+				if state.expected == nil {
+					state.expected = make(map[string]string)
+				}
+				state.expected[e.PublicID] = rt.catalog.clusterDigestFor(e)
+			}
 			continue
 		}
 		model := rt.modelEntryJSONFor(e, now)
@@ -262,16 +271,17 @@ func (p provider) key() assignment {
 func providers(peers map[string]*peer, local nodeState, id string) []provider {
 	var out []provider
 	home, defined := local.Models[id]
+	expected, constrained := local.expected[id]
 	if defined {
 		out = append(out, provider{&peer{state: local}, home})
 	}
 	for _, addr := range slices.Sorted(maps.Keys(peers)) {
 		p := peers[addr]
-		if defined && p.prefix != "" {
+		if (defined || constrained) && p.prefix != "" {
 			continue
 		}
 		o, ok := p.state.Models[id]
-		if !ok {
+		if !ok || (constrained && o.Digest != expected) {
 			continue
 		}
 		if len(out) > 0 && o.Digest != out[0].offer.Digest {
@@ -303,6 +313,15 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	peers := maps.Clone(c.peers)
 	c.mu.Unlock()
 	ids := map[string]bool{}
+	// Expose pending IDs to local clients, never as offers to peers.
+	// A verified replica with the same ID remains available.
+	pending := make(map[string]CatalogEntry)
+	for _, e := range entries {
+		if e.Verifying {
+			pending[e.PublicID] = e
+			ids[e.PublicID] = true
+		}
+	}
 	for id := range local.Models {
 		ids[id] = true
 	}
@@ -315,6 +334,9 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		providers := providers(peers, local, id)
 		if len(providers) == 0 {
+			if e, ok := pending[id]; ok {
+				out = append(out, rt.modelEntryJSONFor(e, time.Now().Unix()))
+			}
 			continue
 		}
 		m := providers[0].offer.Model
@@ -424,6 +446,12 @@ func (c *cluster) score(p provider, aliasSensitive, allowAutoload bool) (priorit
 	}
 }
 
+func (route inferenceRoute) writeVerifying(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_unavailable", "model",
+		"The model is temporarily unavailable while local files are verified. Retry shortly.")
+}
+
 // resolve selects and accounts for a destination atomically. Tracking
 // outstanding requests bridges the gap before the next worker heartbeat.
 // A nil node means local admission. The caller holds release through EOF.
@@ -435,6 +463,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	if c == nil || !c.cfg.aggregates() || forwarded {
 		if !exists {
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
+			return
+		}
+		if entry.Verifying {
+			route.writeVerifying(w)
 			return
 		}
 		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
@@ -465,6 +497,10 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	}
 	if len(choices) == 0 {
 		c.mu.Unlock()
+		if entry.Verifying {
+			route.writeVerifying(w)
+			return
+		}
 		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
 	}

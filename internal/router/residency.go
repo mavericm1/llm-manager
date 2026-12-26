@@ -394,6 +394,9 @@ func newScheduler(cfg Config, loader adapters.WorkloadLoader, metrics *routerMet
 // failed) across multiple concurrent resident slots. It never exposes
 // filesystem paths.
 func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
+	if entry.Verifying {
+		return StatusLoading
+	}
 	if entry.Downloading {
 		return StatusDownloading
 	}

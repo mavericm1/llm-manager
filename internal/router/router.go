@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -41,6 +42,10 @@ type Router struct {
 	transport *http.Transport
 	apiKey    string
 	mux       *http.ServeMux
+	// Serialize verification publication with explicit catalog reloads.
+	verifyMu           sync.Mutex
+	cancelVerification context.CancelFunc
+	verificationDone   chan struct{}
 	// metrics is the shared thread-safe counter set (read by
 	// MetricsSnapshot, incremented by the request handlers and the
 	// scheduler).
@@ -119,6 +124,15 @@ func (rt *Router) Handler() http.Handler { return rt.mux }
 // cancellation.
 func (rt *Router) Close(ctx context.Context) error {
 	rt.cancel()
+	rt.verifyMu.Lock()
+	done := rt.verificationDone
+	rt.verifyMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
 	err := rt.sched.Close(ctx)
 	if rt.transport != nil {
 		rt.transport.CloseIdleConnections()
@@ -134,8 +148,13 @@ func (rt *Router) Close(ctx context.Context) error {
 // not touched at all; only future catalog lookups see the new entries.
 // Successful reloads increment CatalogReloadsTotal.
 func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
+	rt.verifyMu.Lock()
+	defer rt.verifyMu.Unlock()
 	if err := rt.catalog.Replace(entries...); err != nil {
 		return err
+	}
+	if rt.cancelVerification != nil {
+		rt.cancelVerification()
 	}
 	rt.metrics.catalogReloads.Add(1)
 	rt.sched.notifyChange()
@@ -151,10 +170,11 @@ func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
 // (llama-server advertises input_modalities [text image video] for a
 // model with an mmproj projector; the router must not strip that).
 type modelEntryJSON struct {
-	ID      string      `json:"id"`
-	Object  string      `json:"object"`
-	Created int64       `json:"created"`
-	Status  ModelStatus `json:"status"`
+	ID        string      `json:"id"`
+	Object    string      `json:"object"`
+	Created   int64       `json:"created"`
+	Status    ModelStatus `json:"status"`
+	Verifying bool        `json:"verifying,omitempty"`
 	// Capabilities are the compatibility capability slugs (the
 	// llama.cpp /v1/models convention: "completion", plus "multimodal"
 	// for vision models).
@@ -241,6 +261,7 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 		Object:     "model",
 		Created:    now,
 		Status:     rt.sched.statusFor(e),
+		Verifying:  e.Verifying,
 		Endpoints:  paths,
 		Operations: e.Operations(),
 	}

@@ -42,7 +42,7 @@ func pullCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr pull: exactly one model reference is required")
@@ -194,7 +194,7 @@ func importCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if *copyMode && *symlink {
 		return fail(app, fmt.Errorf("choose either --copy or --symlink, not both"))
@@ -485,7 +485,7 @@ func listCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	asJSON := fs.Bool("json", false, "print the model sets as a JSON array")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
@@ -547,7 +547,7 @@ func inspectCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	asJSON := fs.Bool("json", false, "print the full inspection report as JSON")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr inspect: exactly one model query is required")
@@ -616,10 +616,7 @@ func rmCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr rm: exactly one model query is required")

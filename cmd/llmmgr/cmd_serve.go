@@ -62,7 +62,7 @@ func serveCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 
@@ -154,10 +154,11 @@ func serveCommand(app *App, args []string) int {
 
 	// Catalog: strict, no-download resolution of every configured entry using
 	// the exact external engine snapshot loaded above.
-	entries, provisioned, err := app.buildServeCatalogWithExternal(ctx, &extSnap)
+	plan, err := app.prepareServeCatalog(ctx, &extSnap)
 	if err != nil {
 		return fail(app, err)
 	}
+	entries, provisioned := plan.Entries, plan.Provisioned
 	catalog, err := router.NewCatalog(entries...)
 	if err != nil {
 		return fail(app, err)
@@ -271,13 +272,14 @@ func serveCommand(app *App, args []string) int {
 	// Catalog hot-reload on SIGHUP (operator workflow: edit
 	// downloadableModels.json and/or external-engines.toml, then
 	// `kill -HUP <pid>`). The reload is strictly no-download
-	// (buildServeCatalog), fully validated before the atomic swap (an invalid
+	// (prepareServeCatalog), fully validated before the atomic swap (an invalid
 	// external-engines.toml or catalog leaves the previous working catalog
 	// and external engine configuration active), and never interrupts active
 	// streams or resident slots.
 	sighupCh := make(chan os.Signal, 1)
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	defer signal.Stop(sighupCh)
+	app.verifyPending(rt, sup, plan)
 	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
 
 	if cluster.MeshPeers != "" {
@@ -446,7 +448,7 @@ func catalogExternalDigests(entries []router.CatalogEntry) map[string]struct{} {
 // watchCatalogReload handles the SIGHUP catalog hot-reload loop until ctx
 // is done: every SIGHUP reads and validates external-engines.toml ONCE into an
 // immutable snapshot, resolves downloadableModels.json through
-// buildServeCatalogWithExternal using that exact snapshot (strictly
+// prepareServeCatalog using that exact snapshot (strictly
 // no-download: missing model sets or engines keep their entry registered but
 // unprovisioned), registers digest-pinned external adapters and updates the
 // supervisor's adapter registry, swaps the router catalog atomically via
@@ -467,11 +469,12 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external-engines.toml reload failed (%v); keeping the previous catalog and external engine configuration active\n", err)
 				continue
 			}
-			entries, provisioned, err := app.buildServeCatalogWithExternal(ctx, &snap)
+			plan, err := app.prepareServeCatalog(ctx, &snap)
 			if err != nil {
 				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
 				continue
 			}
+			entries, provisioned := plan.Entries, plan.Provisioned
 			prevSnap := app.ExternalEnginesSnapshot()
 			if sup != nil {
 				registerCatalogExternalAdapters(sup, entries)
@@ -488,39 +491,40 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 			if sup != nil {
 				sup.PruneDigestAdapters(catalogExternalDigests(entries))
 			}
+			app.verifyPending(rt, sup, plan)
 			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
 				len(entries), provisioned)
 		}
 	}
 }
 
-// buildServeCatalog resolves every downloadableModels.json entry into a
-// router catalog entry with strict no-download resolution using the active
-// ExternalEnginesSnapshot.
-func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int, error) {
-	snap := a.ExternalEnginesSnapshot()
-	return a.buildServeCatalogWithExternal(ctx, &snap)
+func (a *App) prepareServeCatalog(ctx context.Context, ext *config.ExternalEnginesConfig) (*internalapp.PreparedCatalog, error) {
+	plan, err := a.workloadsWithExternal(ext).PrepareServeCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range plan.Entries {
+		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
+	}
+	return plan, nil
 }
 
-// buildServeCatalogWithExternal resolves every downloadableModels.json entry
-// into a router catalog entry pinned to ext (when non-nil) so external engine
-// configuration is never re-read from disk mid-catalog build.
-func (a *App) buildServeCatalogWithExternal(ctx context.Context, ext *config.ExternalEnginesConfig) ([]router.CatalogEntry, int, error) {
-	rows, provisioned, err := a.workloadsWithExternal(ext).BuildServeCatalog(ctx)
-	if err != nil {
-		return nil, 0, err
+func (a *App) verifyPending(rt *router.Router, sup *supervisor.Supervisor, plan *internalapp.PreparedCatalog) {
+	if plan.Resolve == nil {
+		return
 	}
-	entries := make([]router.CatalogEntry, 0, len(rows))
-	for _, row := range rows {
-		entries = append(entries, row.Entry)
-		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", row.Model.ID, catalogEntryStatus(row.Entry))
-	}
-	return entries, provisioned, nil
+	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
+		registerCatalogExternalAdapters(sup, []router.CatalogEntry{entry})
+		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
+	})
 }
 
 // catalogEntryStatus renders the operator-facing provisioning status of
 // one catalog entry for the serve startup log.
 func catalogEntryStatus(e router.CatalogEntry) string {
+	if e.Verifying {
+		return "temporarily unavailable (verifying imported files)"
+	}
 	if e.Provisioned {
 		return "provisioned"
 	}

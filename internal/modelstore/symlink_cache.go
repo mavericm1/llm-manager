@@ -3,13 +3,14 @@ package modelstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/fileidentity"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // symlinkVerifyCacheThreshold is the size at or above which an
@@ -22,11 +23,16 @@ import (
 const symlinkVerifyCacheThreshold = 16 << 20 // 16 MiB
 
 // symlinkVerifyCacheSchema is the schema version of symlink-verify.json.
-// The file is a DISPOSABLE best-effort cache (never state): any read or
-// parse failure silently falls back to full re-hashing, and any write
-// failure is ignored. Version 1 could pair an earlier digest with a later
-// target's identity. Rebuild those entries from the file contents.
+// A read or parse failure requires a full re-hash. A failed write leaves
+// verification intact but forces a recheck on the next use. Version 1 could
+// pair an earlier digest with a later target's identity, so rebuild those
+// entries from the file contents.
 const symlinkVerifyCacheSchema = 2
+
+const (
+	cacheMissing     = "cache missing"
+	cacheWriteFailed = "cache write failed, will recheck on next use"
+)
 
 // symlinkVerifyCacheFileName is the cache file name under the XDG cache
 // home (<CacheHome>/symlink-verify.json). It NEVER lives under the state
@@ -52,11 +58,6 @@ type symlinkVerifyCacheDoc struct {
 	Entries map[string]symlinkVerifyEntry `json:"entries"`
 }
 
-// symlinkCacheMu serializes in-process cache read-modify-write cycles so
-// concurrent validations cannot lose entries (the file itself is only a
-// disposable cache; cross-process races are harmless last-writer-wins).
-var symlinkCacheMu sync.Mutex
-
 // symlinkCachePath returns the disposable verification-cache path under
 // the XDG cache home (NEVER under the state home).
 func (m *Manager) symlinkCachePath() string {
@@ -66,49 +67,77 @@ func (m *Manager) symlinkCachePath() string {
 // loadSymlinkCache reads the verification cache. Any error (missing file,
 // unreadable, malformed, wrong schema) yields an empty document: the cache
 // is disposable and never fatal.
-func loadSymlinkCache(path string) symlinkVerifyCacheDoc {
+func loadSymlinkCache(path string) (symlinkVerifyCacheDoc, string) {
 	doc := symlinkVerifyCacheDoc{Schema: symlinkVerifyCacheSchema, Entries: map[string]symlinkVerifyEntry{}}
 	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return doc, cacheMissing
+	}
 	if err != nil {
-		return doc
+		return doc, "cache unreadable"
 	}
 	var parsed symlinkVerifyCacheDoc
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return doc
+	if json.Unmarshal(data, &parsed) != nil {
+		return doc, "invalid cache JSON"
 	}
-	if parsed.Schema != symlinkVerifyCacheSchema || parsed.Entries == nil {
-		return doc
+	if parsed.Schema != symlinkVerifyCacheSchema {
+		return doc, fmt.Sprintf("cache schema %d requires rebuild for schema %d", parsed.Schema, symlinkVerifyCacheSchema)
 	}
-	return parsed
+	if parsed.Entries == nil {
+		return doc, "invalid cache entries"
+	}
+	return parsed, ""
 }
 
 // saveSymlinkCache atomically writes the cache (sibling temp file in the
-// same directory → fsync → rename → directory fsync). Every failure is
-// ignored: the cache is disposable.
-func saveSymlinkCache(path string, doc symlinkVerifyCacheDoc) {
+// same directory → fsync → rename → directory fsync).
+func saveSymlinkCache(path string, doc symlinkVerifyCacheDoc) error {
 	data, err := json.Marshal(doc)
 	if err != nil {
-		return
+		return err
 	}
-	_ = config.WriteFileAtomic("modelstore", path, data)
+	return config.WriteFileAtomic("modelstore", path, data)
 }
 
-// lookupSymlinkCacheEntry returns the cached entry for target, if any.
-func (m *Manager) lookupSymlinkCacheEntry(target string) (symlinkVerifyEntry, bool) {
-	doc := loadSymlinkCache(m.symlinkCachePath())
-	entry, ok := doc.Entries[target]
-	return entry, ok
+// symlinkRecheckReason returns an empty string for a verified cache hit.
+func (m *Manager) symlinkRecheckReason(current symlinkVerifyEntry) string {
+	doc, reason := loadSymlinkCache(m.symlinkCachePath())
+	if reason != "" {
+		return reason
+	}
+	entry, ok := doc.Entries[current.Target]
+	if !ok {
+		return "uncached file"
+	}
+	if entry != current {
+		return "file identity or recorded digest changed"
+	}
+	return ""
 }
 
-// updateSymlinkCacheEntry records (or refreshes) the verified identity of
-// target. Best effort: every failure is ignored.
-func (m *Manager) updateSymlinkCacheEntry(target string, entry symlinkVerifyEntry) {
-	symlinkCacheMu.Lock()
-	defer symlinkCacheMu.Unlock()
+func (m *Manager) warnCache(reason string) {
+	if m.OnCacheWarning != nil {
+		m.OnCacheWarning(reason)
+	}
+}
+
+// Serialize the short read-modify-write across processes, including a
+// separately launched TUI. Never hold this lock while hashing file data.
+func (m *Manager) updateSymlinkCache(ctx context.Context, entries ...symlinkVerifyEntry) (string, error) {
+	if len(entries) == 0 {
+		return "", nil
+	}
+	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), "symlink-verify-cache")
+	if err != nil {
+		return "", err
+	}
+	defer lock.Unlock()
 	path := m.symlinkCachePath()
-	doc := loadSymlinkCache(path)
-	doc.Entries[target] = entry
-	saveSymlinkCache(path, doc)
+	doc, reason := loadSymlinkCache(path)
+	for _, entry := range entries {
+		doc.Entries[entry.Target] = entry
+	}
+	return reason, saveSymlinkCache(path, doc)
 }
 
 // symlinkCacheEntryFor builds the cache entry for a validated target and
@@ -135,7 +164,7 @@ func symlinkCacheEntryFor(target string, fi os.FileInfo, sha string) (symlinkVer
 
 // hashSymlinkTarget binds a digest to the open file that supplied the
 // bytes. Reject edits and replacements during the read.
-func hashSymlinkTarget(ctx context.Context, target string) (string, os.FileInfo, error) {
+func hashSymlinkTarget(ctx context.Context, target string, progress func(int64)) (string, os.FileInfo, error) {
 	f, err := os.Open(target)
 	if err != nil {
 		return "", nil, err
@@ -148,7 +177,7 @@ func hashSymlinkTarget(ctx context.Context, target string) (string, os.FileInfo,
 	if !original.Mode().IsRegular() {
 		return "", nil, fmt.Errorf("%w: target %q is not a regular file", ErrSymlinkTargetChanged, target)
 	}
-	sha, size, err := hashOpenFileCtx(ctx, f)
+	sha, size, err := hashOpenFileProgress(ctx, f, progress)
 	if err != nil {
 		return "", nil, err
 	}
@@ -164,25 +193,51 @@ func hashSymlinkTarget(ctx context.Context, target string) (string, os.FileInfo,
 
 // seedSymlinkCache uses only identities captured during hashing. A change
 // after publication will then produce a cache miss on the next launch.
-func (m *Manager) seedSymlinkCache(stage *importStage) {
+func (m *Manager) seedSymlinkCache(ctx context.Context, stage *importStage) {
 	if len(stage.targets) == 0 {
 		return
 	}
-	symlinkCacheMu.Lock()
-	defer symlinkCacheMu.Unlock()
-	path := m.symlinkCachePath()
-	doc := loadSymlinkCache(path)
-	changed := false
+	// Deliver diagnostics outside the cache lock. Import can be the first
+	// operation to discover an obsolete cache, before any catalog lookup.
+	var entries []symlinkVerifyEntry
 	for _, mem := range stage.members {
 		fi := stage.targets[mem.RelativePath]
-		entry, ok := symlinkCacheEntryFor(mem.SymlinkTarget, fi, mem.SHA256)
-		if !ok {
+		if entry, ok := symlinkCacheEntryFor(mem.SymlinkTarget, fi, mem.SHA256); ok {
+			entries = append(entries, entry)
+		}
+	}
+	reason, err := m.updateSymlinkCache(ctx, entries...)
+	if reason != "" && reason != cacheMissing {
+		m.warnCache(reason)
+	}
+	if err != nil {
+		m.warnCache(cacheWriteFailed)
+	}
+}
+
+// WarmVerificationCache verifies only the large, linked members of a local
+// import. Returns true if this call encountered a cold target, including one
+// being verified by another process. It never resolves or starts an engine.
+func (m *Manager) WarmVerificationCache(ctx context.Context, set store.ModelSet) (bool, error) {
+	if set.Origin != store.OriginImportSymlink {
+		return false, nil
+	}
+	cold := false
+	for _, member := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return cold, err
+		}
+		if member.Size < symlinkVerifyCacheThreshold || member.SymlinkTarget == "" {
 			continue
 		}
-		doc.Entries[entry.Target] = entry
-		changed = true
+		_, err := m.validateSymlinkTarget(ctx, member, true)
+		if errors.Is(err, ErrVerificationPending) {
+			cold = true
+			_, err = m.validateSymlinkTarget(ctx, member, false)
+		}
+		if err != nil {
+			return cold, err
+		}
 	}
-	if changed {
-		saveSymlinkCache(path, doc)
-	}
+	return cold, nil
 }
