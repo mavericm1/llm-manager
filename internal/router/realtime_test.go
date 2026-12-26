@@ -198,7 +198,7 @@ func TestRealtimeLostListenerDuringUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loader.handle(0).Server().Close()
+	refuseResidentConnections(rt, loader.handle(0))
 	l.Release()
 	resp, err := srv.Client().Do(realtimeRequest(srv.URL))
 	if err != nil {

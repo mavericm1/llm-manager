@@ -367,7 +367,7 @@ func TestLostResidentDrainsBeforeAdmittingWaiters(t *testing.T) {
 	}
 	defer stream.Release()
 	first := loader.handle(0)
-	first.Server().Close()
+	refuseResidentConnections(rt, first)
 	status, _ := nativePost(t, srv, "/v1/chat/completions", chatBody("lost", false), nil)
 	if status != http.StatusBadGateway || rt.sched.statusFor(entry) != StatusFailed {
 		t.Fatalf("request = %d, model = %s, want 502 and failed", status, rt.sched.statusFor(entry))
