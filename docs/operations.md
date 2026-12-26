@@ -108,8 +108,51 @@ On the Anthropic routes, send the same router key in exactly one of `Authorizati
 
 ## Monitor and stop
 
-The `llmmgr_router_endpoint_*` series use fixed `endpoint` path labels. The JSON snapshot includes an `endpoints` array. Per-path attempts include authentication and body failures, while the aggregate request counters begin after the bounded body read or after WebSocket handshake input validation. Cumulative duration includes queueing and the full response. Stream counts measure SSE responses and WebSocket sessions started. In-band error events in a successful HTTP stream are opaque to the router.
+The `llmmgr_router_endpoint_*` series use fixed `endpoint` path labels. The JSON snapshot includes an `endpoints` array. Per-path attempts include authentication and body failures, while the aggregate request counters begin after the bounded body read or after WebSocket handshake input validation. Cumulative duration includes queueing and the full response. Stream counts measure SSE responses and WebSocket sessions started. An SSE stream can increment both the stream and failure counters even after HTTP 200. See [how the router detects stream errors](#find-out-where-a-request-spent-its-time).
 
 `llmmgr ps` lists engine instances and `llmmgr logs <instance>` reads a log. Use `llmmgr logs prune --dry-run` to review inactive logs. Check `/metrics` (`llmmgr_router_requests_*`, `llmmgr_router_active_residents`, `llmmgr_router_cold_loads_total`, `llmmgr_router_evictions_total`, and per-device `llmmgr_router_device_*_bytes`) for aggregate activity. Increase `--max-loaded` only when memory capacity permits. Use Ctrl+C or SIGTERM for graceful shutdown.
 
 See [configuration](configuration.md) for queue, memory and timeout settings.
+
+### Find out where a request spent its time
+
+Press `m` on the dashboard for means and sample counts since router startup.
+For recent percentiles, scrape `GET /metrics`. The router publishes these
+Prometheus histograms in seconds after the first sample. The JSON snapshot
+includes `count`, `sum_seconds` and cumulative buckets with finite upper bounds
+(`le`). The count includes durations above the final bound.
+
+| Histogram | JSON field | One observation |
+| --- | --- | --- |
+| `llmmgr_router_cold_load_seconds` | `cold_load_seconds` | One successful local engine start through readiness. Requests sharing a start contribute one observation together. |
+| `llmmgr_router_failed_load_seconds` | `failed_load_seconds` | One local engine start ending in failure or cancellation. |
+| `llmmgr_router_endpoint_admission_seconds` | `endpoints[].admission_seconds` | Time to obtain a local engine lease, including any queue wait and shared startup. Rejected, timed-out and canceled waits have no sample. |
+| `llmmgr_router_endpoint_first_body_seconds` | `endpoints[].first_body_seconds` | Time from handler entry through the first nonempty body write for a 2xx response. An SSE heartbeat counts. WebSocket upgrades and error responses are excluded. |
+| `llmmgr_router_endpoint_stream_seconds` | `endpoints[].stream_seconds` | A 2xx SSE response header or a successful WebSocket upgrade through handler exit, including disconnects. |
+
+These intervals overlap. A long admission with few cold starts suggests
+checking available slots and queue depth. Fast admission followed by a slow
+first write points to work elsewhere, including request upload, networking
+or inference. First body includes any wait for the client to accept the write.
+On routes supporting both streaming and buffered output, the same histogram
+includes early stream events and completed responses. A client measuring time
+to the first generated token must inspect the stream itself.
+When a master forwards a request, the worker records local admission and
+startup. Avoid counting both hops as independent client requests.
+
+An HTTP 200 stream can still fail. The router counts explicit SSE
+`error` and `response.failed` events, matching JSON event types and
+non-null top-level JSON `error` fields as failures. The stream timing
+still includes these responses. The router examines uncompressed events
+with a 16 KiB limit on line and joined data inspection. Clients should
+check their protocol’s completion marker too. A clean close alone cannot
+confirm that generation finished.
+
+This PromQL query estimates the 95th percentile of time to the first body
+write for each route over five minutes.
+
+```promql
+histogram_quantile(0.95,
+  sum by (le, endpoint) (rate(llmmgr_router_endpoint_first_body_seconds_bucket[5m]))
+)
+```

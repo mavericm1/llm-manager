@@ -491,11 +491,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
+	started := time.Now()
 	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded, origin: r.Header.Get(originHeader)})
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return
 	}
+	rec.metrics.admission.observe(time.Since(started))
 	defer lease.Release()
 	if (route.api == LlamaCompletion || route.api == LlamaInfill) && lease.workload.PublicModelID != entry.PublicID {
 		route.writeError(rec, http.StatusConflict, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
