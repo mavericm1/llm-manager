@@ -48,7 +48,6 @@ func serveContentWithRange(t *testing.T, w http.ResponseWriter, r *http.Request,
 	t.Helper()
 	if log != nil {
 		log.addRange(r.Header.Get("Range"))
-		log.addAuth(r.Header.Get("Authorization"))
 	}
 	rangeHeader := r.Header.Get("Range")
 	if rangeHeader == "" {

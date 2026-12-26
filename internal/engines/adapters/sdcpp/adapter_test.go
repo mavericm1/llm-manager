@@ -626,15 +626,6 @@ func TestParseErrorBoundedTail(t *testing.T) {
 // Helpers.
 // ---------------------------------------------------------------------------
 
-func hasEnv(env []string, want string) bool {
-	for _, e := range env {
-		if e == want {
-			return true
-		}
-	}
-	return false
-}
-
 func hasArg(args []string, want string) bool {
 	for _, a := range args {
 		if a == want {
