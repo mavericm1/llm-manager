@@ -391,6 +391,14 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 	return m.refreshTab()
 }
 
+// Only an explicit refresh asks for another full provisioning check.
+func (m *Model) recheckTab() tea.Cmd {
+	if m.tab == TabCatalog && m.catalog.duringRefresh == nil {
+		return m.loadCatalog(true)
+	}
+	return m.refreshTab()
+}
+
 // refreshTab reloads the active tab's data.
 func (m *Model) refreshTab() tea.Cmd {
 	switch m.tab {
@@ -405,6 +413,9 @@ func (m *Model) refreshTab() tea.Cmd {
 	case TabEngines:
 		return m.refreshEngines()
 	case TabCatalog:
+		if m.catalog.duringRefresh != nil {
+			return nil
+		}
 		return m.refreshCatalog()
 	case TabAliasesProfiles:
 		return m.refreshAliasesProfiles()
@@ -624,7 +635,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			prev := (int(m.tab) - 1 + len(tabNames)) % len(tabNames)
 			return m, m.setTab(Tab(prev))
 		case keyMsg.Type == tea.KeyF5:
-			return m, m.refreshTab()
+			return m, m.recheckTab()
 		case (keyMsg.Type == tea.KeyPgUp || keyMsg.Type == tea.KeyPgDown) && m.tab != TabInfer:
 			dir := 1
 			if keyMsg.Type == tea.KeyPgUp {
@@ -697,7 +708,7 @@ func (m *Model) paletteActions() []paletteAction {
 		})
 	}
 	actions = append(actions,
-		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.refreshTab() }},
+		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.recheckTab() }},
 		paletteAction{Title: "Start router server (defaults)", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.startServer(ServerStartOpts{}) }},
 		paletteAction{Title: "Monitor cluster", Hint: "Dashboard c", Run: func(m *Model) tea.Cmd { return m.openClusterMonitor() }},
 		paletteAction{Title: "Edit router & cluster defaults", Hint: "Config C", Run: func(m *Model) tea.Cmd { return m.routerConfigForm(true) }},
