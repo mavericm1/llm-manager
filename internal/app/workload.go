@@ -453,7 +453,7 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 			a.batch.localBenchLoaded = true
 			a.batch.localBenchByModel = map[string][]resolver.BenchmarkEvidence{}
 			st := bench.NewStore(a.Paths)
-			records, err := st.List(ctx, bench.QueryFilter{HardwareFingerprint: hwFingerprint})
+			records, err := st.List(ctx, bench.QueryFilter{ForRanking: true, HardwareFingerprint: hwFingerprint})
 			if err != nil {
 				a.Warn("warning: read benchmark cache: %v", err)
 			} else {
@@ -467,6 +467,7 @@ func (a *Service) localBenchmarkEvidence(ctx context.Context, modelSetDigest, hw
 	}
 	st := bench.NewStore(a.Paths)
 	records, err := st.List(ctx, bench.QueryFilter{
+		ForRanking:          true,
 		ModelSetDigest:      modelSetDigest,
 		HardwareFingerprint: hwFingerprint,
 	})

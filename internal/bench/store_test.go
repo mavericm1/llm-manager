@@ -28,6 +28,11 @@ func sampleRecord(t *testing.T, modelDigest, hwFP, profileFP, method string, mea
 		ProtocolVersion:     ProtocolVersion,
 		Method:              method,
 	}
+	metrics := Metrics{GenTokensPerSec: 10}
+	if method == MethodServerAPI {
+		key.ProtocolVersion = ServerProtocolVersion
+		metrics.TTFTMs = 1
+	}
 	return Record{
 		Schema:     SchemaVersion,
 		KeyHash:    key.KeyHash(),
@@ -35,8 +40,8 @@ func sampleRecord(t *testing.T, modelDigest, hwFP, profileFP, method string, mea
 		EngineName: "llama.cpp",
 		ModelRef:   "testorg/benchmodel:f32",
 		Runs:       3,
-		Metrics:    Metrics{GenTokensPerSec: 10},
-		Samples:    []Metrics{{GenTokensPerSec: 10}},
+		Metrics:    metrics,
+		Samples:    []Metrics{metrics},
 		MeasuredAt: measuredAt.Format(time.RFC3339),
 	}
 }

@@ -107,7 +107,7 @@ func (cfg ServerConfig) benchmarkKey(opts adapters.RuntimeOptions) BenchmarkKey 
 		PromptTokens:        effectiveTokens(cfg.PromptTokens, DefaultPromptTokens),
 		GenTokens:           effectiveTokens(cfg.GenTokens, DefaultGenTokens),
 		BatchSize:           opts.BatchSize,
-		ProtocolVersion:     ProtocolVersion,
+		ProtocolVersion:     ServerProtocolVersion,
 		Method:              MethodServerAPI,
 	}
 }

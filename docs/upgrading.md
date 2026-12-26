@@ -5,6 +5,15 @@
 3. Install the desired manager release using the [installation instructions](../README.md#install). Verify the binary version and compare model and engine inventories before restarting.
 4. Check `llmmgr engine recipes --no-sync` and test a known workload. Engine updates are separate from manager upgrades. Review `llmmgr engine update --help` before changing installed variants.
 
+## Local benchmark history
+
+Earlier server benchmarks could record partial output as a success if the
+engine reported an error after the first token. These protocol 1 server
+records remain visible in `llmmgr bench list`. Automatic selection ignores
+them and `llmmgr optimize` measures those candidates again under protocol 2.
+Existing `llama-bench` results and signed community bundles keep their
+original protocol. No cache removal is needed.
+
 ## Clusters
 
 Check each node's version and `llmmgr cluster status --json` before and

@@ -1,7 +1,10 @@
 package app
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/mavericm1/llm-manager/internal/bench"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
@@ -45,5 +48,48 @@ func TestExternalAdapterName(t *testing.T) {
 	// the default, so the branch is meaningful.
 	if sdcpp.AdapterName == "llama-server" {
 		t.Fatal("sdcpp.AdapterName must differ from the llama-server default")
+	}
+}
+
+func TestLocalBenchmarkEvidenceExcludesLegacyServerRuns(t *testing.T) {
+	svc, _, model := newTestExternalService(t)
+	cache := bench.NewStore(svc.Paths)
+	hw := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		method  string
+		version int
+		ttft    float64
+	}{
+		{bench.MethodServerAPI, 1, 10},
+		{bench.MethodServerAPI, bench.ServerProtocolVersion, 0},
+		{bench.MethodServerAPI, bench.ServerProtocolVersion, 20},
+		{bench.MethodLlamaBench, bench.ProtocolVersion, 0},
+	} {
+		key := bench.BenchmarkKey{
+			ModelSetDigest: model.SetDigest, HardwareFingerprint: hw,
+			Method: tc.method, ProtocolVersion: tc.version,
+			EngineDigest: tc.method,
+		}
+		record := bench.Record{
+			Schema: bench.SchemaVersion, Key: key, KeyHash: key.KeyHash(),
+			Metrics:    bench.Metrics{TTFTMs: tc.ttft, GenTokensPerSec: 100},
+			MeasuredAt: "2026-12-01T00:00:00Z",
+		}
+		if err := cache.Save(t.Context(), record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if all, err := cache.List(t.Context(), bench.QueryFilter{}); err != nil || len(all) != 4 {
+		t.Fatalf("history: %d records, %v", len(all), err)
+	}
+	for _, s := range []*Service{svc, svc.withBatch()} {
+		got := s.localBenchmarkEvidence(t.Context(), model.SetDigest, hw)
+		byEngine := make(map[string]float64)
+		for _, ev := range got {
+			byEngine[ev.EngineDigest] = ev.TTFTMs
+		}
+		if len(got) != 2 || len(byEngine) != 2 || byEngine[bench.MethodServerAPI] != 20 {
+			t.Fatalf("unexpected ranking evidence: %+v", got)
+		}
 	}
 }

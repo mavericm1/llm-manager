@@ -128,8 +128,8 @@ func TestRunServerBenchmarkBasic(t *testing.T) {
 	if rec.Key.Method != MethodServerAPI {
 		t.Errorf("key method = %q, want %q", rec.Key.Method, MethodServerAPI)
 	}
-	if rec.Key.ProtocolVersion != ProtocolVersion {
-		t.Errorf("key protocol = %d, want %d", rec.Key.ProtocolVersion, ProtocolVersion)
+	if rec.Key.ProtocolVersion != ServerProtocolVersion {
+		t.Errorf("key protocol = %d, want %d", rec.Key.ProtocolVersion, ServerProtocolVersion)
 	}
 	if rec.Key.PromptTokens != 16 || rec.Key.GenTokens != 8 {
 		t.Errorf("key prompt/gen = %d/%d, want 16/8", rec.Key.PromptTokens, rec.Key.GenTokens)
