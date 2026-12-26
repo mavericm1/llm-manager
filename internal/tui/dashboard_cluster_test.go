@@ -652,3 +652,41 @@ func TestDashboardGridRefreshAndMonitor(t *testing.T) {
 		t.Fatal("grid did not return")
 	}
 }
+
+func TestClusterDirectRunVisibility(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.width, m.height = 110, 30
+	m.server.Running = true
+	m.server.Metrics.Cluster = &router.ClusterStatus{
+		Role: "mesh", Nodes: []router.ClusterNode{{Address: "local", MaxLoaded: 1}, {Address: "peer", MaxLoaded: 1}},
+		Models: []router.ClusterModel{{ID: "vision", Status: router.StatusUnloaded, Providers: []string{"local"}}},
+	}
+	m.Update(instancesMsg{instances: []InstanceInfo{
+		{Source: "tui-run", InstanceID: "session-1", ModelLabel: "vision", State: "ready", Managed: true},
+		{Source: "tui-run", ModelLabel: "leaving", State: "stopping"},
+		{Source: "external", ModelLabel: "other", State: "ready"},
+	}})
+	m.Update(key('c'))
+	if view := m.View(); !strings.Contains(view, "direct: vision") || !strings.Contains(view, "0/1 slots") {
+		t.Errorf("missing direct run in ready models:\n%s", view)
+	}
+	m.Update(key('j'))
+	if selection := m.clusterSelection(); !strings.Contains(selection, "peer") || strings.Contains(selection, "vision") {
+		t.Errorf("direct run leaked into peer details: %s", selection)
+	}
+	m.Update(key('v'))
+	if view := m.View(); m.clusterRowCount() != 2 || !strings.Contains(view, "local (direct)") || !strings.Contains(view, "session-1") || !strings.Contains(view, "unloaded") {
+		t.Errorf("missing separate direct and router states:\n%s", view)
+	}
+	m.Update(key('j'))
+	if selection := m.clusterSelection(); !strings.Contains(selection, "vision · unloaded") {
+		t.Errorf("wrong catalog selection: %s", selection)
+	}
+	m.Update(instancesMsg{})
+	if m.dash.clusterCursor != 0 {
+		t.Errorf("cursor remained past the final model after exit: %d", m.dash.clusterCursor)
+	}
+	if view := m.View(); m.clusterRowCount() != 1 || strings.Contains(view, "direct") {
+		t.Errorf("direct run remained after exit:\n%s", view)
+	}
+}
