@@ -50,8 +50,9 @@ where the time goes between accepting a request and delivering a token.
   lookup uses the same full key as measurement, including executable,
   protocol and driver. The server benchmark rejects empty streams and
   in-band errors, including errors after partial output. The optimizer skips
-  cached responses with no first content measurement. JSON reports remain
-  parseable with profile warnings and save confirmations.
+  cached responses with no first content measurement. If two runs of the
+  same configuration finish in the same second, the last saved result wins.
+  JSON reports remain parseable with profile warnings and save confirmations.
 - **Releases.** Tests now directly exercise numeric ordering, retained
   build names and hardware identity in `internal/engines/release`. Real
   backend qualification remains specific to a build and host. See
@@ -73,6 +74,36 @@ nix develop --command go test ./internal/app -run '^$' \
 | `feat/offline-model-verification` | Did the files survive a backup, move or interrupted disk copy? | Compares against recorded local identity. Does no repairs. |
 | `feat/model-removal-preview` | Which aliases, links and files will I lose? | Reports logical bytes and live leases. Actual removal rechecks ownership. |
 | `feat/router-latency-metrics` | How much time goes to engine startup, admission, the first response bytes and streaming? | Prometheus histograms, JSON and dashboard means. Failed starts are separate. First bytes may be SSE heartbeats. |
+
+## What ran on real hardware
+
+With all four features combined in a temporary checkout, the bundled
+`stories260K-f32.gguf` fixture and a local `llama.cpp` CPU build completed
+the following loop three times in isolated XDG directories.
+
+1. Copy and verify the model. Check that the public ID accepts chat and
+   rejects an unavailable embedding route without starting an engine.
+2. Serve a streaming chat request. Check that the timing report has one
+   observation for each phase and omits the prompt and public model ID.
+3. Preview removal during the live lease and confirm that removal fails.
+   Stop the router, check that the lease disappeared, remove the copy and
+   confirm the original file remains. The catalog check now fails.
+
+On the shared reliability branch, the real CPU tests covered supervised
+inference, benchmark persistence and serving `llama.cpp` alongside
+`ik_llama.cpp`. The NixOS RTX 3090 test covered CUDA layer placement,
+streaming, benchmark JSON, simultaneous CPU and GPU serving, and shutdown.
+These are local checks with tiny weights. The Hub and registry tests use
+fixtures. Results say nothing about throughput on production-size models.
+
+To repeat the hardware tests with matching local builds in `build/out`,
+check the verbose output for skips when binaries or GPU resources are absent.
+
+```sh
+nix develop --command go test -v -count=1 -timeout 30m \
+  -run '^Test(RealLlamaServerSupervised|RealLlamaServerBench|P3RealMixedEngineCoexistence|LocalNixOSRTX3090Turnkey)$' \
+  ./internal/engines/supervisor ./internal/bench ./tests/acceptance
+```
 
 ## Next experiments, in order
 
