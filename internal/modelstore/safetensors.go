@@ -214,29 +214,15 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 
 	// 5. Build the canonical member records (hashing local content) and the
 	//    content-based set identity.
-	origin := store.OriginImportSymlink
-	if opts.Copy {
-		origin = store.OriginImportCopy
+	stage, err := m.newImportStage(opts.Copy)
+	if err != nil {
+		return store.ModelSet{}, err
 	}
-	var members []store.FileMember
-	var sources []string
+	defer stage.cleanup()
 	addMember := func(role, rel, canon string) error {
-		sha, size, herr := hashFile(canon)
-		if herr != nil {
-			return fmt.Errorf("modelstore: import snapshot %q: hash %s: %w", dirPath, rel, herr)
+		if err := stage.add(ctx, role, rel, canon); err != nil {
+			return fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, err)
 		}
-		target := ""
-		if origin == store.OriginImportSymlink {
-			target = canon
-		}
-		members = append(members, store.FileMember{
-			Role:          role,
-			RelativePath:  rel,
-			Size:          size,
-			SHA256:        sha,
-			SymlinkTarget: target,
-		})
-		sources = append(sources, canon)
 		return nil
 	}
 	for _, w := range weights {
@@ -263,6 +249,7 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		}
 	}
 
+	members := stage.members
 	setDigest, derr := store.ComputeSetDigest(members)
 	if derr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, derr)
@@ -296,16 +283,8 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		return existing, err
 	}
 
-	// Materialize the managed files: copies or managed symlinks, preserving
-	// the relative directory layout.
-	for i, mem := range members {
-		dest := filepath.Join(baseAbs, filepath.FromSlash(mem.RelativePath))
-		if derr := os.MkdirAll(filepath.Dir(dest), 0o755); derr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: create dir for %s: %w", dirPath, mem.RelativePath, derr)
-		}
-		if merr := m.materializeImportMember(ctx, sources[i], dest, mem, origin); merr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %s: %w", dirPath, mem.RelativePath, merr)
-		}
+	if err := stage.materialize(ctx, baseAbs); err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, err)
 	}
 
 	now := nowRFC3339()
@@ -317,7 +296,7 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		Revision:  rev,
 		Quant:     quant,
 		Format:    aliases.FormatSafetensors,
-		Origin:    origin,
+		Origin:    stage.origin,
 		BaseDir:   baseDir,
 		Members:   members,
 		Metadata:  configInfo.ToStoreMetadata(),

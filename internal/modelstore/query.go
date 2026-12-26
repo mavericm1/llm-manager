@@ -447,7 +447,7 @@ func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]ada
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj|config|tokenizer",
 				set.SetDigest, mem.RelativePath, mem.Role)
 		}
-		absPath, rerr := m.resolveMemberPath(set, mem, absBase)
+		absPath, rerr := m.resolveMemberPath(ctx, set, mem, absBase)
 		if rerr != nil {
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q: %w", set.SetDigest, mem.RelativePath, rerr)
 		}
@@ -488,9 +488,9 @@ func mapStoreRole(storeRole string, modelCount int) (string, bool) {
 
 // resolveMemberPath resolves and validates one member to its absolute path,
 // revalidating import-symlink targets before use.
-func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, absBase string) (string, error) {
+func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem store.FileMember, absBase string) (string, error) {
 	if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
-		return m.validateSymlinkTarget(mem)
+		return m.validateSymlinkTarget(ctx, mem)
 	}
 	abs := filepath.Join(absBase, mem.RelativePath)
 	abs, err := config.EnsureWithinRoot(absBase, abs)
@@ -529,7 +529,7 @@ func (m *Manager) resolveMemberPath(set store.ModelSet, mem store.FileMember, ab
 // mismatch runs the full byte-for-byte SHA-256 re-hash; a matching re-hash
 // refreshes the cache entry, a mutated target fails with
 // ErrSymlinkTargetChanged.
-func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
+func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMember) (string, error) {
 	target := mem.SymlinkTarget
 	if !filepath.IsAbs(target) {
 		return "", fmt.Errorf("%w: symlink target %q is not absolute", ErrSymlinkTargetChanged, target)
@@ -563,7 +563,10 @@ func (m *Manager) validateSymlinkTarget(mem store.FileMember) (string, error) {
 			}
 		}
 	}
-	sha, _, err := hashFile(target)
+	sha, _, err := hashFileCtx(ctx, target)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
 	}

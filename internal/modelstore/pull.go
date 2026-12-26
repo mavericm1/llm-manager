@@ -768,7 +768,10 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 		return store.ModelSet{}, false, nil
 	}
 	for _, mem := range match.Members {
-		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
+		sha, size, herr := hashFileCtx(ctx, filepath.Join(absBase, mem.RelativePath))
+		if ctx.Err() != nil {
+			return store.ModelSet{}, false, ctx.Err()
+		}
 		if herr != nil || sha != mem.SHA256 || size != mem.Size {
 			return store.ModelSet{}, false, nil
 		}

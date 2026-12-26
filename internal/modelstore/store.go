@@ -164,12 +164,6 @@ func (m *Manager) baseDirFor(set store.ModelSet) (string, error) {
 	return abs, nil
 }
 
-// hashFile SHA-256 hashes the ENTIRE regular file at path and returns the
-// lowercase hex digest and the exact byte count.
-func hashFile(path string) (string, int64, error) {
-	return hashFileCtx(context.Background(), path)
-}
-
 // hashFileCtx SHA-256 hashes the ENTIRE regular file at path with a 256 KiB
 // read buffer while checking ctx cancellation between chunks.
 func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
