@@ -9,6 +9,31 @@ For [multi-server routing](cluster.md), choose `--mesh URL,URL`, `--cluster-mast
 `--join URL` instead of `--standalone`. Use `llmmgr cluster status --json`
 on each entry node to see which providers have ready copies.
 
+## Check local provisioning before serving
+
+Run `llmmgr catalog check` to check every exposed local ID or name a
+single ID to check just that deployment. For example, to start the router
+only when the local `chat` model supports the client’s route, run
+
+```sh
+llmmgr catalog check chat --require /v1/chat/completions &&
+  llmmgr serve --standalone
+```
+
+Use the exact POST path from `catalog list --endpoints`. For a non-POST
+operation, pass the quoted method and path from `catalog list --operations`.
+The check resolves installed engines and model files using the local
+router settings. It never starts an engine, downloads a model or queries
+cluster peers. Startup, runtime capacity and live inference still need a
+running server.
+
+Use `llmmgr catalog check --json` for an array of results in ID order.
+A row can be `provisioned` and still have a `problem` when its required
+route is unavailable. Exit 0 means all selected checks passed. Exit 1
+covers an empty exposed catalog, an absent or hidden ID, a failed check
+or a runtime error. Exit 2 means invalid arguments. Check one ID when
+using `--require`. Keep stderr separate for warnings.
+
 ## External engines
 
 Set `--engine-policy external:<name>` on the catalog entry. The router starts

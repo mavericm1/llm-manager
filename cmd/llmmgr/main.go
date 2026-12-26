@@ -44,7 +44,7 @@ Commands:
   bench                Benchmark a model (server-API or llama-bench), list records, or import a verified signed community benchmark bundle (import-community)
   optimize             Measure and rank engine/profile candidates for a model: explainable recommendation from local benchmarks
   engine               Manage engine packages: list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import, external
-  catalog              Manage the downloadable-model catalog: add, list, rm
+  catalog              Manage the downloadable-model catalog: add, list, check, rm
   profile              Manage named runtime profiles: list, show, set, rm
   tui                  Interactive terminal user interface: every llmmgr capability in one TUI
   help                 Print this help

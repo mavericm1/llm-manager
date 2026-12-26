@@ -287,3 +287,63 @@ func TestCatalogEndpointsUseResolvedBuild(t *testing.T) {
 	}
 
 }
+
+func TestCatalogCheckProvisioningAndRoutes(t *testing.T) {
+	// Both the whole catalog and individual IDs must be checkable offline
+	// even if the environment names an unusable Hub mirror.
+	t.Setenv("HF_ENDPOINT", "unsupported://invalid.example")
+	app := newTestApp(t)
+	check := func(want int, args ...string) []catalogCheck {
+		t.Helper()
+		app.Stdout = &safeBuffer{}
+		app.Stderr = &safeBuffer{}
+		if code := dispatchCLI(app, append([]string{"catalog", "check", "--json"}, args...)...); code != want {
+			t.Fatalf("check %v: code=%d stdout=%s stderr=%s", args, code, app.Stdout, app.Stderr)
+		}
+		var rows []catalogCheck
+		if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &rows); err != nil || rows == nil {
+			t.Fatalf("invalid JSON: %v %s", err, app.Stdout)
+		}
+		return rows
+	}
+	if rows := check(1); len(rows) != 0 {
+		t.Fatalf("empty catalog: %+v", rows)
+	}
+	seedEngineInstall(t, app, writeFakeEngine(t))
+	seedHubModelSet(t, app, "org", "stories", testCommit40, "f32", realModelFixture(t))
+	for _, args := range [][]string{
+		{"catalog", "add", "chat", "hf:org/stories:f32", "--ctx", "4096"},
+		{"catalog", "add", "hidden", "local:unavailable", "--no-router"},
+	} {
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("seed: %s", app.Stderr)
+		}
+	}
+	if rows := check(0); len(rows) != 1 || rows[0].ID != "chat" || !rows[0].Provisioned || rows[0].Engine == "" {
+		t.Fatalf("available: %+v", rows)
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "warning:") {
+		t.Fatalf("expected warning on stderr: %s", app.Stderr)
+	}
+	check(0, "chat", "--require", "/v1/chat/completions")
+	if rows := check(1, "--require", "/v1/embeddings", "chat"); !rows[0].Provisioned || !strings.Contains(rows[0].Problem, "/v1/embeddings") {
+		t.Fatalf("unavailable route: %+v", rows)
+	}
+	for _, id := range []string{"hidden", "absent"} {
+		if rows := check(1, id); len(rows) != 1 || rows[0].Problem == "" || rows[0].Provisioned {
+			t.Fatalf("unexposed: %+v", rows)
+		}
+	}
+	if code := dispatchCLI(app, "catalog", "add", "broken", "hf:org/missing:f32"); code != 0 {
+		t.Fatal(app.Stderr)
+	}
+	if rows := check(1); len(rows) != 2 || rows[0].ID != "broken" || !strings.Contains(rows[0].Problem, "llmmgr pull") || !rows[1].Provisioned {
+		t.Fatalf("mixed: %+v", rows)
+	}
+	check(0, "chat")
+	for _, args := range [][]string{{"one", "two"}, {"--require", "/v1/embeddings"}, {"chat", "--require="}} {
+		if code := dispatchCLI(app, append([]string{"catalog", "check"}, args...)...); code != 2 {
+			t.Fatalf("args %v: code %d", args, code)
+		}
+	}
+}

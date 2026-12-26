@@ -28,7 +28,7 @@ Commands:
   bench                Benchmark a model (server-API or llama-bench), list records, or import a verified signed community benchmark bundle (import-community)
   optimize             Measure and rank engine/profile candidates for a model: explainable recommendation from local benchmarks
   engine               Manage engine packages: list, install, install-prebuilt, recipes, update, activate, deactivate, rm, pin, unpin, rollback, prune, build, export, import, external
-  catalog              Manage the downloadable-model catalog: add, list, rm
+  catalog              Manage the downloadable-model catalog: add, list, check, rm
   profile              Manage named runtime profiles: list, show, set, rm
   tui                  Interactive terminal user interface: every llmmgr capability in one TUI
   help                 Print this help
@@ -97,6 +97,7 @@ Usage:
 Subcommands:
   add                Register one router-allowed downloadable model
   list               List the configured catalog entries
+  check              Check local provisioning and required routes before serving
   rm                 Remove one catalog entry
 
 Run "llmmgr catalog <subcommand> --help" for subcommand-specific options.
@@ -607,6 +608,16 @@ usage: llmmgr catalog list [--endpoints | --operations] [--json]
   --endpoints    list resolved POST paths for exposed catalog IDs (local only)
   --json         print JSON (entries by default, ID-to-route map with --endpoints or --operations)
   --operations   list resolved non-POST operations for exposed catalog IDs (local only)
+```
+
+### llmmgr catalog check
+
+```text
+usage: llmmgr catalog check [id] [--require route] [--json]
+  -json
+    print a JSON array of local provisioning results
+  -require string
+    require a POST path or a method and path from catalog list --operations
 ```
 
 ### llmmgr profile set
