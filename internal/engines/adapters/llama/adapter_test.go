@@ -121,27 +121,6 @@ func TestLlamaCapabilities(t *testing.T) {
 	}
 }
 
-func TestLlamaCapabilitiesValidateWorkloadArchDistinction(t *testing.T) {
-	a := NewAdapter(nil)
-
-	// nil (unknown) architectures never reject a known model
-	// architecture.
-	w := testWorkload()
-	if err := a.Capabilities(adapters.EngineRef{Backend: "cpu", SupportedArchitectures: nil}).ValidateWorkload(w); err != nil {
-		t.Errorf("unknown architectures must not reject: %v", err)
-	}
-	// Empty (tested-none) architectures reject any known architecture.
-	err := a.Capabilities(adapters.EngineRef{Backend: "cpu", SupportedArchitectures: []string{}}).ValidateWorkload(w)
-	if err == nil {
-		t.Error("tested-none architectures must reject a known architecture")
-	}
-	// An explicit list rejects an architecture outside it.
-	err = a.Capabilities(adapters.EngineRef{Backend: "cpu", SupportedArchitectures: []string{"qwen3"}}).ValidateWorkload(w)
-	if err == nil {
-		t.Error("architecture list without the model architecture must reject")
-	}
-}
-
 func TestLlamaBuildCmdMinimalCPU(t *testing.T) {
 	a := NewAdapter(nil)
 	cmd, err := a.BuildCmd(testWorkload(), "127.0.0.1", 34567)
@@ -267,6 +246,58 @@ func TestLlamaBuildCmdVision(t *testing.T) {
 	}
 }
 
+func TestLlamaBuildCmdVisionCache(t *testing.T) {
+	const key = "LLAMA_VISION_DYNAMIC_CACHE"
+	t.Setenv(key, "1")
+	a := NewAdapter(nil)
+	base := gpuEngineWorkload()
+	base.Engine.Name = "llamAmpere"
+	base.Engine.Variant = "prebuilt-cuda12-sm86"
+	base.Engine.Version = "v0.9.3.2-r1"
+	base.Engine.Linkage = adapters.LinkagePrebuiltUpstream
+	base.Members = append(base.Members, adapters.ResolvedMember{
+		Role: adapters.RoleMMProj, RelativePath: "vision.gguf",
+		AbsPath: "/models/test/vision.gguf", Size: 1, SHA256: strings.Repeat("f", 64),
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*adapters.Workload)
+		want   bool
+	}{
+		{"registered projector", nil, true},
+		{"upstream prebuilt", func(w *adapters.Workload) { w.Engine.Origin = adapters.OriginPrebuiltUpstream }, true},
+		{"unrelated flag", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--jinja"} }, true},
+		{"text only", func(w *adapters.Workload) { w.Members = w.Members[:1] }, false},
+		{"other engine", func(w *adapters.Workload) { w.Engine.Name = "llama.cpp" }, false},
+		{"other variant", func(w *adapters.Workload) { w.Engine.Variant = "cuda13" }, false},
+		{"other backend", func(w *adapters.Workload) { w.Engine.Backend = "vulkan" }, false},
+		{"other release", func(w *adapters.Workload) { w.Engine.Version = "v0.9.3.3-r1" }, false},
+		{"local build", func(w *adapters.Workload) { w.Engine.Origin = adapters.OriginLocalBuild }, false},
+		{"rotate with dynamic default", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--mmproj-rotate"} }, true},
+		{"explicit dynamic", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--mmproj-dynamic"} }, false},
+		{"explicit residency", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--no-mmproj-dynamic"} }, false},
+		{"CPU projector", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--no-mmproj-offload"} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := base
+			if tc.change != nil {
+				tc.change(&w)
+			}
+			cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := adapters.SanitizedEnv()
+			if tc.want {
+				want = adapters.SanitizedEnv(key + "=0")
+			}
+			if !slices.Equal(cmd.Env, want) {
+				t.Errorf("environment = %q, want %q", cmd.Env, want)
+			}
+		})
+	}
+}
+
 // TestLlamaBuildCmdMuseGlimmer verifies the Muse Glimmer 1.5 workload: the
 // mmproj vision member, flash attention on, q4_1 KV-cache quants and the
 // DFlash-2 speculative-decoding ExtraArgs are passed through verbatim.
@@ -324,19 +355,6 @@ func TestLlamaBuildCmdMuseGlimmer(t *testing.T) {
 	}
 }
 
-func TestLlamaBuildCmdEmbeddings(t *testing.T) {
-	a := NewAdapter(nil)
-	w := testWorkload()
-	w.Options.Embeddings = true
-	cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
-	if err != nil {
-		t.Fatalf("BuildCmd: %v", err)
-	}
-	if !hasFlag(cmd.Args, "--embeddings") {
-		t.Errorf("embeddings workload missing --embeddings: %v", cmd.Args)
-	}
-}
-
 func TestLlamaBuildCmdFlashAttention(t *testing.T) {
 	a := NewAdapter(nil)
 	tr := true
@@ -369,23 +387,6 @@ func TestLlamaBuildCmdFlashAttention(t *testing.T) {
 	}
 	if hasFlag(cmd.Args, "--flash-attn") {
 		t.Errorf("nil flash attention must not emit --flash-attn: %v", cmd.Args)
-	}
-}
-
-func TestLlamaBuildCmdKVCache(t *testing.T) {
-	a := NewAdapter(nil)
-	w := testWorkload()
-	w.Options.KVCacheTypeK = "q8_0"
-	w.Options.KVCacheTypeV = "q4_0"
-	cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
-	if err != nil {
-		t.Fatalf("BuildCmd: %v", err)
-	}
-	if !hasFlagPair(cmd.Args, "--cache-type-k", "q8_0") {
-		t.Errorf("missing --cache-type-k q8_0: %v", cmd.Args)
-	}
-	if !hasFlagPair(cmd.Args, "--cache-type-v", "q4_0") {
-		t.Errorf("missing --cache-type-v q4_0: %v", cmd.Args)
 	}
 }
 

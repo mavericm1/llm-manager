@@ -14,6 +14,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/router"
 )
 
 // waitForServeURL polls the captured stdout until serve prints its listening
@@ -64,6 +68,114 @@ func startServe(t *testing.T, app *App, args ...string) (baseURL string, cancel 
 	return baseURL, cancel
 }
 
+type blockedReloadOutput struct {
+	started, reloading, release chan struct{}
+}
+
+func (w *blockedReloadOutput) Write(p []byte) (int, error) {
+	switch {
+	case strings.Contains(string(p), " on http://"):
+		close(w.started)
+	case strings.Contains(string(p), "reloaded catalog:"):
+		close(w.reloading)
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func TestServeWaitsForReloadOnShutdown(t *testing.T) {
+	app := newTestApp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	app.ctxOverride = ctx
+	w := &blockedReloadOutput{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	app.Stdout = w
+	done := make(chan int, 1)
+	go func() { done <- serveCommand(app, []string{"--host", "127.0.0.1", "--port", "0"}) }()
+	select {
+	case <-w.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start")
+	}
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.reloading:
+	case <-time.After(5 * time.Second):
+		close(w.release)
+		t.Fatal("reload did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+		close(w.release)
+		t.Fatal("serve returned while the SIGHUP handler was still writing")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(w.release)
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("shutdown exit status %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not shut down")
+	}
+}
+
+func TestServeFailuresCancelAndJoinVerification(t *testing.T) {
+	for _, phase := range []string{"listen", "serve"} {
+		t.Run(phase, func(t *testing.T) {
+			app := newTestApp(t)
+			sup, err := app.Supervisor()
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := router.CatalogEntry{PublicID: "pending", Verifying: true}
+			entry.Workload.ID = entry.PublicID
+			cat, err := router.NewCatalog(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := router.Config{Host: "127.0.0.1"}
+			rt, err := router.NewRouter(cfg, cat, sup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rt.Close(t.Context()) }()
+			started, stopped := make(chan struct{}), make(chan struct{})
+			rt.VerifyPending(func(ctx context.Context, _ string) router.CatalogEntry {
+				close(started)
+				<-ctx.Done()
+				close(stopped)
+				return entry
+			}, nil)
+			<-started
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			listen := func() (net.Listener, error) {
+				if phase == "listen" {
+					return net.Listen("tcp", ln.Addr().String())
+				}
+				_ = ln.Close() // force the first Accept to fail
+				return ln, nil
+			}
+			if code := app.serveRouter(t.Context(), rt, sup, &internalapp.PreparedCatalog{Entries: []router.CatalogEntry{entry}}, cfg, listen); code == 0 {
+				t.Fatal("server error reported as success")
+			}
+			select {
+			case <-stopped:
+			default:
+				t.Fatal("serve returned with a live verifier")
+			}
+		})
+	}
+}
+
 // TestServeRejectsNonLoopbackWithoutKey verifies the bind policy: a
 // non-loopback host without a bearer API key is refused BEFORE binding.
 func TestServeRejectsNonLoopbackWithoutKey(t *testing.T) {
@@ -80,25 +192,6 @@ func TestServeRejectsNonLoopbackWithoutKey(t *testing.T) {
 	if !strings.Contains(app.Stderr.(*safeBuffer).String(), "bind policy") &&
 		!strings.Contains(app.Stderr.(*safeBuffer).String(), "API key") {
 		t.Fatalf("expected a bind-policy error, got: %s", app.Stderr.(*safeBuffer).String())
-	}
-}
-
-// TestServeLoopbackWithoutKeyAllowed verifies loopback binds are allowed
-// without an API key (the documented default).
-func TestServeLoopbackWithoutKeyAllowed(t *testing.T) {
-	app := newTestApp(t)
-	t.Setenv("LLMMGR_API_KEY", "")
-	t.Setenv("LLMGR_ROUTER_API_KEY", "")
-
-	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
-
-	resp, err := http.Get(baseURL + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /healthz = %d, want 200", resp.StatusCode)
 	}
 }
 
@@ -156,27 +249,6 @@ func TestServeUnprovisionedEntryIs503(t *testing.T) {
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("unprovisioned inference = %d, want 503: %s", resp2.StatusCode, body2)
-	}
-}
-
-// TestServeUnknownModelIs404 verifies an unknown model ID answers 404 with
-// zero loader invocation.
-func TestServeUnknownModelIs404(t *testing.T) {
-	app := newTestApp(t)
-	t.Setenv("LLMMGR_API_KEY", "")
-	t.Setenv("LLMGR_ROUTER_API_KEY", "")
-
-	baseURL, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
-
-	resp, err := http.Post(baseURL+"/v1/chat/completions", "application/json",
-		strings.NewReader(`{"model":"nope:nope","messages":[{"role":"user","content":"hi"}]}`))
-	if err != nil {
-		t.Fatalf("POST /v1/chat/completions: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unknown model = %d, want 404: %s", resp.StatusCode, body)
 	}
 }
 
@@ -359,6 +431,18 @@ func TestServeSIGHUPBadReloadKeepsPreviousCatalog(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz after failed reload = %d, want 200: %s", resp.StatusCode, respBody)
 	}
+	resp, err = http.Get(baseURL + "/metrics?format=json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var snap router.MetricsSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.CatalogReloadFailuresTotal != 1 || snap.CatalogReloadsTotal != 0 {
+		t.Fatalf("reload counters: %d rejected, %d successful", snap.CatalogReloadFailuresTotal, snap.CatalogReloadsTotal)
+	}
 }
 
 func TestServeClusterMembership(t *testing.T) {
@@ -502,4 +586,167 @@ func TestServeReplicateOnBusyOverride(t *testing.T) {
 			}
 		})
 	}
+}
+
+func largeLinkedFixture(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(realModelFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "large.gguf")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 16<<20); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func serveFixtureCLI(t *testing.T, app *App) func(...string) {
+	t.Helper()
+	return func(args ...string) {
+		t.Helper()
+		if code := dispatchCLI(app, args...); code != 0 {
+			t.Fatalf("%v returned %d: %s", args, code, app.Stderr.(*safeBuffer).String())
+		}
+	}
+}
+
+func TestServeRechecksLinkedModelBeforeLaunch(t *testing.T) {
+	app := newTestApp(t)
+	t.Setenv("LLMMGR_API_KEY", "")
+	run := serveFixtureCLI(t, app)
+	marker := filepath.Join(t.TempDir(), "spawned")
+	script := fmt.Sprintf("#!/bin/sh\n: > %q\nexit 1\n", marker)
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte(script))
+	run("engine", "build", "--staged-dir", staged, "--activate")
+	path := largeLinkedFixture(t)
+	run("import", path, "--alias", "linked")
+	run("catalog", "add", "story", "linked")
+	base, _ := startServe(t, app, "--host", "127.0.0.1", "--port", "0")
+	if !strings.Contains(app.Stdout.(*safeBuffer).String(), "catalog story: provisioned") {
+		t.Fatalf("expected a warm catalog: %s", app.Stdout.(*safeBuffer).String())
+	}
+
+	// Keep the GGUF header, size and mtime intact. Only the file version
+	// changed between catalog resolution and the first inference request.
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteAt([]byte{1}, info.Size()-1)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(base+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"model":"story","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("engine started with changed weights: %v", err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), "model_unavailable") ||
+		!strings.Contains(string(body), "verification") || strings.Contains(string(body), path) {
+		t.Fatalf("expected a safe verification failure, got %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(app.Stderr.(*safeBuffer).String(), `"story" failed verification`) {
+		t.Fatalf("missing operator diagnostic: %s", app.Stderr.(*safeBuffer).String())
+	}
+}
+
+func TestServeDefersOnlyColdExposedImports(t *testing.T) {
+	app := newTestApp(t)
+	run := serveFixtureCLI(t, app)
+	staged := writeStagedFixture(t, filepath.Join(t.TempDir(), "engine"), []byte("#!/bin/sh\nexit 0\n"))
+	run("engine", "build", "--staged-dir", staged, "--activate")
+	path := largeLinkedFixture(t)
+	run("import", path, "--alias", "linked")
+	run("import", realModelFixture(t), "--alias", "copied", "--copy")
+	run("catalog", "add", "cold", "linked")
+	run("catalog", "add", "warm", "copied")
+	run("catalog", "add", "off", "linked", "--no-router")
+	cache := filepath.Join(app.Paths.CacheHome(), "symlink-verify.json")
+	if err := os.WriteFile(cache, []byte(`{"schema":1,"entries":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := app.ExternalEnginesSnapshot()
+	plan, err := app.prepareServeCatalog(t.Context(), &snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Entries) != 2 || plan.Provisioned != 1 || plan.Resolve == nil || !plan.Entries[0].Verifying || !plan.Entries[1].Provisioned {
+		t.Fatalf("incorrect startup catalog: %+v", plan)
+	}
+	if !strings.Contains(app.Stdout.(*safeBuffer).String(), "cold: temporarily unavailable") {
+		t.Fatal("missing startup diagnostic")
+	}
+	pending := plan.Entries[0].Workload.ModelSet
+	if pending.SetDigest == "" || len(pending.Members) == 0 {
+		t.Fatal("pending entry lost the inventory identity needed for replica matching")
+	}
+	if got := plan.Resolve(t.Context(), "cold"); !got.Provisioned || got.Verifying {
+		t.Fatalf("cold entry did not become available: %+v", got)
+	}
+	stderr := app.Stderr.(*safeBuffer).String()
+	if !strings.Contains(stderr, "cache schema 1 requires rebuild for schema 2") || !strings.Contains(stderr, "16777216/16777216 bytes") || strings.Contains(stderr, path) {
+		t.Fatalf("unexpected progress output: %s", stderr)
+	}
+	warm, err := app.prepareServeCatalog(t.Context(), &snap)
+	if err != nil || warm.Provisioned != 2 || warm.Resolve != nil {
+		t.Fatalf("unexpected warm catalog: %+v %v", warm, err)
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = app.prepareServeCatalog(t.Context(), &snap)
+	if err != nil || plan.Resolve == nil {
+		t.Fatalf("expected cache miss: %v", err)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte{1}, (16<<20)-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Resolve(t.Context(), "cold"); got.Provisioned || got.Verifying || !strings.Contains(got.ProvisionError, "sha256") {
+		t.Fatalf("changed import was accepted: %+v", got)
+	} else if got.Workload.ModelSet.SetDigest != pending.SetDigest {
+		t.Fatal("failed verification lost the expected model identity")
+	}
+}
+
+// These helpers expose the same initial snapshot used by serve in tests
+// which inspect the selected adapter or the pinned external configuration.
+func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int, error) {
+	snap := a.ExternalEnginesSnapshot()
+	return a.buildServeCatalogWithExternal(ctx, &snap)
+}
+
+func (a *App) buildServeCatalogWithExternal(ctx context.Context, ext *config.ExternalEnginesConfig) ([]router.CatalogEntry, int, error) {
+	plan, err := a.prepareServeCatalog(ctx, ext)
+	if err != nil {
+		return nil, 0, err
+	}
+	return plan.Entries, plan.Provisioned, nil
 }

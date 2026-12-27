@@ -26,23 +26,20 @@ const (
 //
 //   - CacheTTL: DefaultCacheTTL (10s). A negative CacheTTL disables cache
 //     reads (every Detect re-probes).
-//   - ProbeTimeout: DefaultProbeTimeout (1500 ms), applied by the default
-//     ExecRunner to every external probe.
+//   - ProbeTimeout: DefaultProbeTimeout (1500 ms), except vulkaninfo
+//     (DefaultVulkanProbeTimeout, 8s).
 //   - Clock: time.Now.
 //   - ReadFile: os.ReadFile.
 //   - Runner: ExecRunner{Timeout: ProbeTimeout}.
 //   - Stat: os.Stat.
 //
-// Concurrency: the mutex serializes probe runs; concurrent Detect callers
-// coalesce onto one probe because the first result is cached before the
-// lock is released. Returned snapshots are deep copies: callers may mutate
-// them without corrupting the cache.
+// Concurrent callers share an in-flight scan and can stop waiting through
+// their own contexts. Returned snapshots are deep copies.
 type Prober struct {
 	// CacheTTL is the cache lifetime of a snapshot (default 10s;
 	// negative disables caching).
 	CacheTTL time.Duration
-	// ProbeTimeout is the strict per-probe deadline of the default
-	// command runner (default 1500 ms).
+	// ProbeTimeout, when positive, overrides all default tool deadlines.
 	ProbeTimeout time.Duration
 	// Clock supplies the current time (default time.Now); tests inject a
 	// fake clock to exercise TTL expiry deterministically.
@@ -58,55 +55,122 @@ type Prober struct {
 	mu       sync.Mutex
 	cached   *Snapshot
 	cachedAt time.Time
+	running  *probeRun
+}
+
+type probeRun struct {
+	done              chan struct{}
+	result            *Snapshot // immutable after done closes; nil means a waiter should retry
+	retryFailedVulkan bool
 }
 
 // NewProber returns a Prober with the documented defaults.
 func NewProber() *Prober { return &Prober{} }
 
-// Detect returns the current hardware snapshot, reusing a cached snapshot
-// while it is within CacheTTL and re-probing otherwise. Concurrent callers
-// coalesce: the mutex serializes probes and the first completed probe is
-// cached for everyone else.
-func (p *Prober) Detect(ctx context.Context) (Snapshot, error) {
+// Latest returns the last complete snapshot for display, even after its
+// TTL has expired. It never starts a scan. Use Detect for workload decisions.
+func (p *Prober) Latest() (Snapshot, bool) {
+	p.mu.Lock()
+	snap := p.cached
+	p.mu.Unlock()
+	if snap == nil {
+		return Snapshot{}, false
+	}
+	return snap.clone(), true
+}
+
+// InvalidateFailedVulkan lets an operator retry a failed probe immediately.
+// Keep successful snapshots, including a verified absence of devices.
+func (p *Prober) InvalidateFailedVulkan() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ttl := p.cacheTTL()
-	if ttl > 0 && p.cached != nil {
-		age := p.now().Sub(p.cachedAt)
-		if age >= 0 && age < ttl {
-			return p.cached.clone(), nil
+	if p.cached != nil && p.cached.Vulkan.ProbeFailed() {
+		p.cached = nil
+	}
+	if p.running != nil {
+		// An older probe may not have reported its failure yet.
+		p.running.retryFailedVulkan = true
+	}
+}
+
+// ProbeFailed reports an inconclusive vulkaninfo invocation. A successful
+// enumeration with no devices is a verified result.
+func (v VulkanInfo) ProbeFailed() bool {
+	return v.ProbeFailure != "" || v.ToolMissing
+}
+
+// Detect reuses a complete snapshot while it is within CacheTTL.
+func (p *Prober) Detect(ctx context.Context) (Snapshot, error) {
+	return p.detect(ctx, false)
+}
+
+// DetectFresh bypasses completed results but can join a running scan.
+func (p *Prober) DetectFresh(ctx context.Context) (Snapshot, error) {
+	return p.detect(ctx, true)
+}
+
+func (p *Prober) detect(ctx context.Context, fresh bool) (Snapshot, error) {
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		if run := p.running; run != nil {
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-run.done:
+				if ctx.Err() == nil && run.result != nil {
+					return run.result.clone(), nil
+				}
+			}
+			continue
+		}
+		if !fresh && p.cached != nil {
+			age := p.now().Sub(p.cachedAt)
+			if age >= 0 && age < p.cacheTTL() {
+				snap := p.cached
+				p.mu.Unlock()
+				return snap.clone(), nil
+			}
+		}
+		run := &probeRun{done: make(chan struct{})}
+		p.running = run
+		p.mu.Unlock()
+
+		if snap := p.runProbe(ctx, run); snap != nil {
+			return snap.clone(), nil
 		}
 	}
-	snap, err := p.probe(ctx)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	p.cached = &snap
-	p.cachedAt = p.now()
-	return snap.clone(), nil
+	return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", ctx.Err())
 }
 
-// DetectFresh bypasses the cache, re-probes and refreshes the cached
-// snapshot with the result.
-func (p *Prober) DetectFresh(ctx context.Context) (Snapshot, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	snap, err := p.probe(ctx)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	p.cached = &snap
-	p.cachedAt = p.now()
-	return snap.clone(), nil
+// Always release waiters, even if the owner panics. Only a completed
+// scan can be published. A live waiter retries a canceled or aborted scan.
+func (p *Prober) runProbe(ctx context.Context, run *probeRun) (result *Snapshot) {
+	var completedAt time.Time
+	defer func() {
+		p.mu.Lock()
+		if ctx.Err() != nil {
+			result = nil
+		}
+		if result != nil {
+			if run.retryFailedVulkan && result.Vulkan.ProbeFailed() {
+				p.cached = nil
+			} else {
+				p.cached = result
+				p.cachedAt = completedAt
+				run.result = result
+			}
+		}
+		p.running = nil
+		close(run.done)
+		p.mu.Unlock()
+	}()
+	snap := p.probe(ctx)
+	completedAt = p.now()
+	return &snap
 }
 
-// probe builds one fresh snapshot. File-read failures degrade to notes on
-// the affected section (unknown confidence) instead of aborting the whole
-// snapshot; only context cancellation aborts.
-func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", err)
-	}
+// probe builds a fresh snapshot, recording file and tool errors as notes.
+func (p *Prober) probe(ctx context.Context) Snapshot {
 	useDarwin := runtime.GOOS == OSDarwin && p.ReadFile == nil
 	osName := OSName
 	if useDarwin {
@@ -130,7 +194,7 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.Vulkan = VulkanInfo{Confidence: ConfidenceUnknown, Notes: []string{"Vulkan not probed on darwin"}}
 		snap.SYCL = SYCLInfo{Confidence: ConfidenceUnknown, Notes: []string{"SYCL not applicable on darwin"}}
 		snap.ROCM = ROCmInfo{Confidence: ConfidenceUnknown, Notes: []string{"ROCm not applicable on darwin"}}
-		return snap, nil
+		return snap
 	}
 
 	cpuData, err := p.readFile("/proc/cpuinfo")
@@ -150,7 +214,7 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 	wg.Add(5)
 	go func() { defer wg.Done(); snap.Glibc = ProbeGlibc(ctx, runner) }()
 	go func() { defer wg.Done(); snap.CUDA = ProbeCUDA(ctx, runner) }()
-	go func() { defer wg.Done(); snap.Vulkan = ProbeVulkan(ctx, runner, stat) }()
+	go func() { defer wg.Done(); snap.Vulkan = ProbeVulkan(ctx, p.vulkanRunner(), stat) }()
 	go func() { defer wg.Done(); snap.SYCL = ProbeSYCL(ctx, runner, stat) }()
 	go func() { defer wg.Done(); snap.ROCM = ProbeROCm(ctx, runner, stat) }()
 	wg.Wait()
@@ -158,7 +222,7 @@ func (p *Prober) probe(ctx context.Context) (Snapshot, error) {
 		snap.GPULibraries = probeGPULibraries(ctx, runner, stat, snap)
 	}
 	snap.Metal = MetalInfo{Confidence: ConfidenceUnknown, Notes: []string{"Metal not applicable on linux"}}
-	return snap, nil
+	return snap
 }
 
 func (p *Prober) now() time.Time {
@@ -187,6 +251,13 @@ func (p *Prober) commandRunner() CommandRunner {
 		return p.Runner
 	}
 	return ExecRunner{Timeout: p.probeTimeout()}
+}
+
+func (p *Prober) vulkanRunner() CommandRunner {
+	if p.Runner != nil || p.ProbeTimeout > 0 {
+		return p.commandRunner()
+	}
+	return ExecRunner{Timeout: DefaultVulkanProbeTimeout}
 }
 
 func (p *Prober) cacheTTL() time.Duration {

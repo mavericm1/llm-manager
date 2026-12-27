@@ -24,6 +24,7 @@ import (
 type Resolver struct {
 	aliases map[string]config.AliasEntry
 	hub     *HubClient
+	hubErr  error
 }
 
 // NewResolver returns a Resolver over the given alias document and Hub
@@ -39,6 +40,26 @@ func NewResolver(aliases *config.Aliases, hub *HubClient) *Resolver {
 		}
 	}
 	return r
+}
+
+// NewStoreResolver keeps local inventory and serving available when a Hub
+// mirror is misconfigured. Return the original error on any operation that
+// needs the Hub, including a pull with a previously prepared preview.
+func NewStoreResolver(aliases *config.Aliases, endpoint, token string) *Resolver {
+	hub, err := NewHubClient(endpoint, token)
+	r := NewResolver(aliases, hub)
+	r.hubErr = err
+	return r
+}
+
+func (r *Resolver) requireHub() error {
+	if r.hubErr != nil {
+		return r.hubErr
+	}
+	if r.hub == nil {
+		return errors.New("aliases: resolver: nil hub client")
+	}
+	return nil
 }
 
 // PullPreview keeps the displayed optional files and the eventual download
@@ -87,8 +108,8 @@ func (r *Resolver) PreviewPull(ctx context.Context, input, quant string) (*PullP
 }
 
 func (r *Resolver) pinTree(ctx context.Context, ref Ref) (*PullPreview, error) {
-	if r.hub == nil {
-		return nil, errors.New("aliases: resolver: nil hub client")
+	if err := r.requireHub(); err != nil {
+		return nil, err
 	}
 	commit, err := r.hub.ResolveCommit(ctx, ref.Org, ref.Repo, ref.Rev)
 	if err != nil {
@@ -115,8 +136,8 @@ func (r *Resolver) pinTree(ctx context.Context, ref Ref) (*PullPreview, error) {
 // repository the resolver fetches model.safetensors.index.json at the
 // pinned commit via HubClient.FetchBoundedFile BEFORE finalizing the plan.
 func (r *Resolver) Resolve(ctx context.Context, input, cliQuant string, opts PlanOptions) (MemberPlan, error) {
-	if r.hub == nil {
-		return MemberPlan{}, errors.New("aliases: resolver: nil hub client")
+	if err := r.requireHub(); err != nil {
+		return MemberPlan{}, err
 	}
 	exp, err := Expand(input, r.aliases, cliQuant)
 	if err != nil {

@@ -16,6 +16,9 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("withDefaults: %v", err)
 	}
+	if cfg.LoadTimeout != 7*time.Minute {
+		t.Fatalf("default load timeout = %v, want 7m", cfg.LoadTimeout)
+	}
 	if cfg.MaxLoaded != 1 || cfg.MaxQueueDepth != DefaultMaxQueueDepth ||
 		cfg.LoadTimeout != DefaultLoadTimeout || cfg.MinResidency != DefaultMinResidency ||
 		cfg.IdleTTL != DefaultIdleTTL || cfg.ShutdownTimeout != DefaultShutdownTimeout ||
@@ -211,15 +214,6 @@ func TestAllWaitersLeavingCancelsLoad(t *testing.T) {
 	if got := loader.startCount(); got != 1 {
 		t.Errorf("loader starts = %d, want 1", got)
 	}
-
-	// A fresh router/request afterwards cold-starts a new engine cleanly.
-	fastLoader, _ := newRecordingLoader(t, fake.LoaderConfig{StartDelay: 10 * time.Millisecond})
-	rt2, _ := testRouter(t, Config{LoadTimeout: 5 * time.Second}, fastLoader, entryA)
-	lease, err := rt2.sched.Acquire(context.Background(), entryA)
-	if err != nil {
-		t.Fatalf("fresh Acquire after cancellation: %v", err)
-	}
-	lease.Release()
 }
 
 // TestOrphanLoadGraceCoalescesRetry verifies that when a lone cold-load

@@ -185,7 +185,7 @@ func profileListCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	doc, err := profiles.LoadProfiles(profilesPath(app))
 	if err != nil {
@@ -223,7 +223,7 @@ func profileShowCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr profile show: exactly one profile name is required")
@@ -266,7 +266,7 @@ func profileSetCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr profile set: exactly one profile name is required")
@@ -311,7 +311,7 @@ func profileRmCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr profile rm: exactly one profile name is required")

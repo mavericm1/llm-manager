@@ -144,6 +144,9 @@ func TestReloadCatalogInvalidLeavesCatalogUntouched(t *testing.T) {
 	}
 
 	// The existing catalog is completely intact after all three failures.
+	if got := rt.MetricsSnapshot().CatalogReloadFailuresTotal; got != 3 {
+		t.Errorf("CatalogReloadFailuresTotal = %d, want 3", got)
+	}
 	statuses := modelsStatuses(t, srv)
 	if len(statuses) != 2 {
 		t.Fatalf("catalog after failed reloads = %v, want exactly A and B", statuses)

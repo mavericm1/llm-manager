@@ -603,10 +603,12 @@ type ChannelState struct {
 	LastSHA256         string   `json:"last_sha256"`
 	KnownRevokedSHA256 []string `json:"known_revoked_sha256"`
 	// Snapshot metadata for the currently listed artifacts.
-	PublishedAt        string             `json:"published_at"`
-	Expires            string             `json:"expires"`
-	SnapshotVerifiedAt string             `json:"snapshot_verified_at"`
-	Artifacts          []RegistryArtifact `json:"artifacts"`
+	PublishedAt        string `json:"published_at"`
+	Expires            string `json:"expires"`
+	SnapshotVerifiedAt string `json:"snapshot_verified_at"`
+	// Includes revoked companion listings for older installed packages.
+	// Only the filtered candidate view authorizes installation.
+	Artifacts []RegistryArtifact `json:"artifacts"`
 }
 
 // RegistryArtifact is one signed registry artifact, field-for-field aligned

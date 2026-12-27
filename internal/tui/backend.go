@@ -86,19 +86,24 @@ type ServiceConfig struct {
 	// launch. Empty (the unit-test default) runs the router and supervisor
 	// in-process.
 	SelfBinary string
-
-	// Warn, when non-nil, receives non-fatal warnings (best-effort
-	// bookkeeping failures) instead of printing to stderr.
-	Warn func(format string, args ...any)
 }
 
 // Service is the TUI backend: every llmmgr operation the interface
 // exposes, composed from the frozen internal packages with the exact same
 // invariants as the CLI.
 type Service struct {
-	cfg           ServiceConfig
-	stores        *store.Manager
-	registryClock func() time.Time // optional fixed time for signed test fixtures
+	cfg            ServiceConfig
+	stores         *store.Manager
+	registryClock  func() time.Time // optional fixed time for signed test fixtures
+	catalogPreview internalapp.CatalogPreview
+
+	// Startup and background jobs can report diagnostics before the first
+	// tick or while holding the configuration lock.
+	pendingActivity struct {
+		sync.Mutex
+		lines   []string
+		omitted int
+	}
 
 	// dlTracker is the shared live transfer registry every DownloadClient
 	// reports into (the Downloads tab reads its snapshot for live progress,
@@ -363,34 +368,48 @@ func (s *Service) ReloadExternalEngines() error {
 // configuration on error), and returns a single immutable snapshot for the
 // caller to reuse across catalog resolution and registry updates.
 func (s *Service) ReloadExternalEnginesSnapshot() (config.ExternalEnginesConfig, error) {
-	path := s.BasePaths().ExternalEnginesFile()
-	extCfg, err := config.LoadExternalEngines(path)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	extCfg, err := s.readExternalEngines()
+	if err == nil {
+		s.commitExternalEngines(extCfg)
+	}
+	return extCfg, err
+}
+
+// Stage a candidate without changing the active snapshot on disk read or
+// subsequent catalog failure. Callers can fall back to the last good value.
+func (s *Service) readExternalEngines() (config.ExternalEnginesConfig, error) {
+	extCfg, err := config.LoadExternalEngines(s.BasePaths().ExternalEnginesFile())
 	if err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		s.externalEnginesErr = err
 		return cloneExternalEnginesConfig(s.externalEngines), err
 	}
-	s.externalEngines = extCfg
-	s.externalEnginesErr = nil
-	return cloneExternalEnginesConfig(extCfg), nil
+	return extCfg, nil
 }
 
-// SetRegistryOverrides updates the session registry overrides (the
-// --registry-url / --channel / --pubkey equivalents). Empty values never
-// clobber existing ones.
+func (s *Service) commitExternalEngines(extCfg config.ExternalEnginesConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.externalEngines = cloneExternalEnginesConfig(extCfg)
+	s.externalEnginesErr = nil
+}
+
+// SetRegistryOverrides replaces all session overrides. Empty fields restore
+// the configured URL and channel, or remove the additional public keys.
 func (s *Service) SetRegistryOverrides(registryURL, channel string, pubkeys []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if strings.TrimSpace(registryURL) != "" {
-		s.cfg.RegistryURL = strings.TrimSpace(registryURL)
-	}
-	if strings.TrimSpace(channel) != "" {
-		s.cfg.Channel = strings.TrimSpace(channel)
-	}
-	if len(pubkeys) > 0 {
-		s.cfg.Pubkeys = append([]string(nil), pubkeys...)
-	}
+	s.cfg.RegistryURL = strings.TrimSpace(registryURL)
+	s.cfg.Channel = strings.TrimSpace(channel)
+	s.cfg.Pubkeys = append([]string(nil), pubkeys...)
+}
+
+// Keep inherited defaults out of the editor and detached command flags.
+func (s *Service) registryOverrides() (registryURL, channel string, pubkeys []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return strings.TrimSpace(s.cfg.RegistryURL), strings.TrimSpace(s.cfg.Channel), append([]string(nil), s.cfg.Pubkeys...)
 }
 
 // ResolvedRegistryURL returns the effective registry base URL: the session
@@ -420,9 +439,8 @@ func (s *Service) ChannelOrDefault() string {
 
 // pubkeysSnapshot returns a copy of the session trusted public keys.
 func (s *Service) pubkeysSnapshot() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]string(nil), s.cfg.Pubkeys...)
+	_, _, keys := s.registryOverrides()
+	return keys
 }
 
 // Secrets resolves runtime credentials. Only display RedactedSecrets.
@@ -440,11 +458,24 @@ func (s *Service) RedactedSecrets() map[string]string {
 	return s.Secrets().Redacted()
 }
 
-// warn reports one non-fatal warning through the optional sink.
+// Some shared CLI services already supply the warning prefix.
 func (s *Service) warn(format string, args ...any) {
-	if s.cfg.Warn != nil {
-		s.cfg.Warn(format, args...)
+	s.recordActivity("warning: "+strings.TrimPrefix(format, "warning: "), args...)
+}
+
+// Keep the newest messages so a burst of progress cannot hide a later
+// failure. Producers never wait for the event loop to consume a message.
+func (s *Service) recordActivity(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	q := &s.pendingActivity
+	q.Lock()
+	defer q.Unlock()
+	if len(q.lines) == activityLimit {
+		q.lines[0] = ""
+		q.lines = q.lines[1:]
+		q.omitted++
 	}
+	q.lines = append(q.lines, line)
 }
 
 // ---------------------------------------------------------------------------
@@ -482,17 +513,21 @@ func (s *Service) HubClient() (*aliases.HubClient, error) {
 // ModelManager builds the model store manager: alias expansion, Hub
 // pinning and the verified downloader over the shared stores.
 func (s *Service) ModelManager() (*modelstore.Manager, error) {
-	hub, err := s.HubClient()
-	if err != nil {
-		return nil, err
-	}
 	s.mu.RLock()
 	al := s.cfg.Aliases
 	paths := s.paths
-	concurrent := s.cfg.Config.Download.Concurrent
+	cfg := s.cfg.Config.Download
 	s.mu.RUnlock()
-	mgr := modelstore.NewManager(paths, s.Stores(), aliases.NewResolver(al, hub), s.DownloadClient())
-	mgr.SetMaxConcurrent(concurrent)
+	resolver := aliases.NewStoreResolver(al, cfg.HFEndpoint, s.Secrets().HFToken)
+	mgr := modelstore.NewManager(paths, s.Stores(), resolver, s.DownloadClient())
+	mgr.SetMaxConcurrent(cfg.Concurrent)
+	mgr.OnVerification = func(reason string, total int64) func(int64) {
+		s.recordActivity("verifying imported file (%s, %s)", humanBytesSimple(total), reason)
+		return nil
+	}
+	mgr.OnCacheWarning = func(reason string) {
+		s.warn("imported model verification: %s", reason)
+	}
 	return mgr, nil
 }
 
@@ -571,12 +606,20 @@ func (s *Service) NewSupervisorWithTimeout(startupTimeout time.Duration, onState
 	if startupTimeout > 0 {
 		opts = append(opts, supervisor.WithExplicitStartupTimeout(startupTimeout))
 	}
+	return s.newSupervisor(s.AdapterRegistry(), startupTimeout, onState, opts...)
+}
+
+// Use the same launch-time trust check for runs, benchmarks and router
+// starts, including supervisors created for a custom startup timeout.
+func (s *Service) newSupervisor(reg *adapters.Registry, startupTimeout time.Duration, onState func(adapters.StateEvent), opts ...supervisor.Option) (*supervisor.Supervisor, error) {
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:          s.effPaths(),
-		Store:          s.Stores(),
-		Registry:       s.AdapterRegistry(),
-		StartupTimeout: startupTimeout,
-		OnStateChange:  onState,
+		Paths:                  s.effPaths(),
+		Store:                  s.Stores(),
+		CheckLaunchModel:       s.workloadsWithExternal(nil).CheckLaunchModel,
+		CheckLaunchRevocations: installer.CheckLaunchRevocations,
+		Registry:               reg,
+		StartupTimeout:         startupTimeout,
+		OnStateChange:          onState,
 	}, opts...)
 }
 

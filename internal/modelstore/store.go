@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
@@ -62,6 +63,9 @@ var (
 	// match the target content (ARCHITECTURE.md §3: "Record its target,
 	// revalidate changes before use").
 	ErrSymlinkTargetChanged = errors.New("modelstore: symlink target changed")
+	// ErrVerificationPending means a large imported file needs a full
+	// recheck. No resolved paths are returned until that check passes.
+	ErrVerificationPending = errors.New("modelstore: imported file verification pending")
 	// ErrMemberMissing marks a member file that is not present on disk.
 	ErrMemberMissing = errors.New("modelstore: member file missing")
 )
@@ -96,6 +100,14 @@ type Manager struct {
 	resolver      *aliases.Resolver
 	download      *download.Client
 	maxConcurrent int
+	verification  symlinkCacheView
+
+	// OnVerification starts a large imported-file check. The optional
+	// callback receives byte counts for this file, starting at zero.
+	OnVerification func(reason string, total int64) func(done int64)
+	// OnCacheWarning receives non-fatal verification cache diagnostics.
+	// Neither callback exposes model paths or digests.
+	OnCacheWarning func(reason string)
 }
 
 // NewManager builds the model store manager. stores must not be nil;
@@ -156,18 +168,72 @@ func (m *Manager) baseDirFor(set store.ModelSet) (string, error) {
 		return "", fmt.Errorf("modelstore: set %q has base_dir %q outside the models directory", set.SetDigest, set.BaseDir)
 	}
 	modelsDir := m.paths.ModelsDir()
-	abs := filepath.Join(modelsDir, rel)
-	abs, err := config.EnsureWithinRoot(modelsDir, abs)
+	abs, err := managedDirectory(modelsDir, rel)
 	if err != nil {
 		return "", fmt.Errorf("modelstore: set %q base_dir %q: %w", set.SetDigest, set.BaseDir, err)
 	}
 	return abs, nil
 }
 
-// hashFile SHA-256 hashes the ENTIRE regular file at path and returns the
-// lowercase hex digest and the exact byte count.
-func hashFile(path string) (string, int64, error) {
-	return hashFileCtx(context.Background(), path)
+// hasDefaultLink checks for a pre-override import link when the configured
+// member is absent. This is read-only evidence, never an alternate root
+// for writes or removal. Only accept the exact recorded absolute target.
+func (m *Manager) hasDefaultLink(set store.ModelSet, mem store.FileMember) bool {
+	if set.Origin != store.OriginImportSymlink || !filepath.IsAbs(mem.SymlinkTarget) || !strings.HasPrefix(set.BaseDir, "models/") ||
+		m.paths.ModelsDir() == filepath.Join(m.paths.DataHome(), "models") {
+		return false
+	}
+	base, err := managedDirectory(m.paths.DataHome(), set.BaseDir)
+	if err != nil {
+		return false
+	}
+	path, err := managedMemberPath(base, mem.RelativePath)
+	if err != nil {
+		return false
+	}
+	target, err := os.Readlink(path)
+	return err == nil && target == mem.SymlinkTarget
+}
+
+// managedDirectory allows a configured storage root to be a symlink, but
+// inventory paths below it must have a unique physical directory. Even a
+// link within the root could redirect removal to a different revision.
+func managedDirectory(root, rel string) (string, error) {
+	dir := root
+	if rel == "" || rel == "." {
+		return dir, nil
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if err := config.ValidateSegment(part); err != nil {
+			return "", fmt.Errorf("%w: %w", config.ErrPathEscape, err)
+		}
+		dir = filepath.Join(dir, part)
+		fi, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("modelstore: check directory %q: %w", dir, err)
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%w: expected managed directory at %q", config.ErrPathEscape, dir)
+		}
+	}
+	return dir, nil
+}
+
+// statManagedFile shares the same path rules across inspection, launch,
+// pinned pulls and copy reuse. Only explicit link imports may follow links.
+func statManagedFile(base, rel string) (string, os.FileInfo, error) {
+	path, err := managedMemberPath(base, rel)
+	if err != nil {
+		return "", nil, err
+	}
+	fi, err := os.Lstat(path)
+	if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return path, nil, fmt.Errorf("%w: managed file %q is a symlink", config.ErrPathEscape, rel)
+	}
+	return path, fi, err
 }
 
 // hashFileCtx SHA-256 hashes the ENTIRE regular file at path with a 256 KiB
@@ -178,8 +244,26 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 		return "", 0, err
 	}
 	defer func() { _ = f.Close() }()
+	return hashOpenFileCtx(ctx, f)
+}
+
+var ioBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
+
+func hashOpenFileCtx(ctx context.Context, f *os.File) (string, int64, error) {
+	return hashOpenFileProgress(ctx, f, nil)
+}
+
+func hashOpenFileProgress(ctx context.Context, f *os.File, progress func(int64)) (string, int64, error) {
+	last := time.Now()
 	h := sha256.New()
-	buf := make([]byte, 256*1024)
+	bufp := ioBufPool.Get().(*[]byte)
+	defer ioBufPool.Put(bufp)
+	buf := *bufp
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -189,6 +273,10 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 		if n > 0 {
 			_, _ = h.Write(buf[:n])
 			total += int64(n)
+			if progress != nil && time.Since(last) >= 2*time.Second {
+				progress(total)
+				last = time.Now()
+			}
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
@@ -197,7 +285,9 @@ func hashFileCtx(ctx context.Context, path string) (string, int64, error) {
 			return "", 0, rerr
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), total, nil
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:]), total, nil
 }
 
 // isSHA256Hex reports whether s is exactly 64 lowercase hex characters.

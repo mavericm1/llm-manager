@@ -111,11 +111,6 @@ func TestParseInterspersedReordersArgs(t *testing.T) {
 			},
 		},
 		{
-			name:     "bool flag never consumes the next token",
-			args:     []string{"--verbose", "pos"},
-			wantArgs: []string{"pos"},
-		},
-		{
 			name:    "unknown flag rejected",
 			args:    []string{"--nope", "pos"},
 			wantErr: "flag provided but not defined: -nope",
@@ -285,7 +280,7 @@ func TestJSONOutputsPopulated(t *testing.T) {
 		t.Fatalf("inspect --json = %d; stderr: %s", code, app.Stderr.(*safeBuffer).String())
 	}
 	var report struct {
-		Set     store.ModelSet  `json:"set"`
+		Set     store.ModelSet    `json:"set"`
 		Members []json.RawMessage `json:"members"`
 	}
 	if err := json.Unmarshal([]byte(stdout.String()), &report); err != nil {

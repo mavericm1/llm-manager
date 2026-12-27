@@ -2,6 +2,7 @@ package gguf
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -171,6 +172,7 @@ type parseState struct {
 	invalidFIM          bool
 	fimMarkers          uint8
 	fimIDs              [3]uint64 // one-based so zero denotes missing
+	qwen4MTP            bool
 }
 
 func (p *parser) parse() (Info, error) {
@@ -232,7 +234,44 @@ func (p *parser) parse() (Info, error) {
 	}
 
 	st.finalize()
+	if st.qwen4MTP && st.info.Architecture == "qwen4exp" && !st.info.HasSplit && st.info.LayerCount >= 2 {
+		st.info.MissingMTPBlock = p.missingPredictionBlock(st.info)
+	}
 	return st.info, nil
+}
+
+// Some Qwen4 exports retain nextn_predict_layers=1 and the original block
+// count after stripping the final block. Inspect only tensor descriptors
+// within the existing header budget. A shard, unfamiliar layout or partial
+// directory is not evidence that the model lacks the block.
+func (p *parser) missingPredictionBlock(info Info) bool {
+	base := fmt.Appendf(nil, "blk.%d.", info.LayerCount-2)
+	last := fmt.Appendf(nil, "blk.%d.", info.LayerCount-1)
+	sawBase := false
+	for range info.TensorCount {
+		n, err := p.u64()
+		if err != nil || n == 0 || n > p.lim.MaxStringLen || n > uint64(p.remaining) {
+			return false
+		}
+		// Inspect names in the existing buffer without allocating per tensor.
+		name, err := p.br.Peek(int(n))
+		if err != nil || bytes.HasPrefix(name, last) || bytes.Contains(name, []byte(".nextn.")) {
+			return false
+		}
+		sawBase = sawBase || bytes.HasPrefix(name, base)
+		if err := p.skip(int64(n)); err != nil {
+			return false
+		}
+		dims, err := p.u32()
+		if err != nil || dims == 0 || dims > 4 {
+			return false
+		}
+		// Dimensions (u64 each), tensor type (u32) and data offset (u64).
+		if err := p.skip(int64(dims)*8 + 4 + 8); err != nil {
+			return false
+		}
+	}
+	return sawBase
 }
 
 // readValue reads one KV value, retaining only the metadata Info needs and
@@ -373,6 +412,11 @@ func (p *parser) readValue(key []byte, st *parseState) error {
 		st.info.SplitTensorCount = v
 		st.info.HasSplit = true
 	default:
+		if equal(key, "qwen4exp.nextn_predict_layers") && vt == TypeUInt32 {
+			layers, err := p.u32()
+			st.qwen4MTP = layers == 1
+			return err
+		}
 		if hasKeyPrefix(key, "clip.") {
 			st.sawClipKey = true
 			return p.readProjectorField(key, vt, st)

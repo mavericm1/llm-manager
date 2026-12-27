@@ -34,6 +34,8 @@ import urllib.request
 from pathlib import Path
 from typing import NoReturn
 
+from engine_features import artifact_features
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCK_DIR = REPO_ROOT / "internal/engines/installer"
 DEFAULT_RECIPES_DIR = REPO_ROOT / "recipes"
@@ -42,7 +44,6 @@ VALIDATE_RECIPE = REPO_ROOT / "recipes" / "schema" / "v1" / "validate-recipe.py"
 
 USER_AGENT = "llm-manager-registry-builder/1"
 HTTP_TIMEOUT_SECONDS = 30
-ADAPTER_FEATURES = ["chat", "completions"]
 
 RE_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 RE_CONTENT_RANGE = re.compile(r"^bytes\s+\d+-\d+/(\d+)$", re.IGNORECASE)
@@ -226,7 +227,6 @@ def build_artifact(
         "cpu_features": list(compat["cpu_features"]),
         "formats": list(compat["formats"]),
         "supported_architectures": None,
-        "features": list(ADAPTER_FEATURES),
         "archive_format": str(pb["archive_format"]),
         "executable_path": str(pb["executable_path"]),
         "sha256": str(pb["sha256"]),
@@ -262,6 +262,7 @@ def build_artifact(
         artifact["companions"] = companions
     if artifact["linkage"] == "managed-python":
         bind_python_lock(artifact, verified_python_lock(merged, recipe_path))
+    artifact["features"] = artifact_features(artifact)
     return artifact
 
 

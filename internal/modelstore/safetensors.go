@@ -214,29 +214,15 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 
 	// 5. Build the canonical member records (hashing local content) and the
 	//    content-based set identity.
-	origin := store.OriginImportSymlink
-	if opts.Copy {
-		origin = store.OriginImportCopy
+	stage, err := m.newImportStage(opts.Copy)
+	if err != nil {
+		return store.ModelSet{}, err
 	}
-	var members []store.FileMember
-	var sources []string
+	defer stage.cleanup()
 	addMember := func(role, rel, canon string) error {
-		sha, size, herr := hashFile(canon)
-		if herr != nil {
-			return fmt.Errorf("modelstore: import snapshot %q: hash %s: %w", dirPath, rel, herr)
+		if err := stage.add(ctx, role, rel, canon); err != nil {
+			return fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, err)
 		}
-		target := ""
-		if origin == store.OriginImportSymlink {
-			target = canon
-		}
-		members = append(members, store.FileMember{
-			Role:          role,
-			RelativePath:  rel,
-			Size:          size,
-			SHA256:        sha,
-			SymlinkTarget: target,
-		})
-		sources = append(sources, canon)
 		return nil
 	}
 	for _, w := range weights {
@@ -263,68 +249,16 @@ func (m *Manager) ImportSnapshotDir(ctx context.Context, dirPath string, opts Im
 		}
 	}
 
-	setDigest, derr := store.ComputeSetDigest(members)
-	if derr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, derr)
-	}
 	repo := opts.Name
 	if strings.TrimSpace(repo) == "" {
 		repo = filepath.Base(dirAbs)
 	}
 	repo = sanitizeRepoName(repo)
-	rev := "sha256-" + setDigest[:12]
+
 	quant := aliases.NormalizeQuant(opts.Quant)
 	if quant == "" {
 		quant = aliases.FormatSafetensors
 	}
 
-	// Per-model flock for the local identity; released on every exit path.
-	lock, lerr := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(LocalOrg, repo, rev))
-	if lerr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, lerr)
-	}
-	defer lock.Unlock()
-
-	baseDir := filepath.Join("models", LocalOrg, repo, rev)
-	baseAbs, berr := m.baseDirFor(store.ModelSet{SetDigest: setDigest, BaseDir: baseDir})
-	if berr != nil {
-		return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %w", dirPath, berr)
-	}
-
-	// Reuse existing inventories (including legacy single-file revisions).
-	if existing, ok, err := m.reuseImport(ctx, setDigest, opts.Aliases); err != nil || ok {
-		return existing, err
-	}
-
-	// Materialize the managed files: copies or managed symlinks, preserving
-	// the relative directory layout.
-	for i, mem := range members {
-		dest := filepath.Join(baseAbs, filepath.FromSlash(mem.RelativePath))
-		if derr := os.MkdirAll(filepath.Dir(dest), 0o755); derr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: create dir for %s: %w", dirPath, mem.RelativePath, derr)
-		}
-		if merr := m.materializeImportMember(ctx, sources[i], dest, mem, origin); merr != nil {
-			return store.ModelSet{}, fmt.Errorf("modelstore: import snapshot %q: %s: %w", dirPath, mem.RelativePath, merr)
-		}
-	}
-
-	now := nowRFC3339()
-	set := store.ModelSet{
-		SetDigest: setDigest,
-		Source:    "local:" + repo + "@" + rev,
-		Org:       LocalOrg,
-		Repo:      repo,
-		Revision:  rev,
-		Quant:     quant,
-		Format:    aliases.FormatSafetensors,
-		Origin:    origin,
-		BaseDir:   baseDir,
-		Members:   members,
-		Metadata:  configInfo.ToStoreMetadata(),
-
-		VerifiedOrigin: VerifiedOriginLocalImport,
-		CreatedAt:      now,
-		LastUsedAt:     now,
-	}
-	return m.publishImport(ctx, set, opts.Aliases)
+	return m.finishImport(ctx, stage, repo, aliases.FormatSafetensors, quant, configInfo.ToStoreMetadata(), opts.Aliases)
 }

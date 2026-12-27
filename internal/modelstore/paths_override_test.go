@@ -235,3 +235,59 @@ func TestBaseDirForResolvesAgainstModelsDirOverride(t *testing.T) {
 		t.Error("baseDirFor accepted a base_dir outside the models directory")
 	}
 }
+
+// Import before the operator moves models_dir. Only the original managed
+// link and its external target exist after the configuration change.
+func importBeforeOverride(t *testing.T) (*Manager, store.ModelSet, string) {
+	t.Helper()
+	ms, paths := newTestManager(t, "", nil)
+	src := filepath.Join(t.TempDir(), "old.gguf")
+	if err := os.WriteFile(src, readFixture(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	set, err := ms.Import(t.Context(), src, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(paths.DataHome(), set.BaseDir, set.Members[0].RelativePath)
+	ms.paths = paths.ApplyOverrides(config.PathsConfig{ModelsDir: filepath.Join(t.TempDir(), "moved")})
+	return ms, set, old
+}
+
+func TestInspectImportBeforeModelsDirOverride(t *testing.T) {
+	ms, set, old := importBeforeOverride(t)
+	check := func(want bool) {
+		t.Helper()
+		report, err := ms.Inspect(t.Context(), set.SetDigest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		member := report.Members[0]
+		if member.Status != InspectStatusOK || member.DefaultLink != want {
+			t.Fatalf("default link want %t, got %+v", want, member)
+		}
+	}
+	check(true)
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := os.Symlink(old+".other", old); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestDefaultImportLinkRejectsRedirectedParent(t *testing.T) {
+	ms, set, old := importBeforeOverride(t)
+	dir := filepath.Dir(old)
+	if err := os.Rename(dir, dir+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+".saved", dir); err != nil {
+		t.Fatal(err)
+	}
+	if ms.hasDefaultLink(set, set.Members[0]) {
+		t.Fatal("accepted redirected default directory")
+	}
+}

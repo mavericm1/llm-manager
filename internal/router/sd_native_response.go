@@ -50,8 +50,10 @@ func scrubSDResponse(resp *http.Response) error {
 			Parameters json.RawMessage
 			Info       string
 		}
-		if json.NewDecoder(reader).Decode(&raw) != nil || reader.N == 0 ||
-			len(raw.Images) == 0 || len(raw.Info) > 2<<20 ||
+		if err := json.NewDecoder(reader).Decode(&raw); err != nil {
+			return err
+		}
+		if reader.N == 0 || len(raw.Images) == 0 || len(raw.Info) > 2<<20 ||
 			len(raw.Parameters) == 0 || raw.Parameters[0] != '{' {
 			return errInvalidFields
 		}

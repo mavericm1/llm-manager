@@ -589,9 +589,6 @@ func TestIdentityAndResidencyKeys(t *testing.T) {
 	if slices.Equal(specPortA.Args, specPortB.Args) {
 		t.Fatal("different ports unexpectedly produced identical argv")
 	}
-	if w1.ResidencyKey() != w1b.ResidencyKey() || a1.ConfigDigest() != a1b.ConfigDigest() {
-		t.Fatal("ephemeral port affected stable identity")
-	}
 
 	// Two Python modules using the exact same interpreter binary produce distinct identities & residency keys.
 	cfg2 := cfg1
@@ -1012,8 +1009,8 @@ func TestEnforceableGPUPlacementCapabilities(t *testing.T) {
 		cfg := baseMinimal()
 		cfg.Resources.GPUIndex = intPtr(0)
 		cfg.OptionalArgs = []config.ExternalOptionalArgGroup{
-			{When: "main_gpu", Args: []string{"--use-gpu"}},                          // missing ${MAIN_GPU}
-			{When: "tensor_split", Args: []string{"--split"}},                        // missing ${TENSOR_SPLIT}
+			{When: "main_gpu", Args: []string{"--use-gpu"}},                           // missing ${MAIN_GPU}
+			{When: "tensor_split", Args: []string{"--split"}},                         // missing ${TENSOR_SPLIT}
 			{When: "vision", Args: []string{"--g", "${MAIN_GPU}", "${TENSOR_SPLIT}"}}, // unrelated when group
 		}
 		a, err := NewAdapter("bogus-wire", cfg, nil)

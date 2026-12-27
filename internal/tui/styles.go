@@ -13,7 +13,10 @@ package tui
 //   - gray:     stopped / muted / unknown
 
 import (
+	"cmp"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
@@ -43,6 +46,11 @@ var (
 	titleStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(colorText)
+
+	// focusPaneTitleStyle is a focused pane title.
+	focusPaneTitleStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(colorFocus)
 
 	// mutedStyle is secondary information.
 	mutedStyle = lipgloss.NewStyle().
@@ -116,47 +124,58 @@ var (
 	// the footer quick actions).
 	buttonStyle = lipgloss.NewStyle().
 			Foreground(colorFocus)
+
+	// Pre-allocated semantic badge styles.
+	badgeOkStyle     = lipgloss.NewStyle().Foreground(colorGreen).Bold(true)
+	badgeWarnStyle   = lipgloss.NewStyle().Foreground(colorAmber).Bold(true)
+	badgeActiveStyle = lipgloss.NewStyle().Foreground(colorCyan).Bold(true)
+	badgePinnedStyle = lipgloss.NewStyle().Foreground(colorMagenta).Bold(true)
+	badgeErrStyle    = lipgloss.NewStyle().Foreground(colorRed).Bold(true)
+	badgeMutedStyle  = lipgloss.NewStyle().Foreground(colorMuted)
+
+	// Pre-allocated header pill styles.
+	pillOkStyle     = lipgloss.NewStyle().Foreground(colorGreen)
+	pillWarnStyle   = lipgloss.NewStyle().Foreground(colorAmber)
+	pillActiveStyle = lipgloss.NewStyle().Foreground(colorCyan)
+	pillErrStyle    = lipgloss.NewStyle().Foreground(colorRed)
+	pillMutedStyle  = lipgloss.NewStyle().Foreground(colorMuted)
+
+	simpleByteUnits = [5]string{"B", "KiB", "MiB", "GiB", "TiB"}
 )
 
 // badge renders one semantic status badge. The class maps onto the frozen
 // semantic colors of the theme.
 func badge(class, text string) string {
-	var style lipgloss.Style
 	switch class {
 	case "ok", "running", "ready", "provisioned", "compatible", "yes":
-		style = lipgloss.NewStyle().Foreground(colorGreen).Bold(true)
+		return badgeOkStyle.Render(text)
 	case "warn", "starting", "loading", "pulling", "tight", "loading-slot":
-		style = lipgloss.NewStyle().Foreground(colorAmber).Bold(true)
+		return badgeWarnStyle.Render(text)
 	case "active", "vram", "selected", "info":
-		style = lipgloss.NewStyle().Foreground(colorCyan).Bold(true)
+		return badgeActiveStyle.Render(text)
 	case "pinned":
-		style = lipgloss.NewStyle().Foreground(colorMagenta).Bold(true)
+		return badgePinnedStyle.Render(text)
 	case "err", "crashed", "error", "revoked", "no", "missing", "failed":
-		style = lipgloss.NewStyle().Foreground(colorRed).Bold(true)
+		return badgeErrStyle.Render(text)
 	default: // stopped, muted, unknown
-		style = lipgloss.NewStyle().Foreground(colorMuted)
+		return badgeMutedStyle.Render(text)
 	}
-	return style.Render(text)
 }
 
 // pill renders a compact status pill for the header.
 func pill(text string, class string) string {
-	var fg lipgloss.AdaptiveColor
 	switch class {
 	case "ok":
-		fg = colorGreen
+		return pillOkStyle.Render(text)
 	case "warn":
-		fg = colorAmber
+		return pillWarnStyle.Render(text)
 	case "active":
-		fg = colorCyan
+		return pillActiveStyle.Render(text)
 	case "err":
-		fg = colorRed
+		return pillErrStyle.Render(text)
 	default:
-		fg = colorMuted
+		return pillMutedStyle.Render(text)
 	}
-	return lipgloss.NewStyle().
-		Foreground(fg).
-		Render(text)
 }
 
 // pane renders a titled pane with the focus indicator.
@@ -172,7 +191,7 @@ func pane(title string, focused bool, content string, width, height int) string 
 	if title != "" {
 		label := titleStyle.Render(" " + title + " ")
 		if focused {
-			label = lipgloss.NewStyle().Bold(true).Foreground(colorFocus).Render(" " + title + " ")
+			label = focusPaneTitleStyle.Render(" " + title + " ")
 		}
 		body = label + "\n" + body
 	}
@@ -197,22 +216,60 @@ func statusClass(state string) string {
 
 // hardwareBadge renders the compact live hardware badge of the header.
 func hardwareBadge(snap hwdetect.Snapshot) string {
-	ram := uint64(0)
-	if snap.Memory.TotalBytes > 0 {
-		ram = snap.Memory.TotalBytes
+	device := sanitizeLogLine(acceleratorLabel(snap))
+	ram := snap.Memory.TotalBytes
+	if device == "" && ram == 0 {
+		return badge("muted", "hardware: unknown")
 	}
-	vram := BestGPUVRAMBytes(snap)
-	if vram > 0 {
-		gpuName := "GPU"
-		if len(snap.CUDA.GPUs) > 0 && snap.CUDA.GPUs[0].Name != "" {
-			gpuName = snap.CUDA.GPUs[0].Name
-		}
-		return badge("active", fmt.Sprintf("%s %s VRAM · %s RAM", gpuName, humanBytesSimple(int64(vram)), humanBytesSimple(int64(ram))))
+	class := "active"
+	if device == "" {
+		device = "CPU"
+		class = "muted"
 	}
 	if ram > 0 {
-		return badge("muted", fmt.Sprintf("CPU · %s RAM", humanBytesSimple(int64(ram))))
+		device += " · " + humanBytesSimple(int64(ram)) + " RAM"
 	}
-	return badge("muted", "hardware: unknown")
+	return badge(class, device)
+}
+
+// Use the name of the device that supplied the VRAM figure. Integrated
+// GPUs can share system memory without reporting a dedicated VRAM size.
+func acceleratorLabel(snap hwdetect.Snapshot) string {
+	if len(snap.CUDA.GPUs) > 0 {
+		best := snap.CUDA.GPUs[0]
+		for _, gpu := range snap.CUDA.GPUs[1:] {
+			if gpu.TotalVRAMBytes > best.TotalVRAMBytes {
+				best = gpu
+			}
+		}
+		name := cmp.Or(best.Name, "CUDA GPU")
+		if best.TotalVRAMBytes > 0 {
+			name += " " + humanBytesSimple(int64(best.TotalVRAMBytes)) + " VRAM"
+		}
+		return name
+	}
+	if snap.Metal.Available {
+		return cmp.Or(snap.Metal.DeviceName, "Metal GPU")
+	}
+	if snap.ROCM.Available && len(snap.ROCM.GPUs) > 0 {
+		g := snap.ROCM.GPUs[0]
+		return cmp.Or(g.MarketingName, g.Name, "ROCm GPU")
+	}
+	if snap.SYCL.Available && len(snap.SYCL.Devices) > 0 {
+		return cmp.Or(snap.SYCL.Devices[0].Name, "SYCL GPU")
+	}
+	if snap.Vulkan.Available {
+		for _, prefer := range []string{"DISCRETE_GPU", "INTEGRATED_GPU", "VIRTUAL_GPU"} {
+			for _, dev := range snap.Vulkan.Devices {
+				// Preserve the original enum for benchmark fingerprints.
+				kind := strings.TrimPrefix(dev.DeviceType, "VK_")
+				if strings.TrimPrefix(kind, "PHYSICAL_DEVICE_TYPE_") == prefer {
+					return cmp.Or(dev.Name, "Vulkan GPU")
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // humanBytesSimple renders bytes without the external helper dependency
@@ -223,33 +280,71 @@ func humanBytesSimple(n int64) string {
 	}
 	const unit = 1024.0
 	v := float64(n)
-	units := []string{"B", "KiB", "MiB", "GiB", "TiB"}
 	i := 0
-	for v >= unit && i < len(units)-1 {
+	for v >= unit && i < len(simpleByteUnits)-1 {
 		v /= unit
 		i++
 	}
 	if i == 0 {
 		return fmt.Sprintf("%dB", n)
 	}
-	return fmt.Sprintf("%.1f%s", v, units[i])
+	return fmt.Sprintf("%.1f%s", v, simpleByteUnits[i])
+}
+
+// plainASCII reports whether every byte in s is a printable single-column
+// ASCII character (no ANSI escapes, control chars, tabs, newlines, or UTF-8).
+func plainASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // lipglossWidth returns the terminal width of a rendered string.
-func lipglossWidth(s string) int { return lipgloss.Width(s) }
+func lipglossWidth(s string) int {
+	if plainASCII(s) {
+		return len(s)
+	}
+	return lipgloss.Width(s)
+}
 
 // truncateLine truncates a rendered line to the terminal width.
 func truncateLine(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
+	if plainASCII(s) {
+		if len(s) <= width {
+			return s
+		}
+		return s[:width]
+	}
 	if lipgloss.Width(s) <= width {
 		return s
 	}
-	// Truncate on runes and re-clip with ansi-aware width.
-	runes := []rune(s)
-	for len(runes) > 0 && lipgloss.Width(string(runes)) > width {
-		runes = runes[:len(runes)-1]
+	// Binary search the largest valid UTF-8 prefix whose ANSI-aware display
+	// width fits within width (O(log N) width checks, zero allocations).
+	lo, hi := 0, len(s)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		for mid > lo && !utf8.RuneStart(s[mid]) {
+			mid--
+		}
+		if mid == lo {
+			_, size := utf8.DecodeRuneInString(s[lo:])
+			next := lo + size
+			if next >= hi {
+				break
+			}
+			mid = next
+		}
+		if lipgloss.Width(s[:mid]) <= width {
+			lo = mid
+		} else {
+			hi = mid
+		}
 	}
-	return string(runes)
+	return s[:lo]
 }

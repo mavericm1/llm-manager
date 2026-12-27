@@ -23,7 +23,7 @@ const (
 	// DefaultLoadTimeout bounds waits for engine readiness or a free
 	// parallel slot before a 504 (generous enough for large cold models on
 	// first disk read).
-	DefaultLoadTimeout = 3 * time.Minute
+	DefaultLoadTimeout = 7 * time.Minute
 	// DefaultOrphanLoadGrace keeps an in-flight cold load alive briefly
 	// after its last waiter disconnects or times out (provided no other
 	// workload group is waiting for the slot), so a retrying client joins
@@ -48,6 +48,8 @@ var (
 	ErrQueueTimeout = errors.New("router: timed out waiting for a free request slot")
 	// ErrLoadTimeout marks an expired cold-load wait (mapped to HTTP 504).
 	ErrLoadTimeout = errors.New("router: timed out waiting for engine readiness")
+	// ErrModelVerification marks a linked model that failed its launch check.
+	ErrModelVerification = errors.New("router: linked model verification failed")
 	// ErrRouterClosed marks acquisition after the router was closed.
 	ErrRouterClosed = errors.New("router: router is shut down")
 )
@@ -175,6 +177,29 @@ func (l *Lease) Release() {
 	})
 }
 
+// A listener can disappear before the process waiter finishes cleaning up.
+// Stop granting leases before Release wakes queued requests. Existing streams
+// drain normally and watchExit still owns the reservation until the child exits.
+func (l *Lease) markUnreachable() {
+	s := l.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.slots[l.key]
+	if slot != nil && slot.handle == l.handle {
+		s.markUnreachableLocked(slot)
+	}
+}
+
+func (s *scheduler) markUnreachableLocked(slot *residentSlot) {
+	if slot.state != slotReady || slot.unreachable {
+		return
+	}
+	slot.unreachable = true
+	slot.draining = true
+	s.failNoAutoloadLocked(slot.key)
+	s.notifyChange()
+}
+
 // ---------------------------------------------------------------------------
 // Scheduler internals.
 // ---------------------------------------------------------------------------
@@ -224,6 +249,8 @@ type residentSlot struct {
 	byOrigin            map[string]int
 	directInFlight      int // subset from clients connecting directly to a worker
 	draining            bool
+	unreachable         bool           // listener lost before process exit was reported
+	listenerCheck       *listenerCheck // shared by concurrent disconnects, protected by scheduler.mu
 	exited              chan struct{}
 	exitedOnce          sync.Once
 	reservationReleased bool
@@ -240,6 +267,11 @@ func (sl *residentSlot) isReady() bool {
 // hasCapacity reports whether the slot can admit another concurrent request.
 // A nonpositive ParallelSlots leaves concurrency control to the engine.
 func (sl *residentSlot) hasCapacity() bool {
+	// A concurrent lease may finish while failed streams are checking the
+	// listener. Keep both fast-path admissions and queued jobs off it.
+	if sl.listenerCheck != nil {
+		return false
+	}
 	limit := sl.workload.Options.ParallelSlots
 	return limit <= 0 || sl.inFlight < limit
 }
@@ -394,6 +426,9 @@ func newScheduler(cfg Config, loader adapters.WorkloadLoader, metrics *routerMet
 // failed) across multiple concurrent resident slots. It never exposes
 // filesystem paths.
 func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
+	if entry.Verifying {
+		return StatusLoading
+	}
 	if entry.Downloading {
 		return StatusDownloading
 	}
@@ -407,6 +442,9 @@ func (s *scheduler) statusFor(entry CatalogEntry) ModelStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if slot, ok := s.slots[key]; ok {
+		if slot.unreachable {
+			return StatusFailed
+		}
 		switch slot.state {
 		case slotLoading:
 			return StatusLoading

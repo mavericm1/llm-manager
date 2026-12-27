@@ -285,7 +285,7 @@ func TestCLICommunityEvidenceFlow(t *testing.T) {
 		ExecutableSHA256:    generic.ExecutableSHA256,
 		ProfileFingerprint:  profileFp,
 		HardwareFingerprint: hwFp,
-		ProtocolVersion:     bench.ProtocolVersion,
+		ProtocolVersion:     bench.ServerProtocolVersion,
 		Method:              bench.MethodServerAPI,
 	}
 	localMetrics := bench.Metrics{GenTokensPerSec: 10, PrefillTokensPerSec: 20, TTFTMs: 50, EndToEndMs: 200}

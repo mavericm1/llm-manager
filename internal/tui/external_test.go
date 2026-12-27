@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -622,7 +623,7 @@ chat_completions = true
 			ExclusiveAll: true,
 		},
 	}
-	registerExternalCatalogAdapters(sup, entries)
+	internalapp.PinCatalogAdapters(sup, entries)
 
 	// untrackedLedgerBackend MUST NOT disable the ledger solely because an
 	// external entry has ExclusiveAll == true.
@@ -1135,8 +1136,58 @@ startup_timeout = "4m"
 chat_completions = true
 `, scriptPath))
 
+	// A valid change to external-engines.toml is only a candidate until
+	// the entire router catalog has been prepared and accepted.
+	path := svc.Paths().DownloadableModelsPath()
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rt.ReloadServerCatalog(ctx); err == nil {
+		t.Fatal("expected an unreadable catalog to fail the reload")
+	}
+	if got := svc.ExternalEngines().Engines["prune-ext"].Health.StartupTimeout; got != "7m" {
+		t.Fatalf("failed preparation changed the service snapshot to %q", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+
+	// Force rejection after resolution. Check both the unpinned registry
+	// and the candidate digest to catch even a partially installed adapter.
+	candidate, err := svc.readExternalEngines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := svc.workloadsWithExternal(&candidate).PrepareServeCatalog(ctx)
+	if err != nil || len(plan.Entries) != 1 || !plan.Entries[0].Provisioned {
+		t.Fatalf("candidate catalog: %+v, %v", plan, err)
+	}
+	workload := plan.Entries[0].Workload
+	plan.Entries = append(plan.Entries, plan.Entries[0])
+	if err := plan.Reload(rt.rt, sup, candidate); err == nil {
+		t.Fatal("router accepted duplicate IDs")
+	}
+	for _, digest := range []string{"", workload.Engine.Digest} {
+		workload.Engine.Digest = digest
+		if got := sup.EffectiveStartupTimeout(workload); got != 7*time.Minute {
+			t.Fatalf("rejected reload changed supervisor timeout to %s for %q", got, digest)
+		}
+	}
+	if snap := rt.ServerStatus().Metrics; snap.CatalogReloadFailuresTotal != 2 || snap.CatalogReloadsTotal != 0 {
+		t.Fatalf("reload metrics after preparation and validation failures: %+v", snap)
+	}
+
 	if _, _, err := rt.ReloadServerCatalog(ctx); err != nil {
 		t.Fatalf("ReloadServerCatalog: %v", err)
+	}
+	if got := svc.ExternalEngines().Engines["prune-ext"].Health.StartupTimeout; got != "4m" {
+		t.Fatalf("successful reload did not commit the candidate: %q", got)
 	}
 	newWorkload, _, err := svc.ResolveWorkloadWithAdapter(ctx, WorkloadRequest{
 		Set:          modelSet,
@@ -1536,4 +1587,93 @@ chat_completions = true
 	if m.svc.ExternalEnginesErr() != nil {
 		t.Fatalf("openRunEnginePicker unexpectedly touched disk / reloaded external-engines.toml: %v", m.svc.ExternalEnginesErr())
 	}
+}
+
+func TestExternalOptimizeFiltersViaValidateWorkloadStatic(t *testing.T) {
+	ctx := context.Background()
+	paths := config.PathsFromRoot(t.TempDir())
+	loader, err := fake.NewLoader(fake.LoaderConfig{
+		Server: fake.ServerConfig{ModelID: "upstream-static-check"},
+	})
+	if err != nil {
+		t.Fatalf("fake.NewLoader: %v", err)
+	}
+	t.Cleanup(func() { _ = loader.Close() })
+	svc, err := NewService(ServiceConfig{
+		Paths:               paths,
+		Version:             "test",
+		DisableEmbeddedKeys: true,
+		LoaderOverride:      loader,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	binDir := t.TempDir()
+	extBin, marker := writeNoExecScript(t, binDir, "strict-ext")
+	// Configure optional_args.embeddings and optional_args.vision so
+	// SupportsOption("embeddings") and SupportsOption("vision") are both true,
+	// while capabilities.embeddings is false and the GGUF model has no mmproj
+	// (so ${MMPROJ_PATH} fails template expansion). Only ValidateWorkloadStatic
+	// catches both cases and filters those profiles out cleanly.
+	writeExternalEnginesFile(t, svc, fmt.Sprintf(`schema = 1
+
+[engines.strict-ext]
+executable = %q
+formats = ["gguf"]
+backend = "cpu"
+upstream_model_id = "upstream-static-check"
+args = ["--host", "${HOST}", "--port", "${PORT}", "--model", "${MODEL_PATH}"]
+
+[[engines.strict-ext.optional_args]]
+when = "context_size"
+args = ["--ctx-size", "${CONTEXT_SIZE}"]
+
+[[engines.strict-ext.optional_args]]
+when = "embeddings"
+args = ["--embeddings"]
+
+[[engines.strict-ext.optional_args]]
+when = "vision"
+args = ["--mmproj", "${MMPROJ_PATH}"]
+
+[engines.strict-ext.capabilities]
+chat_completions = true
+vision = true
+`, extBin))
+	if err := svc.ReloadExternalEngines(); err != nil {
+		t.Fatalf("ReloadExternalEngines: %v", err)
+	}
+	seedLocalGGUFModel(t, svc, "text-only-gguf")
+
+	for _, p := range []profiles.Profile{
+		{Name: "valid-ctx", Options: adapters.RuntimeOptions{ContextSize: 2048}},
+		{Name: "invalid-embed", Options: adapters.RuntimeOptions{Embeddings: true}},
+		{Name: "invalid-vision", Options: adapters.RuntimeOptions{Vision: true}},
+	} {
+		if err := svc.SaveProfile(p); err != nil {
+			t.Fatalf("SaveProfile(%s): %v", p.Name, err)
+		}
+	}
+
+	report, err := svc.RunOptimize(ctx, OptimizeOpts{
+		Query:        "local:text-only-gguf",
+		Goal:         bench.GoalBalanced,
+		Engine:       "external:strict-ext",
+		ProfileNames: []string{"valid-ctx", "invalid-embed", "invalid-vision"},
+		PromptTokens: 16,
+		GenTokens:    8,
+		Runs:         1,
+		Warmup:       0,
+	})
+	if err != nil {
+		t.Fatalf("RunOptimize: %v", err)
+	}
+	if report.Recommended == nil || report.Recommended.Record.ProfileName != "valid-ctx" {
+		t.Fatalf("recommended = %+v, want valid-ctx", report.Recommended)
+	}
+	if len(report.Ranked) != 1 {
+		t.Fatalf("ranked len = %d, want 1 (invalid-embed and invalid-vision must be filtered out)", len(report.Ranked))
+	}
+	assertNotExecuted(t, marker)
 }

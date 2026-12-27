@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -49,7 +50,7 @@ func TestSDNativeAPIs(t *testing.T) {
 		candidate := w
 		candidate.Engine.Version, candidate.Engine.Backend, candidate.Engine.Variant = build.version, build.backend, build.variant
 		entry := router.CatalogEntry{Workload: candidate}
-		resolveAdditionalAPIs(&entry)
+		resolveAdditionalAPIs(&entry, gguf.ParseFile)
 		if got := entry.NativeAPIs; got != router.Txt2Img|router.Img2Img {
 			t.Errorf("%s %s image API set = %b", build.version, build.variant, got)
 		}

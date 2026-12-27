@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -41,6 +42,10 @@ type Router struct {
 	transport *http.Transport
 	apiKey    string
 	mux       *http.ServeMux
+	// Serialize verification publication with explicit catalog reloads.
+	verifyMu           sync.Mutex
+	cancelVerification context.CancelFunc
+	verificationDone   chan struct{}
 	// metrics is the shared thread-safe counter set (read by
 	// MetricsSnapshot, incremented by the request handlers and the
 	// scheduler).
@@ -119,6 +124,15 @@ func (rt *Router) Handler() http.Handler { return rt.mux }
 // cancellation.
 func (rt *Router) Close(ctx context.Context) error {
 	rt.cancel()
+	rt.verifyMu.Lock()
+	done := rt.verificationDone
+	rt.verifyMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
 	err := rt.sched.Close(ctx)
 	if rt.transport != nil {
 		rt.transport.CloseIdleConnections()
@@ -134,12 +148,32 @@ func (rt *Router) Close(ctx context.Context) error {
 // not touched at all; only future catalog lookups see the new entries.
 // Successful reloads increment CatalogReloadsTotal.
 func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
-	if err := rt.catalog.Replace(entries...); err != nil {
+	return rt.ReloadCatalogWithSetup(entries, nil)
+}
+
+// ReloadCatalogWithSetup runs setup exactly once after validation and before
+// the new workloads become visible. Use it to install their adapters. Setup
+// must not block on verification or reenter the router.
+func (rt *Router) ReloadCatalogWithSetup(entries []CatalogEntry, setup func()) error {
+	rt.verifyMu.Lock()
+	defer rt.verifyMu.Unlock()
+	if err := rt.catalog.replace(entries, setup); err != nil {
+		rt.RecordCatalogReloadFailure()
 		return err
+	}
+	if rt.cancelVerification != nil {
+		rt.cancelVerification()
 	}
 	rt.metrics.catalogReloads.Add(1)
 	rt.sched.notifyChange()
 	return nil
+}
+
+// RecordCatalogReloadFailure reports a rejected hot reload. Callers that
+// fail while preparing entries must report it here. ReloadCatalog records
+// its own validation errors.
+func (rt *Router) RecordCatalogReloadFailure() {
+	rt.metrics.catalogReloadFailures.Add(1)
 }
 
 // modelEntryJSON is one GET /v1/models data entry: the OpenAI list shape
@@ -151,10 +185,11 @@ func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
 // (llama-server advertises input_modalities [text image video] for a
 // model with an mmproj projector; the router must not strip that).
 type modelEntryJSON struct {
-	ID      string      `json:"id"`
-	Object  string      `json:"object"`
-	Created int64       `json:"created"`
-	Status  ModelStatus `json:"status"`
+	ID        string      `json:"id"`
+	Object    string      `json:"object"`
+	Created   int64       `json:"created"`
+	Status    ModelStatus `json:"status"`
+	Verifying bool        `json:"verifying,omitempty"`
 	// Capabilities are the compatibility capability slugs (the
 	// llama.cpp /v1/models convention: "completion", plus "multimodal"
 	// for vision models).
@@ -241,6 +276,7 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 		Object:     "model",
 		Created:    now,
 		Status:     rt.sched.statusFor(e),
+		Verifying:  e.Verifying,
 		Endpoints:  paths,
 		Operations: e.Operations(),
 	}
@@ -371,10 +407,6 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    and ZERO loader invocation. JSON bodies carry "model" as a
 	//    top-level field; multipart/form-data bodies (OpenAI image
 	//    edits) carry it as a form field.
-	if route.api != 0 && route.api != Transcription && (isMultipartRequest(r) || !json.Valid(body) || len(r.Header.Values("Content-Encoding")) != 0) {
-		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
-		return
-	}
 	var m modelSpan
 	if route.api == Transcription {
 		m.id, err = transcriptionModel(r, body)
@@ -382,8 +414,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			route.writeError(rec, 400, errTypeInvalidRequest, "invalid_body", "", "Expected one model and one file in a multipart transcription request.")
 			return
 		}
+	} else if route.api != 0 && (isMultipartRequest(r) || len(r.Header.Values("Content-Encoding")) != 0) {
+		err = errInvalidFields
 	} else {
 		m, err = extractModelForRequest(r, body)
+	}
+	if errors.Is(err, errInvalidFields) {
+		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest, "invalid_body", "", "expected an uncompressed JSON object")
+		return
 	}
 	if err != nil {
 		route.writeError(rec, http.StatusBadRequest, errTypeInvalidRequest,
@@ -399,22 +437,21 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// dial writes no status, and an aborted stream can already have a 200.
 	var completed bool
 	finish := func(done func(affinityOutcome)) {
-		if r.Context().Err() != nil {
+		if rec.clientCanceled(completed) {
 			done(affinityNeutral)
 			return
 		}
 		done(responseOutcome(rec.status, completed))
 	}
 	var failed *peer
+	var localDone func(affinityOutcome)
 	for {
 		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed, hint)
 		if !ok {
 			return
 		}
 		if remote == nil {
-			if done != nil {
-				defer finish(done)
-			}
+			localDone = done
 			entry = selected
 			break
 		}
@@ -456,14 +493,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		}
 		failed = remote
 	}
+	if localDone != nil {
+		defer finish(localDone)
+	}
 
 	// 3. Unprovisioned configured entries: actionable 503.
 	if !entry.Provisioned {
-		// ProvisionError is for operators and may include private paths or
-		// process details. Only refer to the already-public catalog ID here.
-		detail := "Check the local engine and weights. For a matching Hub alias, use llmmgr pull " + entry.PublicID + ". For local weights, use llmmgr import."
-		route.writeError(rec, http.StatusServiceUnavailable, errTypeServer,
-			"model_unavailable", "model", detail)
+		route.writeUnprovisioned(rec, entry)
 		return
 	}
 
@@ -489,11 +525,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    queue. The lease is held for the ENTIRE response lifetime,
 	//    including full SSE streams, and released on completion,
 	//    error or client disconnect.
+	started := time.Now()
 	lease, err := rt.sched.acquire(r.Context(), entry, admissionOptions{noAutoload: !autoload, forwarded: forwarded, origin: r.Header.Get(originHeader)})
 	if err != nil {
 		route.writeAcquireError(rec, entry, err)
 		return
 	}
+	rec.metrics.admission.observe(time.Since(started))
 	defer lease.Release()
 	if (route.api == LlamaCompletion || route.api == LlamaInfill) && lease.workload.PublicModelID != entry.PublicID {
 		route.writeError(rec, http.StatusConflict, errTypeInvalidRequest, "model_alias_conflict", "model", "Resident engine uses another public alias.")
@@ -518,7 +556,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// 7. Unbuffered reverse proxy with client-cancellation
 	//    propagation. release is called as soon as the request body
 	//    has been transmitted upstream (and guarded by defer release()).
-	dest := proxyTarget{address: lease.Endpoint()}
+	dest := proxyTarget{address: lease.Endpoint(), resident: lease}
+	// These cpp-httplib forks finish the last chunk, then return false
+	// from the stream provider. The server closes the socket even when it
+	// advertised keep-alive. Never pool it for another (non-replayable) POST.
+	switch lease.workload.Engine.Name {
+	case "llamAmpere", "ik_llama.cpp", "prism-llama.cpp", "llama-cpp-turboquant":
+		dest.closeAfterStream = m.stream
+	}
 	// An engine shared by aliases may echo the ID used to start it.
 	if lease.workload.PublicModelID != entry.PublicID {
 		dest.publicID = entry.PublicID
@@ -552,7 +597,6 @@ func validateNativeRoute(route inferenceRoute, r *http.Request, body []byte) (au
 // placement-impossible, 504 wait/load timeout.
 func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry CatalogEntry, err error) {
 	publicID := entry.PublicID
-	var classified interface{ ErrorClass() adapters.ErrorClass }
 	switch {
 	case errors.Is(err, errNotLoaded):
 		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_not_loaded", "model", "The requested model is not ready and autoload is disabled.")
@@ -565,6 +609,9 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	case errors.Is(err, ErrLoadTimeout):
 		route.writeError(w, http.StatusGatewayTimeout, errTypeServer, "load_timeout", "model",
 			"timed out waiting for the engine for model "+publicID+" to become ready")
+	case errors.Is(err, ErrModelVerification):
+		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "model_unavailable", "model",
+			"The linked files for model "+publicID+" failed verification before launch. Check the original files and reload the catalog.")
 	case errors.Is(err, ErrRouterClosed):
 		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "router_closing", "",
 			"the router is shutting down")
@@ -578,17 +625,25 @@ func (route inferenceRoute) writeAcquireError(w http.ResponseWriter, entry Catal
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		// The client disconnected; there is nobody left to answer.
 		return
-	case errors.As(err, &classified) && classified.ErrorClass() == adapters.ErrClassIncompatibleWeights:
-		// Only use catalog metadata. Stderr may include local paths or secrets.
-		hint := adapters.ModelFileHint(entry.Workload.Engine.Name, entry.Capabilities.Formats)
-		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "engine_start_failed", "model",
-			"The engine could not load the weights for "+publicID+". Check that all model files are complete. "+hint)
 	default:
-		// Engine startup failure (spawn/readiness): actionable 503. The
-		// loader error text may contain filesystem paths, so it stays in
-		// the manager logs and never reaches the client.
-		route.writeError(w, http.StatusServiceUnavailable, errTypeServer,
-			"engine_start_failed", "model",
-			"the engine for model "+publicID+" failed to start; consult the manager logs for details")
+		// Use only the classification and public catalog metadata. The
+		// loader error, summary and stderr may include paths or secrets.
+		message := "the engine for model " + publicID + " failed to start; consult the manager logs for details"
+		var classified interface{ ErrorClass() adapters.ErrorClass }
+		if errors.As(err, &classified) {
+			switch classified.ErrorClass() {
+			case adapters.ErrClassIncompatibleWeights:
+				hint := adapters.ModelFileHint(entry.Workload.Engine.Name, entry.Capabilities.Formats)
+				message = "The engine could not load the weights for " + publicID + ". Check that all model files are complete. " + hint
+			case adapters.ErrClassInsufficientMemory:
+				message = "The engine ran out of memory while loading " + publicID + ". "
+				if layers := entry.Workload.Options.GPULayers; entry.Workload.Engine.Name == "llama.cpp" && layers != nil && *layers != 0 {
+					message += "Clear gpu-layers in the preset to let llama.cpp choose how many layers to offload, or reduce the context size."
+				} else {
+					message += "Free RAM or VRAM, choose a smaller model, or reduce the context size for text models."
+				}
+			}
+		}
+		route.writeError(w, http.StatusServiceUnavailable, errTypeServer, "engine_start_failed", "model", message)
 	}
 }

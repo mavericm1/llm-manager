@@ -59,7 +59,7 @@ and release checks remain supported on `x86_64-linux` only.
 docker compose run --rm dev go test ./...
 docker compose run --rm dev golangci-lint run
 docker compose run --rm dev nix flake check
-docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.6.2
+docker compose run --rm dev ./scripts/package-llmmgr.sh --version v0.6.3
 docker compose run --rm dev python3 -m unittest discover -s build/tests -v
 docker compose run --rm dev nix build .#llmmgr
 docker compose run --rm dev nix run .#llmmgr -- --version
@@ -132,6 +132,10 @@ nix build .#llmmgr                            # → ./result/bin/llmmgr (fully s
 nix run .#llmmgr -- --help                    # run straight from the flake
 nix flake check                               # the full verification gate
 ```
+
+The development shell defaults to `CGO_ENABLED=0` to match release builds.
+The race detector needs CGO, so the [verification checklist](#5-pr-verification-checklist)
+enables it for that test command alone.
 
 Native Nix runs with the **full sandbox** — this is the authoritative
 verification path (and what CI runs).
@@ -303,8 +307,9 @@ git add -A                                # Nix only sees tracked files!
 nix flake check                           # docs guard + frozen-doc SHA-256, shellcheck,
                                           # contract tests, go vet/test, static-binary gate
 nix develop --command golangci-lint run   # Go lint — 0 issues required
-nix develop --command bash -c 'CGO_ENABLED=1 go test -race ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/supervisor/... ./internal/tui/...'
+nix develop --command bash -c 'CGO_ENABLED=1 go test -race -count=1 ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/{index,installer,supervisor}/... ./internal/tui/...'
 nix develop --command python3 -m unittest discover -s build/tests -v
+nix develop --command python3 -m unittest discover -s tests/skills -v
 nix develop --command python3 -m unittest discover -s build/release -v
 nix develop --command python3 -m unittest discover -s build/verification -v
 nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --target all --out-dir /tmp/llmmgr-ci-dist

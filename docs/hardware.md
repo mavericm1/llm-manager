@@ -11,6 +11,10 @@ Start with `llmmgr engine recipes --no-sync` to check compatibility without upda
 | Vulkan | Confirm that the loader and vendor driver are installed. Containers also need device access. |
 | Apple Silicon | Select a native ARM64 Metal variant and leave unified memory available for macOS. |
 
+Vulkan detection runs `vulkaninfo --summary` with an eight-second default deadline. Several programs probing the driver at once can slow enumeration. If the check times out, run the command in the same environment as the router and reload the catalog after the driver responds. If the tool is missing, install `vulkan-tools` or use the Nix app wrapper.
+
+An inconclusive probe keeps Vulkan engines unavailable until a successful check. Reloading the router catalog retries a failed probe immediately, even within the ten-second hardware cache lifetime.
+
 The Intel and AMD probes report device identity. Memory fit stays uncertain when free GPU memory is unavailable. Check `llmmgr engine recipes --no-sync` for missing libraries. On conventional Linux distributions, register the libraries with the system loader. Engine subprocesses clear `LD_LIBRARY_PATH`. On NixOS the prebuilt installer can patch paths to matching store libraries.
 
 For a GGUF already in your catalog, substitute its ID for `mymodel` and choose the matching command.

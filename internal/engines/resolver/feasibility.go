@@ -129,10 +129,9 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 				f.notes = append(f.notes, ptxNote)
 			}
 			for _, m := range matches {
-				b := m.gpu.TotalVRAMBytes
-				freeKnown := m.gpu.FreeVRAMKnown
-				if freeKnown {
-					b = m.gpu.FreeVRAMBytes
+				b, known := m.gpu.VRAMBudget()
+				if !known {
+					continue
 				}
 				// Deterministic best pick: strictly larger budget wins;
 				// ties keep the first GPU in snapshot order.
@@ -140,7 +139,7 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 					budget = b
 					budgetKnown = true
 					bestName = m.gpu.Name
-					if !freeKnown {
+					if !m.gpu.FreeVRAMKnown {
 						f.notes = append(f.notes, fmt.Sprintf("free VRAM not reported for GPU %q; using total VRAM %s — free VRAM is a changing snapshot (ARCHITECTURE.md §8)", m.gpu.Name, humanBytes(b)))
 					}
 				}
@@ -148,9 +147,8 @@ func (f *feasible) cudaFit(req Request, weights uint64) (feasible, *Rejection) {
 		}
 	}
 	if !budgetKnown {
-		// No VRAM budget could be established: for synthetic installed
-		// candidates the host GPU state was not re-verified in stage 1;
-		// otherwise (defensive) no compatible GPU could be determined.
+		// Compatibility alone does not establish a per-device memory
+		// budget, particularly on unified-memory hardware.
 		f.fit = FitUncertain
 		if f.synthetic {
 			f.notes = append(f.notes, "GPU VRAM budget not re-verified for the installed engine; fit is uncertain")

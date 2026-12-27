@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -28,7 +27,7 @@ func tuiCommand(app *App, args []string) int {
 	registryURL, channel, pubkeys := applyCommonFlags(fs, app, true)
 	noMouse := fs.Bool("no-mouse", false, "disable mouse support (clicks and wheel scrolling)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stdout, `usage: llmmgr tui [options]
+		_, _ = fmt.Fprint(fs.Output(), `usage: llmmgr tui [options]
 
 Start the interactive terminal user interface.
 
@@ -41,11 +40,8 @@ options:
   -h                print this help
 `)
 	}
-	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 	startTab, ok := tui.TabFromName(*tabName)
@@ -73,11 +69,6 @@ func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse boo
 		selfBin = exe
 	}
 
-	// Non-fatal service warnings are routed into the TUI activity feed
-	// (never stderr — the alternate screen owns it). The buffered channel
-	// is drained by the model's tick; a full sink drops warnings instead
-	// of blocking the producer.
-	warnCh := make(chan string, 64)
 	svc, err := tui.NewService(tui.ServiceConfig{
 		// The XDG BASE layout: the TUI applies the config.toml [paths]
 		// overrides itself (from app.Config) and re-applies them on every
@@ -98,12 +89,6 @@ func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse boo
 		DisableEmbeddedKeys:   app.DisableEmbeddedKeys,
 		LoaderOverride:        app.loaderOverride,
 		SelfBinary:            selfBin,
-		Warn: func(format string, args ...any) {
-			select {
-			case warnCh <- "warning: " + fmt.Sprintf(format, args...):
-			default: // sink full: dropping a warning beats blocking.
-			}
-		},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: %v\n", err)
@@ -119,7 +104,6 @@ func runTUI(app *App, startTab tui.Tab, profilesView, downloadsView, noMouse boo
 
 	model := tui.New(svc, rt, startTab)
 	defer model.CancelJobs()
-	model.AttachWarningSink(warnCh)
 	model.NotifyReattached(reattached)
 	if profilesView {
 		model.SetAliasesProfilesView(1) // --tab profiles opens the profiles sub-view

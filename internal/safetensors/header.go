@@ -71,11 +71,12 @@ func ValidateHeader(r io.Reader) (HeaderSummary, error) {
 
 // ValidateFile validates the safetensors binary at path: it reads the
 // 8-byte little-endian header length, enforces 0 < headerLen <= MaxHeaderBytes
-// AND headerLen < fileSize (a file whose header consumes everything has no
-// payload), parses the JSON header and verifies at least one valid tensor
-// entry whose data_offsets [start, end] satisfy 0 <= start <= end <=
-// payloadSize. Truncated or corrupt safetensors files are caught here BEFORE
-// any set is committed to modelInventory.json.
+// AND 8+headerLen < fileSize (a repository-specific model-acceptance policy
+// requiring non-empty tensor payload bytes; stream-mode ValidateHeader remains
+// permissive for 0-byte-tensor streams), parses the JSON header and verifies
+// at least one valid tensor entry whose data_offsets [start, end] satisfy
+// 0 <= start <= end <= payloadSize. Truncated or corrupt safetensors files are
+// caught here BEFORE any set is committed to modelInventory.json.
 func ValidateFile(path string) (HeaderSummary, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -93,12 +94,16 @@ func ValidateFile(path string) (HeaderSummary, error) {
 	if fileSize < 8 {
 		return HeaderSummary{}, fmt.Errorf("%w: %s is %d bytes, too small for an 8-byte header length", ErrInvalidHeader, path, fileSize)
 	}
-	headerLen, header, err := readHeader(f)
+	headerLen, err := readHeaderLen(f)
 	if err != nil {
 		return HeaderSummary{}, fmt.Errorf("safetensors: %s: %w", path, err)
 	}
-	if headerLen >= uint64(fileSize) {
-		return HeaderSummary{}, fmt.Errorf("%w: %s: header length %d is not smaller than the file size %d (no payload)", ErrInvalidHeader, path, headerLen, fileSize)
+	if headerLen >= uint64(fileSize-8) {
+		return HeaderSummary{}, fmt.Errorf("%w: %s: header length %d (+ 8-byte prefix) is not smaller than the file size %d (no payload)", ErrInvalidHeader, path, headerLen, fileSize)
+	}
+	header, err := readHeaderBody(f, headerLen)
+	if err != nil {
+		return HeaderSummary{}, fmt.Errorf("safetensors: %s: %w", path, err)
 	}
 	payloadSize := fileSize - 8 - int64(headerLen)
 	summary, perr := parseHeader(header, payloadSize)
@@ -120,22 +125,40 @@ type headerParse struct {
 // readHeader reads the 8-byte little-endian header length and the header
 // JSON itself, enforcing the bounded-read limits.
 func readHeader(r io.Reader) (uint64, []byte, error) {
+	headerLen, err := readHeaderLen(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	header, err := readHeaderBody(r, headerLen)
+	if err != nil {
+		return 0, nil, err
+	}
+	return headerLen, header, nil
+}
+
+// readHeaderLen reads and bounds-checks the 8-byte little-endian header length.
+func readHeaderLen(r io.Reader) (uint64, error) {
 	var lenBuf [8]byte
 	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
-		return 0, nil, fmt.Errorf("%w: reading the 8-byte header length: %w", ErrInvalidHeader, err)
+		return 0, fmt.Errorf("%w: reading the 8-byte header length: %w", ErrInvalidHeader, err)
 	}
 	headerLen := binary.LittleEndian.Uint64(lenBuf[:])
 	if headerLen == 0 {
-		return 0, nil, fmt.Errorf("%w: header length is 0", ErrInvalidHeader)
+		return 0, fmt.Errorf("%w: header length is 0", ErrInvalidHeader)
 	}
 	if headerLen > MaxHeaderBytes {
-		return 0, nil, fmt.Errorf("%w: header length %d exceeds the %d byte limit", ErrInvalidHeader, headerLen, MaxHeaderBytes)
+		return 0, fmt.Errorf("%w: header length %d exceeds the %d byte limit", ErrInvalidHeader, headerLen, MaxHeaderBytes)
 	}
+	return headerLen, nil
+}
+
+// readHeaderBody reads exactly headerLen bytes of JSON header from r.
+func readHeaderBody(r io.Reader, headerLen uint64) ([]byte, error) {
 	header := make([]byte, headerLen)
 	if _, err := io.ReadFull(r, header); err != nil {
-		return 0, nil, fmt.Errorf("%w: reading the %d byte header: %w", ErrInvalidHeader, headerLen, err)
+		return nil, fmt.Errorf("%w: reading the %d byte header: %w", ErrInvalidHeader, headerLen, err)
 	}
-	return headerLen, header, nil
+	return header, nil
 }
 
 // parseHeader parses and validates the JSON header. payloadSize < 0 marks

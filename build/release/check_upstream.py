@@ -140,12 +140,9 @@ def redact(text: str, token: str | None) -> str:
 class HttpTransport:
     """Live GitHub transport.
 
-    The optional ``token`` is attached ONLY to requests whose host is in
-    ``TOKEN_HOSTS`` (``api.github.com`` / ``github.com``). Sidecar/checksum
-    byte fetches (``get_text``) are ALWAYS unauthenticated: api.github.com
-    asset URLs 302-redirect to objects.githubusercontent.com and urllib's
-    redirect handler would copy the Authorization header to the redirect
-    target — public checksum files need no token, so none is ever sent.
+    Only the original HTTPS API request to a trusted GitHub host receives
+    the optional token. Redirects and public sidecar/checksum downloads
+    are unauthenticated.
     """
 
     def __init__(self, token: str | None = None, timeout: int = REQUEST_TIMEOUT_SECONDS):
@@ -154,21 +151,30 @@ class HttpTransport:
 
     def json_headers(self, url: str) -> dict[str, str]:
         headers = {"User-Agent": USER_AGENT, "Accept": API_ACCEPT}
-        host = (urllib.parse.urlparse(url).hostname or "").lower()
-        if self.token and host in TOKEN_HOSTS:
+        parsed = urllib.parse.urlsplit(url)
+        if (
+            self.token and parsed.scheme == "https" and parsed.hostname in TOKEN_HOSTS
+            and parsed.port in (None, 443) and parsed.username is None
+        ):
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
     def get_json(self, url: str):
-        request = urllib.request.Request(url, headers=self.json_headers(url))
+        headers = self.json_headers(url)
+        auth = headers.pop("Authorization", None)
+        request = urllib.request.Request(url, headers=headers)
+        if auth:
+            request.add_unredirected_header("Authorization", auth)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = response.read(MAX_JSON_BYTES + 1)
         except urllib.error.HTTPError as exc:
-            detail = redact(str(exc.reason or ""), self.token)
-            raise CheckError(f"HTTP {exc.code} from {url}: {detail}") from exc
+            with exc:
+                detail = redact(str(exc.reason or ""), self.token)
+                raise CheckError(f"HTTP {exc.code} from {url}: {detail}") from None
         except urllib.error.URLError as exc:
-            raise CheckError(f"network error contacting {url}: {exc.reason}") from exc
+            detail = redact(str(exc.reason), self.token)
+            raise CheckError(f"network error contacting {url}: {detail}") from None
         if len(body) > MAX_JSON_BYTES:
             raise CheckError(f"response from {url} exceeds the {MAX_JSON_BYTES}-byte cap")
         try:
@@ -186,9 +192,11 @@ class HttpTransport:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = response.read(max_bytes + 1)
         except urllib.error.HTTPError as exc:
-            raise CheckError(f"HTTP {exc.code} fetching {url}") from exc
+            with exc:
+                raise CheckError(f"HTTP {exc.code} fetching {url}") from None
         except urllib.error.URLError as exc:
-            raise CheckError(f"network error fetching {url}: {exc.reason}") from exc
+            detail = redact(str(exc.reason), self.token)
+            raise CheckError(f"network error fetching {url}: {detail}") from None
         if len(body) > max_bytes:
             raise CheckError(f"{url} exceeds the {max_bytes}-byte sidecar cap")
         try:

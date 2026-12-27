@@ -78,26 +78,28 @@ func terminateProcessGroupUntilGone(pgid int, grace time.Duration) {
 
 // terminateProcessGroup gracefully terminates the process group led by pid
 // (Setpgid sets PGID == pid): SIGTERM to -pid, wait up to gracePeriod on
-// reaped, then escalate to SIGKILL on -pid and wait until reaped.
-func terminateProcessGroup(pid int, gracePeriod time.Duration, reaped <-chan struct{}) {
+// reaped, then escalate to SIGKILL on -pid and wait until reaped. Report
+// only signals successfully sent, since the child can exit before either.
+func terminateProcessGroup(pid int, gracePeriod time.Duration, reaped <-chan struct{}) (sent shutdownSignals) {
 	if pid <= 0 {
-		return
+		return sent
 	}
 	select {
 	case <-reaped:
-		return
+		return sent
 	default:
 	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	sent.term = syscall.Kill(-pid, syscall.SIGTERM) == nil
 	timer := time.NewTimer(gracePeriod)
 	defer timer.Stop()
 	select {
 	case <-reaped:
-		return
+		return sent
 	case <-timer.C:
 	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	sent.kill = syscall.Kill(-pid, syscall.SIGKILL) == nil
 	<-reaped
+	return sent
 }
 
 // signalName renders a POSIX signal as its canonical SIGxxx name.

@@ -113,6 +113,9 @@ type ServerStatus struct {
 	// Metrics is the router telemetry snapshot (zero when stopped).
 	Metrics            router.MetricsSnapshot
 	MetricsUnavailable bool
+	// ClusterPending means that counters are available but the next full
+	// metrics poll has yet to establish the router's cluster role.
+	ClusterPending bool
 	// StartedAt is when the server was started.
 	StartedAt time.Time
 	// LastError is the last server error, if any.
@@ -155,6 +158,8 @@ type InstanceInfo struct {
 	Source string
 	// ModelLabel is the model identity.
 	ModelLabel string
+	// ModelSetDigest identifies the exact local model set, independent of aliases.
+	ModelSetDigest string
 	// EngineLabel is the engine identity.
 	EngineLabel string
 	// State is the instance state.
@@ -170,6 +175,8 @@ type InstanceInfo struct {
 	// Lease is the underlying external lease (external source only).
 	Lease *store.ProcessLease
 }
+
+func (inst InstanceInfo) ready() bool { return inst.State == string(adapters.StateReady) }
 
 // runHandle is one TUI-owned direct run.
 type runHandle struct {
@@ -189,6 +196,8 @@ type RuntimeManager struct {
 	mu sync.Mutex
 	// sup is the shared supervisor (created lazily on first use).
 	sup *supervisor.Supervisor
+	// Serialize the in-process catalog swap and its background verifier.
+	catalogMu sync.Mutex
 	// serverSup is the supervisor attached to the running router (may differ
 	// from sup when an explicit startup timeout was configured).
 	serverSup *supervisor.Supervisor
@@ -200,6 +209,11 @@ type RuntimeManager struct {
 	ln net.Listener
 	// serverRunning tracks the HTTP server lifecycle.
 	serverRunning bool
+	// A transition spans the unlocked work of starting or stopping. The
+	// generation also invalidates reattach polls that outlive a transition.
+	serverTransition      chan struct{}
+	serverTransitionState string
+	serverGeneration      uint64
 	// serverAuthEnabled tracks the bearer key PRESENCE without ever
 	// exposing the key value.
 	serverAuthEnabled bool
@@ -220,6 +234,7 @@ type RuntimeManager struct {
 	// (`Setsid: true`) `llmmgr serve` and `llmmgr run` subprocesses that
 	// survive TUI detachment and reattach on the next TUI launch.
 	metricsUnavailable bool
+	clusterKnown       bool
 	detachedServer     *DetachedSession
 	detachedMetrics    router.MetricsSnapshot
 	lastLoadFailures   uint64
@@ -372,34 +387,36 @@ func (r *RuntimeManager) StopExternalLease(ctx context.Context, lease store.Proc
 // reattached) with the reconciled external leases into unified instance rows.
 func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	r.mu.Lock()
-	managed := make(map[string]InstanceInfo, len(r.runs)+len(r.detachedRuns))
-	// suppressedLeases deduplicates external engineInventory leases that
-	// belong to one of our detached `llmmgr run` sessions.
-	suppressedLeases := make(map[string]bool, len(r.runs)+len(r.detachedRuns))
+	out := make([]InstanceInfo, 0, len(r.runs)+len(r.detachedRuns)+4)
+	// A detached run has a session ID distinct from its engine lease ID.
+	leaseOwners := make(map[string]int, len(r.runs)+len(r.detachedRuns))
 	for id, rh := range r.runs {
 		info := rh.info
 		info.State = string(rh.handle.State())
 		info.PID = rh.handle.PID()
-		managed[id] = info
-		suppressedLeases[id] = true
+		leaseOwners[id] = len(out)
+		out = append(out, info)
 	}
+	// In-process runs report their own live handle state. Detached runs
+	// use the readiness observed at launch until a matching lease is read.
+	firstDetached := len(out)
 	for id, ds := range r.detachedRuns {
-		managed[id] = InstanceInfo{
+		leaseOwners[id] = len(out)
+		if ds.InstanceID != "" {
+			leaseOwners[ds.InstanceID] = len(out)
+		}
+		out = append(out, InstanceInfo{
 			InstanceID:  ds.ID,
 			LogID:       ds.LogID,
 			Source:      "tui-run",
 			ModelLabel:  ds.ModelLabel,
 			EngineLabel: ds.EngineLabel,
-			State:       "ready",
+			State:       string(adapters.StateReady),
 			PID:         ds.PID,
 			Endpoint:    ds.Address,
 			CreatedAt:   ds.StartedAt,
 			Managed:     true,
-		}
-		suppressedLeases[id] = true
-		if ds.InstanceID != "" {
-			suppressedLeases[ds.InstanceID] = true
-		}
+		})
 	}
 	serverRunning := r.serverRunning
 	serverAddress := ""
@@ -422,7 +439,6 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 	serverStartedAt := r.startedAt
 	r.mu.Unlock()
 
-	out := make([]InstanceInfo, 0, len(managed)+4)
 	if serverRunning {
 		catalog := fmt.Sprintf("%d local catalog", serverMetrics.CatalogModelsTotal)
 		residents := fmt.Sprintf("%d local resident, %d in-flight", serverMetrics.ActiveResidents, serverMetrics.InFlightRequests)
@@ -442,57 +458,50 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 			Managed:     true,
 		})
 	}
-	for _, info := range managed {
-		out = append(out, info)
-	}
-
-	// External leases: every persisted lease NOT owned by this TUI.
+	// Enrich managed runs and only emit separate rows for external leases.
 	sup, err := r.supervisor()
 	if err == nil {
 		if leases, lerr := sup.ListLeases(ctx); lerr == nil && len(leases) > 0 {
-			// Check whether any lease survives suppression before reading
-			// modelInventory + engineInventory for display labels.
-			hasExternal := false
-			for i := range leases {
-				if !suppressedLeases[leases[i].LeaseID] {
-					hasExternal = true
-					break
+			var modelByDigest, engineByDigest map[string]string
+			for _, l := range leases {
+				if owner, ok := leaseOwners[l.LeaseID]; ok {
+					if out[owner].ModelSetDigest == "" {
+						out[owner].ModelSetDigest = l.ModelSetDigest
+					}
+					if owner >= firstDetached && l.State != "" {
+						out[owner].State = l.State
+					}
+					continue
 				}
-			}
-			if hasExternal {
-				modelByDigest, engineByDigest := r.svc.digestLabels(ctx)
-
-				for i := range leases {
-					l := leases[i]
-					if suppressedLeases[l.LeaseID] {
-						continue
-					}
-					leaseCopy := l
-
-					modelLabel := ShortDigest(l.ModelSetDigest)
-					if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
-						modelLabel = name
-					}
-
-					engineLabel := ShortDigest(l.EngineDigest)
-					if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
-						engineLabel = name
-					}
-
-					out = append(out, InstanceInfo{
-						InstanceID:  l.LeaseID,
-						LogID:       l.LeaseID,
-						Source:      "external",
-						ModelLabel:  modelLabel,
-						EngineLabel: engineLabel,
-						State:       l.State,
-						PID:         l.PID,
-						Endpoint:    l.Endpoint,
-						CreatedAt:   l.CreatedAt,
-						Managed:     false,
-						Lease:       &leaseCopy,
-					})
+				if modelByDigest == nil {
+					modelByDigest, engineByDigest = r.svc.digestLabels(ctx)
 				}
+				leaseCopy := l
+
+				modelLabel := ShortDigest(l.ModelSetDigest)
+				if name, ok := modelByDigest[l.ModelSetDigest]; ok && name != "" {
+					modelLabel = name
+				}
+
+				engineLabel := ShortDigest(l.EngineDigest)
+				if name, ok := engineByDigest[l.EngineDigest]; ok && name != "" {
+					engineLabel = name
+				}
+
+				out = append(out, InstanceInfo{
+					InstanceID:     l.LeaseID,
+					LogID:          l.LeaseID,
+					Source:         "external",
+					ModelLabel:     modelLabel,
+					ModelSetDigest: l.ModelSetDigest,
+					EngineLabel:    engineLabel,
+					State:          l.State,
+					PID:            l.PID,
+					Endpoint:       l.Endpoint,
+					CreatedAt:      l.CreatedAt,
+					Managed:        false,
+					Lease:          &leaseCopy,
+				})
 			}
 		}
 	}
@@ -505,7 +514,7 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 func (r *RuntimeManager) HasActiveRuntime() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.serverRunning || len(r.runs) > 0 || len(r.detachedRuns) > 0
+	return r.serverRunning || r.serverTransition != nil || len(r.runs) > 0 || len(r.detachedRuns) > 0
 }
 
 // ShutdownAll cleanly stops the HTTP server, closes the router, stops every
@@ -534,6 +543,16 @@ func (r *RuntimeManager) ShutdownAll(ctx context.Context) error {
 		}
 	}
 
+	r.mu.Lock()
+	transition := r.serverTransition
+	r.mu.Unlock()
+	if transition != nil {
+		select {
+		case <-transition:
+		case <-shutdownCtx.Done():
+			errs = append(errs, fmt.Sprintf("router transition: %v", shutdownCtx.Err()))
+		}
+	}
 	if r.ServerStatus().Running {
 		if err := r.StopServer(shutdownCtx); err != nil {
 			errs = append(errs, err.Error())

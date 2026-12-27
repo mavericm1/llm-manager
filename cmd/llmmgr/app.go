@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,7 +57,9 @@ type App struct {
 	// external-engines.toml so unrelated managed commands keep functioning
 	// while external engine commands surface the error cleanly.
 	ExternalEnginesErr error
-	extMu              sync.RWMutex
+	extMu             sync.RWMutex
+	ioMu              sync.Mutex
+	verificationFiles atomic.Int64
 
 	// Stdout, Stderr and Stdin are the process streams; tests redirect
 	// them. Never print secrets (API keys, tokens) to any of them.
@@ -373,14 +375,10 @@ func (a *App) DownloadClient() *download.Client {
 // ModelManager builds the 1C/1D-backed model manager: alias expansion,
 // Hub pinning and the verified downloader.
 func (a *App) ModelManager() (*modelstore.Manager, error) {
-	secrets := a.Secrets()
-	hub, err := aliases.NewHubClient(a.Config.Download.HFEndpoint, secrets.HFToken)
-	if err != nil {
-		return nil, fmt.Errorf("llmmgr: hub client: %w", err)
-	}
-	mgr := modelstore.NewManager(a.Paths, a.Stores(), aliases.NewResolver(a.Aliases, hub), a.DownloadClient())
+	resolver := aliases.NewStoreResolver(a.Aliases, a.Config.Download.HFEndpoint, a.Secrets().HFToken)
+	mgr := modelstore.NewManager(a.Paths, a.Stores(), resolver, a.DownloadClient())
 	mgr.SetMaxConcurrent(a.Config.Download.Concurrent)
-	return mgr, nil
+	return a.withVerificationProgress(mgr), nil
 }
 
 // Installer builds the verified engine installer over the index client
@@ -425,10 +423,12 @@ func (a *App) SupervisorWithOptions(startupTimeout time.Duration, reg *adapters.
 		reg = a.AdapterRegistry()
 	}
 	return supervisor.NewSupervisor(supervisor.Config{
-		Paths:          a.Paths,
-		Store:          a.Stores(),
-		Registry:       reg,
-		StartupTimeout: startupTimeout,
+		Paths:                  a.Paths,
+		Store:                  a.Stores(),
+		CheckLaunchModel:       a.workloads().CheckLaunchModel,
+		CheckLaunchRevocations: installer.CheckLaunchRevocations,
+		Registry:               reg,
+		StartupTimeout:         startupTimeout,
 	}, opts...)
 }
 

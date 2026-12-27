@@ -7,6 +7,8 @@
 | Import alias already belongs to another set | Inspect the existing alias. Choose a distinct alias for the second set or edit the original aliases in the TUI. |
 | No compatible engine | Check `llmmgr engine recipes --no-sync` for architecture, driver and library requirements. Install a compatible variant explicitly. See [hardware](hardware.md). |
 | Engine exits before readiness | Use `llmmgr logs` to find the failed instance and `llmmgr logs <instance>` to read stderr. Check memory, context size and required libraries. |
+| Launch revocation check fails | Inspect `llmmgr logs <instance>` and the `REVOKED` column in `llmmgr engine list`. A pin cannot override a known revocation. Select a verified replacement and recheck the catalog. |
+| Listener ownership check fails | Make sure the server uses its assigned port and stays in the supervisor's process group. Check [how the supervisor verifies the listener](external-engines.md#health-checks) on your platform. |
 | Router returns 404 | Match the public catalog ID exactly, check router exposure and reload the catalog. |
 | Responses or Messages returns 400 | Check the exact path in the model's `endpoints` and compare the [engine version](engine-native-matrix.md). Send uncompressed JSON with a single top-level string `model`. Try a [minimal request](native-apis.md) before adding tools or images. |
 | Messages works but token counting fails | Check `/v1/messages/count_tokens` separately. The router cannot estimate a missing native count. |
@@ -14,7 +16,10 @@
 | Client receives 404 at `/v1/v1/messages` | Set the Anthropic base URL to the router root. OpenAI SDKs use the base URL ending in `/v1`. |
 | Stream stops or a response ID disappears | Check engine exit logs and eviction metrics. Resume with explicit history when possible. Check for completed tool side effects before retrying. |
 | Router returns 503 | Check provisioning, hardware fit and startup logs. Serving never downloads a missing engine or model. |
+| Engine ran out of memory while loading a model | Check free RAM and VRAM on the serving host. For llama.cpp with a nonzero `gpu-layers` value (including `-1`), clear the field in the preset to let llama.cpp choose how many layers to offload. Setting `0` selects CPU. For text models, try a shorter context or fewer parallel slots. A draft model also needs memory. The router returns HTTP 503 with a memory hint and leaves saved settings unchanged. |
+| Qwen4 reports a missing embedded MTP block | Some GGUF exports declare a prediction layer but omit its tensors. For a single-file Qwen4 model with this mismatch, change `spec-type` to `none` in the catalog or use `--spec-type none` on a direct run. To keep embedded MTP, choose weights that include the prediction block. Run `llmmgr catalog check <id>` and reload the router after editing the entry. |
 | Router returns 429 | Check queue pressure. Retry after current streams finish. |
+| Inference returns `502 upstream_error` | The message identifies a resident engine or a serving node. Check whether that process is running and reachable. An invalid response can mean malformed output or a transfer interrupted after the backend sent its headers. A disconnected or canceled request may already have reached the backend, so check its state before resubmitting. |
 | Router returns `504 queue_timeout` | All parallel slots stayed busy until the request deadline. Check the serving node’s active and queued counts with `llmmgr cluster status`. |
 | Router returns `504 load_timeout` | Compare cold-load duration with the [request and startup deadlines](configuration.md#configtoml). |
 | Master or mesh node returns `504 upstream_timeout` | The worker did not return response headers in time. Check worker logs and connectivity before retrying. The worker may already have processed the request. |

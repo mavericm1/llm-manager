@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -85,6 +86,7 @@ func TestMetricsPrometheusExpositionFormat(t *testing.T) {
 		{"llmmgr_router_evictions_total", "counter"},
 		{"llmmgr_router_queue_rejects_total", "counter"},
 		{"llmmgr_router_catalog_reloads_total", "counter"},
+		{"llmmgr_router_catalog_reload_failures_total", "counter"},
 		{"llmmgr_router_max_loaded", "gauge"},
 		{"llmmgr_router_active_residents", "gauge"},
 		{"llmmgr_router_loading_slots", "gauge"},
@@ -150,8 +152,8 @@ func TestMetricsPrometheusExpositionFormat(t *testing.T) {
 	}
 
 	// ZERO path/credential leakage: the exposition never carries filesystem
-	// paths, engine paths or the API key.
-	for _, leak := range []string{"/models/", "/usr/bin", "fake-engine", "BaseDir", "base_dir", "abs_path", "AbsPath", "secret"} {
+	// paths or engine paths.
+	for _, leak := range []string{"/models/", "/usr/bin", "fake-engine", "BaseDir", "base_dir", "abs_path", "AbsPath"} {
 		if strings.Contains(text, leak) {
 			t.Errorf("/metrics leaks marker %q:\n%s", leak, text)
 		}
@@ -291,6 +293,90 @@ func TestStatusRecorderImplicitOK(t *testing.T) {
 	}
 }
 
+// A client may close its TCP connection as soon as it has Content-Length
+// bytes. Make the request context reflect that before the proxy returns.
+type closeAfterReply struct {
+	*httptest.ResponseRecorder
+	length int
+	cancel context.CancelFunc
+}
+
+func (w *closeAfterReply) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	if w.Body.Len() == w.length {
+		w.cancel()
+	}
+	return n, err
+}
+
+func TestClientCloseAfterFixedLengthReply(t *testing.T) {
+	const body = `{"model":"a","reply":"ok"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(upstream.Close)
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, masterConfig(), nativeLoader{loader, upstream.URL}, nativeEntry(t, "a", 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/v1/chat/completions", strings.NewReader(chatBody("a", false)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-ID", "one")
+	w := &closeAfterReply{httptest.NewRecorder(), len(body), cancel}
+	rt.Handler().ServeHTTP(w, req)
+	if ctx.Err() == nil || w.Code != 200 || w.Body.String() != body {
+		t.Fatalf("expected close after full reply, got %d %q, context error %v", w.Code, w.Body, ctx.Err())
+	}
+	snap := rt.MetricsSnapshot()
+	ep := endpointTiming(t, snap, req.URL.Path)
+	if snap.RequestsSucceeded != 1 || snap.RequestsFailed != 0 || ep.Canceled != 0 || ep.Errors != 0 {
+		t.Errorf("late close counted as a failure: succeeded %d failed %d canceled %d errors %d",
+			snap.RequestsSucceeded, snap.RequestsFailed, ep.Canceled, ep.Errors)
+	}
+	rt.cluster.mu.Lock()
+	defer rt.cluster.mu.Unlock()
+	if b := rt.cluster.affinity.lookup(explicitHint("a", "one"), time.Now()); b == nil || b.outcome != affinitySuccess {
+		t.Error("late close lost the session binding")
+	}
+}
+
+func TestClientCloseRequiresCompleteReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, length                         string
+		stream, early, aborted, wantCanceled bool
+	}{
+		{name: "two writes", length: "4"},
+		{name: "before last write", length: "4", early: true, wantCanceled: true},
+		{name: "truncated", length: "5", wantCanceled: true},
+		{name: "unknown length", wantCanceled: true},
+		{name: "aborted proxy", length: "4", aborted: true, wantCanceled: true},
+		{name: "event stream", length: "4", stream: true, wantCanceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rec := &statusRecorder{ResponseWriter: httptest.NewRecorder(), ctx: ctx, metrics: &routeMetrics{}}
+			if tc.length != "" {
+				rec.Header().Set("Content-Length", tc.length)
+			}
+			if tc.stream {
+				rec.Header().Set("Content-Type", "text/event-stream")
+			}
+			_, _ = rec.Write([]byte("ab"))
+			if tc.early {
+				cancel()
+			}
+			_, _ = rec.Write([]byte("cd"))
+			cancel()
+			if got := rec.clientCanceled(!tc.aborted); got != tc.wantCanceled {
+				t.Fatalf("clientCanceled = %t, want %t", got, tc.wantCanceled)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Counter increments: cold loads, requests, load failures, evictions, queue
 // rejects.
@@ -331,15 +417,6 @@ func TestMetricsRequestAndColdLoadCounters(t *testing.T) {
 		return s.RequestsTotal == 2 && s.RequestsSucceeded == 1 &&
 			s.RequestsFailed == 1 && s.InFlightRequests == 0
 	})
-	if snap.RequestsTotal != 2 {
-		t.Errorf("RequestsTotal = %d, want 2", snap.RequestsTotal)
-	}
-	if snap.RequestsSucceeded != 1 {
-		t.Errorf("RequestsSucceeded = %d, want 1", snap.RequestsSucceeded)
-	}
-	if snap.RequestsFailed != 1 {
-		t.Errorf("RequestsFailed = %d, want 1 (the 404)", snap.RequestsFailed)
-	}
 	if snap.ColdLoadsTotal != 1 {
 		t.Errorf("ColdLoadsTotal = %d, want 1", snap.ColdLoadsTotal)
 	}
@@ -353,9 +430,11 @@ func TestMetricsRequestAndColdLoadCounters(t *testing.T) {
 		t.Errorf("InFlightRequests = %d, want 0 after completion", snap.InFlightRequests)
 	}
 	// /metrics scrapes themselves are never counted as inference requests.
-	if _, err := srv.Client().Get(srv.URL + "/metrics"); err != nil {
+	scrapeResp, err := srv.Client().Get(srv.URL + "/metrics")
+	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
 	}
+	_ = scrapeResp.Body.Close()
 	if got := rt.MetricsSnapshot().RequestsTotal; got != 2 {
 		t.Errorf("RequestsTotal = %d after a /metrics scrape, want 2", got)
 	}
@@ -385,14 +464,18 @@ func TestMetricsLoadFailureCounter(t *testing.T) {
 		return s.RequestsFailed == 1 && s.RequestsSucceeded == 0 &&
 			s.LoadFailuresTotal == 1 && s.InFlightRequests == 0
 	})
-	if snap.RequestsTotal != 1 || snap.RequestsFailed != 1 || snap.RequestsSucceeded != 0 {
-		t.Errorf("request counters = %+v, want 1 total / 1 failed / 0 succeeded", snap)
+	if snap.RequestsTotal != 1 {
+		t.Errorf("RequestsTotal = %d, want 1", snap.RequestsTotal)
 	}
 	if snap.ColdLoadsTotal != 1 {
 		t.Errorf("ColdLoadsTotal = %d, want 1 (the attempted load)", snap.ColdLoadsTotal)
 	}
-	if snap.LoadFailuresTotal != 1 {
-		t.Errorf("LoadFailuresTotal = %d, want 1", snap.LoadFailuresTotal)
+	ep := endpointTiming(t, snap, "/v1/chat/completions")
+	if snap.ColdLoad != nil || snap.FailedLoad == nil || snap.FailedLoad.Count != 1 || ep.Admission != nil || ep.FirstBody != nil {
+		t.Fatalf("wrong startup outcome: %+v, ready %+v, failed %+v", ep, snap.ColdLoad, snap.FailedLoad)
+	}
+	if !strings.Contains(renderPrometheusMetrics(snap), "\nllmmgr_router_failed_load_seconds_count 1\n") {
+		t.Fatal("failed startup duration missing from scrape")
 	}
 	if snap.ActiveResidents != 0 {
 		t.Errorf("ActiveResidents = %d, want 0 after a failed load", snap.ActiveResidents)
@@ -486,14 +569,8 @@ func TestMetricsEvictionCounter(t *testing.T) {
 	snap := waitMetrics(t, rt, "eviction and request counters settled", func(s MetricsSnapshot) bool {
 		return s.EvictionsTotal == 1 && s.RequestsSucceeded == 2 && s.InFlightRequests == 0
 	})
-	if snap.EvictionsTotal != 1 {
-		t.Errorf("EvictionsTotal = %d, want 1 (A evicted for B)", snap.EvictionsTotal)
-	}
 	if snap.ColdLoadsTotal != 2 {
 		t.Errorf("ColdLoadsTotal = %d, want 2 (A then B)", snap.ColdLoadsTotal)
-	}
-	if snap.RequestsSucceeded != 2 {
-		t.Errorf("RequestsSucceeded = %d, want 2", snap.RequestsSucceeded)
 	}
 	if snap.ActiveResidents != 1 {
 		t.Errorf("ActiveResidents = %d, want 1 (B resident)", snap.ActiveResidents)

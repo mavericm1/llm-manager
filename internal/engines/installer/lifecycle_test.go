@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -240,8 +241,8 @@ func TestPinBlocksUnforcedActivationAndProtectsFromPrune(t *testing.T) {
 func TestPruneKeepsLiveLeaseAndRemovesDeadLeaseInstall(t *testing.T) {
 	ctx := context.Background()
 	inst, _ := testInstaller(t)
-	v1, _, _ := installVersion(t, ctx, inst, "b13449", 1, false) // active
-	v2, _, rec2 := installVersion(t, ctx, inst, "b13450", 1, false, v1) // live-leased
+	v1, _, _ := installVersion(t, ctx, inst, "b13449", 1, false)         // active
+	v2, _, rec2 := installVersion(t, ctx, inst, "b13450", 1, false, v1)  // live-leased
 	v3, _, _ := installVersion(t, ctx, inst, "b13451", 1, false, v1, v2) // dead-leased
 
 	// A live lease on the CURRENT process (PID + real start identity).
@@ -377,6 +378,43 @@ func TestResolveExecutableRefusesRevokedPinnedInstall(t *testing.T) {
 	addRevoked(t, ctx, inst, v1.SHA256)
 	if _, err := inst.ResolveExecutable(ctx, v1.SHA256); !errors.Is(err, ErrArtifactRevoked) {
 		t.Fatalf("expected ErrArtifactRevoked, got %v", err)
+	}
+}
+
+func TestCheckLaunchRevocationsCachedReference(t *testing.T) {
+	ctx := t.Context()
+	inst, _ := testInstaller(t)
+	artifact, _, _ := installVersion(t, ctx, inst, "b13449", 1, true)
+	ref, err := inst.ResolveExecutable(ctx, artifact.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err != nil {
+		t.Fatalf("freshly resolved workload: %v", err)
+	}
+	addRevoked(t, ctx, inst, ref.ExecutableSHA256)
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrArtifactRevoked) {
+		t.Fatalf("cached workload: expected revoked executable, got %v", err)
+	}
+	if err := CheckLaunchRevocations(ctx, nil, ref); err != nil {
+		t.Fatalf("in-memory supervisor: %v", err)
+	}
+	ref.Origin = adapters.OriginExternal
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err != nil {
+		t.Fatalf("external binary: %v", err)
+	}
+	ref.Origin = store.OriginLocalBuild
+	ref.Digest, ref.ExecutableSHA256 = sha256Hex([]byte("other archive")), sha256Hex([]byte("other executable"))
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); err != nil {
+		t.Fatalf("unrelated local build: %v", err)
+	}
+	ref.Origin = adapters.OriginRegistry
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("missing inventory record for registry inputs: %v", err)
+	}
+	ref.Linkage = store.LinkageManagedPython
+	if err := CheckLaunchRevocations(ctx, inst.Stores, ref); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("missing inventory record for Python bootstrap inputs: %v", err)
 	}
 }
 

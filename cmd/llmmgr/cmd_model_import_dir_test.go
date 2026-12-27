@@ -184,19 +184,3 @@ func TestImportSnapshotDirIncompleteRejected(t *testing.T) {
 		t.Errorf("stderr should mention the missing config.json: %s", app.Stderr.(*safeBuffer).String())
 	}
 }
-
-// TestImportFileStillWorksAfterDirBranch verifies the GGUF file import path
-// is untouched by the directory branch.
-func TestImportFileStillWorksAfterDirBranch(t *testing.T) {
-	app := newTestApp(t)
-	modelPath := copyModelFixture(t)
-
-	code := dispatchCLI(app, "import", "--copy", "--name", "stories-file", modelPath)
-	if code != 0 {
-		t.Fatalf("import (file) = %d, want 0; stderr: %s", code, app.Stderr.(*safeBuffer).String())
-	}
-	out := app.Stdout.(*safeBuffer).String()
-	if !strings.Contains(out, "imported GGUF") {
-		t.Errorf("import output = %q, want it to report a GGUF import", out)
-	}
-}

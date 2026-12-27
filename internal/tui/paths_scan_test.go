@@ -163,24 +163,6 @@ func TestConfigTabPathsFormRejectsRelativePath(t *testing.T) {
 	}
 }
 
-func TestConfigTabEditPathsButton(t *testing.T) {
-	m := newTestModel(t, TabConfig)
-	spans := layoutButtonBar(tabButtons(m), m.width, 0)
-	var target buttonSpan
-	for _, s := range spans {
-		if s.Key == "p" {
-			target = s
-		}
-	}
-	if target.Label == "" {
-		t.Fatal("no [p Edit Paths] button span")
-	}
-	m = updateMouse(t, m, mousePress((target.startX+target.endX)/2, 2))
-	if _, ok := m.modal.(*formModal); !ok {
-		t.Errorf("click [p Edit Paths] opened %T, want *formModal", m.modal)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // Scan-import: "~" expansion, scrollable preview, 0-candidate viewer.
 // ---------------------------------------------------------------------------
@@ -441,5 +423,51 @@ func TestTinyModelStorageChange(t *testing.T) {
 	got, err := m.rt.lookupRunModel(ctx, RunModelOpts{Ref: formTextField(t, fm, "model ref")})
 	if err != nil || got.SetDigest != set.SetDigest {
 		t.Fatalf("restored tiny model lookup failed: %v", err)
+	}
+}
+
+func TestBulkImportScanCountsMutuallyExclusive(t *testing.T) {
+	m := newTestModel(t, TabModels)
+	ctx := t.Context()
+	scanDir := t.TempDir()
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "testdata", "models", "stories260K-f32.gguf"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(scanDir, "stories.gguf"), fixture, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := m.svc.BulkImportScan(ctx, scanDir, true, false, nil)
+	if err != nil {
+		t.Fatalf("first BulkImportScan: %v", err)
+	}
+	if first.Imported != 1 || first.AlreadyPresent != 0 || first.Failed != 0 {
+		t.Fatalf("first counts = %+v, want Imported=1 AlreadyPresent=0 Failed=0", first)
+	}
+
+	second, err := m.svc.BulkImportScan(ctx, scanDir, true, false, nil)
+	if err != nil {
+		t.Fatalf("second BulkImportScan: %v", err)
+	}
+	if second.Imported != 0 || second.AlreadyPresent != 1 || second.Failed != 0 {
+		t.Fatalf("second counts = %+v, want Imported=0 AlreadyPresent=1 Failed=0", second)
+	}
+
+	// Corrupt downloadableModels.json so catalog registration fails and ensure
+	// the candidate is counted only as Failed.
+	catPath := m.svc.effPaths().DownloadableModelsPath()
+	if err := os.MkdirAll(filepath.Dir(catPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catPath, []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	third, err := m.svc.BulkImportScan(ctx, scanDir, true, true, nil)
+	if err != nil {
+		t.Fatalf("third BulkImportScan: %v", err)
+	}
+	if third.Imported != 0 || third.AlreadyPresent != 0 || third.Failed != 1 || len(third.Errors) != 1 {
+		t.Fatalf("third counts = %+v, want Imported=0 AlreadyPresent=0 Failed=1 Errors=1", third)
 	}
 }

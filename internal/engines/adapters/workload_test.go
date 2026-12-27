@@ -310,9 +310,6 @@ func TestResidencyKeyDistinctness(t *testing.T) {
 		four := 4
 		w.Options.GPULayers = &four
 		keys["4"] = w.ResidencyKey()
-		if len(keys) != 4 {
-			t.Fatal("unreachable")
-		}
 		seen := map[string]bool{}
 		for name, k := range keys {
 			if seen[k] {

@@ -1,6 +1,6 @@
 # Cluster operations
 
-In llmmgr 0.6.0 each node runs `serve`. The master routes a request to one
+Each node runs `llmmgr serve`. The master routes a request to one
 provider. Workers can also serve their own clients. Every model must fit on
 one node. Provision weights, engines and external definitions on each provider.
 
@@ -71,14 +71,31 @@ query or fragment. Restart for role, bind or credential changes. SIGHUP
 reloads the local catalog and external definitions. Verify membership and
 discovery again after changes.
 
+## Keep a conversation on one provider
+
+For clustered JSON inference, send a unique, opaque `X-Session-ID` from the
+first turn. Reuse it with the same public model ID and entry router. A
+follow-up can queue on the original provider even with `--replicate-on-busy`.
+Use different session IDs for independent requests when testing replication.
+The preference expires after 30 idle minutes, clears on restart and can
+change when the original provider becomes unavailable.
+
 ## Diagnose missing IDs and unexpected placement
 
-1. Check registration, exposure, provisioning and memory fit. The master
-   excludes downloading, missing and unschedulable offers. With no eligible
-   offer, an ID can return 404 even if a standalone router shows it as missing.
-2. Look for `status: "conflict"` and `conflicts` on the master. An eligible
-   local offer takes precedence over incompatible remote weights. If only
-   remote offers exist and disagree, the master hides the ID from clients.
+1. Check registration, exposure, provisioning and memory fit. Missing
+   downloads can return 404. With grouped routing, a known local model
+   can use a peer with the same ID, content digest and requested route
+   even while the local copy is unavailable.
+2. Without a matching provider, check `GET /v1/models` on the entry router.
+   A linked model awaiting checks shows `"status":"loading"` and
+   `"verifying":true`. HTTP 503 includes `Retry-After: 5`. Failed checks,
+   insufficient capacity and models with no routes show `failed` with
+   no advertised routes. Run `llmmgr catalog check <id>` on the affected
+   host and check memory limits. Look for `conflict` and `conflicts` in
+   `llmmgr cluster status --json`. Incompatible remote-only copies hide
+   the ID from clients, while an unavailable local entry with an
+   incompatible peer stays visible on `GET /v1/models` as `loading` or
+   `failed` and also reports `conflict` in `cluster status`.
 3. Compare `llmmgr inspect REF --json` on each provider. Replica matching
    uses the public ID and normalized member identity. Compare roles, sizes,
    SHA-256 hashes and filenames. Symlink targets are ignored. GGUF uses

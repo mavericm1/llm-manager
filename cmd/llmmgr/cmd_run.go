@@ -41,7 +41,7 @@ func runCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	explicitStartup := flagExplicitlySet(fs, "startup-timeout") && *startupTimeout > 0
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)

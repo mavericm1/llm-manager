@@ -3,6 +3,7 @@ package hwdetect
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -298,6 +299,9 @@ func TestProbeVulkanMissingTool(t *testing.T) {
 	runner := newNotFoundRunner()
 	stat := fakeStat("/usr/lib/x86_64-linux-gnu/libvulkan.so.1")
 	info := ProbeVulkan(context.Background(), runner, stat)
+	if !info.ToolMissing {
+		t.Error("missing tool not identified")
+	}
 	if info.Confidence != ConfidenceUnknown {
 		t.Errorf("confidence = %q, want %q", info.Confidence, ConfidenceUnknown)
 	}
@@ -366,12 +370,51 @@ func TestProbeVulkanLoaderInferredOnEmptyEnumeration(t *testing.T) {
 	if info.Confidence != ConfidenceVerified {
 		t.Errorf("confidence = %q, want %q", info.Confidence, ConfidenceVerified)
 	}
+	if len(info.Devices) != 0 {
+		t.Errorf("devices = %v, want none", info.Devices)
+	}
+}
+
+func TestExecRunnerReportsDeadlineWhenKillingProbe(t *testing.T) {
+	if os.Getenv("LLMMGR_TEST_STALLED_PROBE") == "1" {
+		time.Sleep(3 * time.Second)
+		return
+	}
+	t.Setenv("LLMMGR_TEST_STALLED_PROBE", "1")
+	runner := ExecRunner{Timeout: 100 * time.Millisecond}
+	_, _, err := runner.Run(t.Context(), os.Args[0], "-test.run=^TestExecRunnerReportsDeadlineWhenKillingProbe$")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("killed probe reported %v, want context deadline", err)
+	}
+}
+
+func TestProbeVulkanAlreadyCanceled(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tc := range []struct {
+		ctx  context.Context
+		want VulkanProbeFailure
+	}{
+		{canceled, VulkanProbeCanceled},
+		{expired, VulkanProbeTimeout},
+	} {
+		runner := newNotFoundRunner()
+		info := ProbeVulkan(tc.ctx, runner, fakeStat())
+		if info.ProbeFailure != tc.want || !info.ProbeFailed() || info.ToolMissing || info.Confidence != ConfidenceUnknown || runner.callCount() != 0 {
+			t.Errorf("pre-canceled probe %s: %+v, tool calls %d", tc.want, info, runner.callCount())
+		}
+	}
 }
 
 func TestProbeVulkanDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()
 	info := ProbeVulkan(ctx, blockingRunner{}, fakeStat())
+	if info.ProbeFailure != VulkanProbeTimeout || info.ToolMissing {
+		t.Fatalf("deadline misclassified: %+v", info)
+	}
 	if info.Confidence != ConfidenceUnknown {
 		t.Errorf("confidence = %q, want %q", info.Confidence, ConfidenceUnknown)
 	}
@@ -380,34 +423,29 @@ func TestProbeVulkanDeadline(t *testing.T) {
 	}
 }
 
-func TestProbeVulkanNoDevices(t *testing.T) {
-	// Clean run, zero devices: verified absence (not unknown).
-	const out = "==========\nVULKANINFO\n==========\n\nVulkan Instance Version: 1.3.280\n\n\nDevices:\n"
-	runner := newStubRunner(func(name string, _ []string) ([]byte, []byte, error) {
-		return []byte(out), nil, nil
-	})
-	info := ProbeVulkan(context.Background(), runner, fakeStat())
-	if info.Confidence != ConfidenceVerified {
-		t.Errorf("confidence = %q, want %q (clean enumeration with no devices)", info.Confidence, ConfidenceVerified)
-	}
-	if info.Available {
-		t.Error("available must be false with no devices")
-	}
-	if len(info.Devices) != 0 {
-		t.Errorf("devices = %v, want none", info.Devices)
-	}
-}
-
 func TestProbeVulkanErrorExit(t *testing.T) {
 	runner := newStubRunner(func(string, []string) ([]byte, []byte, error) {
 		return nil, []byte("ERROR_UNKNOWN: ..."), errors.New("exit status 1")
 	})
 	info := ProbeVulkan(context.Background(), runner, fakeStat())
+	if info.ProbeFailure != VulkanProbeFailed || info.ToolMissing {
+		t.Fatalf("command failure misclassified: %+v", info)
+	}
 	if info.Confidence != ConfidenceUnknown {
 		t.Errorf("confidence = %q, want %q on error exit", info.Confidence, ConfidenceUnknown)
 	}
 	if !joinedNotesContain(info.Notes, "failed") {
 		t.Errorf("notes must record the failure, got %v", info.Notes)
+	}
+}
+
+func TestProbeVulkanCanceled(t *testing.T) {
+	runner := newStubRunner(func(string, []string) ([]byte, []byte, error) {
+		return nil, nil, context.Canceled
+	})
+	info := ProbeVulkan(t.Context(), runner, fakeStat())
+	if info.Confidence != ConfidenceUnknown || info.ProbeFailure != VulkanProbeCanceled || info.ToolMissing {
+		t.Fatalf("cancellation misclassified: %+v", info)
 	}
 }
 

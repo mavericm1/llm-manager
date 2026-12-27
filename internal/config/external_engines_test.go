@@ -49,7 +49,7 @@ func validGGUFEngine(exe string) ExternalEngineConfig {
 			Vision:          true,
 		},
 		Environment: map[string]string{
-			"CUDA_VISIBLE_DEVICES": "${MAIN_GPU}",
+			"CUDA_VISIBLE_DEVICES":            "${MAIN_GPU}",
 			"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "0",
 		},
 		Resources: ExternalResourcesConfig{
@@ -275,10 +275,6 @@ chat_completions = true
 			toml:    "schema = 1\nextra_top = true\n" + baseEngine,
 			wantSub: "unknown keys",
 		},
-		"unknown-engine-key": {
-			toml:    "schema = 1\n" + baseEngine + "\n[engines.ok]\nunknown_option = 42\n",
-			wantSub: "duplicate", // duplicate [engines.ok] caught first
-		},
 		"unknown-engine-field": {
 			toml: `schema = 1
 [engines.ok]
@@ -437,10 +433,6 @@ args = ["--threads", "${THREADS}"]
 [engines.foo.capabilities]
 chat_completions = true
 `
-		path := filepath.Join(t.TempDir(), "external-engines.toml")
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
 		// Description has newlines which are control characters, so verify
 		// detectDuplicateExternalEngineTables itself does not false-trigger.
 		if err := detectDuplicateExternalEngineTables([]byte(content)); err != nil {
@@ -780,11 +772,11 @@ func TestValidateExternalHealth(t *testing.T) {
 
 func TestValidateExternalCapabilities(t *testing.T) {
 	invalid := map[string]ExternalCapabilitiesConfig{
-		"none-enabled":              {},
-		"vision-only":               {Vision: true},
-		"vision-with-embeddings":    {Vision: true, Embeddings: true},
-		"vision-with-image-gen":     {Vision: true, ImageGenerations: true},
-		"vision-with-count-tokens":  {Vision: true, AnthropicCountTokens: true},
+		"none-enabled":             {},
+		"vision-only":              {Vision: true},
+		"vision-with-embeddings":   {Vision: true, Embeddings: true},
+		"vision-with-image-gen":    {Vision: true, ImageGenerations: true},
+		"vision-with-count-tokens": {Vision: true, AnthropicCountTokens: true},
 	}
 	for name, caps := range invalid {
 		t.Run(name, func(t *testing.T) {

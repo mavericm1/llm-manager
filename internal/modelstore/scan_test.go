@@ -303,9 +303,6 @@ func TestScanDirectory(t *testing.T) {
 		if strings.Contains(s.Path, string(os.PathSeparator)+".cache") {
 			t.Errorf("hidden .cache content leaked into Skipped: %s", s.Path)
 		}
-		if strings.Contains(s.Path, string(os.PathSeparator)+".cache") {
-			t.Errorf("hidden .cache content scanned: %s", s.Path)
-		}
 	}
 	for _, c := range res.Candidates {
 		for _, p := range c.ShardPaths {
@@ -667,15 +664,6 @@ func TestImportSplitShardsWithMMProj(t *testing.T) {
 	}
 	if got["weights-shard"] != 2 || got["mmproj"] != 1 {
 		t.Errorf("resolved roles = %v, want 2 weights-shard + 1 mmproj", got)
-	}
-	// The mmproj symlink/copy target is the projector itself, never the
-	// main model (each member records its OWN canonical source).
-	if set.Origin == store.OriginImportSymlink {
-		for _, m := range set.Members {
-			if m.Role == "mmproj" && m.SymlinkTarget != mm {
-				t.Errorf("mmproj symlink target = %q, want %q", m.SymlinkTarget, mm)
-			}
-		}
 	}
 }
 

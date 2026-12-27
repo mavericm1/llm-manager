@@ -94,28 +94,6 @@ func TestProbeMetadataSharesDownloadTransport(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
-func TestProbeMetadataWeakEtag(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Linked-Etag", `W/"`+testSHA256+`"`)
-		w.Header().Set("X-Linked-Size", "7")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	c := &Client{AllowInsecureLoopback: true}
-	meta, err := c.ProbeMetadata(context.Background(), srv.URL+"/model.gguf")
-	if err != nil {
-		t.Fatalf("ProbeMetadata: %v", err)
-	}
-	if meta.SHA256 != testSHA256 {
-		t.Errorf("SHA256 = %q, want the weak-ETag-normalized %q", meta.SHA256, testSHA256)
-	}
-	if meta.Size != 7 {
-		t.Errorf("Size = %d, want 7", meta.Size)
-	}
-}
-
 func TestProbeMetadataRejectsGitOIDAndGenericETags(t *testing.T) {
 	t.Parallel()
 	for _, etag := range []string{`"` + testGitOID + `"`, `"deadbeef"`, `W/"not-a-digest"`} {

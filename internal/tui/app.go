@@ -170,18 +170,17 @@ type Model struct {
 	inputMode string
 	input     textinput.Model
 
-	// statusMsg / statusIsErr form the footer status line.
-	statusMsg   string
-	statusIsErr bool
+	// Only replace an unconfirmed reload while it still owns the footer.
+	statusMsg     string
+	statusIsErr   bool
+	pendingReload *unconfirmedReload
 
 	// pending maps job IDs to their completion handlers (invoked in
 	// Update; the returned tea.Cmd is chained into the next batch).
 	pending map[int]func(value any, err error) tea.Cmd
-
-	// warnSink receives non-fatal service warnings (the ServiceConfig.Warn
-	// channel, attached by the embedder after New); drained on each tick
-	// into the activity feed.
-	warnSink chan string
+	// supersededJobs holds job IDs replaced by a newer load so their late
+	// errors or cancellations do not overwrite footer status or activity.
+	supersededJobs map[int]bool
 
 	// quitting gates the final tea.Quit; detached marks an exit that leaves
 	// detached `serve`/`run` subprocesses running for automatic reattach.
@@ -203,11 +202,12 @@ type Model struct {
 // download count with the catalog's default result limit.
 func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 	m := &Model{
-		svc:     svc,
-		rt:      rt,
-		jobs:    newJobRunner(),
-		pending: map[int]func(any, error) tea.Cmd{},
-		tab:     startTab,
+		svc:            svc,
+		rt:             rt,
+		jobs:           newJobRunner(),
+		pending:        map[int]func(any, error) tea.Cmd{},
+		supersededJobs: map[int]bool{},
+		tab:            startTab,
 	}
 	m.input = textinput.New()
 	m.input.CharLimit = 256
@@ -220,12 +220,6 @@ func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 	m.infer = initInferState()
 	return m
 }
-
-// AttachWarningSink wires a warnings channel into the model: the embedder
-// (cmd/llmmgr) routes the Service's Warn callback into it and the tick
-// drains it into the activity feed — warnings never touch stderr while the
-// alternate screen is active.
-func (m *Model) AttachWarningSink(ch chan string) { m.warnSink = ch }
 
 // Detached reports whether the user exited by detaching rather than
 // stopping the active background server/model runs.
@@ -260,18 +254,59 @@ func (s ServerStatus) sameListener(other ServerStatus) bool {
 	return s.Running && other.Running && s.Address == other.Address && s.StartedAt.Equal(other.StartedAt)
 }
 
-func (m *Model) refreshServerStatus() {
+func (s ServerStatus) verifyingCatalog() bool {
+	return s.Running && !s.MetricsUnavailable && s.Metrics.CatalogModelsVerifying > 0
+}
+
+// A reload by another client (or a late SIGHUP) can replace the catalog
+// without changing a single count.
+func (m *Model) refreshServerStatus() bool {
 	current := m.rt.ServerStatus()
+	changed := current.Metrics.CatalogModelsVerifying != m.server.Metrics.CatalogModelsVerifying ||
+		current.verifyingCatalog() != m.server.verifyingCatalog() ||
+		current.Metrics.CatalogReloadsTotal != m.server.Metrics.CatalogReloadsTotal
 	if !current.sameListener(m.server) {
 		m.dash.probe = ""
+		m.pendingReload = nil
+	} else if m.catalog.reloads == 0 {
+		before := m.server.Metrics
+		// A timed-out job has a more precise baseline than the dashboard.
+		// With no baseline, only act on changes since the last poll.
+		if u := m.pendingReload; u != nil && u.cause != nil {
+			before.CatalogReloadsTotal, before.CatalogReloadFailuresTotal = u.reloads, u.failures
+		}
+		switch {
+		case current.Metrics.CatalogReloadFailuresTotal > before.CatalogReloadFailuresTotal && m.statusMsg != errReloadRejected.Error():
+			m.setStatusErr("%v", errReloadRejected)
+			m.addActivity(m.statusMsg)
+		case m.pendingReload != nil && current.Metrics.CatalogReloadsTotal > before.CatalogReloadsTotal:
+			m.setStatus("catalog reloaded: %d model(s), %d provisioned", current.TotalCatalogCount, current.ProvisionedCount)
+			m.addActivity(m.statusMsg)
+		}
 	}
 	m.server = current
-	m.dash.clusterCursor = min(m.dash.clusterCursor, max(0, m.clusterRowCount()-1))
+	m.clampClusterCursor()
+	if m.catalog.reloads > 0 {
+		m.catalog.reloadChanged = m.catalog.reloadChanged || changed
+		return false
+	}
+	changed = changed || m.catalog.reloadChanged
+	m.catalog.reloadChanged = false
+	return changed
+}
+
+// Publish listener changes before accepting another key. A server event
+// can also carry a catalog change while the user is on the Catalog tab.
+func (m *Model) refreshServerView() tea.Cmd {
+	if m.refreshServerStatus() && m.tab == TabCatalog {
+		return m.refreshCatalog()
+	}
+	return nil
 }
 
 // detachedRefreshedMsg marks the completion of an async detached-session
 // liveness + /metrics poll.
-type detachedRefreshedMsg struct{}
+type detachedRefreshedMsg struct{ summaryOnly bool }
 
 func (m *Model) refreshDetachedCmd() tea.Cmd {
 	if m.detachedRefreshing {
@@ -279,28 +314,29 @@ func (m *Model) refreshDetachedCmd() tea.Cmd {
 	}
 	m.detachedRefreshing = true
 	rt := m.rt
+	includeCluster := m.tab == TabDashboard
 	return func() tea.Msg {
-		rt.RefreshDetached(context.Background())
-		return detachedRefreshedMsg{}
+		rt.refreshDetached(context.Background(), includeCluster)
+		return detachedRefreshedMsg{summaryOnly: !includeCluster}
 	}
 }
 
-// drainWarnings moves every pending service warning into the activity
-// feed (non-blocking; called from the tick).
-func (m *Model) drainWarnings() {
-	if m.warnSink == nil {
+// Only the event loop writes to the visible feed.
+func (m *Model) drainActivity() {
+	if m.svc == nil {
 		return
 	}
-	for {
-		select {
-		case w, ok := <-m.warnSink:
-			if !ok {
-				return
-			}
-			m.addActivity(w)
-		default:
-			return
-		}
+	q := &m.svc.pendingActivity
+	q.Lock()
+	lines, omitted := q.lines, q.omitted
+	q.lines, q.omitted = nil, 0
+	q.Unlock()
+	for _, line := range lines {
+		m.addActivity(line)
+	}
+	if omitted > 0 {
+		// The notice itself takes one of the available feed lines.
+		m.addActivity(fmt.Sprintf("warning: %d earlier service messages omitted", omitted+1))
 	}
 }
 
@@ -311,7 +347,8 @@ func (m *Model) Init() tea.Cmd {
 	if m.tab != TabModels {
 		checkModels = m.refreshModels()
 	}
-	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances(), checkModels)
+	warm := m.warmCatalog()
+	return tea.Batch(m.loadHardware(), tickCmd(), m.watchEvents(), m.refreshTab(), m.refreshInstances(), checkModels, warm)
 }
 
 // loadHardware probes the host asynchronously through the shared cached
@@ -329,6 +366,14 @@ type hardwareMsg struct {
 	err  error
 }
 
+// A catalog refresh or another job may have completed a newer scan before
+// a startup message arrives. Updating the badge must never start a probe.
+func (m *Model) syncHardwareBadge() {
+	if snap, ok := m.svc.prober.Latest(); ok {
+		m.hw, m.hwLoaded, m.hwErr = snap, true, ""
+	}
+}
+
 // startJob launches one background job with an optional completion
 // handler (invoked in Update, so tab state mutates safely). The handler's
 // returned tea.Cmd (e.g. a follow-up refresh) is chained into the next
@@ -341,24 +386,50 @@ func (m *Model) startJob(label string, fn func(ctx context.Context, emit jobEmit
 	return cmd
 }
 
+func (m *Model) startReplaceableJob(slot *int, label string, fn func(ctx context.Context, emit jobEmitter) (any, error), onDone func(value any, err error) tea.Cmd) tea.Cmd {
+	if slot != nil && *slot != 0 {
+		prev := *slot
+		if _, stillPending := m.pending[prev]; stillPending {
+			m.jobs.Cancel(prev)
+			delete(m.pending, prev)
+			if m.supersededJobs == nil {
+				m.supersededJobs = map[int]bool{}
+			}
+			m.supersededJobs[prev] = true
+		}
+	}
+	id, cmd := m.jobs.start(label, fn)
+	if onDone != nil {
+		m.pending[id] = onDone
+	}
+	if slot != nil {
+		*slot = id
+	}
+	return cmd
+}
+
 // setStatus records the footer status message.
 func (m *Model) setStatus(format string, args ...any) {
+	m.pendingReload = nil
 	m.statusMsg = fmt.Sprintf(format, args...)
 	m.statusIsErr = false
 }
 
 // setStatusErr records the footer error message.
 func (m *Model) setStatusErr(format string, args ...any) {
-	m.statusMsg = fmt.Sprintf(format, args...)
+	m.setStatus(format, args...)
 	m.statusIsErr = true
 }
 
+const activityLimit = 200
+
 // addActivity appends one event to the bounded activity feed.
 func (m *Model) addActivity(text string) {
-	m.activity = append([]string{text}, m.activity...)
-	if len(m.activity) > 200 {
-		m.activity = m.activity[:200]
+	if len(m.activity) < activityLimit {
+		m.activity = append(m.activity, "")
 	}
+	copy(m.activity[1:], m.activity[:len(m.activity)-1])
+	m.activity[0] = text
 }
 
 // openModal opens one modal.
@@ -391,13 +462,28 @@ func (m *Model) setTab(t Tab) tea.Cmd {
 	return m.refreshTab()
 }
 
+// Only an explicit refresh asks for another full provisioning check.
+func (m *Model) recheckTab() tea.Cmd {
+	if m.tab == TabCatalog {
+		if m.catalog.duringRefresh != nil {
+			if !m.catalog.refreshForced || m.catalog.refreshPending {
+				m.catalog.refreshPending = true
+				m.catalog.forcePending = true
+			}
+			return nil
+		}
+		return m.loadCatalog(true)
+	}
+	return m.refreshTab()
+}
+
 // refreshTab reloads the active tab's data.
 func (m *Model) refreshTab() tea.Cmd {
 	switch m.tab {
 	case TabDashboard:
-		return m.refreshDetachedCmd()
+		return tea.Batch(m.refreshDetachedCmd(), m.refreshInstances())
 	case TabModels:
-		return m.refreshModels()
+		return tea.Batch(m.refreshModels(), m.refreshInstances())
 	case TabHub:
 		return m.refreshHub()
 	case TabInfer:
@@ -405,6 +491,9 @@ func (m *Model) refreshTab() tea.Cmd {
 	case TabEngines:
 		return m.refreshEngines()
 	case TabCatalog:
+		if m.catalog.duringRefresh != nil {
+			return nil
+		}
 		return m.refreshCatalog()
 	case TabAliasesProfiles:
 		return m.refreshAliasesProfiles()
@@ -433,6 +522,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.hwErr = ""
 			m.hwLoaded = true
 		}
+		m.syncHardwareBadge()
 		return m, nil
 
 	case runtimeEventMsg:
@@ -443,15 +533,32 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Re-arm the (single) event subscription; lifecycle events
 		// also refresh the instance table.
 		cmd := m.watchEvents()
-		if msg.event.Kind == EventServer || msg.event.Kind == EventRun {
+		if msg.event.Kind == EventServer {
+			refresh := m.refreshServerView()
+			return m, tea.Batch(cmd, refresh, m.refreshInstances())
+		}
+		if msg.event.Kind == EventRun {
 			return m, tea.Batch(cmd, m.refreshInstances())
 		}
 		return m, cmd
 
 	case jobResult:
+		// Drain the job's warnings before posting its summary, so the
+		// newest-first feed shows both together even before the next tick.
+		m.drainActivity()
+		m.syncHardwareBadge()
+		if m.supersededJobs[msg.ID] {
+			delete(m.supersededJobs, msg.ID)
+			delete(m.pending, msg.ID)
+			return m, nil
+		}
 		handler, ok := m.pending[msg.ID]
 		delete(m.pending, msg.ID)
-		if errors.Is(msg.Err, context.Canceled) {
+		if u, ok := errors.AsType[*unconfirmedReload](msg.Err); ok || errors.Is(msg.Err, errReloadRejected) {
+			m.setStatusErr("%v", msg.Err)
+			m.pendingReload = u
+			m.addActivity(m.statusMsg)
+		} else if errors.Is(msg.Err, context.Canceled) {
 			m.setStatus("stopped %s", msg.Label)
 			m.addActivity(fmt.Sprintf("job %s stopped", msg.Label))
 		} else if msg.Err != nil {
@@ -468,6 +575,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case instancesMsg:
 		m.instancesRefreshing = false
 		m.instances = msg.instances
+		m.clampClusterCursor()
+		if !msg.checkedIPs && m.needsRouterIPs() {
+			// The dashboard opened during an off-tab refresh. Keep the
+			// previous addresses until the new discovery finishes.
+			return m, m.refreshInstances()
+		}
 		m.dash.ips = msg.ips
 		return m, nil
 
@@ -506,8 +619,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detachedRefreshedMsg:
 		m.detachedRefreshing = false
-		m.refreshServerStatus()
-		return m, nil
+		if msg.summaryOnly && m.tab == TabDashboard {
+			// The user returned to the dashboard during a background poll.
+			return m, tea.Batch(m.refreshServerView(), m.refreshDetachedCmd())
+		}
+		return m, m.refreshServerView()
 
 	case inferModelsMsg:
 		m.handleInferModelsMsg(msg)
@@ -517,15 +633,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleInferStreamMsg(msg)
 
 	case tickMsg:
-		m.drainWarnings()
-		m.refreshServerStatus()
+		m.drainActivity()
+		catalogChanged := m.refreshServerStatus()
 		m.tickCount++
 		cmds := []tea.Cmd{tickCmd(), m.tickLogs()}
+		select {
+		case <-m.catalog.warming:
+			catalogChanged = true
+		default:
+		}
+		if catalogChanged && m.tab == TabCatalog {
+			cmds = append(cmds, m.refreshCatalog())
+		}
 		// Pace external-lease/instance store polling (every ~2s when idle,
 		// ~0.8s while a runtime is active) instead of hammering flock+JSON on
 		// every 400ms tick; lifecycle events still trigger instant refreshes.
 		instEvery := 5
-		if m.rt.HasActiveRuntime() {
+		active := m.rt.HasActiveRuntime()
+		if active {
 			instEvery = 2
 		}
 		if m.tickCount%instEvery == 0 {
@@ -533,7 +658,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if m.tickCount%3 == 0 && (m.rt.HasActiveRuntime() || m.tab == TabDashboard) {
+		if m.tickCount%3 == 0 && (active || m.tab == TabDashboard) {
 			cmds = append(cmds, m.refreshDetachedCmd())
 		}
 		// While the Downloads sub-tab is open, periodically rescan so
@@ -624,7 +749,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			prev := (int(m.tab) - 1 + len(tabNames)) % len(tabNames)
 			return m, m.setTab(Tab(prev))
 		case keyMsg.Type == tea.KeyF5:
-			return m, m.refreshTab()
+			return m, m.recheckTab()
 		case (keyMsg.Type == tea.KeyPgUp || keyMsg.Type == tea.KeyPgDown) && m.tab != TabInfer:
 			dir := 1
 			if keyMsg.Type == tea.KeyPgUp {
@@ -697,7 +822,7 @@ func (m *Model) paletteActions() []paletteAction {
 		})
 	}
 	actions = append(actions,
-		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.refreshTab() }},
+		paletteAction{Title: "Refresh current view", Hint: "F5", Run: func(m *Model) tea.Cmd { return m.recheckTab() }},
 		paletteAction{Title: "Start router server (defaults)", Hint: "serve", Run: func(m *Model) tea.Cmd { return m.startServer(ServerStartOpts{}) }},
 		paletteAction{Title: "Monitor cluster", Hint: "Dashboard c", Run: func(m *Model) tea.Cmd { return m.openClusterMonitor() }},
 		paletteAction{Title: "Edit router & cluster defaults", Hint: "Config C", Run: func(m *Model) tea.Cmd { return m.routerConfigForm(true) }},
@@ -710,6 +835,7 @@ func (m *Model) paletteActions() []paletteAction {
 		paletteAction{Title: "Scan-import a directory", Hint: "import --scan", Run: func(m *Model) tea.Cmd { return m.openScanImportForm() }},
 		paletteAction{Title: "Add external engine", Hint: "external-engines.toml", Run: func(m *Model) tea.Cmd { return m.openExternalEngineForm("") }},
 		paletteAction{Title: "Edit storage paths (config.toml overrides)", Hint: "config", Run: func(m *Model) tea.Cmd { return m.openPathsForm() }},
+		paletteAction{Title: "Edit session registry overrides", Hint: "Config R", Run: func(m *Model) tea.Cmd { return m.openRegistryOverrideForm() }},
 		paletteAction{Title: "Search Hugging Face", Hint: "search", Run: func(m *Model) tea.Cmd { return m.openSearchForm() }},
 		paletteAction{Title: "Quant browser", Hint: "quants", Run: func(m *Model) tea.Cmd { return m.openQuantsForm("") }},
 		paletteAction{Title: "Run a model", Hint: "run", Run: func(m *Model) tea.Cmd { return m.openRunForm("") }},
@@ -878,12 +1004,10 @@ func (m *Model) viewHeader() string {
 
 	// Hardware badge.
 	hwBadge := badge("muted", "hardware: unknown")
-	if m.hwLoaded {
-		if m.hwErr != "" {
-			hwBadge = badge("err", "hw: "+m.hwErr)
-		} else {
-			hwBadge = hardwareBadge(m.hw)
-		}
+	if m.hwErr != "" {
+		hwBadge = badge("err", "hw: "+m.hwErr)
+	} else if m.hwLoaded {
+		hwBadge = hardwareBadge(m.hw)
 	}
 
 	// Server pill.
@@ -1006,6 +1130,12 @@ func (m *Model) tabHint() string {
 	return "? help"
 }
 
+// The instance endpoint maps wildcard listeners to loopback. Use the actual
+// bind to decide whether to discover LAN or Tailscale addresses.
+func (m *Model) needsRouterIPs() bool {
+	return m.tab == TabDashboard && m.server.Running && needsRouterInterfaces(m.server.Address)
+}
+
 // refreshInstances reloads the unified instance table (async, coalesced so
 // overlapping ticks never pile up concurrent store reads).
 func (m *Model) refreshInstances() tea.Cmd {
@@ -1014,13 +1144,11 @@ func (m *Model) refreshInstances() tea.Cmd {
 	}
 	m.instancesRefreshing = true
 	rt := m.rt
+	discoverIPs := m.needsRouterIPs()
 	return func() tea.Msg {
-		msg := instancesMsg{instances: rt.ListInstances(context.Background())}
-		for _, inst := range msg.instances {
-			if inst.Source == "tui-router" {
-				msg.ips = routerInterfaces()
-				break
-			}
+		msg := instancesMsg{instances: rt.ListInstances(context.Background()), checkedIPs: discoverIPs}
+		if discoverIPs {
+			msg.ips = routerInterfaces()
 		}
 		return msg
 	}
@@ -1028,8 +1156,9 @@ func (m *Model) refreshInstances() tea.Cmd {
 
 // instancesMsg carries the instance table refresh.
 type instancesMsg struct {
-	instances []InstanceInfo
-	ips       []interfaceIP
+	instances  []InstanceInfo
+	checkedIPs bool
+	ips        []interfaceIP
 }
 
 // fitToHeight pads or truncates a rendered string to EXACTLY n lines so

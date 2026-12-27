@@ -91,8 +91,9 @@ func TestNativeStreams(t *testing.T) {
 				if calls.Load() != 1 || loader.startCount() != 1 {
 					t.Fatal("replayed request or unnecessary load")
 				}
+				// Even the clean HTTP finish here carries a native error event.
 				for _, m := range snap.Endpoints {
-					if m.Path == tc.path && (m.Streams != 1 || m.Active != 0 || m.Requests != 1 || m.DurationSeconds <= 0 || (m.Canceled == 1) != (mode == "cancel") || (m.Errors == 1) != (mode != "finish")) {
+					if m.Path == tc.path && (m.Streams != 1 || m.Active != 0 || m.Requests != 1 || m.DurationSeconds <= 0 || (m.Canceled == 1) != (mode == "cancel") || m.Errors != 1) {
 						t.Fatalf("stream metrics %+v", m)
 					}
 				}

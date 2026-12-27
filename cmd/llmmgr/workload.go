@@ -38,7 +38,10 @@ func (a *App) ResolveWorkload(ctx context.Context, req workloadRequest) (adapter
 }
 
 func (a *App) ResolveWorkloadWithAdapter(ctx context.Context, req workloadRequest) (adapters.Workload, adapters.Adapter, error) {
-	svc := a.workloads()
+	return resolveWorkloadWithAdapter(ctx, a.workloads(), req)
+}
+
+func resolveWorkloadWithAdapter(ctx context.Context, svc *app.Service, req workloadRequest) (adapters.Workload, adapters.Adapter, error) {
 	w, err := svc.ResolveWorkload(ctx, req)
 	if err != nil {
 		return adapters.Workload{}, nil, err

@@ -299,6 +299,13 @@ Because `PATH` is not inherited from your shell, Python-based servers that invok
 
 ## Health checks
 
+The engine or a worker in its process group must own the assigned listener
+before the supervisor reports readiness. Keep the server in the foreground
+and its workers in the same process group. On Linux the supervisor reads
+the TCP socket tables and process descriptors under `/proc`. On macOS it
+uses `/usr/sbin/lsof`. Startup fails if it cannot verify ownership. If a
+different process takes the port, the supervisor retries with a fresh port.
+
 The supervisor polls the external server for readiness using HTTP **`GET`** against `http://<loopback-host>:<port><health.path>`:
 
 - **Loopback only:** Non-loopback endpoints are rejected.
@@ -439,10 +446,14 @@ llmmgr bench mymodel --engine external:my-llama --ctx 8192 --json
 llmmgr optimize mymodel --engine external:my-llama --goal throughput --force --json
 ```
 
-Check workload warnings before parsing benchmark JSON. For example, a
-context size above the trained length can produce a warning line on stdout
-before the record. Preview the same settings with `engine external explain`
-and correct any unintended overrides.
+With `bench --json`, read the record from stdout and check stderr for
+warnings such as a context size above the trained length. Preview the same
+settings with `engine external explain` and correct any unintended overrides.
+
+A measured response must contain a nonempty `choices[].delta.content` and
+end with `data: [DONE]`. Heartbeats and role updates do not start the token
+measurement. If the server reports an error inside a stream, the benchmark
+rejects the sample even when the HTTP status was 200.
 
 The optimizer tests one external definition at a time. By default it tries
 engine defaults and a flash-attention candidate. The quickstart definition

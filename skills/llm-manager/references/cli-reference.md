@@ -5,10 +5,9 @@ Check `llmmgr <command> [subcommand] --help` against the installed version.
 - Flags may appear **before or after** positional arguments; `--` ends flag
   parsing. Boolean flags never consume the next token (`--flag=false` to
   disable explicitly).
-- Read `--json` on stdout and keep stderr separate. Check for profile
-  warnings before the JSON when using `bench`. Avoid combining
-  `optimize --json` with `--save-profile` because the confirmation precedes
-  the JSON on stdout.
+- Read `--json` on stdout and keep stderr separate. With `--json`, `bench`
+  sends profile warnings to stderr and `optimize --save-profile` sends
+  the save confirmation there too.
 - Exit codes: `0` success, `1` runtime failure, `2` usage/flag error.
 - Global: `llmmgr --version` / `llmmgr version`, `llmmgr help`.
 
@@ -30,7 +29,7 @@ Environment variables consumed by `llmmgr`:
 | Variable | Purpose |
 | --- | --- |
 | `HF_TOKEN` | Hugging Face token for gated repos (name configurable via `download.token_env`) |
-| `HF_ENDPOINT` | Fallback Hugging Face Hub base URL override |
+| `HF_ENDPOINT` | HTTPS Hub mirror when `download.hf_endpoint` is empty or omitted. The public Hub is the default when both are unset. |
 | `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → env named by `router.api_key_env`, default `LLMGR_ROUTER_API_KEY`, fallback `LLMMGR_ROUTER_API_KEY` → private `credentials.toml`) |
 | `LLMMGR_CLUSTER_TOKEN` | Shared cluster token, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key file or inline key (same as `--pubkey`) |
@@ -41,7 +40,7 @@ Environment variables consumed by `llmmgr`:
 ## Top-level commands
 
 `version` · `run` · `serve` · `cluster status` · `search` · `quants` · `pull` · `import` ·
-`list` · `inspect` · `rm` · `ps` · `logs` · `bench` · `optimize` · `engine` ·
+`list` · `inspect` · `verify` · `rm` · `ps` · `logs` · `bench` · `optimize` · `engine` ·
 `catalog` · `profile` · `tui` · `help`
 
 ## Model discovery & acquisition
@@ -122,8 +121,11 @@ entries even for sets reported as `already-present`. Preview aliases with
 - `inspect <query> --json` — full report: members (role, relative_path,
   size, sha256, exists, status), parsed GGUF metadata (architecture, context
   length, quant type, layers), aliases, lease status, base dir.
+- `verify <query> --json` or `verify --all --json` — hash local files offline. Read the per-set results even on exit 1.
 - `rm <query> --yes` — remove a model set (interactive confirmation without
   `--yes`); shared files (e.g. mmproj referenced by another set) are kept.
+- `rm <query> --dry-run --json` — preview aliases, file actions and logical
+  managed bytes. Check `active` for live leases. Omit `--yes` when previewing.
 
 ## Engine management — `llmmgr engine <sub>`
 
@@ -197,6 +199,13 @@ Passing `--profile` or ANY runtime flag persists a normalized
 replaces the entry. A later profile edit requires re-adding the entry with
 the full intended settings. Send SIGHUP to the target `llmmgr serve` process
 to load changes.
+
+### `llmmgr catalog check [id] [--require route] [--json]`
+
+Check exposed local IDs using the router resolver without starting an engine.
+Use `llmmgr catalog check chat --require /v1/chat/completions --json` to
+gate a single deployment. Inspect `problem` on exit 1. An empty exposed
+catalog fails the check. Cluster peers and live readiness are separate.
 
 ### `llmmgr catalog list [--endpoints | --operations] [--json]` / `llmmgr catalog rm <id>`
 
@@ -275,7 +284,7 @@ also accept `x-api-key`. Multiple credentials are rejected.
 | `--prefix-worker-models[=false]` | On a master or mesh node, list each worker separately or restore grouping with `=false` |
 | `--replicate-on-busy[=false]` | On a master or mesh node, start another copy when a shared model runs out of parallel slots |
 | `--idle-ttl` | Unload idle engines after (config `router.idle_ttl_seconds`, else `5m`) |
-| `--load-timeout` | Wait for engine readiness or a free slot, 504 on expiry (default `3m`) |
+| `--load-timeout` | Wait for engine readiness or a free slot, 504 on expiry (default `7m`) |
 | `--startup-timeout` | Startup readiness bound (managed default `max(5m, --load-timeout)`). See external timeout rules in `router-api.md`. |
 | `--orphan-load-grace` | Keep an in-flight cold load alive for retries after its last waiter leaves (default `30s`; `<0` disables) |
 | `--min-residency` | Minimum time a resident engine stays before a switch (default `10s`) |

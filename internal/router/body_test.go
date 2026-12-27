@@ -251,3 +251,63 @@ func (r *slowReader) Read(p []byte) (int, error) {
 	r.read += n
 	return n, nil
 }
+
+func TestBodyLimiterRejectsTruncatedRequests(t *testing.T) {
+	for _, body := range []string{"", `{"model":"abc"}`} {
+		bl := NewBodyLimiter(64, 64)
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		r.ContentLength = 64
+		got, release, err := bl.Read(r)
+		if err != io.ErrUnexpectedEOF || got != nil || release != nil || bl.Reserved() != 0 {
+			t.Fatalf("truncated %q: body=%q err=%v reserved=%d", body, got, err, bl.Reserved())
+		}
+	}
+}
+
+func TestExtractModelCompatibilityAndEdgeCases(t *testing.T) {
+	t.Parallel()
+	// Duplicate top-level "model" must classify as ErrModelMissing (missing_model),
+	// not errInvalidFields (invalid_body).
+	if _, err := extractModel([]byte(`{"model":"a","model":"b"}`)); err != ErrModelMissing {
+		t.Fatalf("duplicate model err = %v, want ErrModelMissing", err)
+	}
+	// Duplicate unrelated nested/top-level fields remain accepted like encoding/json.
+	if m, err := extractModel([]byte(`{"model":"ok","meta":{"x":1,"x":2},"k":1,"k":2}`)); err != nil || m.id != "ok" {
+		t.Fatalf("duplicate unrelated fields: got (%+v, %v), want ok", m, err)
+	}
+	// Escaped unpaired UTF-16 surrogate in unrelated field remains accepted.
+	if m, err := extractModel([]byte(`{"model":"ok","text":"\ud800"}`)); err != nil || m.id != "ok" {
+		t.Fatalf("escaped unpaired surrogate: got (%+v, %v), want ok", m, err)
+	}
+	// Raw invalid UTF-8 bytes must still be rejected as errInvalidFields.
+	if _, err := extractModel([]byte("{\"model\":\"ok\",\"text\":\"\xff\"}")); err != errInvalidFields {
+		t.Fatalf("raw invalid UTF-8 err = %v, want errInvalidFields", err)
+	}
+}
+
+func TestStreamOutcomeCompatibilityAndCROnly(t *testing.T) {
+	t.Parallel()
+	// Duplicate unrelated keys alongside an error field must still flag failure.
+	var s streamOutcome
+	s.observe([]byte("data: {\"x\":1,\"x\":2,\"error\":{\"message\":\"boom\"}}\n\n"))
+	if !s.failed {
+		t.Fatal("streamOutcome missed error payload with duplicate keys")
+	}
+	// Escaped unpaired surrogate alongside an error field must still flag failure.
+	var s2 streamOutcome
+	s2.observe([]byte("data: {\"text\":\"\\ud800\",\"error\":{\"message\":\"boom\"}}\n\n"))
+	if !s2.failed {
+		t.Fatal("streamOutcome missed error payload with escaped surrogate")
+	}
+	// CR-only SSE stream must stay linear and detect error events cleanly.
+	var crBuf bytes.Buffer
+	for range 2000 {
+		crBuf.WriteString("data: {\"ok\":true}\r\r")
+	}
+	crBuf.WriteString("data: {\"type\":\"response.failed\"}\r\r")
+	var s3 streamOutcome
+	s3.observe(crBuf.Bytes())
+	if !s3.failed {
+		t.Fatal("streamOutcome missed error in CR-only stream")
+	}
+}

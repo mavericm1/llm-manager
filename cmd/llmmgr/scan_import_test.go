@@ -4,15 +4,30 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	workloads "github.com/mavericm1/llm-manager/internal/app"
+	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestImportErrorExplainsDiskShortfall(t *testing.T) {
+	err := fmt.Errorf("copy shard: %w", &download.DiskSpaceError{Path: "/data/models", Required: 4 << 30, Available: 3 << 30})
+	msg := importErrorMessage(err)
+	for _, fragment := range []string{"/data/models", "1.00 GiB more", "4.00 GiB required", "3.00 GiB available", "--symlink"} {
+		if !strings.Contains(msg, fragment) {
+			t.Fatalf("missing %q in %q", fragment, msg)
+		}
+	}
+	if got := importErrorMessage(os.ErrNotExist); got != os.ErrNotExist.Error() {
+		t.Fatalf("unrelated error changed: %q", got)
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Synthetic GGUF builder (test-local; the CLI tests own their fixtures).
@@ -450,5 +465,47 @@ func TestSingleImportCatalog(t *testing.T) {
 	models := mustModelManager(t, app)
 	if _, lerr := models.Lookup(t.Context(), workloads.CatalogModelRef(m)); lerr != nil {
 		t.Errorf("Lookup(%q): %v", workloads.CatalogModelRef(m), lerr)
+	}
+}
+
+func TestScanImportCatalogFailureDoesNotDoubleCount(t *testing.T) {
+	app := newTestApp(t)
+	dir := writeScanTestTree(t)
+
+	// Corrupt downloadableModels.json so catalog registration fails after
+	// each model set is imported into modelInventory.json.
+	catPath := app.Paths.DownloadableModelsPath()
+	if err := os.MkdirAll(filepath.Dir(catPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catPath, []byte("{invalid-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, run := range []string{"first", "second"} {
+		app.Stdout = &safeBuffer{}
+		app.Stderr = &safeBuffer{}
+		code := dispatchCLI(app, "import", "--scan", "--catalog", "--json", dir)
+		if code != 1 {
+			t.Fatalf("%s run exit = %d, want 1; stdout=%s stderr=%s", run, code, app.Stdout.(*safeBuffer).String(), app.Stderr.(*safeBuffer).String())
+		}
+		var report struct {
+			Imported       int                `json:"imported"`
+			AlreadyPresent int                `json:"already_present"`
+			Failed         int                `json:"failed"`
+			Results        []scanImportResult `json:"results"`
+		}
+		if err := json.Unmarshal([]byte(app.Stdout.(*safeBuffer).String()), &report); err != nil {
+			t.Fatalf("%s run decode json: %v (raw=%s)", run, err, app.Stdout.(*safeBuffer).String())
+		}
+		if report.Imported != 0 || report.AlreadyPresent != 0 || report.Failed != 2 || len(report.Results) != 2 {
+			t.Fatalf("%s run counts = imported:%d already_present:%d failed:%d results:%d, want 0/0/2/2",
+				run, report.Imported, report.AlreadyPresent, report.Failed, len(report.Results))
+		}
+		for _, r := range report.Results {
+			if r.Status != "failed" || !strings.Contains(r.Error, "catalog registration failed") {
+				t.Errorf("%s run result = %+v, want failed catalog registration", run, r)
+			}
+		}
 	}
 }

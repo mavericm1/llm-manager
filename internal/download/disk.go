@@ -25,8 +25,8 @@ type DiskSpaceError struct {
 }
 
 func (e *DiskSpaceError) Error() string {
-	return fmt.Sprintf("download: %s: %s: need %d bytes, only %d available on the filesystem holding %s",
-		ErrInsufficientDiskSpace.Error(), e.Path, e.Required, e.Available, e.Path)
+	return fmt.Sprintf("insufficient disk space on %q (need %d bytes, %d available, short by %d bytes)",
+		e.Path, e.Required, e.Available, e.Required-e.Available)
 }
 
 // Unwrap reports ErrInsufficientDiskSpace so errors.Is matches.

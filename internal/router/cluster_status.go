@@ -49,7 +49,8 @@ func (rt *Router) ClusterStatus() *ClusterStatus {
 	if c == nil {
 		return nil
 	}
-	local := rt.localState(rt.catalog.List())
+	entries := rt.catalog.List()
+	local := rt.localState(entries)
 	c.mu.Lock()
 	now := time.Now()
 	c.expireLocked(now)
@@ -65,6 +66,7 @@ func (rt *Router) ClusterStatus() *ClusterStatus {
 		snap.Registered = registered
 	}
 	ids := map[string]bool{}
+	local.addUnavailableIDs(ids, entries)
 	add := func(address string, n nodeState, age int) {
 		snap.Nodes = append(snap.Nodes, ClusterNode{Address: address, AgeSeconds: age, Occupied: n.Occupied, MaxLoaded: n.MaxLoaded, Active: n.Busy - n.Queued, Queued: n.Queued})
 		for id := range n.Models {
@@ -93,10 +95,18 @@ func (rt *Router) ClusterStatus() *ClusterStatus {
 			}
 		}
 		if len(m.Providers) == 0 {
-			// The ID was advertised, but no single digest can be selected.
-			m.Status = StatusConflict
+			// Local failures have no providers. An incompatible peer offer
+			// makes the identity conflict visible to the operator.
+			if expected, known := local.expected[id]; known {
+				e := &entries[expected.index]
+				m.Status = StatusFailed
+				if !e.Provisioned {
+					m.Status = rt.sched.statusFor(*e)
+				}
+			}
 			for addr, p := range peers {
 				if _, ok := p.state.Models[id]; ok {
+					m.Status = StatusConflict
 					m.Conflicts = append(m.Conflicts, strings.TrimPrefix(addr, "http://"))
 				}
 			}

@@ -97,7 +97,7 @@ func (p PullProgress) OverallPhase() PullPhase {
 	return p.Phase
 }
 
-// withSetProgress is called after metadata probes. pullPlanned serializes
+// withSetProgress is called after metadata probes. pullRevision serializes
 // callbacks from parallel workers. Each file reports an absolute offset,
 // including any resumed prefix, so replace its previous contribution.
 func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) func(PullProgress) {
@@ -120,6 +120,11 @@ func withSetProgress(members []aliases.PlannedMember, emit func(PullProgress)) f
 			offsets[p.RelativePath] = offset
 		}
 		p.SetBytesTransferred = held
+		// Cross-repository reuse verifies a whole set without individual
+		// downloads. Its completion still accounts for every member.
+		if p.Phase == PullPhaseComplete && p.RelativePath == "" && p.MembersDone == len(members) && total > 0 {
+			p.SetBytesTransferred = total
+		}
 		p.SetTotalBytes = total
 		emit(p)
 	}
@@ -454,8 +459,19 @@ func (m *Manager) probeMissingMetadata(ctx context.Context, input string, plan *
 	return firstErr
 }
 
-// pullPlanned runs transaction steps 3–6 under the per-model flock.
-func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.MemberPlan, dests []string, emit func(PullProgress), label string) (store.ModelSet, error) {
+// Each verified member keeps the file identity observed at verification.
+// Reused files participate in the publication check but never in cleanup.
+type pullMemberState struct {
+	sha256     string
+	size       int64
+	verified   os.FileInfo
+	downloaded bool
+}
+
+// pullRevision runs transaction steps 3–6 under the per-model flock.
+// A different owner is a candidate only. pullPlanned verifies it after
+// both locks have been released.
+func (m *Manager) pullRevision(ctx context.Context, input string, plan aliases.MemberPlan, dests []string, emit func(PullProgress), label string) (store.ModelSet, error) {
 	// Step 1 (cont.): acquire the per-model flock; released on EVERY exit
 	// path. It serializes Pull/Remove mutations of shared members.
 	lock, err := acquireModelLock(ctx, m.paths.LocksDir(), ModelLockKey(plan.Org, plan.Repo, plan.ResolvedCommit))
@@ -464,18 +480,27 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 	}
 	defer lock.Unlock()
 
+	// Recheck directory identities under the lock after metadata probes.
+	base, err := managedDirectory(m.paths.ModelsDir(), filepath.Join(plan.Org, plan.Repo, plan.ResolvedCommit))
+	if err != nil {
+		return store.ModelSet{}, err
+	}
+	for i, mem := range plan.Members {
+		dest, err := managedMemberPath(base, mem.RelativePath)
+		if err != nil {
+			return store.ModelSet{}, err
+		}
+		if dest != dests[i] {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: destination changed for %q", input, mem.RelativePath)
+		}
+	}
 	total := len(plan.Members)
 
 	// Step 3: check existing files on disk — idempotent re-pull AND
 	// recovery after an interrupted pull. Valid members are kept (no
 	// download); corrupt/mismatched members are removed and queued for
 	// download.
-	type memberState struct {
-		sha256 string
-		size   int64
-		reuse  bool
-	}
-	states := make([]memberState, total)
+	states := make(map[string]pullMemberState, total)
 	done := 0
 	var missing []int
 	var missingBytes int64
@@ -490,7 +515,7 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 				}
 				if size == mem.ExpectedSize && sha == mem.ExpectedSHA256 {
 					// Existing file matches the expected identity: keep it.
-					states[i] = memberState{sha256: sha, size: size, reuse: true}
+					states[mem.RelativePath] = pullMemberState{sha256: sha, size: size, verified: fi}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseReused,
@@ -507,7 +532,7 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 					// the file when its size matches; the recorded SHA-256
 					// is recomputed here and structured files are revalidated
 					// in step 5 before publication.
-					states[i] = memberState{sha256: sha, size: size, reuse: true}
+					states[mem.RelativePath] = pullMemberState{sha256: sha, size: size, verified: fi}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseReused,
@@ -541,7 +566,7 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		missing = append(missing, i)
 		if mem.ExpectedSize > 0 {
 			rem := mem.ExpectedSize
-			if pfi, perr := os.Stat(dest + ".partial"); perr == nil && pfi.Size() > 0 && pfi.Size() < rem {
+			if pfi, perr := os.Lstat(dest + ".partial"); perr == nil && pfi.Mode().IsRegular() && pfi.Size() > 0 && pfi.Size() <= rem {
 				rem -= pfi.Size()
 			}
 			missingBytes += rem
@@ -631,7 +656,9 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 						return
 					}
 					mu.Lock()
-					states[i] = memberState{sha256: res.SHA256, size: res.Size}
+					states[mem.RelativePath] = pullMemberState{
+						sha256: res.SHA256, size: res.Size, verified: res.PromotedFile, downloaded: true,
+					}
 					done++
 					emit(PullProgress{
 						Phase:            PullPhaseComplete,
@@ -698,17 +725,18 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 	// Step 6: build the canonical member records, compute the set digest
 	// with 1A ComputeSetDigest (never re-derived) and commit atomically.
 	members := make([]store.FileMember, 0, total)
-	for i, mem := range plan.Members {
+	for _, mem := range plan.Members {
 		// Optional downloads can be shared by many quants. Adding one must
 		// not change the catalog identity or pass it to an engine as weights.
 		if mem.Role == aliases.RoleCompanion {
 			continue
 		}
+		state := states[mem.RelativePath]
 		members = append(members, store.FileMember{
 			Role:         mem.Role,
 			RelativePath: mem.RelativePath,
-			Size:         states[i].size,
-			SHA256:       states[i].sha256,
+			Size:         state.size,
+			SHA256:       state.sha256,
 		})
 	}
 	setDigest, derr := store.ComputeSetDigest(members)
@@ -734,16 +762,36 @@ func (m *Manager) pullPlanned(ctx context.Context, input string, plan aliases.Me
 		LastUsedAt:     now,
 	}
 
+	publication, err := m.lockPublication(ctx, setDigest)
+	if err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: lock publication: %w", input, err)
+	}
+	defer publication.Unlock()
+
 	// Short store transactions only: read, then commit (or no-op when the
 	// identical set is already published — idempotent re-pull).
 	doc, rerr := m.stores.ModelInventory().Read(ctx)
 	if rerr != nil {
 		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: read inventory: %w", input, rerr)
 	}
-	if existing, ok := doc.Sets[setDigest]; ok {
+	existing, published := doc.Sets[setDigest]
+	if published && existing.BaseDir != set.BaseDir {
+		if err := m.discardDuplicate(ctx, set, states); err != nil {
+			return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: clean up duplicate: %w", input, err)
+		}
 		return existing, nil
 	}
-	emit(PullProgress{Phase: PullPhaseCommitting, MembersDone: done, MembersTotal: total})
+	if !published {
+		emit(PullProgress{Phase: PullPhaseCommitting, MembersDone: done, MembersTotal: total})
+	}
+	// Recheck after parsing, lock waits and progress callbacks, including
+	// repairs of a set already owned by this revision.
+	if err := m.checkPullFiles(ctx, set, states); err != nil {
+		return store.ModelSet{}, fmt.Errorf("modelstore: pull %q: %w", input, err)
+	}
+	if published {
+		return existing, nil
+	}
 	if uerr := m.stores.ModelInventory().Update(ctx, func(d *store.ModelInventoryDoc) error {
 		d.Sets[setDigest] = set
 		return nil
@@ -763,12 +811,33 @@ func (m *Manager) reusePinnedSet(ctx context.Context, input string, opts PullOpt
 	if !ok || err != nil {
 		return store.ModelSet{}, false, err
 	}
+	// A pull or removal may have completed while waiting. Only trust a
+	// fresh lookup under the same pinned repository and revision lock.
+	lock, err := m.LockModel(ctx, match.Org, match.Repo, match.Revision)
+	if err != nil {
+		return store.ModelSet{}, false, err
+	}
+	defer lock.Unlock()
+	match, ok, err = m.findPinnedSet(ctx, input, opts)
+	if !ok || err != nil {
+		return store.ModelSet{}, false, err
+	}
 	absBase, berr := m.baseDirFor(match)
 	if berr != nil {
-		return store.ModelSet{}, false, nil
+		return store.ModelSet{}, false, berr
 	}
 	for _, mem := range match.Members {
-		sha, size, herr := hashFile(filepath.Join(absBase, mem.RelativePath))
+		path, fi, err := statManagedFile(absBase, mem.RelativePath)
+		if errors.Is(err, config.ErrPathEscape) {
+			return store.ModelSet{}, false, err
+		}
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != mem.Size {
+			return store.ModelSet{}, false, nil
+		}
+		sha, size, herr := hashFileCtx(ctx, path)
+		if ctx.Err() != nil {
+			return store.ModelSet{}, false, ctx.Err()
+		}
 		if herr != nil || sha != mem.SHA256 || size != mem.Size {
 			return store.ModelSet{}, false, nil
 		}

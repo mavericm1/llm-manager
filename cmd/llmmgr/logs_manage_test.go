@@ -20,7 +20,9 @@ func TestLogsCLIHelpAndBackwardsCompat(t *testing.T) {
 		{[]string{"logs", "-h"}, []string{"llmmgr logs", "prune", "rm"}},
 		{[]string{"logs", "help"}, []string{"llmmgr logs", "prune", "rm"}},
 		{[]string{"logs", "prune", "--help"}, []string{"llmmgr logs prune", "--dry-run"}},
+		{[]string{"logs", "prune", "--dry-run", "--help"}, []string{"llmmgr logs prune", "--dry-run"}},
 		{[]string{"logs", "rm", "--help"}, []string{"llmmgr logs rm", "--force"}},
+		{[]string{"logs", "rm", "example", "--force", "-h"}, []string{"llmmgr logs rm", "--force"}},
 	}
 	for _, tc := range helpCases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -30,10 +32,24 @@ func TestLogsCLIHelpAndBackwardsCompat(t *testing.T) {
 					strings.Join(tc.args, " "), code, app.Stderr.(*safeBuffer).String())
 			}
 			out := app.Stdout.(*safeBuffer).String()
+			if errOut := app.Stderr.(*safeBuffer).String(); errOut != "" {
+				t.Errorf("unexpected stderr on help: %q", errOut)
+			}
 			for _, want := range tc.contains {
 				if !strings.Contains(out, want) {
 					t.Errorf("stdout missing %q:\n%s", want, out)
 				}
+			}
+		})
+	}
+
+	for _, subcommand := range []string{"prune", "rm", "remove", "delete"} {
+		t.Run(subcommand+" invalid flag after help", func(t *testing.T) {
+			app := newTestApp(t)
+			code := dispatchCLI(app, "logs", subcommand, "-h", "--bogus")
+			out, errOut := app.Stdout.(*safeBuffer).String(), app.Stderr.(*safeBuffer).String()
+			if code != 2 || out != "" || !strings.Contains(errOut, "bogus") || strings.Count(errOut, "usage: llmmgr logs ") != 1 {
+				t.Errorf("exit %d stdout %q stderr %q", code, out, errOut)
 			}
 		})
 	}

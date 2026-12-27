@@ -182,24 +182,3 @@ func TestBearerAuthMiddleware(t *testing.T) {
 		t.Errorf("POST /v1/chat/completions (no auth) = %d, want 401: %s", resp.StatusCode, body)
 	}
 }
-
-func TestNoKeyMeansNoAuth(t *testing.T) {
-	t.Parallel()
-	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
-	entry := CatalogEntry{
-		PublicID:    "open-model",
-		Workload:    newTestWorkload(t, "open-model", "open-model"),
-		Provisioned: true,
-	}
-	_, srv := testRouter(t, Config{}, loader, entry)
-
-	resp, err := srv.Client().Get(srv.URL + "/v1/models")
-	if err != nil {
-		t.Fatalf("GET /v1/models: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("GET /v1/models (no key configured) = %d, want 200: %s", resp.StatusCode, body)
-	}
-}

@@ -52,6 +52,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -120,13 +121,13 @@ func (a *Adapter) Capabilities(engine adapters.EngineRef) adapters.Capabilities 
 			adapters.EndpointImagesGenerations,
 			adapters.EndpointImagesEdits,
 		},
-		SupportsVision:            false, // no vision projector concept
-		SupportsEmbeddings:        false, // no /v1/embeddings route
-		SupportsFlashAttention:    true,  // --flash-attn on|off|auto
-		SupportsKVCacheQuant:      false, // no KV cache concept
-		SupportsStreaming:         false, // no SSE streaming on image endpoints
-		SupportsGPULayers:         false, // no layer-count offload flag
-		SupportsImageGeneration:   true,  // POST /v1/images/generations
+		SupportsVision:          false, // no vision projector concept
+		SupportsEmbeddings:      false, // no /v1/embeddings route
+		SupportsFlashAttention:  true,  // --flash-attn on|off|auto
+		SupportsKVCacheQuant:    false, // no KV cache concept
+		SupportsStreaming:       false, // no SSE streaming on image endpoints
+		SupportsGPULayers:       false, // no layer-count offload flag
+		SupportsImageGeneration: true,  // POST /v1/images/generations
 	}
 	if engine.Backend != "" {
 		caps.Backends = []string{engine.Backend}
@@ -202,6 +203,14 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	}
 
 	o := &w.Options
+	// sd-server otherwise embeds the generation program, including local
+	// model paths, in PNG text, JPEG comments and WebP XMP. Disable it at
+	// the encoder so both image endpoints can still stream the original bytes.
+	const disableMetadata = "--disable-image-metadata"
+	// An operator-supplied --engine-bin may predate this flag.
+	if w.Engine.Origin != adapters.OriginExternal && !slices.Contains(o.ExtraArgs, disableMetadata) {
+		args = append(args, disableMetadata)
+	}
 	if o.Threads > 0 {
 		args = append(args, "--threads", strconv.Itoa(o.Threads))
 	}

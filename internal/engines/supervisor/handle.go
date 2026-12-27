@@ -92,7 +92,20 @@ func (h *Handle) Stop(ctx context.Context) error {
 	switch h.state {
 	case adapters.StateStopped, adapters.StateCrashed:
 		h.mu.Unlock()
-		return nil // idempotent on an exited instance
+		// Finalize transitions state before removing the lease and closing
+		// logs; wait for reapDone so Stop/ShutdownAll only return once
+		// teardown has finished (still idempotent when already closed).
+		select {
+		case <-h.reapDone:
+			return nil
+		default:
+		}
+		select {
+		case <-h.reapDone:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("supervisor: stop instance %q: finalizing exit: %w", h.instanceID, ctx.Err())
+		}
 	case adapters.StateStopping:
 		h.mu.Unlock()
 		// A shutdown is already in progress: wait for its completion.
@@ -119,11 +132,15 @@ func (h *Handle) Stop(ctx context.Context) error {
 		Message:    "shutdown requested: SIGTERM to process group",
 	})
 
-	// terminateProcessGroup blocks until the group is reaped (and the
-	// handle's reapDone closes after lease release); it runs in the
-	// background so Stop can honor ctx cancellation meanwhile.
+	// terminateProcessGroup waits on child.reaped (closed as soon as
+	// cmd.Wait reaps h.pid) rather than reapDone so lease-cleanup or fsync
+	// latency after reap can never trigger SIGKILL on a recycled PGID.
+	reaped := h.reapDone
+	if h.child != nil && h.child.reaped != nil {
+		reaped = h.child.reaped
+	}
 	go func() {
-		terminateProcessGroup(h.pid, h.grace, h.reapDone)
+		terminateProcessGroup(h.pid, h.grace, reaped)
 	}()
 	select {
 	case <-h.reapDone:

@@ -240,13 +240,9 @@ func TestApplyNixOSCompatFullPatchOnNixOS(t *testing.T) {
 	// Patch a WRITABLE COPY of a real system ELF. The copy keeps the
 	// basename "env": NixOS coreutils is a multicall binary that
 	// dispatches on argv[0], so only the name "env" still runs.
-	original := filepath.Join(t.TempDir(), "env-original")
 	data, err := os.ReadFile(systemBinary)
 	if err != nil {
 		t.Fatalf("read %s: %v", systemBinary, err)
-	}
-	if err := os.WriteFile(original, data, 0o755); err != nil {
-		t.Fatal(err)
 	}
 	execPath := filepath.Join(t.TempDir(), "env")
 	if err := os.WriteFile(execPath, data, 0o755); err != nil {

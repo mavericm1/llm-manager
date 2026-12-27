@@ -27,20 +27,56 @@ package installer
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 )
+
+const extractBufSize = 256 << 10
+
+var (
+	extractCopyBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, extractBufSize)
+			return &b
+		},
+	}
+	extractReaderPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReaderSize(nil, extractBufSize)
+		},
+	}
+)
+
+// writerOnly and readerOnly hide *os.File's io.ReaderFrom / io.WriterTo so
+// io.CopyBuffer actually uses the supplied 256 KiB pooled buffer when the
+// opposite endpoint is a non-file stream (tar/zip reader or sha256.Hash).
+type (
+	writerOnly struct{ io.Writer }
+	readerOnly struct{ io.Reader }
+)
+
+func getBufferedReader(r io.Reader) (*bufio.Reader, func()) {
+	br := extractReaderPool.Get().(*bufio.Reader)
+	br.Reset(r)
+	return br, func() {
+		br.Reset(nil)
+		extractReaderPool.Put(br)
+	}
+}
 
 // Archive formats supported by the registry (registry-schema.md §4.4).
 // "tar.xz" is in the registry vocabulary but is NOT an installable format
@@ -154,14 +190,20 @@ func Extract(ctx context.Context, format, archivePath, destDir, rawTargetName st
 			return fmt.Errorf("installer: open %s: %w", archivePath, err)
 		}
 		defer func() { _ = f.Close() }()
-		return extractTar(ctx, tar.NewReader(f), destDir, limits)
+		br, releaseBR := getBufferedReader(f)
+		defer releaseBR()
+		return extractTar(ctx, tar.NewReader(br), destDir, limits)
 	case FormatTarZst:
 		f, err := os.Open(archivePath)
 		if err != nil {
 			return fmt.Errorf("installer: open %s: %w", archivePath, err)
 		}
 		defer func() { _ = f.Close() }()
-		zr, err := zstd.NewReader(f)
+		br, releaseBR := getBufferedReader(f)
+		defer releaseBR()
+		// Single-goroutine decoder avoids allocating GOMAXPROCS decode windows
+		// while releasing the window immediately on Close (no pool retention).
+		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			return fmt.Errorf("installer: zstd reader for %s: %w", archivePath, err)
 		}
@@ -173,7 +215,9 @@ func Extract(ctx context.Context, format, archivePath, destDir, rawTargetName st
 			return fmt.Errorf("installer: open %s: %w", archivePath, err)
 		}
 		defer func() { _ = f.Close() }()
-		gz, err := gzip.NewReader(f)
+		br, releaseBR := getBufferedReader(f)
+		defer releaseBR()
+		gz, err := gzip.NewReader(br)
 		if err != nil {
 			return fmt.Errorf("installer: gzip reader for %s: %w", archivePath, err)
 		}
@@ -198,6 +242,9 @@ func extractTar(ctx context.Context, tr *tar.Reader, destDir string, limits Extr
 		hdr, err := tr.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if limits.AllowInRootSymlinks {
+					return verifyExtractedSymlinks(destDir)
+				}
 				return nil
 			}
 			return fmt.Errorf("installer: read tar header: %w", err)
@@ -322,6 +369,9 @@ func extractZip(ctx context.Context, archivePath, destDir string, limits Extract
 		}
 		st.count++
 	}
+	if limits.AllowInRootSymlinks {
+		return verifyExtractedSymlinks(destDir)
+	}
 	return nil
 }
 
@@ -374,10 +424,13 @@ type extractState struct {
 }
 
 // validateTarget validates one entry name and resolves it to an absolute
-// path inside destDir, rejecting duplicates.
+// path inside destDir, rejecting symlink parent traversal and duplicates.
 func (s *extractState) validateTarget(name string) (string, error) {
 	rel, err := validateEntryPath(name)
 	if err != nil {
+		return "", err
+	}
+	if err := ensureNoSymlinkParents(s.destDir, rel, name); err != nil {
 		return "", err
 	}
 	target, err := config.EnsureWithinRoot(s.destDir, filepath.Join(s.destDir, rel))
@@ -401,7 +454,7 @@ func (s *extractState) validateTarget(name string) (string, error) {
 // hard rejection everywhere). Non-directory entries with this shape are
 // unaffected here and stay rejected by validateEntryPath.
 func isRootDirectoryEntry(name string) bool {
-	if name == "" {
+	if name == "" || strings.Contains(name, "..") {
 		return false
 	}
 	return filepath.Clean(name) == "."
@@ -424,15 +477,18 @@ func validateEntryPath(name string) (string, error) {
 	if filepath.IsAbs(name) || strings.HasPrefix(name, "/") {
 		return "", fmt.Errorf("%w: entry %q is an absolute path", ErrUnsafeEntry, name)
 	}
-	// Clean first, but reject any traversal component explicitly: Clean
-	// alone would silently collapse "a/../b" into "b".
-	cleaned := filepath.Clean(name)
-	for _, seg := range strings.Split(cleaned, string(os.PathSeparator)) {
+	// Reject traversal components before Clean: filepath.Clean alone
+	// silently collapses "a/../b" into "b".
+	for seg := range strings.SplitSeq(name, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("%w: entry %q contains traversal", ErrUnsafeEntry, name)
 		}
 	}
-	for _, seg := range strings.Split(cleaned, string(os.PathSeparator)) {
+	cleaned := filepath.Clean(name)
+	for seg := range strings.SplitSeq(cleaned, string(os.PathSeparator)) {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: entry %q contains traversal", ErrUnsafeEntry, name)
+		}
 		if seg == "" || seg == "." {
 			continue // trailing separators and "./" prefixes are harmless
 		}
@@ -486,7 +542,9 @@ func (s *extractState) writeFile(name string, r io.Reader, declaredSize int64) e
 		return fmt.Errorf("installer: create %s: %w", target, err)
 	}
 	defer func() { _ = dst.Close() }()
-	n, err := io.Copy(dst, io.LimitReader(r, bound+1))
+	bufp := extractCopyBufPool.Get().(*[]byte)
+	n, err := io.CopyBuffer(writerOnly{dst}, io.LimitReader(r, bound+1), *bufp)
+	extractCopyBufPool.Put(bufp)
 	if err != nil {
 		_ = dst.Close()
 		_ = os.Remove(target)
@@ -504,10 +562,9 @@ func (s *extractState) writeFile(name string, r io.Reader, declaredSize int64) e
 // writeSymlink creates one validated symlink inside destDir. It is only
 // reachable when ExtractLimits.AllowInRootSymlinks is set (the callers
 // gate on it). The link target must be a non-empty RELATIVE name without
-// NUL bytes or backslashes, and filepath.Clean(join(dir(link), target))
-// must resolve strictly inside destDir — the destination root itself is
-// not a valid target, and anything escaping the root is rejected through
-// both the lexical Clean check and config.EnsureWithinRoot.
+// NUL bytes or backslashes, and resolving linkname step-by-step from the
+// symlink's parent must remain strictly inside destDir (never leaving
+// destDir at any intermediate step or targeting destDir itself).
 func (s *extractState) writeSymlink(name, linkname string) error {
 	if linkname == "" {
 		return fmt.Errorf("%w: symlink %q has an empty link target", ErrUnsafeEntry, name)
@@ -533,6 +590,17 @@ func (s *extractState) writeSymlink(name, linkname string) error {
 	if _, err := config.EnsureWithinRoot(s.destDir, resolved); err != nil {
 		return fmt.Errorf("%w: symlink %q target %q escapes the destination root: %w", ErrUnsafeEntry, name, linkname, err)
 	}
+	realRoot, err := canonicalRoot(s.destDir)
+	if err != nil {
+		return err
+	}
+	relLinkDir, err := filepath.Rel(cleanDest, filepath.Dir(target))
+	if err != nil {
+		return fmt.Errorf("%w: symlink %q escapes destination root: %w", ErrUnsafeEntry, name, err)
+	}
+	if err := verifySymlinkTarget(realRoot, filepath.Join(realRoot, relLinkDir), linkname, name); err != nil {
+		return err
+	}
 	// Standalone CPython archives may start with a link and omit parent entries.
 	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return fmt.Errorf("installer: create symlink parent: %w", err)
@@ -541,4 +609,179 @@ func (s *extractState) writeSymlink(name, linkname string) error {
 		return fmt.Errorf("installer: create symlink %s: %w", target, err)
 	}
 	return nil
+}
+
+// ensureNoSymlinkParents rejects any entry whose existing parent directories
+// inside destDir traverse a symlink (or non-directory). Combined with
+// O_NOFOLLOW on file creation, this guarantees every clean relative path
+// addresses a unique physical location inside destDir.
+func ensureNoSymlinkParents(destDir, rel, entryName string) error {
+	parent := filepath.Dir(rel)
+	if parent == "." || parent == "" {
+		return nil
+	}
+	cur := filepath.Clean(destDir)
+	for seg := range strings.SplitSeq(parent, string(os.PathSeparator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("installer: inspect parent %q of %q: %w", cur, entryName, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: entry %q traverses symlink parent %q", ErrUnsafeEntry, entryName, seg)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%w: entry %q parent %q is not a directory", ErrUnsafeEntry, entryName, seg)
+		}
+	}
+	return nil
+}
+
+func canonicalRoot(root string) (string, error) {
+	cleanRoot := filepath.Clean(root)
+	realRoot, err := filepath.EvalSymlinks(cleanRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cleanRoot, nil
+		}
+		return "", fmt.Errorf("installer: resolve root %q: %w", cleanRoot, err)
+	}
+	return realRoot, nil
+}
+
+func isWithinRoot(root, candidate string) bool {
+	return candidate == root || strings.HasPrefix(candidate, root+string(os.PathSeparator))
+}
+
+// verifyExtractedSymlinks walks root without following symlinks and ensures
+// every symlink resolves strictly inside root (catching reverse-order symlink
+// chains and post-flattening escapes).
+func verifyExtractedSymlinks(root string) error {
+	realRoot, err := canonicalRoot(root)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(realRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		linkname, err := os.Readlink(path)
+		if err != nil {
+			return fmt.Errorf("installer: read symlink %q: %w", path, err)
+		}
+		rel, err := filepath.Rel(realRoot, path)
+		if err != nil {
+			rel = path
+		}
+		return verifySymlinkTarget(realRoot, filepath.Dir(path), linkname, rel)
+	})
+}
+
+// verifySymlinkTarget walks linkname component-by-component starting from
+// linkDir under realRoot, expanding existing symlinks up to maxSymlinkHops
+// and rejecting any intermediate or final escape outside realRoot.
+func verifySymlinkTarget(realRoot, linkDir, linkname, label string) error {
+	if linkname == "" {
+		return fmt.Errorf("%w: symlink %q has an empty link target", ErrUnsafeEntry, label)
+	}
+	if strings.Contains(linkname, "\x00") {
+		return fmt.Errorf("%w: symlink %q link target contains a NUL byte", ErrUnsafeEntry, label)
+	}
+	if strings.Contains(linkname, `\`) {
+		return fmt.Errorf("%w: symlink %q link target contains a backslash", ErrUnsafeEntry, label)
+	}
+	if filepath.IsAbs(linkname) || strings.HasPrefix(linkname, "/") {
+		return fmt.Errorf("%w: symlink %q has an absolute link target %q", ErrUnsafeEntry, label, linkname)
+	}
+	cur := filepath.Clean(linkDir)
+	if !isWithinRoot(realRoot, cur) {
+		return fmt.Errorf("%w: symlink %q parent %q escapes destination root", ErrUnsafeEntry, label, cur)
+	}
+	const maxSymlinkHops = 40
+	parts := strings.Split(linkname, "/")
+	hops := 0
+	for len(parts) > 0 {
+		seg := parts[0]
+		parts = parts[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if cur == realRoot {
+				return fmt.Errorf("%w: symlink %q target %q escapes the destination root", ErrUnsafeEntry, label, linkname)
+			}
+			cur = filepath.Dir(cur)
+			if !isWithinRoot(realRoot, cur) {
+				return fmt.Errorf("%w: symlink %q target %q escapes the destination root", ErrUnsafeEntry, label, linkname)
+			}
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		info, err := os.Lstat(next)
+		if errors.Is(err, os.ErrNotExist) {
+			cur = next
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("installer: inspect symlink target %q of %q: %w", next, label, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return fmt.Errorf("%w: symlink %q exceeds maximum link depth", ErrUnsafeEntry, label)
+			}
+			sub, err := os.Readlink(next)
+			if err != nil {
+				return fmt.Errorf("installer: read chained symlink %q: %w", next, err)
+			}
+			if sub == "" || strings.Contains(sub, "\x00") || strings.Contains(sub, `\`) || filepath.IsAbs(sub) || strings.HasPrefix(sub, "/") {
+				return fmt.Errorf("%w: symlink %q chains through unsafe target %q", ErrUnsafeEntry, label, sub)
+			}
+			expanded := strings.Split(sub, "/")
+			parts = append(expanded, parts...)
+			continue
+		}
+		cur = next
+	}
+	if cur == realRoot || !isWithinRoot(realRoot, cur) {
+		return fmt.Errorf("%w: symlink %q targets or escapes the destination root", ErrUnsafeEntry, label)
+	}
+	return nil
+}
+
+// ensureRegularExecutable validates that relExecPath inside root is a regular
+// file (not a symlink or directory, and with no symlink parents) before making
+// it executable.
+func ensureRegularExecutable(root, relExecPath string) (string, error) {
+	rel, err := validateEntryPath(relExecPath)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureNoSymlinkParents(root, rel, relExecPath); err != nil {
+		return "", err
+	}
+	execPath, err := config.EnsureWithinRoot(root, filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return "", fmt.Errorf("%w: executable %q escapes root: %w", ErrUnsafeEntry, relExecPath, err)
+	}
+	info, err := os.Lstat(execPath)
+	if err != nil {
+		return "", fmt.Errorf("installer: stat executable %s: %w", execPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: extracted executable %q is not a regular file (mode %s)", ErrUnsafeEntry, relExecPath, info.Mode())
+	}
+	if err := os.Chmod(execPath, 0o755); err != nil {
+		return "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
+	}
+	return execPath, nil
 }

@@ -313,7 +313,7 @@ func (in *Installer) reuseInstalledDigest(ctx context.Context, digest string, ac
 	if !ok {
 		return store.EngineInstall{}, false, nil
 	}
-	if err := verifyInstalledExecutable(existing); err != nil {
+	if err := in.verifyExisting(ctx, existing); err != nil {
 		return store.EngineInstall{}, false, fmt.Errorf("installer: existing install %s failed verification: %w", digest, err)
 	}
 	if !activate {
@@ -468,7 +468,7 @@ func (in *Installer) idempotentHit(ctx context.Context, artifact store.RegistryA
 	}
 	// The install is already recorded: verify the on-disk executable
 	// still matches the signed digest before reusing it.
-	if err := verifyInstalledExecutable(existing); err != nil {
+	if err := in.verifyExisting(ctx, existing); err != nil {
 		return nil, fmt.Errorf("installer: existing install %s failed verification: %w", artifact.SHA256, err)
 	}
 	if !opts.Activate {
@@ -542,10 +542,10 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
-	execPath := filepath.Join(extractRoot, filepath.FromSlash(artifact.ExecutablePath))
-	if err := os.Chmod(execPath, 0o755); err != nil {
+	execPath, err := ensureRegularExecutable(extractRoot, artifact.ExecutablePath)
+	if err != nil {
 		_ = os.RemoveAll(staged)
-		return "", "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
+		return "", "", err
 	}
 	got, err := hashFileSHA256(execPath)
 	if err != nil {
@@ -589,6 +589,12 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 			return "", "", err
 		}
 		execSHA = compatRec.PatchedExecutableSHA256
+	}
+	// An explicit empty list distinguishes a new standalone install from
+	// an older package of the same archive with unknown companion inputs.
+	if err := writeRegistryCompanions(staged, artifact, execSHA); err != nil {
+		_ = os.RemoveAll(staged)
+		return "", "", err
 	}
 	return staged, execSHA, nil
 }
@@ -652,6 +658,11 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 		}
 		entries = inner
 		base = wrapper
+		if limits.AllowInRootSymlinks {
+			if verr := verifyExtractedSymlinks(base); verr != nil {
+				return fmt.Errorf("installer: companion %d (%s) after flattening: %w", index, comp.SHA256, verr)
+			}
+		}
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return fmt.Errorf("installer: create companion destination %s: %w", destDir, err)
@@ -666,6 +677,11 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 		}
 	}
 	_ = os.RemoveAll(tmp)
+	if limits.AllowInRootSymlinks {
+		if verr := verifyExtractedSymlinks(staged); verr != nil {
+			return fmt.Errorf("installer: companion %d (%s) symlink verification: %w", index, comp.SHA256, verr)
+		}
+	}
 	return nil
 }
 
@@ -787,6 +803,32 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 // the private runtime. Only the pinned direct vLLM recipe qualifies.
 var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available for this recipe")
 
+// RuntimeFiles returns the paths checked by the installer, without reading
+// their contents. Resolve them again before reusing file identities. A moved
+// parent directory can change containment without changing a single child.
+func RuntimeFiles(install store.EngineInstall) ([]string, error) {
+	if install.Linkage == store.LinkageManagedPython {
+		return vllmRuntimeFiles(install.InstallDir, install.Backend)
+	}
+	path, err := installedExecutablePath(install)
+	if err != nil {
+		return nil, err
+	}
+	return []string{path}, nil
+}
+
+func installedExecutablePath(install store.EngineInstall) (string, error) {
+	rel, err := install.RelativeExecutablePath()
+	if err != nil {
+		return "", err
+	}
+	path, err := withinRoot(install.InstallDir, filepath.Join(install.InstallDir, rel))
+	if err != nil {
+		return "", fmt.Errorf("%w: executable path of %s: %w", ErrNotInstalled, install.Digest, err)
+	}
+	return path, nil
+}
+
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
 // The executable path is resolved through the install record's
@@ -805,13 +847,9 @@ func verifyInstalledExecutable(install store.EngineInstall) error {
 			return fmt.Errorf("%w: vllm runtime", ErrExecutableDigestMismatch)
 		}
 	}
-	rel, err := install.RelativeExecutablePath()
+	execPath, err := installedExecutablePath(install)
 	if err != nil {
 		return err
-	}
-	execPath, err := withinRoot(install.InstallDir, filepath.Join(install.InstallDir, rel))
-	if err != nil {
-		return fmt.Errorf("%w: executable path of %s: %w", ErrNotInstalled, install.Digest, err)
 	}
 	fi, err := os.Stat(execPath)
 	if err != nil {

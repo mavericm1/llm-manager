@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,6 +134,15 @@ func TestCapabilities(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestBuildCmdGGUF(t *testing.T) {
+	// Poison the parent environment with loader overrides, secrets, and PATH
+	// so the assertions below genuinely verify that BuildCmd strips them.
+	t.Setenv("HOME", "/home/tester")
+	t.Setenv("TMPDIR", "/tmp/tester")
+	t.Setenv("LD_PRELOAD", "/evil/preload.so")
+	t.Setenv("LD_LIBRARY_PATH", "/evil/libs")
+	t.Setenv("HF_TOKEN", "hf_super_secret_token")
+	t.Setenv("PATH", "/evil/bin:/usr/bin")
+
 	a := NewAdapter(nil)
 	w := testWorkload()
 	w.Options = adapters.RuntimeOptions{Threads: 4}
@@ -163,10 +173,20 @@ func TestBuildCmdGGUF(t *testing.T) {
 	if hasArg(spec.Args, "--model") {
 		t.Errorf("argv must not use --model for a GGUF primary: %v", spec.Args)
 	}
-	// Sanitized environment: no inherited junk.
+	// Sanitized environment: HOME/TMPDIR passthrough only; poisoned loader
+	// overrides, secrets, and PATH must be stripped.
+	if !slices.Contains(spec.Env, "HOME=/home/tester") {
+		t.Errorf("sanitized env missing HOME passthrough: %v", spec.Env)
+	}
+	if !slices.Contains(spec.Env, "TMPDIR=/tmp/tester") {
+		t.Errorf("sanitized env missing TMPDIR passthrough: %v", spec.Env)
+	}
 	for _, e := range spec.Env {
 		if strings.HasPrefix(e, "LD_") || strings.HasPrefix(e, "HF_TOKEN") || strings.HasPrefix(e, "PATH=") {
 			t.Errorf("sanitized env leaked %q", e)
+		}
+		if strings.Contains(e, "super_secret") || strings.Contains(e, "/evil/") {
+			t.Errorf("sanitized env leaked poisoned value %q", e)
 		}
 	}
 }
@@ -433,6 +453,43 @@ func TestBuildCmdInvalidInputs(t *testing.T) {
 	}
 }
 
+func TestBuildCmdDisablesImageMetadata(t *testing.T) {
+	for _, w := range []adapters.Workload{testWorkload(), safetensorsWorkload()} {
+		for _, extra := range [][]string{nil, {"--disable-image-metadata", "--offload-to-cpu"}} {
+			w.Options.ExtraArgs = extra
+			spec, err := NewAdapter(nil).BuildCmd(w, "127.0.0.1", 12345)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, arg := range spec.Args {
+				if arg == "--disable-image-metadata" {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Errorf("%s: want exactly one --disable-image-metadata, got %v", w.ModelSet.Format, spec.Args)
+			}
+		}
+	}
+}
+
+func TestExternalImageMetadataIsOperatorControlled(t *testing.T) {
+	w := testWorkload()
+	w.Engine.Name, w.Engine.Origin, w.Engine.Linkage = "external", adapters.OriginExternal, adapters.LinkageExternal
+	const flag = "--disable-image-metadata"
+	for _, extra := range [][]string{nil, {flag}} {
+		w.Options.ExtraArgs = extra
+		spec, err := NewAdapter(nil).BuildCmd(w, "127.0.0.1", 12345)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(strings.Join(spec.Args, " "), flag); got != len(extra) {
+			t.Errorf("extra_args=%v: unexpected metadata setting in %v", extra, spec.Args)
+		}
+	}
+}
+
 func TestBuildCmdExtraArgsAppendedLast(t *testing.T) {
 	a := NewAdapter(nil)
 	w := testWorkload()
@@ -444,27 +501,6 @@ func TestBuildCmdExtraArgsAppendedLast(t *testing.T) {
 	n := len(spec.Args)
 	if spec.Args[n-1] != "--offload-to-cpu" {
 		t.Errorf("extra args must be appended last, got %v", spec.Args)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Sanitized environment.
-// ---------------------------------------------------------------------------
-
-func TestSanitizedEnv(t *testing.T) {
-	t.Setenv("HOME", "/root")
-	t.Setenv("TMPDIR", "/tmp/llmmgr")
-	t.Setenv("HF_TOKEN", "secret")
-	t.Setenv("LD_PRELOAD", "/evil.so")
-
-	env := adapters.SanitizedEnv()
-	if !hasEnv(env, "HOME=/root") || !hasEnv(env, "TMPDIR=/tmp/llmmgr") {
-		t.Errorf("env missing HOME/TMPDIR passthrough: %v", env)
-	}
-	for _, e := range env {
-		if strings.HasPrefix(e, "HF_TOKEN") || strings.HasPrefix(e, "LD_") {
-			t.Errorf("sanitized env leaked %q", e)
-		}
 	}
 }
 
@@ -638,15 +674,6 @@ func TestTranslateModelID(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Helpers.
 // ---------------------------------------------------------------------------
-
-func hasEnv(env []string, want string) bool {
-	for _, e := range env {
-		if e == want {
-			return true
-		}
-	}
-	return false
-}
 
 func hasArg(args []string, want string) bool {
 	for _, a := range args {

@@ -30,7 +30,7 @@
       # Go control-plane binary (workstream 1A): one statically built,
       # CGO_ENABLED=0 binary via buildGoModule, verified fully-static by
       # verify-elf at postInstall time (AGENTGUIDE.md §2).
-      llmmgrVersion = "0.6.2";
+      llmmgrVersion = "0.6.3";
 
       # Narrow filesets so docs/CI/Docker/Python edits do not invalidate the
       # Go binary derivation (and Go edits do not re-run contract checks).
@@ -71,6 +71,7 @@
             ./testdata
             ./registry/keys
             ./docs/cli.md
+            ./docs/embeddings.md
             ./docs/model-management.md
             (fs.fileFilter (file: file.hasExt "toml") ./recipes)
           ];
@@ -168,7 +169,11 @@
               vulkan-tools # vulkaninfo for engine compatibility checks
               nix.verifyElf
             ];
-            shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            # Match the release binary in ordinary development. Race tests
+            # explicitly enable CGO for the test process only.
+            shellHook = ''
+              export CGO_ENABLED="''${CGO_ENABLED:-0}"
+            '' + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export NIX_GCC_LIB="''${NIX_GCC_LIB:-${pkgs.stdenv.cc.cc.lib}/lib}"
               export NIX_GLIBC_LIB="''${NIX_GLIBC_LIB:-${pkgs.glibc}/lib}"
               export NIX_VULKAN_LIB="''${NIX_VULKAN_LIB:-${pkgs.vulkan-loader}/lib}"

@@ -100,6 +100,55 @@ func TestExternalLeaseResolvesModelAndEngineNames(t *testing.T) {
 	if inst.EngineLabel != "llamAmpere/cuda12" {
 		t.Errorf("EngineLabel = %q, want %q", inst.EngineLabel, "llamAmpere/cuda12")
 	}
+
+	m := newTestModel(t, TabModels)
+	m.models.loaded = true
+	m.models.sets = []store.ModelSet{
+		{SetDigest: modelDigest, Org: "demo", Repo: "one"},
+		{SetDigest: engineDigest, Org: "demo", Repo: "two"},
+	}
+	m.Update(instancesMsg{instances: instances})
+	if view := m.viewModels(); !strings.Contains(view, "loaded demo/one") || strings.Contains(view, "loaded demo/two") {
+		t.Errorf("wrong inventory residency for external lease:\n%s", view)
+	}
+
+	// Reattaching replaces the external row with the direct run. The lease
+	// still identifies the exact set, even when the displayed name differs.
+	rt.detachedRuns["session"] = DetachedSession{ID: "session", InstanceID: inst.InstanceID, ModelLabel: "other-label"}
+	instances = rt.ListInstances(ctx)
+	if len(instances) != 1 || instances[0].Source != "tui-run" {
+		t.Fatalf("expected one direct run, got %+v", instances)
+	}
+	m.Update(instancesMsg{instances: instances})
+	if view := m.viewModels(); !strings.Contains(view, "loaded demo/one") {
+		t.Errorf("missing direct run in inventory:\n%s", view)
+	}
+	if err := svc.stores.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		doc.Leases[0].State = "starting"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(instancesMsg{instances: rt.ListInstances(ctx)})
+	if len(m.readyDirectRuns()) != 0 {
+		t.Error("non-ready detached lease appeared in cluster ready models")
+	}
+	if view := m.viewModels(); strings.Contains(view, "loaded demo/one") {
+		t.Errorf("stale inventory residency:\n%s", view)
+	}
+}
+
+func TestManualRefreshClearsExitedRuns(t *testing.T) {
+	for _, tab := range []Tab{TabDashboard, TabModels} {
+		m := newTestModel(t, tab)
+		m.dash.cluster = tab == TabDashboard
+		m.instances = []InstanceInfo{{Source: "tui-run", State: "ready", ModelSetDigest: "exited"}}
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyF5})
+		drainTUICmds(t, m, cmd)
+		if len(m.instances) != 0 {
+			t.Errorf("tab %v kept an exited run after F5", tab)
+		}
+	}
 }
 
 // TestDashboardInstanceDetailsRendersAndClampsHeight verifies the Instance

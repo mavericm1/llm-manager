@@ -12,6 +12,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 func TestCatalogValidationAndListing(t *testing.T) {
@@ -398,22 +399,148 @@ func TestUnprovisionedEntryIs503(t *testing.T) {
 	}
 }
 
-func TestIncompatibleWeightsClientGuidance(t *testing.T) {
+func TestModelMismatchClientGuidance(t *testing.T) {
 	t.Parallel()
-	for _, class := range []adapters.ErrorClass{adapters.ErrClassIncompatibleWeights, adapters.ErrClassInsufficientMemory} {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := CatalogEntry{
+		PublicID:       "incompatible",
+		Workload:       newTestWorkload(t, "incompatible", "incompatible"),
+		ModelMismatch:  true,
+		ProvisionError: "incompatible /private/path/to/worker",
+	}
+	_, srv := testRouter(t, Config{}, loader, entry)
+	res := postJSON(t, srv, "/v1/chat/completions", chatBody("incompatible", false))
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	msg := decodeError(t, body).Error.Message
+	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(msg, "catalog check incompatible") ||
+		strings.Contains(msg, "/private") || strings.Contains(msg, "pull") || loader.startCount() != 0 {
+		t.Fatalf("unexpected mismatch response: %d %s", res.StatusCode, body)
+	}
+}
+
+func TestEngineStartClientGuidance(t *testing.T) {
+	t.Parallel()
+	for class, hint := range map[adapters.ErrorClass]string{
+		adapters.ErrClassIncompatibleWeights: "compatible GGUF model",
+		adapters.ErrClassInsufficientMemory:  "ran out of memory",
+		adapters.ErrClassUnknown:             "consult the manager logs",
+	} {
 		t.Run(string(class), func(t *testing.T) {
 			const private = "/private/path/to/worker"
 			boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: class, Summary: private}, StderrTail: private}
 			loader, _ := newRecordingLoader(t, fake.LoaderConfig{StartErr: boom})
-			w := newTestWorkload(t, "model", "model")
-			w.Engine.Name = "llama.cpp"
-			_, srv := testRouter(t, Config{}, loader, CatalogEntry{PublicID: "model", Workload: w, Capabilities: fake.DefaultCapabilities(), Provisioned: true})
-			res := postJSON(t, srv, "/v1/chat/completions", chatBody("model", false))
-			body, _ := io.ReadAll(res.Body)
-			_ = res.Body.Close()
-			if res.StatusCode != 503 || strings.Contains(string(body), private) || strings.Contains(string(body), "compatible GGUF model") != (class == adapters.ErrClassIncompatibleWeights) {
-				t.Errorf("unexpected %d: %s", res.StatusCode, body)
+			entry := nativeEntry(t, "model", Messages)
+			entry.Workload.Engine.Name = "llama.cpp"
+			_, srv := testRouter(t, Config{}, loader, entry)
+			for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+				res := postJSON(t, srv, path, chatBody("model", false))
+				body, _ := io.ReadAll(res.Body)
+				_ = res.Body.Close()
+				if res.StatusCode != http.StatusServiceUnavailable || strings.Contains(string(body), private) || !strings.Contains(string(body), hint) {
+					t.Errorf("%s: unexpected %d: %s", path, res.StatusCode, body)
+				}
+				if path == "/v1/chat/completions" {
+					if code := decodeError(t, body).Error.Code; code == nil || *code != "engine_start_failed" {
+						t.Errorf("unexpected error code: %s", body)
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestMemoryErrorOffloadHint(t *testing.T) {
+	t.Parallel()
+	all, few, cpu := -1, 8, 0
+	for _, tc := range []struct {
+		engine string
+		layers *int
+		want   bool
+	}{
+		{"llama.cpp", &all, true},
+		{"llama.cpp", &few, true},
+		{"llama.cpp", &cpu, false},
+		{"llama.cpp", nil, false},
+		{"other", &all, false},
+	} {
+		entry := nativeEntry(t, "model", Messages)
+		entry.Workload.Engine.Name = tc.engine
+		entry.Workload.Options.GPULayers = tc.layers
+		boom := &supervisor.StartError{Classified: adapters.ClassifiedError{Class: adapters.ErrClassInsufficientMemory}}
+		w := httptest.NewRecorder()
+		inferenceRoutes[0].writeAcquireError(w, entry, boom)
+		message := decodeError(t, w.Body.Bytes()).Error.Message
+		if strings.Contains(message, "gpu-layers") != tc.want || !strings.Contains(message, "ran out of memory") {
+			t.Errorf("%s: want offload hint %v, got %q", tc.engine, tc.want, message)
+		}
+	}
+}
+
+func TestCatalogClusterDigestIsolatesMemberMutations(t *testing.T) {
+	t.Parallel()
+	w := newTestWorkload(t, "model", "model")
+	w.ModelSet.Format = "gguf"
+	w.ModelSet.Members = []store.FileMember{
+		{Role: "weights", RelativePath: "model.gguf", Size: 1024, SHA256: strings.Repeat("a", 64)},
+	}
+	entry := CatalogEntry{PublicID: "model", Workload: w, Provisioned: true}
+	cat, err := NewCatalog(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origDigest := cat.clusterDigestFor(entry)
+	if origDigest != clusterDigest(entry.Workload) {
+		t.Fatalf("initial digest mismatch: got %q want %q", origDigest, clusterDigest(entry.Workload))
+	}
+
+	// Mutating the original slice passed to NewCatalog must not corrupt the snapshot.
+	entry.Workload.ModelSet.Members[0].SHA256 = strings.Repeat("b", 64)
+	if got := cat.clusterDigestFor(entry); got != clusterDigest(entry.Workload) || got == origDigest {
+		t.Fatalf("stale digest after original input mutation: got %q want %q", got, clusterDigest(entry.Workload))
+	}
+	gotEntry, ok := cat.Get("model")
+	if !ok {
+		t.Fatal("missing catalog entry")
+	}
+	if got := cat.clusterDigestFor(gotEntry); got != origDigest {
+		t.Fatalf("catalog snapshot mutated by original input: got %q want %q", got, origDigest)
+	}
+
+	// Mutating the slice returned from Get must still recompute the updated digest.
+	gotEntry.Workload.ModelSet.Members[0].SHA256 = strings.Repeat("c", 64)
+	wantMutated := clusterDigest(gotEntry.Workload)
+	if got := cat.clusterDigestFor(gotEntry); got != wantMutated || got == origDigest {
+		t.Fatalf("stale digest after Get mutation: got %q want %q", got, wantMutated)
+	}
+}
+
+func TestCatalogVerificationSnapshotIsolation(t *testing.T) {
+	t.Parallel()
+	a, z := pendingEntry(t, "a"), pendingEntry(t, "z")
+	cat, err := NewCatalog(z, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := cat.snap.Load()
+	ready := provisionedEntry(t, "a")
+	ready.Workload.ModelSet.SetDigest = strings.Repeat("d", 64)
+	next := cat.completeVerification(initial, 0, ready)
+	if next == nil || next.verifyingCount != 1 || next.provisionedCount != 1 {
+		t.Fatal("first verification did not publish its own counters")
+	}
+	if !initial.ordered[0].entry.Verifying || initial.verifyingCount != 2 || next.ordered[1] != initial.ordered[1] {
+		t.Fatal("verification mutated the previous snapshot or rebuilt an unchanged record")
+	}
+	got, ok := cat.Get("a")
+	if !ok || !got.Provisioned || cat.clusterDigestFor(got) != clusterDigest(ready.Workload) ||
+		cat.clusterDigestFor(a) != clusterDigest(a.Workload) || !cat.List()[1].Verifying {
+		t.Fatal("lookup, listing and digest disagree after partial verification")
+	}
+	if err := cat.Replace(provisionedEntry(t, "z")); err != nil {
+		t.Fatal(err)
+	}
+	if cat.completeVerification(next, 1, provisionedEntry(t, "z")) != nil || len(cat.List()) != 1 {
+		t.Fatal("stale publication undid a concurrent replacement")
 	}
 }

@@ -45,6 +45,12 @@ func AcquireFileLock(ctx context.Context, path string, exclusive bool) (*os.File
 	if exclusive {
 		how = syscall.LOCK_EX
 	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 		if err == nil {
@@ -54,11 +60,16 @@ func AcquireFileLock(ctx context.Context, path string, exclusive bool) (*os.File
 			_ = f.Close()
 			return nil, fmt.Errorf("store: flock %s: %w", path, err)
 		}
+		if timer == nil {
+			timer = time.NewTimer(lockRetryInterval)
+		} else {
+			timer.Reset(lockRetryInterval)
+		}
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
 			return nil, fmt.Errorf("store: acquire lock %s: %w", path, ctx.Err())
-		case <-time.After(lockRetryInterval):
+		case <-timer.C:
 		}
 	}
 }

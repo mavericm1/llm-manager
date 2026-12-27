@@ -31,8 +31,6 @@ import hashlib
 import json
 import os
 import shutil
-import stat
-import subprocess
 import sys
 import tempfile
 import time
@@ -44,9 +42,6 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gates  # noqa: E402
-
-FAKE_SHA = hashlib.sha256(b"fake-executable-bytes").hexdigest()
-
 
 def _write_json(path: Path, doc: dict) -> None:
     path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")

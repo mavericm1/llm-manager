@@ -13,8 +13,6 @@ import (
 	"time"
 
 	internalapp "github.com/mavericm1/llm-manager/internal/app"
-	"github.com/mavericm1/llm-manager/internal/config"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 )
@@ -23,16 +21,54 @@ import (
 // Router server control.
 // ---------------------------------------------------------------------------
 
+var errServerTransition = errors.New("tui: the router server is already starting or stopping")
+
+func (r *RuntimeManager) beginServerTransitionLocked(state string) {
+	r.serverGeneration++
+	r.serverTransition = make(chan struct{})
+	r.serverTransitionState = state
+}
+
+func (r *RuntimeManager) endServerTransition() {
+	r.mu.Lock()
+	close(r.serverTransition)
+	r.serverTransition = nil
+	r.serverTransitionState = ""
+	r.mu.Unlock()
+}
+
+// Forget all session-specific state together, including metrics observed
+// by a previous detached child. The caller owns any remaining shutdown work.
+func (r *RuntimeManager) clearServerLocked() {
+	r.srv, r.rt, r.serverSup, r.ln = nil, nil, nil, nil
+	r.stopWorker = nil
+	r.serverRunning = false
+	r.serverAuthEnabled = false
+	r.serverAPIKey = ""
+	r.startedAt = time.Time{}
+	r.provisionedCount, r.catalogCount = 0, 0
+	r.detachedServer = nil
+	r.detachedMetrics = router.MetricsSnapshot{}
+	r.metricsUnavailable, r.clusterKnown = false, false
+	r.lastLoadFailures = 0
+}
+
 // StartServer validates the bind policy, builds the strict no-download
 // serve catalog, creates the router and starts the HTTP server. It never
 // logs or displays the API key.
 func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) error {
 	r.mu.Lock()
+	if r.serverTransition != nil {
+		r.mu.Unlock()
+		return errServerTransition
+	}
 	if r.serverRunning {
 		r.mu.Unlock()
 		return errors.New("tui: the router server is already running")
 	}
+	r.beginServerTransitionLocked("starting")
 	r.mu.Unlock()
+	defer r.endServerTransition()
 
 	cfg := r.svc.GetConfig()
 	bindHost, bindPort := splitBind(cfg.Router.Bind)
@@ -116,31 +152,27 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	// Refresh external-engines.toml once into a single immutable snapshot so
 	// catalog construction and the supervisor adapter registry never diverge
 	// (invalid configs warn non-fatally and keep the last valid snapshot).
-	extSnap, extErr := r.svc.ReloadExternalEnginesSnapshot()
+	extSnap, extErr := r.svc.readExternalEngines()
 	if extErr != nil {
 		r.svc.warn("warning: external-engines.toml: %v", extErr)
 	}
 
 	// Catalog: strict, no-download resolution of every configured entry against
 	// the single validated external-engines snapshot.
-	entries, err := r.buildServeEntriesWithExternal(ctx, extSnap)
+	plan, err := r.svc.workloadsWithExternal(&extSnap).PrepareServeCatalog(ctx)
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
 	}
+	entries := plan.Entries
 	catalog, err := router.NewCatalog(entries...)
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
 	}
 
-	effectiveStartupTimeout := resolvedOpts.StartupTimeout
+	effectiveStartupTimeout := internalapp.ServeStartupTimeout(resolvedOpts.LoadTimeout, resolvedOpts.StartupTimeout)
 	explicitStartupTimeout := resolvedOpts.StartupTimeout > 0
-	if resolvedOpts.LoadTimeout > 0 && (effectiveStartupTimeout == 0 || resolvedOpts.LoadTimeout > effectiveStartupTimeout) {
-		if resolvedOpts.LoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
-			effectiveStartupTimeout = resolvedOpts.LoadTimeout
-		}
-	}
 	extReg := r.svc.AdapterRegistryForExternal(extSnap)
 	var sup *supervisor.Supervisor
 	if effectiveStartupTimeout > 0 {
@@ -148,26 +180,14 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		if explicitStartupTimeout {
 			supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(effectiveStartupTimeout))
 		}
-		sup, err = supervisor.NewSupervisor(supervisor.Config{
-			Paths:          r.svc.Paths(),
-			Store:          r.svc.Stores(),
-			Registry:       extReg,
-			StartupTimeout: effectiveStartupTimeout,
-			OnStateChange:  r.handleStateEvent,
-		}, supOpts...)
+		sup, err = r.svc.newSupervisor(extReg, effectiveStartupTimeout, r.handleStateEvent, supOpts...)
 	} else {
 		sup, err = r.supervisor()
-		if err == nil {
-			sup.UpdateRegistry(extReg)
-		}
 	}
 	if err != nil {
 		r.setLastError(err.Error())
 		return err
 	}
-	keepDigests := registerExternalCatalogAdapters(sup, entries)
-	sup.PruneDigestAdapters(keepDigests)
-
 	routerCfg := router.Config{
 		Cluster:         cluster,
 		MaxLoaded:       maxLoaded,
@@ -202,21 +222,31 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 			routerCfg.Ledger = ledger
 		}
 	}
-	rt, err := router.NewRouter(routerCfg, catalog, sup)
-	if err != nil {
-		r.setLastError(err.Error())
-		return fmt.Errorf("tui: router: %w", err)
-	}
-
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		r.setLastError(err.Error())
 		return fmt.Errorf("tui: listen %s: %w", addr, err)
 	}
+	rt, err := router.NewRouter(routerCfg, catalog, sup)
+	if err != nil {
+		_ = ln.Close()
+		r.setLastError(err.Error())
+		return fmt.Errorf("tui: router: %w", err)
+	}
 
-	prov := countProvisioned(entries)
+	if effectiveStartupTimeout <= 0 {
+		sup.UpdateRegistry(extReg)
+	}
+	keepDigests := internalapp.PinCatalogAdapters(sup, entries)
+	sup.PruneDigestAdapters(keepDigests)
+	if extErr == nil {
+		r.svc.commitExternalEngines(extSnap)
+	}
+	prov := plan.Provisioned
 	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	r.verifyPending(rt, sup, plan)
 	r.mu.Lock()
+	r.clearServerLocked()
 	r.rt = rt
 	r.serverSup = sup
 	r.srv = srv
@@ -252,27 +282,20 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		// under the lock (generation-checked, so a newer StartServer is
 		// never clobbered) — the UI must not show a phantom server.
 		r.mu.Lock()
-		deadRT := r.rt
-		var stopWorker func()
-		cleared := false
-		if r.srv == srv {
-			r.rt, r.serverSup, r.srv, r.ln = nil, nil, nil, nil
-			r.serverRunning = false
-			r.serverAuthEnabled = false
-			r.serverAPIKey = ""
-			stopWorker, r.stopWorker = r.stopWorker, nil
-			cleared = true
+		if r.srv != srv {
+			r.mu.Unlock()
+			return
 		}
+		stopWorker := r.stopWorker
+		r.clearServerLocked()
 		r.lastError = fmt.Sprintf("serve: %v", err)
 		r.mu.Unlock()
 		if stopWorker != nil {
 			stopWorker()
 		}
-		if cleared && deadRT != nil {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = deadRT.Close(closeCtx)
-			cancel()
-		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = rt.Close(closeCtx)
+		cancel()
 		r.emit(EventServer, fmt.Sprintf("server error: %v", err), "")
 	}()
 
@@ -281,25 +304,19 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 	return nil
 }
 
-// registerExternalCatalogAdapters pins each provisioned external catalog
-// entry's immutable adapter to its exact engine identity digest on sup so
-// concurrent reloads never cross-wire old and new external engine configs.
-// It returns the set of active external identity digests for pruning stale
-// digest adapters via sup.PruneDigestAdapters.
-func registerExternalCatalogAdapters(sup *supervisor.Supervisor, entries []router.CatalogEntry) map[string]struct{} {
-	keep := make(map[string]struct{})
-	for _, entry := range entries {
-		if !entry.Provisioned || entry.Adapter == nil || entry.Workload.Engine.Digest == "" {
-			continue
-		}
-		if entry.Workload.Engine.Origin == adapters.OriginExternal {
-			keep[entry.Workload.Engine.Digest] = struct{}{}
-			if sup != nil {
-				sup.RegisterDigestAdapter(entry.Workload.Engine.Digest, entry.Adapter)
-			}
-		}
+func (r *RuntimeManager) verifyPending(rt *router.Router, sup *supervisor.Supervisor, plan *internalapp.PreparedCatalog) {
+	if plan.Resolve == nil {
+		return
 	}
-	return keep
+	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
+		internalapp.PinCatalogAdapters(sup, []router.CatalogEntry{entry})
+	}, func(entry router.CatalogEntry) {
+		if !entry.Provisioned {
+			r.emitErr(EventServer, fmt.Sprintf("catalog %s: %s", entry.PublicID, entry.ProvisionError), "")
+			return
+		}
+		r.emit(EventServer, "catalog "+entry.PublicID+" provisioned", "")
+	})
 }
 
 // untrackedLedgerBackend returns the first provisioned catalog backend that
@@ -329,26 +346,6 @@ func untrackedLedgerBackend(entries []router.CatalogEntry, ledger *router.Resour
 	return ""
 }
 
-// buildServeEntries resolves the strict no-download serve catalog and
-// returns the router entries.
-func (r *RuntimeManager) buildServeEntries(ctx context.Context) ([]router.CatalogEntry, error) {
-	return r.buildServeEntriesWithExternal(ctx, r.svc.ExternalEngines())
-}
-
-// buildServeEntriesWithExternal resolves the strict no-download serve catalog
-// against a single pre-validated ExternalEnginesConfig snapshot.
-func (r *RuntimeManager) buildServeEntriesWithExternal(ctx context.Context, extCfg config.ExternalEnginesConfig) ([]router.CatalogEntry, error) {
-	rows, _, err := r.svc.BuildServeCatalogWithExternal(ctx, extCfg)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]router.CatalogEntry, 0, len(rows))
-	for _, row := range rows {
-		entries = append(entries, row.Entry)
-	}
-	return entries, nil
-}
-
 // serveBodyLimits maps the --max-body-mb option onto the router body
 // budget with the CLI's serve rule (cmd_serve.go): the per-request limit
 // is maxBodyMB MiB and the global concurrent body budget is 4× it.
@@ -358,37 +355,30 @@ func serveBodyLimits(maxBodyMB int) (perRequest, concurrent int64) {
 	return perRequest, concurrent
 }
 
-func countProvisioned(entries []router.CatalogEntry) int {
-	n := 0
-	for _, e := range entries {
-		if e.Provisioned {
-			n++
-		}
-	}
-	return n
-}
-
 // StopServer gracefully shuts down the HTTP server and closes the router
 // (bounded timeout). Direct runs are untouched.
 func (r *RuntimeManager) StopServer(ctx context.Context) error {
 	r.mu.Lock()
+	if r.serverTransition != nil {
+		r.mu.Unlock()
+		return errServerTransition
+	}
 	if !r.serverRunning {
 		r.mu.Unlock()
 		return errors.New("tui: the router server is not running")
 	}
-	srv, rt := r.srv, r.rt
-	stopWorker := r.stopWorker
-	r.stopWorker = nil
+	r.beginServerTransitionLocked("stopping")
+	srv, rt, stopWorker := r.srv, r.rt, r.stopWorker
 	detached := r.detachedServer
-	r.srv, r.rt, r.serverSup, r.ln = nil, nil, nil, nil
-	r.detachedServer = nil
-	r.detachedMetrics = router.MetricsSnapshot{}
-	r.lastLoadFailures = 0
-	r.serverRunning = false
-	r.serverAuthEnabled = false
-	r.serverAPIKey = ""
+	r.clearServerLocked()
 	r.mu.Unlock()
+	defer r.endServerTransition()
 
+	if detached != nil {
+		if err := RemoveSession(r.svc.Paths(), detached.ID); err != nil {
+			r.svc.warn("remove stopping router session: %v", err)
+		}
+	}
 	if stopWorker != nil {
 		stopWorker()
 	}
@@ -420,6 +410,13 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 // digest-pinned external adapters, and hot-swaps the catalog into the running
 // router without dropping active streams.
 func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, error) {
+	// Serialize detached signals too. Each request needs a fresh baseline
+	// and must observe its own outcome before the next signal is sent.
+	r.catalogMu.Lock()
+	defer r.catalogMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	r.mu.Lock()
 	rt := r.rt
 	sup := r.serverSup
@@ -431,38 +428,44 @@ func (r *RuntimeManager) ReloadServerCatalog(ctx context.Context) (int, int, err
 	key := r.serverAPIKey
 	r.mu.Unlock()
 	if detached != nil {
+		// The child refreshes its own prober. Let the next local display
+		// scan retry a failed probe too, retaining successful snapshots.
+		r.svc.prober.InvalidateFailedVulkan()
 		return r.reloadDetachedServer(ctx, *detached, key)
 	}
 	if rt == nil {
 		return 0, 0, errors.New("tui: the router server is not running")
 	}
-	extSnap, err := r.svc.ReloadExternalEnginesSnapshot()
+	extSnap, err := r.svc.readExternalEngines()
 	if err != nil {
+		rt.RecordCatalogReloadFailure()
 		msg := fmt.Sprintf("external-engines.toml reload failed (keeping previous valid config): %v", err)
 		r.svc.warn("warning: %s", msg)
 		r.emitErr(EventServer, msg, "")
 		return 0, 0, fmt.Errorf("tui: %s", msg)
 	}
-	entries, err := r.buildServeEntriesWithExternal(ctx, extSnap)
+	plan, err := r.svc.workloadsWithExternal(&extSnap).PrepareServeCatalog(ctx)
 	if err != nil {
+		rt.RecordCatalogReloadFailure()
 		return 0, 0, err
 	}
-	var keepDigests map[string]struct{}
-	if sup != nil {
-		keepDigests = registerExternalCatalogAdapters(sup, entries)
-		sup.UpdateRegistry(r.svc.AdapterRegistryForExternal(extSnap))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rt != rt || r.serverTransition != nil {
+		return 0, 0, errors.New("tui: server changed during catalog reload")
 	}
-	if err := rt.ReloadCatalog(entries...); err != nil {
+	if err := ctx.Err(); err != nil {
+		rt.RecordCatalogReloadFailure()
+		return 0, 0, err
+	}
+	if err := plan.Reload(rt, sup, extSnap); err != nil {
 		return 0, 0, fmt.Errorf("tui: catalog reload rejected: %w", err)
 	}
-	if sup != nil {
-		sup.PruneDigestAdapters(keepDigests)
-	}
-	prov := countProvisioned(entries)
-	r.mu.Lock()
+	r.svc.commitExternalEngines(extSnap)
+	r.verifyPending(rt, sup, plan)
+	entries, prov := plan.Entries, plan.Provisioned
 	r.provisionedCount = prov
 	r.catalogCount = len(entries)
-	r.mu.Unlock()
 	r.emit(EventServer, fmt.Sprintf("catalog reloaded: %d model(s), %d provisioned", len(entries), prov), "")
 	return len(entries), prov, nil
 }
@@ -484,11 +487,14 @@ func (r *RuntimeManager) ServerStatus() ServerStatus {
 		st.Address = r.detachedServer.Address
 		st.Metrics = r.detachedMetrics
 		st.MetricsUnavailable = r.metricsUnavailable
+		st.ClusterPending = !r.metricsUnavailable && !r.clusterKnown && st.Metrics.Cluster == nil
 	case r.ln != nil:
 		st.Address = r.ln.Addr().String()
 	}
 	if r.rt != nil {
 		st.Metrics = r.rt.MetricsSnapshot()
+		st.ProvisionedCount = st.Metrics.CatalogModelsProvisioned
+		st.TotalCatalogCount = st.Metrics.CatalogModelsTotal
 		st.Metrics.Cluster = r.rt.ClusterStatus()
 	}
 	return st
@@ -546,7 +552,7 @@ func (r *RuntimeManager) ProbeServer(ctx context.Context, path string) (string, 
 	if !running {
 		return "", errors.New("tui: the router server is not running")
 	}
-	url := "http://" + addr + path
+	url := routerEndpoint(addr) + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("tui: probe %s: %w", url, err)
@@ -560,7 +566,7 @@ func (r *RuntimeManager) ProbeServer(ctx context.Context, path string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("tui: probe %s: %w", url, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer internalapp.CloseRouterResponse(resp)
 	latency := time.Since(start).Round(time.Millisecond)
 	summary := fmt.Sprintf("HTTP %d in %s", resp.StatusCode, latency)
 	if path == "/v1/models" && resp.StatusCode == http.StatusOK {

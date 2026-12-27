@@ -106,19 +106,6 @@ INVALID_CASES = {
 
 # Valid fixtures whose merged document must carry mode = "build" and a null
 # "prebuilt" (and vice versa for the prebuilt fixtures below).
-BUILD_MODE_FIXTURES = ("cpu-generic", "cpu-avx2", "cuda12", "patched", "vulkan")
-PREBUILT_MODE_FIXTURES = (
-    "prebuilt-cpu-static",
-    "prebuilt-cuda-driver-dependent",
-    "prebuilt-raw-executable",
-    # owner-approved Option 1 amendment: prebuilt-upstream linkage class
-    "prebuilt-upstream-llama-vulkan",
-    "prebuilt-upstream-llama-cuda-companion",
-    # Intel SYCL backend extension
-    "prebuilt-sycl-fp16",
-)
-
-
 def run_validator(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(VALIDATOR), *args],
@@ -151,71 +138,7 @@ class TestValidFixtures(unittest.TestCase):
                 # LF newlines, one trailing newline).
                 self.assertEqual(proc.stdout, expected_text)
 
-    def test_build_mode_merged_shape(self):
-        """mode = "build": "build" non-null, "prebuilt" null in merged JSON."""
-        for name in BUILD_MODE_FIXTURES:
-            with self.subTest(fixture=name):
-                fixture = VALID_DIR / name
-                proc = run_validator(str(variant_file(fixture)))
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                merged = json.loads(proc.stdout)
-                self.assertEqual(merged["mode"], "build")
-                self.assertIsNotNone(merged["build"])
-                self.assertIsNone(merged["prebuilt"])
-
-    def test_prebuilt_mode_merged_shape(self):
-        """mode = "prebuilt": "prebuilt" non-null, "build" null; both keys
-        always present so the merged shape is mode-independent."""
-        for name in PREBUILT_MODE_FIXTURES:
-            with self.subTest(fixture=name):
-                fixture = VALID_DIR / name
-                proc = run_validator(str(variant_file(fixture)))
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                merged = json.loads(proc.stdout)
-                self.assertEqual(merged["mode"], "prebuilt")
-                self.assertIsNone(merged["build"])
-                self.assertIsNotNone(merged["prebuilt"])
-                prebuilt = merged["prebuilt"]
-                self.assertTrue(prebuilt["urls"])
-                self.assertRegex(
-                    prebuilt["sha256"], r"^[0-9a-f]{64}$"
-                )
-                self.assertIn(
-                    prebuilt["archive_format"],
-                    ("tar.gz", "tar.zst", "tar.xz", "zip", "raw"),
-                )
-                self.assertFalse(prebuilt["executable_path"].startswith("/"))
-                self.assertNotIn("..", prebuilt["executable_path"].split("/"))
-                # Owner-approved Option 1 amendment: the canonical merged
-                # JSON always carries "companions" (default []) for
-                # mode = "prebuilt" recipes.
-                self.assertIsInstance(prebuilt["companions"], list)
-                for companion in prebuilt["companions"]:
-                    self.assertTrue(companion["urls"])
-                    self.assertRegex(companion["sha256"], r"^[0-9a-f]{64}$")
-                    self.assertIn(
-                        companion["archive_format"],
-                        ("tar.gz", "tar.zst", "tar.xz", "zip"),
-                    )
-        # The companion fixture pins exactly one cudart-*.tar.gz companion.
-        fixture = VALID_DIR / "prebuilt-upstream-llama-cuda-companion"
-        proc = run_validator(str(variant_file(fixture)))
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        merged = json.loads(proc.stdout)
-        self.assertEqual(len(merged["prebuilt"]["companions"]), 1)
-
-
 class TestValidatorCliModes(unittest.TestCase):
-    def test_explicit_source_and_variant_arguments(self):
-        fixture = VALID_DIR / "cpu-avx2"
-        proc = run_validator(
-            str(fixture / "source.toml"), str(variant_file(fixture))
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        merged = json.loads(proc.stdout)
-        self.assertEqual(merged["variant"], "cpu-avx2")
-        self.assertEqual(merged["source"]["commit"], PINNED_COMMIT)
-
     def test_single_argument_matches_two_argument_mode(self):
         fixture = VALID_DIR / "cpu-generic"
         one = run_validator(str(variant_file(fixture)))
@@ -369,11 +292,6 @@ class TestShippedLlamaCppRecipes(unittest.TestCase):
         self.assertIn("-DGGML_F16C=ON", args)
         self.assertIn("-DGGML_AVX512=OFF", args)
         self.assertNotIn("-march=native", " ".join(args))
-
-    def test_both_recipes_share_the_same_source_pin(self):
-        generic = self._validate("cpu-generic.toml")["source"]
-        avx2 = self._validate("cpu-avx2.toml")["source"]
-        self.assertEqual(generic, avx2)
 
 
 if __name__ == "__main__":

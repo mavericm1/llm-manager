@@ -11,6 +11,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -27,7 +28,7 @@ type InstalledView struct {
 	LastKnownGood bool
 	// Pinned is true when this digest is the family's pinned digest.
 	Pinned bool
-	// Revoked is true when the archive OR executable digest is in the
+	// Revoked is true when an archive, companion or executable is in the
 	// persisted known revocations (ARCHITECTURE.md §6 step 3: revoked
 	// digests are filtered everywhere, including pinned installs).
 	Revoked bool
@@ -41,16 +42,21 @@ func (in *Installer) List(ctx context.Context) ([]InstalledView, error) {
 	if err != nil {
 		return nil, fmt.Errorf("installer: read engineInventory: %w", err)
 	}
-	var revokedSet map[string]bool
+	var revokedSet index.Revocations
 	if len(doc.Installs) > 0 {
-		revokedSet, err = in.Index.RevokedDigests(ctx)
+		revokedSet, err = in.Index.Revocations(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("installer: revocation check: %w", err)
 		}
 	}
 	views := make([]InstalledView, 0, len(doc.Installs))
 	for digest, install := range doc.Installs {
-		revoked := install.Revoked(revokedSet)
+		// Keep damaged installs visible for inspection and removal. Only
+		// an actual revocation gets the REVOKED label.
+		revoked := errors.Is(CheckInstalledInputs(ctx, install, revokedSet), ErrArtifactRevoked)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		view := InstalledView{Install: install, Revoked: revoked}
 		if ptr, ok := doc.Pointers[install.Name+"/"+install.Variant]; ok {
 			view.Active = ptr.ActiveDigest == digest
@@ -434,8 +440,45 @@ func (in *Installer) ResolveExecutable(ctx context.Context, digest string) (adap
 	}, nil
 }
 
-// verifiedInstall loads the install record for digest, verifies it is not
-// revoked (both digests) and that its on-disk executable still hashes to
+// CheckLaunchRevocations rechecks the current registry immediately before
+// spawn. A router can hold a resolved workload across registry refreshes.
+// An external binary is operator-managed, and in-memory supervisors have
+// no persistent trust state.
+func CheckLaunchRevocations(ctx context.Context, stores *store.Manager, engine adapters.EngineRef) error {
+	if stores == nil || engine.Origin == adapters.OriginExternal {
+		return nil
+	}
+	install := store.EngineInstall{
+		Digest:           engine.Digest,
+		ExecutableSHA256: engine.ExecutableSHA256,
+		Origin:           engine.Origin,
+		Linkage:          engine.Linkage,
+	}
+	revoked, err := (&index.Client{Stores: stores}).Revocations(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: revocation check: %w", err)
+	}
+	// Bootstrap dependencies and the package root are not in EngineRef.
+	inputs, _ := ProvenanceFiles(install)
+	if engine.Linkage == store.LinkageManagedPython || (len(revoked.Digests) > 0 && inputs != "") {
+		doc, err := stores.EngineInventory().Read(ctx)
+		if err != nil {
+			return fmt.Errorf("installer: read engineInventory before launch: %w", err)
+		}
+		current, ok := doc.Installs[engine.Digest]
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrNotInstalled, engine.Digest)
+		}
+		if current.ExecutableSHA256 != engine.ExecutableSHA256 || current.Origin != engine.Origin || current.Linkage != engine.Linkage {
+			return fmt.Errorf("installer: cached engine identity changed for %s", engine.Digest)
+		}
+		install = current
+	}
+	return CheckInstalledInputs(ctx, install, revoked)
+}
+
+// verifiedInstall loads the install record for digest, verifies it and
+// its inputs are not revoked and that its on-disk executable still hashes to
 // the recorded executable_sha256. It is the shared gate for Promote, Pin,
 // Rollback and ResolveExecutable.
 func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.EngineInstall, error) {
@@ -443,31 +486,27 @@ func (in *Installer) verifiedInstall(ctx context.Context, digest string) (store.
 	if err != nil {
 		return store.EngineInstall{}, fmt.Errorf("installer: read engineInventory: %w", err)
 	}
-	resolved, install, err := resolveInstalledDigest(doc, digest)
+	_, install, err := resolveInstalledDigest(doc, digest)
 	if err != nil {
 		return store.EngineInstall{}, err
 	}
-	revoked, err := in.checkRevokedPair(ctx, append([]string{resolved, install.ExecutableSHA256}, install.PythonInputSHA256...)...)
-	if err != nil {
-		return store.EngineInstall{}, err
-	}
-	if revoked {
-		return store.EngineInstall{}, fmt.Errorf("%w: %s (or its executable %s)", ErrArtifactRevoked, resolved, install.ExecutableSHA256)
-	}
-	if err := verifyInstalledExecutable(install); err != nil {
+	if err := in.verifyExisting(ctx, install); err != nil {
 		return store.EngineInstall{}, err
 	}
 	return install, nil
 }
 
-// checkRevokedPair reports whether any non-empty digest in digests is revoked,
-// reading engineList.json once.
-func (in *Installer) checkRevokedPair(ctx context.Context, digests ...string) (bool, error) {
-	err := in.checkNotRevoked(ctx, digests...)
-	if errors.Is(err, ErrArtifactRevoked) {
-		return true, nil
+// Repeated installs can reuse a package whose original companions differ
+// from the current listing. Verify the package on disk before reactivation.
+func (in *Installer) verifyExisting(ctx context.Context, install store.EngineInstall) error {
+	revoked, err := in.Index.Revocations(ctx)
+	if err != nil {
+		return fmt.Errorf("installer: revocation check: %w", err)
 	}
-	return false, err
+	if err := CheckInstalledInputs(ctx, install, revoked); err != nil {
+		return err
+	}
+	return verifyInstalledExecutable(install)
 }
 
 // withinRoot reports (cleaned) whether p lies within root, refusing any

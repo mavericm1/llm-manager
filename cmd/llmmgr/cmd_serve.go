@@ -11,12 +11,12 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -48,7 +48,7 @@ func serveCommand(app *App, args []string) int {
 	join := fs.String("join", "", "register with a cluster master URL")
 	apiKey := fs.String("api-key", "", "bearer API key (else environment, then credentials.toml)")
 	idleTTLFlag := fs.Duration("idle-ttl", 0, "unload idle engines after this duration, e.g. 30s, 5m (default: config router.idle_ttl_seconds, else 5m)")
-	loadTimeout := fs.Duration("load-timeout", 0, "bound waiting for engine readiness or a free slot per request, 504 on expiry (default: config router.load_timeout_seconds, else 3m)")
+	loadTimeout := fs.Duration("load-timeout", 0, fmt.Sprintf("bound waiting for engine readiness or a free slot per request, 504 on expiry (default: config router.load_timeout_seconds, else %dm)", router.DefaultLoadTimeout/time.Minute))
 	startupTimeout := fs.Duration("startup-timeout", 0, "bound engine startup readiness timeout (default: config router.startup_timeout_seconds, else max(5m, --load-timeout))")
 	orphanLoadGrace := fs.Duration("orphan-load-grace", 0, "keep an in-flight cold load alive for retries after its last waiter leaves (default: config router.orphan_load_grace_seconds, else 30s; <0 disables)")
 	minResidency := fs.Duration("min-residency", 0, "minimum time a resident engine stays before a switch (default: config router.min_residency_seconds, else 10s)")
@@ -62,7 +62,7 @@ func serveCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
 
@@ -154,10 +154,11 @@ func serveCommand(app *App, args []string) int {
 
 	// Catalog: strict, no-download resolution of every configured entry using
 	// the exact external engine snapshot loaded above.
-	entries, provisioned, err := app.buildServeCatalogWithExternal(ctx, &extSnap)
+	plan, err := app.prepareServeCatalog(ctx, &extSnap)
 	if err != nil {
 		return fail(app, err)
 	}
+	entries := plan.Entries
 	catalog, err := router.NewCatalog(entries...)
 	if err != nil {
 		return fail(app, err)
@@ -191,15 +192,7 @@ func serveCommand(app *App, args []string) int {
 		resolvedMaxBodyMB = *maxBodyMB
 	}
 
-	// Ensure the supervisor startup timeout is never shorter than
-	// --load-timeout: large models with auto-fit and cold disk reads must
-	// not be killed by a shorter hidden supervisor deadline.
-	effectiveStartupTimeout := resolvedStartupTimeout
-	if resolvedLoadTimeout > 0 && (effectiveStartupTimeout == 0 || resolvedLoadTimeout > effectiveStartupTimeout) {
-		if resolvedLoadTimeout > supervisor.DefaultStartupTimeout || effectiveStartupTimeout > 0 {
-			effectiveStartupTimeout = resolvedLoadTimeout
-		}
-	}
+	effectiveStartupTimeout := internalapp.ServeStartupTimeout(resolvedLoadTimeout, resolvedStartupTimeout)
 	var supOpts []supervisor.Option
 	if explicitStartup {
 		supOpts = append(supOpts, supervisor.WithExplicitStartupTimeout(effectiveStartupTimeout))
@@ -208,7 +201,7 @@ func serveCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
-	registerCatalogExternalAdapters(sup, entries)
+	internalapp.PinCatalogAdapters(sup, entries)
 
 	idleTTL := time.Duration(app.Config.Router.IdleTTLSeconds) * time.Second
 	if *idleTTLFlag > 0 {
@@ -233,8 +226,8 @@ func serveCommand(app *App, args []string) int {
 	// (router.DefaultHeadroomPercent): UsableBytes is floored to 95% of
 	// the observed capacity so serve never books 100.0% of VRAM/RAM.
 	//
-	// Backends whose VRAM cannot be queried via hwdetect (Vulkan, SYCL,
-	// ROCm without reported VRAM) have no ledger device entries (honest
+	// Backends whose VRAM cannot be queried via hwdetect (including CUDA
+	// with unreported VRAM) have no ledger device entries (honest
 	// absence, never fabricated capacity). When a provisioned catalog entry
 	// targets such a backend, fall back to slot-count scheduling with a
 	// clear warning rather than failing every inference request with 503.
@@ -263,42 +256,68 @@ func serveCommand(app *App, args []string) int {
 		return fail(app, err)
 	}
 
-	ln, err := net.Listen("tcp", addr)
+	return app.serveRouter(ctx, rt, sup, plan, routerCfg, func() (net.Listener, error) {
+		return net.Listen("tcp", addr)
+	})
+}
+
+// serveRouter owns the live router from binding through final shutdown.
+func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervisor.Supervisor,
+	plan *internalapp.PreparedCatalog, routerCfg router.Config, listen func() (net.Listener, error)) (code int) {
+	// A failed bind or Accept still owns the router's independent lifetime.
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := rt.Close(closeCtx); err != nil {
+			app.errf("llmmgr: warning: router close: %v\n", err)
+		}
+		if err := sup.ShutdownAll(closeCtx); err != nil {
+			app.errf("llmmgr: warning: engine shutdown: %v\n", err)
+		}
+		if code == 0 {
+			app.outf("llmmgr: stopped\n")
+		}
+	}()
+	cluster, key, resolvedMaxLoaded := routerCfg.Cluster, routerCfg.APIKey, routerCfg.MaxLoaded
+	ln, err := listen()
 	if err != nil {
-		return fail(app, fmt.Errorf("listen %s: %w", addr, err))
+		return fail(app, err)
 	}
 
 	// Catalog hot-reload on SIGHUP (operator workflow: edit
 	// downloadableModels.json and/or external-engines.toml, then
 	// `kill -HUP <pid>`). The reload is strictly no-download
-	// (buildServeCatalog), fully validated before the atomic swap (an invalid
+	// (prepareServeCatalog), fully validated before the atomic swap (an invalid
 	// external-engines.toml or catalog leaves the previous working catalog
 	// and external engine configuration active), and never interrupts active
 	// streams or resident slots.
 	sighupCh := make(chan os.Signal, 1)
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	defer signal.Stop(sighupCh)
-	go watchCatalogReload(app, ctx, rt, sup, sighupCh)
+	reloadCtx, stopReload := context.WithCancel(ctx)
+	var reload sync.WaitGroup
+	reload.Go(func() { watchCatalogReload(app, reloadCtx, rt, sup, sighupCh) })
 
 	if cluster.MeshPeers != "" {
-		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
+		app.outf("llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
 	} else if routerCfg.Cluster.Master {
-		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
+		app.outf("llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
 	}
-	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
-		len(entries), provisioned, ln.Addr().String())
+	app.outf("llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
+		len(plan.Entries), plan.Provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {
 		if routerCfg.Ledger != nil {
-			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
+			app.outf("llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
 		} else {
-			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, slot-count admission)\n", resolvedMaxLoaded)
+			app.outf("llmmgr: multi-model residency enabled (max-loaded %d, slot-count admission)\n", resolvedMaxLoaded)
 		}
 	}
 	if key != "" {
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: bearer API key enabled (never printed)")
+		app.outf("llmmgr: bearer API key enabled (never printed)\n")
 	} else {
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no API key configured; loopback-only bind policy applies")
+		app.outf("llmmgr: no API key configured; loopback-only bind policy applies\n")
 	}
+	app.verifyPending(rt, sup, plan)
 
 	reqBaseCtx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
@@ -313,11 +332,11 @@ func serveCommand(app *App, args []string) int {
 	if cluster.Join != "" || cluster.MeshPeers != "" {
 		stopWorker := rt.StartWorker(ctx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
 			if online && cluster.MeshPeers != "" {
-				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with all mesh peers")
+				app.errf("llmmgr: registered with all mesh peers\n")
 			} else if online {
-				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
+				app.errf("llmmgr: registered with cluster master\n")
 			} else {
-				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")
+				app.errf("llmmgr: cluster registration failed, retrying. Check token and two-way connectivity\n")
 			}
 		})
 		defer stopWorker()
@@ -350,11 +369,12 @@ func serveCommand(app *App, args []string) int {
 	select {
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fail(app, fmt.Errorf("serve: %w", err))
+			code = fail(app, fmt.Errorf("serve: %w", err))
 		}
 	case <-ctx.Done():
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: shutting down")
+		app.outf("llmmgr: shutting down\n")
 	}
+	stopReload()
 
 	// Clean shutdown: stop accepting new connections and allow active
 	// requests a brief grace window before canceling long SSE streams, then
@@ -363,21 +383,13 @@ func serveCommand(app *App, args []string) int {
 	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := srv.Shutdown(httpCtx); err != nil {
 		cancelRequests()
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: HTTP shutdown: %v\n", err)
+		app.errf("llmmgr: warning: HTTP shutdown: %v\n", err)
 	}
 	httpCancel()
 	cancelRequests()
-
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer closeCancel()
-	if err := rt.Close(closeCtx); err != nil {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: router close: %v\n", err)
-	}
-	if err := sup.ShutdownAll(closeCtx); err != nil {
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: engine shutdown: %v\n", err)
-	}
-	_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
-	return 0
+	// Prevent a late SIGHUP from publishing work during router teardown.
+	reload.Wait()
+	return code
 }
 
 // untrackedLedgerBackend returns the first provisioned catalog backend that
@@ -410,43 +422,10 @@ func untrackedLedgerBackend(entries []router.CatalogEntry, ledger *router.Resour
 	return ""
 }
 
-// registerCatalogExternalAdapters pins each provisioned external catalog
-// entry's immutable adapter instance to its exact engine identity digest on
-// sup so concurrent reloads never cross-wire old and new external configs.
-func registerCatalogExternalAdapters(sup *supervisor.Supervisor, entries []router.CatalogEntry) {
-	if sup == nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.Provisioned || e.Adapter == nil || e.Workload.Engine.Digest == "" {
-			continue
-		}
-		if external.IsExternalAdapter(e.Workload.Engine.Adapter) {
-			sup.RegisterDigestAdapter(e.Workload.Engine.Digest, e.Adapter)
-		}
-	}
-}
-
-// catalogExternalDigests returns the set of engine identity digests referenced
-// by provisioned external entries in entries, used to prune stale historical
-// digest-pinned adapters from the supervisor after a catalog swap.
-func catalogExternalDigests(entries []router.CatalogEntry) map[string]struct{} {
-	keep := make(map[string]struct{})
-	for _, e := range entries {
-		if !e.Provisioned || e.Workload.Engine.Digest == "" {
-			continue
-		}
-		if external.IsExternalAdapter(e.Workload.Engine.Adapter) {
-			keep[e.Workload.Engine.Digest] = struct{}{}
-		}
-	}
-	return keep
-}
-
 // watchCatalogReload handles the SIGHUP catalog hot-reload loop until ctx
 // is done: every SIGHUP reads and validates external-engines.toml ONCE into an
 // immutable snapshot, resolves downloadableModels.json through
-// buildServeCatalogWithExternal using that exact snapshot (strictly
+// prepareServeCatalog using that exact snapshot (strictly
 // no-download: missing model sets or engines keep their entry registered but
 // unprovisioned), registers digest-pinned external adapters and updates the
 // supervisor's adapter registry, swaps the router catalog atomically via
@@ -456,73 +435,73 @@ func catalogExternalDigests(entries []router.CatalogEntry) map[string]struct{} {
 // previous working catalog and external engine configuration active — serve
 // never crashes on a bad reload.
 func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *supervisor.Supervisor, sighupCh <-chan os.Signal) {
-	for {
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
 		case <-sighupCh:
 			snap, err := config.LoadExternalEngines(app.BasePaths().ExternalEnginesFile())
 			if err != nil {
+				rt.RecordCatalogReloadFailure()
 				app.recordExternalEnginesError(err)
-				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external-engines.toml reload failed (%v); keeping the previous catalog and external engine configuration active\n", err)
+				app.errf("llmmgr: warning: external-engines.toml reload failed (%v); keeping the previous catalog and external engine configuration active\n", err)
 				continue
 			}
-			entries, provisioned, err := app.buildServeCatalogWithExternal(ctx, &snap)
+			plan, err := app.prepareServeCatalog(ctx, &snap)
+			if ctx.Err() != nil {
+				return
+			}
 			if err != nil {
-				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
+				rt.RecordCatalogReloadFailure()
+				app.errf("llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
 				continue
 			}
-			prevSnap := app.ExternalEnginesSnapshot()
-			if sup != nil {
-				registerCatalogExternalAdapters(sup, entries)
-				sup.UpdateRegistry(internalapp.AdapterRegistryWithExternal(snap))
-			}
-			if err := rt.ReloadCatalog(entries...); err != nil {
-				if sup != nil {
-					sup.UpdateRegistry(internalapp.AdapterRegistryWithExternal(prevSnap))
-				}
-				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload rejected (%v); keeping the previous catalog active\n", err)
+			entries, provisioned := plan.Entries, plan.Provisioned
+			if err := plan.Reload(rt, sup, snap); err != nil {
+				app.errf("llmmgr: warning: catalog reload rejected (%v); keeping the previous catalog active\n", err)
 				continue
 			}
 			app.setExternalEnginesSnapshot(snap)
-			if sup != nil {
-				sup.PruneDigestAdapters(catalogExternalDigests(entries))
-			}
-			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
+			app.outf("llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
 				len(entries), provisioned)
+			app.verifyPending(rt, sup, plan)
 		}
 	}
 }
 
-// buildServeCatalog resolves every downloadableModels.json entry into a
-// router catalog entry with strict no-download resolution using the active
-// ExternalEnginesSnapshot.
-func (a *App) buildServeCatalog(ctx context.Context) ([]router.CatalogEntry, int, error) {
-	snap := a.ExternalEnginesSnapshot()
-	return a.buildServeCatalogWithExternal(ctx, &snap)
+func (a *App) prepareServeCatalog(ctx context.Context, ext *config.ExternalEnginesConfig) (*internalapp.PreparedCatalog, error) {
+	plan, err := a.workloadsWithExternal(ext).PrepareServeCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range plan.Entries {
+		a.outf("llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
+	}
+	return plan, nil
 }
 
-// buildServeCatalogWithExternal resolves every downloadableModels.json entry
-// into a router catalog entry pinned to ext (when non-nil) so external engine
-// configuration is never re-read from disk mid-catalog build.
-func (a *App) buildServeCatalogWithExternal(ctx context.Context, ext *config.ExternalEnginesConfig) ([]router.CatalogEntry, int, error) {
-	rows, provisioned, err := a.workloadsWithExternal(ext).BuildServeCatalog(ctx)
-	if err != nil {
-		return nil, 0, err
+func (a *App) verifyPending(rt *router.Router, sup *supervisor.Supervisor, plan *internalapp.PreparedCatalog) {
+	if plan.Resolve == nil {
+		return
 	}
-	entries := make([]router.CatalogEntry, 0, len(rows))
-	for _, row := range rows {
-		entries = append(entries, row.Entry)
-		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", row.Model.ID, catalogEntryStatus(row.Entry))
-	}
-	return entries, provisioned, nil
+	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
+		internalapp.PinCatalogAdapters(sup, []router.CatalogEntry{entry})
+	}, func(entry router.CatalogEntry) {
+		a.outf("llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
+	})
 }
 
 // catalogEntryStatus renders the operator-facing provisioning status of
 // one catalog entry for the serve startup log.
 func catalogEntryStatus(e router.CatalogEntry) string {
+	if e.Verifying {
+		return "temporarily unavailable (verifying imported files)"
+	}
 	if e.Provisioned {
 		return "provisioned"
+	}
+	if e.ModelMismatch {
+		return "model mismatch: " + e.ProvisionError
 	}
 	if e.ProvisionError != "" {
 		return "missing: " + e.ProvisionError

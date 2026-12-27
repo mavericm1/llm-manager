@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +17,41 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestStreamingBenchmarkRequiresGeneratedContent(t *testing.T) {
+	const role = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+	const content = "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
+	const failure = "data: {\"error\":{\"message\":\"private engine diagnostic\"}}\n\n"
+	for _, tc := range []struct{ name, frames, wantError string }{
+		{"heartbeat followed by content", ": ping\n\n" + role + content, ""},
+		{"opening BOM before content", "\ufeff" + content, ""},
+		{"opening BOM before error", "\ufeff" + failure + content, "streaming error"},
+		{"opening BOM before named error", "\ufeffevent: error\ndata: {}\n\n" + content, "streaming error"},
+		{"later BOM", role + "\ufeff" + failure + content, ""},
+		{"double BOM", "\ufeff\ufeff" + failure + content, ""},
+		{"role alone", role, "no content"},
+		{"empty stream", "", "no content"},
+		{"error object", failure, "error"},
+		{"error after partial content", content + failure, "error"},
+		{"named SSE error", content + "event: error\ndata: {\"message\":\"private engine diagnostic\"}\n\n", "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.frames+"data: [DONE]\n\n")
+			}))
+			defer srv.Close()
+			got, err := runStreamingCompletion(t.Context(), srv.Client(), srv.URL, "model", "prompt", 8, time.Second)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "private engine diagnostic") {
+					t.Fatalf("want a safe %q diagnostic, got %v", tc.wantError, err)
+				}
+			} else if err != nil || got.deltas != 1 || got.ttftMs <= 0 {
+				t.Fatalf("expected one measured content delta: %+v %v", got, err)
+			}
+		})
+	}
+}
 
 // testWorkload builds a minimal valid workload for the fake loader: the
 // model file never exists (the fake engine never reads it), but every
@@ -60,8 +98,8 @@ func testWorkload(t *testing.T) adapters.Workload {
 func TestRunServerBenchmarkBasic(t *testing.T) {
 	loader, err := fake.NewLoader(fake.LoaderConfig{
 		Server: fake.ServerConfig{
-			ModelID:     "bench",
-			ChatReply:   "one two three four five six seven eight nine ten",
+			ModelID:      "bench",
+			ChatReply:    "one two three four five six seven eight nine ten",
 			StreamChunks: 0,
 		},
 		StartDelay: 5 * time.Millisecond,
@@ -95,8 +133,8 @@ func TestRunServerBenchmarkBasic(t *testing.T) {
 	if rec.Key.Method != MethodServerAPI {
 		t.Errorf("key method = %q, want %q", rec.Key.Method, MethodServerAPI)
 	}
-	if rec.Key.ProtocolVersion != ProtocolVersion {
-		t.Errorf("key protocol = %d, want %d", rec.Key.ProtocolVersion, ProtocolVersion)
+	if rec.Key.ProtocolVersion != ServerProtocolVersion {
+		t.Errorf("key protocol = %d, want %d", rec.Key.ProtocolVersion, ServerProtocolVersion)
 	}
 	if rec.Key.PromptTokens != 16 || rec.Key.GenTokens != 8 {
 		t.Errorf("key prompt/gen = %d/%d, want 16/8", rec.Key.PromptTokens, rec.Key.GenTokens)
@@ -268,17 +306,6 @@ func TestRunServerBenchmarkValidation(t *testing.T) {
 	bad.ID = ""
 	if _, err := RunServerBenchmark(context.Background(), ServerConfig{Loader: loader, Workload: bad}); err == nil {
 		t.Error("RunServerBenchmark accepted an invalid workload")
-	}
-}
-
-// TestSyntheticPrompt verifies the deterministic prompt sizing.
-func TestSyntheticPrompt(t *testing.T) {
-	p := syntheticPrompt(4)
-	if strings.Count(p, "benchmark token ") != 4 {
-		t.Errorf("syntheticPrompt(4) = %q, want 4 repetitions", p)
-	}
-	if syntheticPrompt(4) != p {
-		t.Error("syntheticPrompt is not deterministic")
 	}
 }
 

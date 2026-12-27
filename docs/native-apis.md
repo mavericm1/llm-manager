@@ -2,7 +2,7 @@
 
 `llmmgr serve` forwards each POST to the **same path** on the local engine selected for the exact public catalog ID. The engine must implement that protocol. The router never converts requests to Chat Completions, chooses a replacement model or contacts a hosted inference service. Compatibility gives no access to proprietary models.
 
-Jump to [reranking](#rerank-text), [audio and Realtime](#audio-and-realtime),
+Jump to [embeddings](embeddings.md), [reranking](#rerank-text), [audio and Realtime](#audio-and-realtime),
 [raw completion and infill](#raw-completion-and-infill) or [WebUI images](#webui-client-examples).
 The [coverage table](evidence/endpoint-coverage.md) lists all supported and deferred routes.
 
@@ -47,7 +47,7 @@ The TUI **Infer** model picker shows native paths for models discovered on the t
 | `/v1/messages` | `anthropic_messages` | Anthropic message JSON or SSE |
 | `/v1/messages/count_tokens` | `anthropic_count_tokens` | Native token count JSON |
 
-The [version matrix](engine-native-matrix.md) distinguishes real inference from source evidence. Adding a capability tag to the catalog cannot enable a route. Unreviewed managed builds and embedding workloads do not expose these APIs.
+The [version matrix](engine-native-matrix.md) distinguishes real inference from source evidence. Adding a capability tag to the catalog cannot enable a route. Newer official llama.cpp builds with recipe revision 1 inherit the reviewed routes after b13683. Other unreviewed builds and embedding workloads do not expose these APIs.
 
 For user-managed [external engines](external-engines.md) (`external:<name>`), native routes (`responses`, `anthropic_messages`, and `anthropic_count_tokens`) are enabled solely by operator declarations under `[engines.<name>.capabilities]` in `external-engines.toml` (disabled for embeddings-only engines and entries using `--embeddings`). `llmmgr` does not probe or verify external routes — declare only the endpoints your server actually implements. When `upstream_model_id` is configured, the router rewrites the top-level `"model"` field to that ID before forwarding.
 
@@ -171,12 +171,27 @@ client = OpenAI(base_url="http://127.0.0.1:8080/v1",
                 api_key=os.environ["LLMMGR_API_KEY"], max_retries=0)
 history = [{"role": "user", "content": "Name a planet."}]
 first = client.responses.create(model="mymodel", input=history, store=False)
-history.append({"role": "assistant", "content": first.output_text})
+history.append({"type": "message", "role": "assistant", "content": first.output_text})
 history.append({"role": "user", "content": "How many moons does it have?"})
 for event in client.responses.create(model="mymodel", input=history, stream=True, store=False):
     if event.type == "response.output_text.delta":
         print(event.delta, end="", flush=True)
 ```
+
+The example keeps a text-only history. llama.cpp b13721-r1 rejects an
+assistant entry without `"type": "message"` with HTTP 400. Keep tool calls
+and results as separate items if the conversation uses tools.
+
+Two details matter with llama.cpp b13721-r1 and OpenAI Python 3.14.1.
+
+- Use `responses.create(..., stream=True)` as above to read events. The
+  higher-level `responses.stream(...)` helper tries to append to an
+  `output` list that the engine omits from `response.created`.
+- For typed token probabilities, use
+  `chat.completions.create(..., logprobs=True, top_logprobs=2)` and read
+  `choices[0].logprobs.content`. For a raw prompt, `completions.create(..., logprobs=2)`
+  returns the engine's rows in `choices[0].logprobs.model_dump()["content"]`.
+  The SDK's `tokens` and `token_logprobs` fields are empty on this build.
 
 [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) with independent [counting and generation](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/resources/messages/messages.py)
 
@@ -228,10 +243,12 @@ curl -fsS "$base/v1/audio/transcriptions" -H "Authorization: Bearer $LLMMGR_API_
   -F model=audio -F file=@sample.wav -F response_format=json
 curl -fsS "$base/v1/audio/speech" -H "Authorization: Bearer $LLMMGR_API_KEY" \
   -H 'Content-Type: application/json' --output speech.wav \
-  -d '{"model":"audio","voice":"female","input":"Hello.","response_format":"wav","stream_format":"audio"}'
+  -d '{"model":"audio","voice":"female","input":"Hello.","response_format":"wav"}'
 ```
 
-Upload one nonempty file with a plain filename up to 255 bytes. Do not send filenames containing path separators or directory references. Optional text fields are `prompt`, `language`, `response_format=json` and `stream=true|false`. The engine decodes the file. The router checks the entire form, rejects duplicate fields and preserves the original boundary and payload under its normal body limits. Speech requires a model-provided voice name and input text. The default is WAV. Explicit `pcm` uses the model's sample rate, which can differ from 24 kHz. Only `stream_format=audio` is accepted. Voice enrollment, speaker files, URL inputs, MP3 output and SSE speech are unavailable.
+Upload one nonempty file with a plain filename up to 255 bytes. Do not send filenames containing path separators or directory references. Optional text fields are `prompt`, `language`, `response_format=json` and `stream=true|false`. The engine decodes the file. The router checks the entire form, rejects duplicate fields and preserves the original boundary and payload under its normal body limits.
+
+Speech requires a model-provided voice name and input text. To save a WAV file with final RIFF and data lengths, omit `stream_format` as in the example. For live playback, `"stream_format":"audio"` lets llama.cpp start sending audio before it knows the length. Some file readers warn about the resulting unknown sizes. The router forwards the stream unchanged. Explicit `pcm` uses the model's sample rate, which can differ from 24 kHz. Voice enrollment, speaker files, URL inputs, MP3 output and SSE speech are unavailable.
 
 For a server-side Python client with `websockets` installed, use the following handshake. No browser Origin, subprotocol or first-event model selection is accepted. Authentication and the exact ID must be available before admission. The engine initiates the session, so deferring model selection until a client event would invert that order.
 
@@ -285,6 +302,12 @@ curl -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/completion" \
 curl -N -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/infill?autoload=false" \
   --json '{"model":"coder","input_prefix":"def double(x):\n    return","input_suffix":"\n","n_predict":8,"stream":true}'
 ```
+
+### Image output and sampling
+
+llmmgr starts managed `sd-server` processes with `--disable-image-metadata`. This keeps the generation program and its local file paths out of generated PNG, JPEG and WebP files. Restart existing image workers after upgrading. For an operator-supplied `--engine-bin /path/to/sd-server`, pass `--extra-arg=--disable-image-metadata` if the binary supports it. Otherwise generated files may include local paths. External image servers control their own [generation metadata](https://github.com/leejet/stable-diffusion.cpp/blob/0a45f1ec4c4dde81ac8fe1b231bed42756498649/docs/guides/generation_metadata.md#file-metadata).
+
+For an explicit step count, use the WebUI routes below when the model advertises them. The [OpenAI-style image routes in sd-server](https://github.com/leejet/stable-diffusion.cpp/blob/0a45f1ec4c4dde81ac8fe1b231bed42756498649/examples/server/api.md#openai-api-1) can ignore a top-level `steps` field. The router forwards the selected protocol without translating its options.
 
 ### WebUI client examples
 

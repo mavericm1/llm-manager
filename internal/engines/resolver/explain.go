@@ -55,6 +55,19 @@ func Resolve(req Request) (Decision, error) {
 		return dec, err
 	}
 
+	if req.PreferInstalled {
+		// Keep the full pool for diagnostics when nothing local can run.
+		var installed []feasible
+		for _, f := range feasibleList {
+			if f.install != nil {
+				installed = append(installed, f)
+			}
+		}
+		if len(installed) > 0 {
+			feasibleList = installed
+		}
+	}
+
 	// Stage 3: deterministic preference ranking with the exact 3-tier
 	// precedence of ARCHITECTURE.md §8 step 3: matching LOCAL benchmark
 	// evidence (tier 1, 2D) always ranks first; when no candidate
@@ -64,6 +77,7 @@ func Resolve(req Request) (Decision, error) {
 	// measurements outrank comparable trusted community results
 	// (ARCHITECTURE.md §11 Phase 3 exit criterion), and no evidence tier
 	// ever bypasses stage-1/stage-2 invariants, pins or revocations.
+	req.LocalBenchmarks = comparableLocalBenchmarks(feasibleList, req)
 	sorted, measuredRanked := rankByLocalBenchmark(feasibleList, req)
 	if !measuredRanked {
 		if communityOrdered, communityRanked := rankByCommunityBenchmark(feasibleList, req); communityRanked {
@@ -222,7 +236,7 @@ func hardwareEvidence(host hwdetect.Snapshot) []string {
 	// Vulkan.
 	switch {
 	case host.Vulkan.Confidence != hwdetect.ConfidenceVerified:
-		ev = append(ev, fmt.Sprintf("vulkan: unverified (confidence %s; vulkaninfo missing, failed or timed out)", host.Vulkan.Confidence))
+		ev = append(ev, fmt.Sprintf("vulkan: unverified (confidence %s, %s)", host.Vulkan.Confidence, host.Vulkan.UnverifiedReason()))
 	case !host.Vulkan.Available || len(host.Vulkan.Devices) == 0:
 		ev = append(ev, fmt.Sprintf("vulkan: verified, no Vulkan device available (loader present: %t)", host.Vulkan.LoaderPresent))
 	default:

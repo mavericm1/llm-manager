@@ -33,11 +33,11 @@ func TestReviewedNativeAPIs(t *testing.T) {
 			"prism-b12335-2a9effa-r1", "prism-b12368-cefef7c-r1", "prism-b12387-38ae4ab-r1",
 			"prism-b12389-d9963a7-r1",
 		}},
-		{ls, "llamAmpere", []string{"v0.9.2.4-r1", "v0.9.3-r1"}},
+		{ls, "llamAmpere", []string{"v0.9.2.4-r1", "v0.9.3-r1", "v0.9.3.2-r1"}},
 		{ls, "llama-cpp-turboquant", []string{"tqp-v0.3.0-r1", "tqp-v0.4.0-r1"}},
 		{ikllama.NewAdapter(nil), "ik_llama.cpp", []string{"main-d3d432da-r1"}},
 		{mistralrs.NewAdapter(nil), "mistral.rs", []string{"v0.9.4-r1", "v0.9.5-r1"}},
-		{seppia.NewAdapter(nil), "seppia", []string{"v0.8.2-r1", "v0.8.3-r1"}},
+		{seppia.NewAdapter(nil), "seppia", []string{"v0.8.2-r1", "v0.8.3-r1", "v0.8.5-r1"}},
 		{vllm.Adapter{}, "vllm", []string{"v0.34.0-r1", "v0.35.0-r1", "v0.35.0-r2"}},
 	} {
 		for _, version := range tc.versions {
@@ -70,6 +70,8 @@ func TestNativeAPIsRequireCompatibleWorkload(t *testing.T) {
 		{ls, "llama.cpp", "b13674-r1"},
 		{ls, "llama.cpp", "b13683-r2"},
 		{ls, "llamAmpere", "b13683-r1"},
+		{ls, "llamAmpere", "v0.9.3.2-r2"},
+		{seppia.NewAdapter(nil), "seppia", "v0.8.5-r2"},
 		{ls, "prism-llama.cpp", "b13683-r1"},
 		{ls, "llama-cpp-turboquant", "v0.9.3-r1"},
 		{ls, "unreviewed-fork", "b13683-r1"},
@@ -103,6 +105,34 @@ func TestNativeAPIsRequireCompatibleWorkload(t *testing.T) {
 		change(&w)
 		if got := nativeAPIs(ls, w); got != 0 {
 			t.Errorf("%s advertised %b", name, got)
+		}
+	}
+}
+
+func TestForwardCompatibleLlamaBuild(t *testing.T) {
+	a := llama.NewAdapter(nil)
+	for _, version := range []string{"b13684-r1", "b13721-r1", "b100000-r1"} {
+		for _, origin := range []string{adapters.OriginRegistry, adapters.OriginPrebuiltUpstream} {
+			w := adapters.Workload{Engine: adapters.EngineRef{Name: "llama.cpp", Version: version, Adapter: a.Name(), AdapterVersion: 1, Origin: origin}}
+			if got := nativeAPIs(a, w); got != router.AllNativeAPIs {
+				t.Errorf("%s %s got %b", version, origin, got)
+			}
+			w.Options.Embeddings = true
+			if got := nativeAPIs(a, w); got != 0 {
+				t.Errorf("embedding mode advertised %b", got)
+			}
+		}
+	}
+	for _, version := range []string{"b13674-r1", "b13683-r2", "b13721", "b13721-r0", "b13721-r2", "b013721-r1", "b+13721-r1", "b13721-rc1-r1", "b13721-r1-custom", "b4294967296-r1"} {
+		e := adapters.EngineRef{Name: "llama.cpp", Version: version, Adapter: a.Name(), AdapterVersion: 1, Origin: adapters.OriginRegistry}
+		if got := compatibleAPIs(a, e); got != 0 {
+			t.Errorf("unexpected version %s advertised %b", version, got)
+		}
+	}
+	for _, origin := range []string{"", adapters.OriginExternal, adapters.OriginLocalBuild} {
+		e := adapters.EngineRef{Name: "llama.cpp", Version: "b13721-r1", Adapter: a.Name(), AdapterVersion: 1, Origin: origin}
+		if got := compatibleAPIs(a, e); got != 0 {
+			t.Errorf("unexpected origin %s advertised %b", origin, got)
 		}
 	}
 }

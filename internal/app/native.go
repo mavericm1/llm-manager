@@ -2,6 +2,7 @@ package app
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -35,11 +36,11 @@ var reviewedBuilds = map[string]struct {
 		"prism-b12335-2a9effa-r1", "prism-b12368-cefef7c-r1", "prism-b12387-38ae4ab-r1",
 		"prism-b12389-d9963a7-r1",
 	}, router.AllNativeAPIs},
-	"llamAmpere":           {llama.AdapterName, []string{"v0.9.2.4-r1", "v0.9.3-r1"}, router.AllNativeAPIs},
+	"llamAmpere":           {llama.AdapterName, []string{"v0.9.2.4-r1", "v0.9.3-r1", "v0.9.3.2-r1"}, router.AllNativeAPIs},
 	"llama-cpp-turboquant": {llama.AdapterName, []string{"tqp-v0.3.0-r1", "tqp-v0.4.0-r1"}, router.AllNativeAPIs},
 	"ik_llama.cpp":         {ikllama.AdapterName, []string{"main-d3d432da-r1"}, router.AllNativeAPIs},
 	"mistral.rs":           {mistralrs.AdapterName, []string{"v0.9.4-r1", "v0.9.5-r1"}, router.AllNativeAPIs},
-	"seppia":               {seppia.AdapterName, []string{"v0.8.2-r1", "v0.8.3-r1"}, router.AllNativeAPIs},
+	"seppia":               {seppia.AdapterName, []string{"v0.8.2-r1", "v0.8.3-r1", "v0.8.5-r1"}, router.AllNativeAPIs},
 	"vllm":                 {vllm.AdapterName, []string{"v0.34.0-r1", "v0.35.0-r1", "v0.35.0-r2"}, router.AllNativeAPIs},
 }
 
@@ -56,9 +57,27 @@ func embeddingMode(w adapters.Workload) bool {
 	return false
 }
 
-func reviewedAPIs(a adapters.Adapter, e adapters.EngineRef) router.NativeAPIs {
+// Newer official llama.cpp builds inherit the last reviewed route set.
+// Keep historical gaps and unrecognized recipe revisions explicit.
+func newerLlamaBuild(e adapters.EngineRef) bool {
+	if e.Name != "llama.cpp" || (e.Origin != adapters.OriginRegistry && e.Origin != adapters.OriginPrebuiltUpstream) {
+		return false
+	}
+	number, ok := strings.CutPrefix(e.Version, "b")
+	if !ok {
+		return false
+	}
+	number, ok = strings.CutSuffix(number, "-r1")
+	if !ok || strings.HasPrefix(number, "0") {
+		return false
+	}
+	build, err := strconv.ParseUint(number, 10, 32)
+	return err == nil && build > 13683
+}
+
+func compatibleAPIs(a adapters.Adapter, e adapters.EngineRef) router.NativeAPIs {
 	build, ok := reviewedBuilds[e.Name]
-	if !ok || e.Adapter != build.adapter || e.AdapterVersion != 1 || !slices.Contains(build.versions, e.Version) {
+	if !ok || e.Adapter != build.adapter || e.AdapterVersion != 1 || (!slices.Contains(build.versions, e.Version) && !newerLlamaBuild(e)) {
 		return 0
 	}
 	if a == nil || a.Name() != e.Adapter || a.Version() != e.AdapterVersion || e.Origin == adapters.OriginExternal {
@@ -104,10 +123,12 @@ func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
 			}
 		}
 	}
-	return reviewedAPIs(a, e)
+	return compatibleAPIs(a, e)
 }
 
-func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
+type readGGUF func(string) (gguf.Info, error)
+
+func classifyGGUFProjector(w adapters.Workload, read readGGUF) (gguf.Info, bool) {
 	if w.ModelSet.Format != "gguf" {
 		return gguf.Info{}, false
 	}
@@ -115,7 +136,7 @@ func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
 	if !ok {
 		return gguf.Info{}, false
 	}
-	meta, err := gguf.ParseFile(projector)
+	meta, err := read(projector)
 	if err != nil || meta.Architecture != "clip" {
 		return gguf.Info{}, false
 	}
@@ -124,10 +145,10 @@ func classifyGGUFProjector(w adapters.Workload) (gguf.Info, bool) {
 
 // resolveAdditionalAPIs runs once per catalog load. Do not trust tags,
 // filenames, or an mmproj member alone as evidence of a model capability.
-func resolveAdditionalAPIs(entry *router.CatalogEntry) {
+func resolveAdditionalAPIs(entry *router.CatalogEntry, read readGGUF) {
 	w := entry.Workload
 	e := w.Engine
-	mm, audioOnly := classifyGGUFProjector(w)
+	mm, audioOnly := classifyGGUFProjector(w, read)
 	if audioOnly {
 		entry.AudioOnlyProjector = true
 	}
@@ -149,14 +170,14 @@ func resolveAdditionalAPIs(entry *router.CatalogEntry) {
 	if err != nil {
 		return
 	}
-	info, err := gguf.ParseFile(path)
+	info, err := read(path)
 	if err != nil || info.Architecture == "" || info.Architecture != w.ModelSet.Metadata.Architecture {
 		return
 	}
 	if info.IsRanker || entry.RankingMode {
 		entry.RankingMode = true
 		entry.NativeAPIs = 0
-		if reviewedAPIs(entry.Adapter, e) != 0 && e.Adapter == llama.AdapterName && info.IsRanker && info.Architecture == "qwen3" && llama.SupportsRanking(w) {
+		if compatibleAPIs(entry.Adapter, e) != 0 && e.Adapter == llama.AdapterName && info.IsRanker && info.Architecture == "qwen3" && llama.SupportsRanking(w) {
 			entry.NativeAPIs = router.Rerank
 		}
 		return

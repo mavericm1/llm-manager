@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -27,7 +26,7 @@ func psCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	asJSON := fs.Bool("json", false, "print the process leases as a JSON array")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
@@ -102,10 +101,7 @@ func logsCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	tail := fs.Int("tail", 64*1024, "maximum bytes of log to print")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+		return flagExitCode(err)
 	}
 	if *tail <= 0 {
 		return fail(app, fmt.Errorf("--tail must be positive"))
@@ -167,21 +163,14 @@ Delete all inactive .log files in the logs directory while keeping active logs.
 options:
   --dry-run    show inactive logs that would be removed without deleting them
 `
-	if flagHelpRequested(args) {
-		_, _ = fmt.Fprint(app.Stdout, pruneUsage)
-		return 0
-	}
 	fs := flag.NewFlagSet("logs prune", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	dryRun := fs.Bool("dry-run", false, "show inactive logs that would be removed without deleting them")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stderr, pruneUsage)
+		_, _ = fmt.Fprint(fs.Output(), pruneUsage)
 	}
-	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr logs prune: unexpected positional arguments")
@@ -241,21 +230,14 @@ Active logs are refused unless --force is passed.
 options:
   --force    delete even if the log is currently active
 `
-	if flagHelpRequested(args) {
-		_, _ = fmt.Fprint(app.Stdout, rmUsage)
-		return 0
-	}
 	fs := flag.NewFlagSet("logs rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	force := fs.Bool("force", false, "delete even if the log is currently active")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stderr, rmUsage)
+		_, _ = fmt.Fprint(fs.Output(), rmUsage)
 	}
-	if _, err := parseInterspersed(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
+		return flagExitCode(err)
 	}
 	if fs.NArg() < 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr logs rm: at least one log id is required")

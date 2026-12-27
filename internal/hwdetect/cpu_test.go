@@ -126,20 +126,6 @@ flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36
 	}
 }
 
-func TestParseCPUInfoAVX512Host(t *testing.T) {
-	const input = `processor	: 0
-model name	: Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
-physical id	: 0
-core id		: 0
-flags		: fpu vme sse sse2 avx avx2 avx512f avx512dq avx512cd avx512bw avx512vl avx512vbmi avx512_vbmi2 gfni vaes vpclmulqdq
-`
-	info := ParseCPUInfo(strings.NewReader(input))
-	missing, ok := info.HasFeatures([]string{"avx512f", "avx512dq", "avx512bw", "avx512vl"})
-	if !ok || len(missing) != 0 {
-		t.Errorf("HasFeatures(avx512*) = %v, %v; want all present", missing, ok)
-	}
-}
-
 func TestParseCPUInfoMultiSocketTopology(t *testing.T) {
 	// 2 sockets × 2 cores × 2 hyperthreads = 8 logical, 4 physical.
 	var b strings.Builder

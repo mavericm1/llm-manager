@@ -5,12 +5,20 @@ The [engine matrix](../engine-native-matrix.md#source-pins) identifies the revis
 reviewed for each workload. Source checks establish handler behavior at those
 pins. The runtime results below apply only to the named builds and fixtures.
 
+The [catalog](../../internal/app/native.go) also assumes forward compatibility
+for official llama.cpp registry and managed upstream builds named `b<N>-r1`
+with `N > 13683`. Eligible generation workloads inherit Responses, Messages
+and token counting. Reranking, audio, Realtime, raw completion and infill
+each retain the model and launch requirements below. The [version tests](../../internal/app/native_test.go)
+and [model fixtures](../../internal/app/expanded_test.go) check discovery
+for newer builds, including `b13721-r1`, without running inference.
+
 | Workload | Strongest recorded check | Remaining limits |
 | --- | --- | --- |
-| Reranking | Four paths through the router, including document restoration | Qwen3 on llama.cpp b13449 CPU AVX2 |
+| Reranking | Four paths through the router, including document restoration | Qwen3 on llama.cpp b13449 CPU AVX2 and llamAmpere v0.9.3.2 CUDA |
 | Audio and Realtime | WAV upload, generated audio and WebSocket session update | No full conversation or quality measurement |
-| Raw completion | Real llama.cpp and ik_llama.cpp CPU requests | No GPU result for these checks |
-| Infill | JSON and SSE on a resident Qwen3-Coder | No assessment of generated code |
+| Raw completion | llama.cpp and ik_llama.cpp on CPU, llamAmpere on CUDA | Only the tested builds and fixtures |
+| Infill | JSON and SSE on resident Qwen3-Coder and Qwen3-VL models | No assessment of generated code |
 | SD.cpp WebUI | Source, simulated success and binary route registration | No image generated with real weights |
 
 Run the [optional integration tests](../../internal/app/expanded_real_test.go)
@@ -49,6 +57,7 @@ cover each reviewed recipe revision. All use `-r1`.
 | llama.cpp | b13494, b13665, b13673, b13675–b13683 | Source |
 | prism-llama.cpp | Prism 10831, 12128, 12178, 12220, 12232, 12303, 12335, 12368, 12387, 12389 | Source |
 | llamAmpere | v0.9.2.4, v0.9.3 | Source |
+| llamAmpere | v0.9.3.2 | Source and supervised CUDA inference |
 | llama-cpp-turboquant | tqp-v0.3.0, tqp-v0.4.0 | Source |
 
 Each pin registers all four paths with the same handler. The pins share the
@@ -145,21 +154,21 @@ On b13449-r1 CPU AVX2, [the optional integration test](../../internal/app/expand
 
 - **vLLM v0.34.0-r1 and v0.35.0-r1/r2.** The [v0.34.0](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/entrypoints/launchers/api_server/routers.py) and [v0.35.0](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/entrypoints/launchers/api_server/routers.py) launchers conditionally mount speech-to-text handlers. [Whisper](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/model_executor/models/whisper.py) uses the processor's feature extractor. The [snapshot planner](../../internal/catalog/aliases/safetensors.go) and [local importer](../../internal/modelstore/safetensors.go) omit `preprocessor_config.json`. An arbitrary untracked sibling cannot establish a managed offline workload. Both [earlier](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/entrypoints/speech_to_text/realtime/protocol.py) and [later](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/entrypoints/speech_to_text/realtime/protocol.py) Realtime protocols use 16 kHz PCM, top-level `session.update.model`, and `transcription.delta` / `transcription.done`. Even [OpenAI's dedicated transcription session](https://developers.openai.com/api/docs/guides/realtime-transcription) uses a different connection selector and nested session configuration.
 - **mistral.rs v0.9.4-r1 and v0.9.5-r1.** The [v0.9.4](https://github.com/EricLBuehler/mistral.rs/blob/4400935451da5e2dc7379a3f92fbbada66557f6c/mistralrs-server-core/src/speech_generation.rs) and [v0.9.5](https://github.com/EricLBuehler/mistral.rs/blob/465191d0b0a7e2432d327b0de06204ab3f94d3a2/mistralrs-server-core/src/speech_generation.rs) handlers accept only WAV/PCM. The [speech guide](https://github.com/EricLBuehler/mistral.rs/blob/465191d0b0a7e2432d327b0de06204ab3f94d3a2/docs/src/content/docs/guides/models/use-speech-models.mdx) explains that voice, speed and instructions are ignored. The [loader](https://github.com/EricLBuehler/mistral.rs/blob/465191d0b0a7e2432d327b0de06204ab3f94d3a2/mistralrs-core/src/pipeline/speech.rs) also needs a DAC model, normally `EricB/dac_44khz`. The managed adapter supplies one offline model set. Voxtral accepts audio through chat.
-- **Seppia v0.8.2-r1 and v0.8.3-r1.** Neither the [earlier](https://github.com/sfumato-ai/seppia/blob/ea36f3c35904ffc8603fcc630f0da66388678e55/src/serve/http.cpp) nor [later](https://github.com/sfumato-ai/seppia/blob/2db56b2d330acfe5388029bdbba344bc5858c920/src/serve/http.cpp) HTTP dispatcher provides these audio, Realtime or video routes.
+- **Seppia.** The HTTP dispatchers for [v0.8.2-r1](https://github.com/sfumato-ai/seppia/blob/ea36f3c35904ffc8603fcc630f0da66388678e55/src/serve/http.cpp), [v0.8.3-r1](https://github.com/sfumato-ai/seppia/blob/2db56b2d330acfe5388029bdbba344bc5858c920/src/serve/http.cpp) and [v0.8.5-r1](https://github.com/sfumato-ai/seppia/blob/a34f3d7fe0c620d86badb84bfed6758fcef53fff/src/serve/http.cpp#L764-L782) omit these audio, Realtime and video routes.
 
 ## Raw completion and infill
 
 For the exact commits see the [engine matrix](../engine-native-matrix.md#source-pins).
 The reviewed generation builds are llama.cpp b13449, b13494, b13665, b13673
 and b13675–b13683, Prism b10831, b12128, b12178, b12220, b12232, b12303,
-b12335, b12368, b12387 and b12389, llamAmpere v0.9.2.4 and v0.9.3,
+b12335, b12368, b12387 and b12389, llamAmpere v0.9.2.4, v0.9.3 and v0.9.3.2,
 llama-cpp-turboquant tqp-v0.3.0 and tqp-v0.4.0, and ik_llama.cpp
 main-d3d432da. All require recipe revision r1, the corresponding managed
 v1 adapter, readable GGUF metadata matching the catalog architecture,
 generation mode, no decision declaration and no extra engine arguments. The alias `unknown` is
 reserved because [ik_llama.cpp replaces it with a path](https://github.com/ikawrakow/ik_llama.cpp/blob/d3d432da88ac67a9a16b1d7be8ed7da0b85e319b/examples/server/server.cpp#L552-L554).
 
-For the 27 builds using the llama-server adapter, source inspection covered
+For the 28 builds using the llama-server adapter, source inspection covered
 `tools/server/server.cpp`, `server-context.cpp`, `server-task.cpp` and
 `src/llama-vocab.cpp` at each listed pin. The [native handlers](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/server-context.cpp#L6355-L6444)
 share the [completion result format](https://github.com/ggml-org/llama.cpp/blob/d5805a310531ead22814f7be4c148252bb0bcb4b/tools/server/server-task.cpp#L342-L365).
@@ -188,8 +197,14 @@ used the local Qwen3-Coder-30B-A3B-Instruct Q4_K_M GGUF on llama.cpp
 b13449-r1 CPU AVX2. Catalog resolution detected the Qwen tokens. A text
 completion, a JSON infill with autoload disabled and an SSE infill all
 succeeded on one cold load through the router and supervisor. The test
-checks response markers and residency. Code quality, other builds and GPU
-inference remain unverified.
+checks response markers and residency.
+
+The same ranking and infill cases ran with a test-only Go overlay using
+the registry's `llamAmpere/prebuilt-cuda12-sm86` v0.9.3.2-r1 server on
+an RTX 3090. Qwen3-Reranker-0.6B Q8_0 passed all four paths
+and the alternate model ID check. Qwen3-VL-8B-Instruct Q4_K_M passed
+raw completion, JSON infill and SSE infill. These checks cover the
+protocol and resident reuse. They do not evaluate generated code.
 
 To repeat with local weights and the matching CPU binary under `build/out`,
 set the absolute path to your GGUF file and run

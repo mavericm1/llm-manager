@@ -44,11 +44,14 @@ import (
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 )
 
-// ProtocolVersion is the benchmark protocol version carried by every
-// BenchmarkKey. Bumping it (e.g. a changed prompt shape, request body or
-// metric definition) invalidates comparability with older records by
-// construction.
+// ProtocolVersion remains the protocol for llama-bench and signed community
+// bundles. Their measurement and interchange contracts have not changed.
 const ProtocolVersion = 1
+
+// ServerProtocolVersion identifies local runs that reject in-band SSE errors.
+// A v1 run may have produced a first token before failing, so a positive
+// TTFT alone cannot establish that the response was valid.
+const ServerProtocolVersion = 2
 
 // SchemaVersion is the persisted record document schema version.
 const SchemaVersion = 1
@@ -190,7 +193,7 @@ type BenchmarkKey struct {
 	GenTokens int `json:"gen_tokens"`
 	// BatchSize is the logical batch size (0 = engine default).
 	BatchSize int `json:"batch_size"`
-	// ProtocolVersion is the benchmark protocol version (1).
+	// ProtocolVersion identifies the measurement protocol for this method.
 	ProtocolVersion int `json:"protocol_version"`
 	// Method is "server-api" or "llama-bench".
 	Method string `json:"method"`
@@ -277,6 +280,19 @@ type Record struct {
 	Samples []Metrics `json:"samples"`
 	// MeasuredAt is the RFC 3339 UTC timestamp of the measurement.
 	MeasuredAt string `json:"measured_at"`
+}
+
+// rankable keeps historical measurements visible in bench list without
+// reusing them in optimize or automatic engine selection.
+func (r Record) rankable() bool {
+	switch r.Key.Method {
+	case MethodServerAPI:
+		return r.Key.ProtocolVersion == ServerProtocolVersion && r.Metrics.TTFTMs > 0
+	case MethodLlamaBench:
+		return r.Key.ProtocolVersion == ProtocolVersion
+	default:
+		return false
+	}
 }
 
 // writeFPString writes one length-prefixed canonical line: <key>=<len>:<raw>\n.

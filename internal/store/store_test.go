@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 )
@@ -261,27 +263,6 @@ func TestCanonicalOrderSortsAndDeduplicates(t *testing.T) {
 	}
 }
 
-func TestStoreIDNames(t *testing.T) {
-	want := map[StoreID]string{
-		StoreKnownRecipes:       "knownRecipes",
-		StoreDownloadableModels: "downloadableModels",
-		StoreModelInventory:     "modelInventory",
-		StoreEngineList:         "engineList",
-		StoreEngineInventory:    "engineInventory",
-	}
-	for id, name := range want {
-		if id.String() != name {
-			t.Errorf("StoreID(%d) = %q, want %q", id, id.String(), name)
-		}
-		if id.JSONFileName() != name+".json" || id.LockFileName() != name+".lock" {
-			t.Errorf("file names wrong for %q", name)
-		}
-	}
-	if StoreID(9).Valid() {
-		t.Error("StoreID(9) reported valid")
-	}
-}
-
 func TestUpdateFailsOnCanceledContext(t *testing.T) {
 	m, _ := testManager(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -344,17 +325,72 @@ func TestConcurrentUpdatesSerialize(t *testing.T) {
 // helper-process pattern (exec.Command(os.Args[0], "-test.run=...")).
 func TestMultiProcessConcurrentUpdates(t *testing.T) {
 	dir := t.TempDir()
+	barrierDir := t.TempDir()
 	const procs, iters = 4, 10
+	type procResult struct {
+		out []byte
+		err error
+	}
+	results := make([]procResult, procs)
+	var wg sync.WaitGroup
 	for p := 0; p < procs; p++ {
-		cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
-		cmd.Env = append(os.Environ(),
-			"LLMMGR_TEST_HELPER=1",
-			"LLMMGR_TEST_STORE_DIR="+dir,
-			"LLMMGR_TEST_ITERS="+strconv.Itoa(iters),
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("helper process %d failed: %v\n%s", p, err, out)
+		wg.Add(1)
+		go func(p int) {
+			defer wg.Done()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperProcess$")
+			cmd.Env = append(os.Environ(),
+				"LLMMGR_TEST_HELPER=1",
+				"LLMMGR_TEST_STORE_DIR="+dir,
+				"LLMMGR_TEST_ITERS="+strconv.Itoa(iters),
+				"LLMMGR_TEST_BARRIER_DIR="+barrierDir,
+				"LLMMGR_TEST_PROC_ID="+strconv.Itoa(p),
+			)
+			out, err := cmd.CombinedOutput()
+			results[p] = procResult{out: out, err: err}
+		}(p)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	// Wait for all helper processes to finish startup before releasing them
+	// simultaneously so they actually contend on the OS file lock.
+	deadline := time.Now().Add(15 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		allReady := true
+		for p := 0; p < procs; p++ {
+			if _, err := os.Stat(filepath.Join(barrierDir, fmt.Sprintf("ready-%d", p))); err != nil {
+				allReady = false
+				break
+			}
+		}
+		if allReady {
+			ready = true
+			break
+		}
+		select {
+		case <-done:
+			deadline = time.Time{}
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if err := os.WriteFile(filepath.Join(barrierDir, "go"), []byte("go"), 0o600); err != nil {
+		t.Fatalf("write barrier release file: %v", err)
+	}
+	<-done
+	if !ready {
+		for p, res := range results {
+			if res.err != nil {
+				t.Fatalf("helper process %d failed before barrier: %v\n%s", p, res.err, res.out)
+			}
+		}
+		t.Fatalf("timed out waiting for %d helper processes to reach readiness barrier", procs)
+	}
+	for p, res := range results {
+		if res.err != nil {
+			t.Fatalf("helper process %d failed: %v\n%s", p, res.err, res.out)
 		}
 	}
 	m := NewManager(config.PathsFromRoot(dir))
@@ -366,11 +402,16 @@ func TestMultiProcessConcurrentUpdates(t *testing.T) {
 		t.Fatalf("lost updates across processes: %d leases, want %d", len(doc.Leases), procs*iters)
 	}
 	seen := map[string]bool{}
+	pidCounts := map[int]int{}
 	for _, l := range doc.Leases {
 		if seen[l.LeaseID] {
 			t.Fatalf("duplicate lease id across processes: %q", l.LeaseID)
 		}
 		seen[l.LeaseID] = true
+		pidCounts[l.PID]++
+	}
+	if len(pidCounts) != procs {
+		t.Fatalf("saw %d distinct helper PIDs, want %d (%v)", len(pidCounts), procs, pidCounts)
 	}
 }
 
@@ -385,6 +426,23 @@ func TestHelperProcess(t *testing.T) {
 	iters, err := strconv.Atoi(os.Getenv("LLMMGR_TEST_ITERS"))
 	if err != nil || iters <= 0 {
 		t.Fatalf("bad LLMMGR_TEST_ITERS: %q", os.Getenv("LLMMGR_TEST_ITERS"))
+	}
+	if barrierDir := os.Getenv("LLMMGR_TEST_BARRIER_DIR"); barrierDir != "" {
+		procID := os.Getenv("LLMMGR_TEST_PROC_ID")
+		if err := os.WriteFile(filepath.Join(barrierDir, "ready-"+procID), []byte("ready"), 0o600); err != nil {
+			t.Fatalf("write ready marker: %v", err)
+		}
+		goPath := filepath.Join(barrierDir, "go")
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			if _, err := os.Stat(goPath); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("helper %s timed out waiting for barrier release", procID)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	m := NewManager(config.PathsFromRoot(dir))
 	for i := 0; i < iters; i++ {
@@ -407,4 +465,34 @@ func TestHelperProcess(t *testing.T) {
 	}
 	// Exit without running the rest of the test binary's tests.
 	os.Exit(0)
+}
+
+func TestCheckSchemaBytesRejectsCaseAndEscapedOverrides(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"uppercase_override", `{"schema":1,"SCHEMA":2}`},
+		{"mixedcase_string_override", `{"schema":1,"Schema":"1"}`},
+		{"unicode_escape_null_override", `{"schema":1,"sch\u0065ma":null}`},
+		{"unicode_escape_v2_override", `{"schema":1,"sch\u0065ma":2}`},
+		{"long_s_override", "{\"schema\":1,\"\u017fchema\":2}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckSchemaBytes([]byte(tc.raw)); !errors.Is(err, ErrUnsupportedSchema) {
+				t.Fatalf("CheckSchemaBytes(%s) = %v, want ErrUnsupportedSchema", tc.raw, err)
+			}
+			m, paths := testManager(t)
+			if err := os.MkdirAll(filepath.Dir(paths.ModelInventoryPath()), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths.ModelInventoryPath(), []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.ModelInventory().Read(context.Background()); !errors.Is(err, ErrUnsupportedSchema) {
+				t.Fatalf("Store.Read(%s) = %v, want ErrUnsupportedSchema", tc.raw, err)
+			}
+		})
+	}
 }

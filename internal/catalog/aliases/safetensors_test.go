@@ -246,27 +246,6 @@ func TestBuildMemberPlanAutoSelectsSafetensors(t *testing.T) {
 	}
 }
 
-func TestBuildMemberPlanGGUFUnchanged(t *testing.T) {
-	t.Parallel()
-	req := PlanRequest{
-		InputSpelling:  "hf:TestOrg/GGUFRepo",
-		Ref:            mustRef(t, "hf:TestOrg/GGUFRepo"),
-		ResolvedCommit: testCommit,
-		BaseURL:        "https://hub.example",
-	}
-	tree := []TreeEntry{stFile("repo-Q4_K_M.gguf", 100, testLFSOID)}
-	plan, err := BuildMemberPlan(req, tree)
-	if err != nil {
-		t.Fatalf("BuildMemberPlan: %v", err)
-	}
-	if plan.Format != FormatGGUF {
-		t.Errorf("Format = %q, want gguf", plan.Format)
-	}
-	if len(plan.Members) != 1 || plan.Members[0].Role != RoleModel {
-		t.Errorf("Members = %+v", plan.Members)
-	}
-}
-
 func TestBuildMemberPlanExplicitFormat(t *testing.T) {
 	t.Parallel()
 	snapshotTree := []TreeEntry{

@@ -293,8 +293,8 @@ func SummarizeRepoQuants(ref Ref, resolvedCommit string, tree []TreeEntry) (Repo
 // listing: every quant of the repository is listed (a note records the
 // requested quant), because browsing the full inventory is the point.
 func (r *Resolver) ListRepoQuants(ctx context.Context, input string) (RepoQuantsReport, error) {
-	if r.hub == nil {
-		return RepoQuantsReport{}, errors.New("aliases: resolver: nil hub client")
+	if err := r.requireHub(); err != nil {
+		return RepoQuantsReport{}, err
 	}
 	exp, err := Expand(input, r.aliases, "")
 	if err != nil {

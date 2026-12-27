@@ -32,6 +32,60 @@ func workerConfig(master *httptest.Server) Config {
 	return Config{APIKey: "private-worker-key", Cluster: ClusterConfig{Join: master.URL, Token: joinSecret}}
 }
 
+func TestClusterHeartbeatOmitsLocalConstraints(t *testing.T) {
+	t.Parallel()
+	verify := pendingEntry(t, "a")
+	failed := pendingEntry(t, "b")
+	failed.Verifying, failed.ProvisionError = false, "unavailable"
+	missing := pendingEntry(t, "c")
+	missing.Verifying = false
+	ready := provisionedEntry(t, "d")
+	rt, _ := testRouter(t, masterConfig(), &benchLoader{}, ready, missing, failed, verify)
+	for _, origin := range []string{"", "peer"} {
+		st := rt.advertisedState(origin)
+		if !st.valid() || st.expected != nil || st.resident != nil || len(st.Models) != 1 || st.Models["d"].Model.ID != "d" {
+			t.Fatalf("unexpected heartbeat for origin %q: %+v", origin, st)
+		}
+	}
+	models := rt.clusterModels([]CatalogEntry{ready, missing, failed, verify})
+	if len(models) != 3 || models[0].ID != "a" || !models[0].Verifying ||
+		models[1].ID != "b" || models[1].Status != StatusFailed || models[2].ID != "d" {
+		t.Fatalf("wrong local status after building heartbeat: %+v", models)
+	}
+}
+
+func TestClusterForwardedDigestAfterReload(t *testing.T) {
+	t.Parallel()
+	entry := provisionedEntry(t, "same")
+	entry.Workload.ModelSet.Members = []store.FileMember{
+		{Role: "weights", RelativePath: "model.gguf", Size: 1024, SHA256: strings.Repeat("a", 64)},
+	}
+	rt, _ := testRouter(t, Config{}, &benchLoader{}, entry)
+	before, _ := rt.catalog.Get(entry.PublicID)
+	oldDigest := clusterDigest(before.Workload)
+	// Reuse both the public ID and local set digest. The portable identity
+	// must still be validated against the specific request's members.
+	entry.Workload.ModelSet.Members[0].SHA256 = strings.Repeat("b", 64)
+	if err := rt.ReloadCatalog(entry); err != nil {
+		t.Fatal(err)
+	}
+	newDigest := clusterDigest(entry.Workload)
+	if newDigest == oldDigest || rt.catalog.clusterDigestFor(before) != oldDigest {
+		t.Fatal("reload changed the digest of an already resolved workload")
+	}
+	route := inferenceRoutes[0]
+	req := httptest.NewRequest(route.method(), clusterPath+route.path, nil)
+	req.Pattern = route.method() + " " + clusterPath + route.path
+	for _, digest := range []string{oldDigest, newDigest} {
+		req.Header.Set(digestHeader, digest)
+		rec := httptest.NewRecorder()
+		_, _, _, ok := rt.resolve(route, rec, req, entry.PublicID, nil, affinityHint{})
+		if ok != (digest == newDigest) || !ok && rec.Code != http.StatusConflict {
+			t.Fatalf("wrong forwarded identity decision: accepted=%v status=%d", ok, rec.Code)
+		}
+	}
+}
+
 func joinWorker(t *testing.T, rt *Router, srv *httptest.Server) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -421,7 +475,10 @@ func TestClusterNoReplayAfterDelivery(t *testing.T) {
 	master.cluster.mu.Lock()
 	master.cluster.peers[broken.URL] = &peer{address: broken.URL, session: "test", state: state, expires: time.Now().Add(peerLifetime)}
 	master.cluster.mu.Unlock()
-	clusterChat(t, front, "same", 502)
+	body := clusterChat(t, front, "same", 502)
+	if !strings.Contains(body, "serving node closed the connection") || strings.Contains(body, broken.URL) {
+		t.Fatalf("unexpected peer disconnect diagnostic: %s", body)
+	}
 	if len(received) != 1 || local.startCount() != 0 {
 		t.Fatal("request replayed or misrouted")
 	}
@@ -1830,7 +1887,12 @@ func TestMeshDemandByOrigin(t *testing.T) {
 		{"b", "peer", 1, preferQueue}, // Both reported handoffs came from other routers.
 		{"", "", 1, preferQueue},      // Both handoffs are inbound to this node.
 	} {
-		state := rt.stateFor([]CatalogEntry{entry}, tc.origin)
+		var state nodeState
+		if tc.address == "" {
+			state = rt.localState([]CatalogEntry{entry})
+		} else {
+			state = rt.advertisedState(tc.origin)
+		}
 		p := provider{node: &peer{address: tc.address, state: state}, offer: state.Models["shared"]}
 		c.pending[p.key()] = tc.pending
 		if rank, load := c.score(p, false, true); rank != tc.rank || rank == preferQueue && load != 0 {

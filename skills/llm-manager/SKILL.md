@@ -19,8 +19,9 @@ with `--engine vllm` or `--engine-policy vllm`.
 
 Prefer `--json` where supported (see `references/cli-reference.md`). For
 measured engine and settings comparisons use `llm-manager-tune` if available.
-`optimize --engine auto` tries installed managed builds only. Keep `--save-profile`
-out of JSON pipelines because it prints a confirmation before the report.
+`optimize --engine auto` tries installed managed builds only. When saving a
+winner with `--save-profile --json`, read the report from stdout and the
+confirmation from stderr.
 
 ## Quick-start decision tree
 
@@ -60,8 +61,10 @@ In standalone mode only entries with `router_exposed = true` appear on the route
 Provision the local model and a compatible engine first (`llmmgr list --json`,
 `llmmgr engine list --json`). The router never downloads missing components.
 Standalone routers and workers show unprovisioned entries as `missing`
-and return HTTP 503. Masters and mesh nodes combine eligible offers and hide ambiguous
-remote IDs. Check [cluster operations](references/cluster.md) for a missing
+(or `loading` with `"verifying": true` while linked files are verified,
+and `failed` after a failed check) and return HTTP 503. Masters and mesh
+nodes combine eligible offers and hide ambiguous remote IDs. Check
+[cluster operations](references/cluster.md) for a missing
 ID on a master or mesh node.
 
 For a user-managed foreground server check `llmmgr engine external validate`

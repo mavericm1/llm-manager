@@ -132,13 +132,7 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 	extReg := r.svc.AdapterRegistryForExternal(extSnap)
 	var sup *supervisor.Supervisor
 	if opts.StartupTimeout > 0 {
-		sup, err = supervisor.NewSupervisor(supervisor.Config{
-			Paths:          r.svc.Paths(),
-			Store:          r.svc.Stores(),
-			Registry:       extReg,
-			StartupTimeout: opts.StartupTimeout,
-			OnStateChange:  r.handleStateEvent,
-		}, supervisor.WithExplicitStartupTimeout(opts.StartupTimeout))
+		sup, err = r.svc.newSupervisor(extReg, opts.StartupTimeout, r.handleStateEvent, supervisor.WithExplicitStartupTimeout(opts.StartupTimeout))
 	} else {
 		sup, err = r.supervisor()
 		if err == nil {
@@ -164,15 +158,16 @@ func (r *RuntimeManager) StartModelRun(ctx context.Context, opts RunModelOpts) (
 	}
 
 	info := InstanceInfo{
-		InstanceID:  handle.ID(),
-		Source:      "tui-run",
-		ModelLabel:  ModelDisplayID(set),
-		EngineLabel: fmt.Sprintf("%s %s (%s)", w.Engine.Name, w.Engine.Variant, ShortDigest(w.Engine.Digest)),
-		State:       string(handle.State()),
-		PID:         handle.PID(),
-		Endpoint:    handle.Endpoint(),
-		CreatedAt:   nowRFC3339(),
-		Managed:     true,
+		InstanceID:     handle.ID(),
+		Source:         "tui-run",
+		ModelLabel:     ModelDisplayID(set),
+		ModelSetDigest: set.SetDigest,
+		EngineLabel:    fmt.Sprintf("%s %s (%s)", w.Engine.Name, w.Engine.Variant, ShortDigest(w.Engine.Digest)),
+		State:          string(handle.State()),
+		PID:            handle.PID(),
+		Endpoint:       handle.Endpoint(),
+		CreatedAt:      nowRFC3339(),
+		Managed:        true,
 	}
 	r.mu.Lock()
 	r.runs[info.InstanceID] = &runHandle{info: info, handle: handle, cancel: cancel}

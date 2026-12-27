@@ -246,6 +246,45 @@ func TestSupervisorPortBindRaceRetry(t *testing.T) {
 	}
 }
 
+func TestSupervisorRechecksRevocationsBeforeEverySpawn(t *testing.T) {
+	for _, revokedAt := range []int{1, 2} {
+		t.Run(fmt.Sprintf("attempt-%d", revokedAt), func(t *testing.T) {
+			w := helperWorkload("cached-engine")
+			revoked := errors.New("engine revoked after catalog resolution")
+			checks := 0
+			sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+				c.CheckLaunchRevocations = func(ctx context.Context, mgr *store.Manager, engine adapters.EngineRef) error {
+					if ctx != t.Context() || mgr != c.Store || engine.Digest != w.Engine.Digest {
+						t.Fatal("wrong launch identity or context")
+					}
+					checks++
+					if checks == revokedAt {
+						return revoked
+					}
+					return nil
+				}
+			})
+			marker := filepath.Join(t.TempDir(), "spawned")
+			mustRegister(t, reg, helperAdapterFor("crash-addr-in-use-once", "--marker", marker))
+			h, err := sup.Start(t.Context(), w)
+			if h != nil {
+				stopHandle(t, h)
+				t.Fatal("started a revoked engine")
+			}
+			if !errors.Is(err, revoked) || checks != revokedAt || len(readLeases(t, paths)) != 0 {
+				t.Fatalf("checks=%d, expected rejection on attempt %d without leases: %v", checks, revokedAt, err)
+			}
+			log, err := sup.ReadLogFile("cached-engine-1", 0)
+			if err != nil || !strings.Contains(log, revoked.Error()) {
+				t.Fatalf("missing pre-launch diagnostic: %q, %v", log, err)
+			}
+			if _, err := os.Stat(marker); (revokedAt == 1 && !os.IsNotExist(err)) || (revokedAt == 2 && err != nil) {
+				t.Fatalf("unexpected spawn marker on attempt %d: %v", revokedAt, err)
+			}
+		})
+	}
+}
+
 // Test 4 — stubborn child SIGKILL escalation: the child ignores SIGTERM;
 // with ShutdownGrace = 150ms, Stop must escalate to SIGKILL on the process
 // group, reap cleanly and remove the lease.
@@ -537,6 +576,98 @@ func TestReadLogFileRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestReadLogFileTail(t *testing.T) {
+	sup, _, paths := newTestSupervisor(t, nil)
+	if _, err := sup.ReadLogFile("missing", 4); err == nil || !strings.Contains(err.Error(), "no log file") {
+		t.Fatalf("missing log: %v", err)
+	}
+	if err := os.MkdirAll(paths.LogsDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(paths.LogsDir(), "test.log")
+	for _, content := range []string{"", "prefix\nlast line\n"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{-1, 0, 1, 7, len(content), len(content) + 1} {
+			want := content
+			if limit > 0 && len(content) > limit {
+				want = content[len(content)-limit:]
+			}
+			if got, err := sup.ReadLogFile("test", limit); err != nil || got != want {
+				t.Errorf("limit %d: got %q, %v, want %q", limit, got, err, want)
+			}
+		}
+	}
+}
+
+func BenchmarkReadLogFileTail(b *testing.B) {
+	paths := config.PathsFromRoot(b.TempDir())
+	sup := &Supervisor{paths: paths}
+	if err := os.MkdirAll(paths.LogsDir(), 0700); err != nil {
+		b.Fatal(err)
+	}
+	path := filepath.Join(paths.LogsDir(), "test.log")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.Truncate(path, 16<<20); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if tail, err := sup.ReadLogFile("test", 4096); err != nil || len(tail) != 4096 {
+			b.Fatalf("read %d bytes: %v", len(tail), err)
+		}
+	}
+}
+
+func TestListLeasesSkipsUnchangedInventory(t *testing.T) {
+	sup, _, paths := newTestSupervisor(t, nil)
+	if leases, err := sup.ListLeases(t.Context()); err != nil || len(leases) != 0 {
+		t.Fatalf("empty inventory: %v, %v", leases, err)
+	}
+	if _, err := os.Stat(paths.EngineInventoryPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("listing leases created inventory: %v", err)
+	}
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := store.ProcessLease{
+		LeaseID: "live", WorkloadID: "test", PID: os.Getpid(), ProcStartTime: start,
+		Endpoint: "127.0.0.1:1", State: "ready", CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := sup.store.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		doc.Leases = append(doc.Leases, live)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(paths.EngineInventoryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second reader must not block a read-only poll.
+	reader, err := store.LockShared(t.Context(), paths.LocksDir(), store.StoreEngineInventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for range 2 {
+		leases, err := sup.ListLeases(ctx)
+		if err != nil || len(leases) != 1 || leases[0].LeaseID != live.LeaseID {
+			t.Fatalf("live leases: %v, %v", leases, err)
+		}
+		after, err := os.Stat(paths.EngineInventoryPath())
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatalf("unchanged inventory replaced: %v", err)
+		}
+	}
+}
+
 // TestListLeasesReconcilesStale verifies the ps reconciliation seam: a
 // lease whose process is gone is pruned and the pruned document persisted.
 func TestListLeasesReconcilesStale(t *testing.T) {
@@ -656,11 +787,28 @@ func TestStopIdempotentAndConcurrent(t *testing.T) {
 	}
 }
 
+func TestShutdownSignalsPreserveIndependentExits(t *testing.T) {
+	for _, tc := range []struct {
+		sent   shutdownSignals
+		signal string
+	}{
+		{shutdownSignals{}, "SIGTERM"},           // already reaped
+		{shutdownSignals{term: true}, "SIGKILL"}, // e.g. the OOM killer
+		{shutdownSignals{term: true, kill: true}, "SIGSEGV"},
+	} {
+		if tc.sent.matches(exitOutcome{code: -1, signal: tc.signal}) {
+			t.Errorf("treated %s as intentional after sending %+v", tc.signal, tc.sent)
+		}
+	}
+}
+
 // TestStartTimeoutAbortsCleanly verifies the startup deadline path: a child
 // that never becomes ready is terminated, reaped and its lease removed when
 // the startup timeout expires.
 func TestStartTimeoutAbortsCleanly(t *testing.T) {
+	rec := &stateRecorder{}
 	sup, reg, paths := newTestSupervisor(t, func(c *Config) {
+		c.OnStateChange = rec.record
 		c.StartupTimeout = 700 * time.Millisecond
 	})
 	mustRegister(t, reg, helperAdapterFor("ready-after-ticks", "--ticks", "100000"))
@@ -675,6 +823,9 @@ func TestStartTimeoutAbortsCleanly(t *testing.T) {
 	}
 	if leases := readLeases(t, paths); len(leases) != 0 {
 		t.Errorf("leases after timeout abort = %+v, want none", leases)
+	}
+	if got := rec.states(); !equalStates(got, []adapters.InstanceState{adapters.StateStarting, adapters.StateStopping, adapters.StateStopped}) {
+		t.Errorf("timed out startup: %v", got)
 	}
 }
 
@@ -704,4 +855,50 @@ func equalStates(a, b []adapters.InstanceState) bool {
 		}
 	}
 	return true
+}
+
+func TestHandleStopWaitsForReapDoneOnTerminalState(t *testing.T) {
+	for _, state := range []adapters.InstanceState{adapters.StateStopped, adapters.StateCrashed} {
+		t.Run(string(state), func(t *testing.T) {
+			h := &Handle{
+				instanceID: "inst-finalizing",
+				state:      state,
+				reapDone:   make(chan struct{}),
+			}
+			// Stop must wait for finalize() to finish lease/log cleanup instead
+			// of returning early while reapDone is still open.
+			shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			defer cancel()
+			if err := h.Stop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Stop with open reapDone = %v, want context.DeadlineExceeded", err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				done <- h.Stop(context.Background())
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("Stop returned early before reapDone closed: %v", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+
+			close(h.reapDone)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Stop after reapDone closed = %v, want nil", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Stop did not return after reapDone closed")
+			}
+
+			// Once finalized, Stop remains idempotent even with a canceled context.
+			canceledCtx, cancelNow := context.WithCancel(context.Background())
+			cancelNow()
+			if err := h.Stop(canceledCtx); err != nil {
+				t.Fatalf("idempotent Stop after reapDone = %v, want nil", err)
+			}
+		})
+	}
 }

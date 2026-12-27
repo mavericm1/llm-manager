@@ -146,6 +146,9 @@ type Request struct {
 	// revoked. Revocation applies EVEN to pinned and installed digests.
 	// A nil map means no revocations.
 	Revoked map[string]bool
+	// InstallInputFailures reports known revocations or unverifiable input
+	// records from the local package directory, keyed by install digest.
+	InstallInputFailures map[string]string
 	// Inventory is the local engineInventory.json document (installs,
 	// pointers/pins, leases).
 	Inventory store.EngineInventoryDoc
@@ -154,6 +157,9 @@ type Request struct {
 	// refresh never silently replaces a working engine (ARCHITECTURE.md
 	// §6).
 	AllowUpdate bool
+	// PreferInstalled ranks only feasible local builds when any exist.
+	// Otherwise keep the registry selection for installation guidance.
+	PreferInstalled bool
 	// HostFingerprint is the 2C hardware fingerprint of the host the
 	// local benchmark evidence was measured on. Stage 3 matches evidence
 	// ONLY when ev.HardwareFingerprint == HostFingerprint (and both are
@@ -186,12 +192,26 @@ type Request struct {
 	CommunityBenchmarks []BenchmarkEvidence
 }
 
+// BenchmarkShape records the local measurement settings that must match
+// across engines in addition to the model, hardware and runtime profile.
+type BenchmarkShape struct {
+	Method          string
+	ProtocolVersion int
+	PromptTokens    int
+	GenTokens       int
+	BatchSize       int
+	DriverVersion   string
+}
+
 // BenchmarkEvidence is one benchmark measurement the resolver may use for
 // stage-3 preference ranking (workstream 2D for local records, 3H for
 // verified community submissions). It is the resolver-side projection of a
 // bench.Record or a bench.CommunitySubmission: identity fields match the
 // 2C comparability key, metric fields the median measurements.
 type BenchmarkEvidence struct {
+	// Shape applies to local records only. Signed community submissions
+	// keep their separate comparability contract.
+	Shape BenchmarkShape
 	// EngineDigest is the measured engine package/install digest
 	// (matched against the candidate artifact SHA256).
 	EngineDigest string

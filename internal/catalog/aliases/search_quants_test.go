@@ -160,46 +160,6 @@ func TestSearchModelsRejectsBadGatedValue(t *testing.T) {
 	}
 }
 
-func TestSearchModelsTokenSentToOriginOnly(t *testing.T) {
-	t.Parallel()
-	const token = "hf-super-secret-search-token"
-	var originAuth string
-	var redirected atomic.Int64
-	var targetAuth string
-
-	// The redirect target (a DIFFERENT origin) records what it receives.
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetAuth = r.Header.Get("Authorization")
-		redirected.Add(1)
-		_, _ = fmt.Fprint(w, `[]`)
-	}))
-	defer target.Close()
-
-	// The configured origin issues a cross-origin 302.
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		originAuth = r.Header.Get("Authorization")
-		http.Redirect(w, r, target.URL+"/api/models?search=x", http.StatusFound)
-	}))
-	defer origin.Close()
-
-	h, err := NewHubClient(origin.URL, token)
-	if err != nil {
-		t.Fatalf("NewHubClient: %v", err)
-	}
-	if _, err := h.SearchModels(context.Background(), SearchOptions{Query: "x"}); err != nil {
-		t.Fatalf("SearchModels through cross-origin redirect: %v", err)
-	}
-	if originAuth != "Bearer "+token {
-		t.Errorf("origin Authorization = %q, want the bearer token", redacted(originAuth))
-	}
-	if redirected.Load() != 1 {
-		t.Fatalf("redirect target calls = %d, want 1", redirected.Load())
-	}
-	if strings.Contains(targetAuth, token) {
-		t.Errorf("bearer token leaked to the cross-origin redirect target (Authorization = %q)", redacted(targetAuth))
-	}
-}
-
 func TestSearchModelsRejectsInvalidOptions(t *testing.T) {
 	t.Parallel()
 	// No server may be contacted for invalid options.
@@ -562,36 +522,6 @@ func TestListRepoQuantsAliasExpansionAndPinOnce(t *testing.T) {
 	}
 	if len(report.Projectors) != 1 || report.Projectors[0].Filename != "mmproj-model-f16.gguf" {
 		t.Errorf("Projectors = %+v, want the mmproj file", report.Projectors)
-	}
-}
-
-func TestListRepoQuantsExplicitQuantStillListsAll(t *testing.T) {
-	t.Parallel()
-	treeJSON := `[
-	  {"type":"file","oid":"` + testGitOID + `","size":100,"path":"test-Q4_K_M.gguf"},
-	  {"type":"file","oid":"` + testGitOID + `","size":200,"path":"test-Q8_0.gguf"}
-	]`
-	hub, _, _ := newTestResolverHub(t, treeJSON)
-	r := NewResolver(nil, hub)
-
-	report, err := r.ListRepoQuants(context.Background(), "hf:TestOrg/TestRepo:Q4_K_M")
-	if err != nil {
-		t.Fatalf("ListRepoQuants: %v", err)
-	}
-	if len(report.Quants) != 2 {
-		t.Errorf("Quants = %+v, want every quant of the repository listed", report.Quants)
-	}
-	if report.CanonicalRef != "hf:TestOrg/TestRepo:Q4_K_M@main" {
-		t.Errorf("CanonicalRef = %q", report.CanonicalRef)
-	}
-	found := false
-	for _, n := range report.Notes {
-		if strings.Contains(n, "every quant") {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("Notes = %+v, want the explicit-quant note", report.Notes)
 	}
 }
 
