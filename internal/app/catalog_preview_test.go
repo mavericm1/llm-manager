@@ -504,6 +504,47 @@ func TestCatalogPreviewRejectsChangedSessionOrFailedHiddenRow(t *testing.T) {
 	check(true)
 }
 
+func TestCatalogPreviewRechecksExecutableContainment(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	path := b.activate(t, "b10")
+	bin := filepath.Join(filepath.Dir(path), "bin")
+	if err := os.Mkdir(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(bin, "llama-server")); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.stores.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		for digest, in := range doc.Installs {
+			in.ExecutablePath = "bin/llama-server"
+			doc.Installs[digest] = in
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var preview CatalogPreview
+	rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+	if err != nil || !rows[0].Provisioned || !preview.FilesUnchanged(t.Context(), svc) {
+		t.Fatalf("initial preview: %+v, %v", rows, err)
+	}
+	// Moving the parent preserves the executable's own file identity.
+	outside := filepath.Join(t.TempDir(), "bin")
+	if err := os.Rename(bin, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, bin); err != nil {
+		t.Fatal(err)
+	}
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Error("cached executable now resolves outside its installation")
+	}
+	rows, err = preview.Resolve(t.Context(), svc, b.models, items, false)
+	if err != nil || rows[0].Provisioned || !strings.Contains(rows[0].ProvisionError, config.ErrPathEscape.Error()) {
+		t.Fatalf("expected the installer path error: %+v, %v", rows, err)
+	}
+}
+
 func TestCatalogPreviewInvalidatesSharedEngine(t *testing.T) {
 	svc, b, items := newPreviewFixture(t)
 	path := b.activate(t, "b10")
@@ -777,7 +818,7 @@ func TestPreviewManagedRuntimeFiles(t *testing.T) {
 			if err := os.Symlink(outside, last); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := installer.VLLMRuntimeFiles(root, tc.backend); !errors.Is(err, config.ErrPathEscape) {
+			if _, err := installer.RuntimeFiles(in); !errors.Is(err, config.ErrPathEscape) {
 				t.Fatalf("escaped runtime path: %v", err)
 			}
 		})

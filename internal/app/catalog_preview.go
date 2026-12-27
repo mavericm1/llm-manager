@@ -61,7 +61,6 @@ type previewRow struct {
 
 type previewEngine struct {
 	exec    cachedExec
-	file    previewFile
 	runtime []previewFile
 	install [32]byte
 }
@@ -121,7 +120,7 @@ func (r previewRow) unchanged() bool {
 // Take identities before the installer verifies the digest, so a later
 // replacement cannot acquire the verified result of an earlier version.
 func previewRuntimeFiles(in store.EngineInstall) []previewFile {
-	paths, err := installer.VLLMRuntimeFiles(in.InstallDir, in.Backend)
+	paths, err := installer.RuntimeFiles(in)
 	if err != nil {
 		return nil
 	}
@@ -133,12 +132,9 @@ func previewRuntimeFiles(in store.EngineInstall) []previewFile {
 }
 
 func (e previewEngine) unchanged(in store.EngineInstall) bool {
-	if in.Linkage != store.LinkageManagedPython {
-		return e.file.unchanged()
-	}
 	// Recheck containment and the exact set of paths, including a possible
 	// interpreter version change on ROCm.
-	paths, err := installer.VLLMRuntimeFiles(in.InstallDir, in.Backend)
+	paths, err := installer.RuntimeFiles(in)
 	if err != nil || len(paths) != len(e.runtime) {
 		return false
 	}
@@ -493,8 +489,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 			row.setBudget(entry.Workload, b.batch.host)
 			if _, exists := engines[row.engine]; !exists {
 				engines[row.engine] = previewEngine{exec: exec, install: previewKey(inv.Installs[row.engine]),
-					runtime: b.batch.previewRuntime[row.engine],
-					file:    previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)}}
+					runtime: b.batch.previewRuntime[row.engine]}
 			}
 		} else {
 			row.files = append(row.files, previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)})

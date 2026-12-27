@@ -101,7 +101,7 @@ type resolveBatch struct {
 	communityLoaded   bool
 	communityBench    []resolver.BenchmarkEvidence
 	execByDigest      map[string]cachedExec
-	previewRuntime    map[string][]previewFile // only display scans watch managed Python inputs
+	previewRuntime    map[string][]previewFile // only display scans watch installed runtime inputs
 	adapterReg        *adapters.Registry
 	externalLoaded    bool
 	externalCfg       config.ExternalEnginesConfig
@@ -508,9 +508,8 @@ func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.E
 		return adapters.EngineRef{}, err
 	}
 	if b := a.batch; b != nil && b.previewRuntime != nil {
-		if in := b.inventory.Installs[sel.Artifact.SHA256]; in.Linkage == store.LinkageManagedPython {
-			b.previewRuntime[in.Digest] = previewRuntimeFiles(in)
-		}
+		in := b.inventory.Installs[sel.Artifact.SHA256]
+		b.previewRuntime[in.Digest] = previewRuntimeFiles(in)
 	}
 	engineRef, err := inst.ResolveExecutable(ctx, sel.Artifact.SHA256)
 	if err != nil {
