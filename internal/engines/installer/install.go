@@ -617,6 +617,12 @@ func (in *Installer) extractionLimits(artifact store.RegistryArtifact) ExtractLi
 	limits := in.Limits
 	if artifact.Linkage == store.LinkagePrebuiltUpstream {
 		limits.AllowInRootSymlinks = true
+		// Seppia v0.8.6 CUDA expands to 2,150,767,492 bytes with bundled
+		// cuBLAS. Allow growth without raising the archive or per-file cap.
+		if artifact.Name == "seppia" && artifact.Backend == "cuda" &&
+			artifact.Size <= DefaultMaxTotalBytes && limits.MaxTotalBytes <= 0 {
+			limits.MaxTotalBytes = 3 << 30
+		}
 	}
 	return limits
 }

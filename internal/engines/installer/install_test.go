@@ -423,3 +423,31 @@ func TestInstallValidationRejectsBadArtifacts(t *testing.T) {
 func bytesEqual(a, b []byte) bool {
 	return string(a) == string(b)
 }
+
+func TestSeppiaCUDAExtractionLimits(t *testing.T) {
+	// v0.8.6 cu128 bundles bin/seppia, cuBLAS Lt, cuDART and two notices.
+	const expanded = 1_398_242_992 + 751_775_824 + 728_800 + 6_590 + 13_286
+	artifact := store.RegistryArtifact{Name: "seppia", Backend: "cuda", Linkage: store.LinkagePrebuiltUpstream, Size: 1_249_774_423}
+	var in Installer
+	limits := in.extractionLimits(artifact).withDefaults()
+	if limits.MaxTotalBytes < expanded || limits.MaxTotalBytes > 3<<30 {
+		t.Fatalf("Seppia v0.8.6 expands to %d bytes, got total limit %d", expanded, limits.MaxTotalBytes)
+	}
+	if limits.MaxFileBytes != DefaultMaxFileBytes || limits.MaxEntries != DefaultMaxEntries {
+		t.Fatalf("unexpected per-entry limits: %+v", limits)
+	}
+	other := artifact
+	other.Name = "llama.cpp"
+	if got := in.extractionLimits(other).withDefaults().MaxTotalBytes; got != DefaultMaxTotalBytes {
+		t.Fatalf("unrelated archive got total limit %d", got)
+	}
+	oversized := artifact
+	oversized.Size = DefaultMaxTotalBytes + 1
+	if got := in.extractionLimits(oversized).withDefaults().MaxTotalBytes; got >= oversized.Size {
+		t.Fatalf("oversized compressed archive allowed by limit %d", got)
+	}
+	in.Limits.MaxTotalBytes = 1 << 30
+	if got := in.extractionLimits(artifact).MaxTotalBytes; got != in.Limits.MaxTotalBytes {
+		t.Fatalf("explicit total limit overridden with %d", got)
+	}
+}
