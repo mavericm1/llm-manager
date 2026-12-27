@@ -227,6 +227,19 @@ class RotationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate archive"):
             rotation.check_unique_artifacts(self.root)
 
+    def test_seppia_rotates_both_cuda_variants_together(self):
+        group = rotation.discover(rotation.artifacts.DEFAULT_RECIPES_DIR)["seppia"]
+        base = rotation.template(group)
+        self.assertEqual(rotation.variants(base), {"prebuilt-cuda12", "prebuilt-cuda13"})
+        assets = [{"name": f"seppia-linux-x86_64-cu{cuda}.tar.gz"} for cuda in ("128", "134")]
+        api = mock.Mock()
+        api.get_json.return_value = [
+            fixtures.make_release("v999.2", assets[:1], "2026-12-02T00:00:00Z"),
+            fixtures.make_release("v999.1", assets, "2026-12-01T00:00:00Z"),
+        ]
+        keep, _ = rotation.select(group, self.policy, api)
+        self.assertEqual(keep[0], "v999.1")
+
     def test_manual_gpu_families_stay_outside_general_rotation(self):
         root = rotation.artifacts.DEFAULT_RECIPES_DIR
         rotated = {f["dir"] for group in rotation.discover(root).values() for f in group.values()}

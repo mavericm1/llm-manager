@@ -279,7 +279,7 @@
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "seppia/prebuilt-cuda13-v0.8.3": {
+    "seppia/prebuilt-cuda13": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
@@ -904,6 +904,10 @@
       "mode": "prebuilt"
     },
     "llama.cpp/prebuilt-vulkan-aarch64-b13725": {
+      "status": "PUBLISH",
+      "mode": "prebuilt"
+    },
+    "seppia/prebuilt-cuda13-v0.8.5": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },

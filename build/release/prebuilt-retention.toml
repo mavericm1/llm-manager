@@ -4,7 +4,6 @@ manual_families = [
   "llama.cpp-prebuilt-sycl",
   "prism-llama.cpp-gpu-b12389",
   "stable-diffusion.cpp-gpu-master-1288",
-  "seppia-gpu-v0.8.3",
 ]
 
 [defaults]
