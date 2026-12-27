@@ -202,7 +202,9 @@ func (p Paths) LocksDir() string { return filepath.Join(p.stateHome, "locks") }
 func (p Paths) KnownRecipesPath() string { return filepath.Join(p.stateHome, "knownRecipes.json") }
 
 // DownloadableModelsPath is <state>/downloadableModels.json.
-func (p Paths) DownloadableModelsPath() string { return filepath.Join(p.stateHome, "downloadableModels.json") }
+func (p Paths) DownloadableModelsPath() string {
+	return filepath.Join(p.stateHome, "downloadableModels.json")
+}
 
 // ModelInventoryPath is <state>/modelInventory.json.
 func (p Paths) ModelInventoryPath() string { return filepath.Join(p.stateHome, "modelInventory.json") }
@@ -211,7 +213,9 @@ func (p Paths) ModelInventoryPath() string { return filepath.Join(p.stateHome, "
 func (p Paths) EngineListPath() string { return filepath.Join(p.stateHome, "engineList.json") }
 
 // EngineInventoryPath is <state>/engineInventory.json.
-func (p Paths) EngineInventoryPath() string { return filepath.Join(p.stateHome, "engineInventory.json") }
+func (p Paths) EngineInventoryPath() string {
+	return filepath.Join(p.stateHome, "engineInventory.json")
+}
 
 var (
 	// ErrInvalidSegment marks a path segment that is empty or contains
@@ -272,21 +276,17 @@ func EnsureWithinRoot(root, p string) (string, error) {
 	if !within(cleanRoot, cleanP) {
 		return "", fmt.Errorf("%w: %q is not within %q", ErrPathEscape, cleanP, cleanRoot)
 	}
-	// Resolve symlinks: find the deepest existing ancestor of cleanP and
-	// make sure its resolved form stays within the resolved root. A root
-	// that does not exist yet cannot contain escaping symlinks; the
-	// lexical check above then fully applies.
-	resolvedRoot, rootErr := filepath.EvalSymlinks(cleanRoot)
-	if rootErr != nil && !errors.Is(rootErr, os.ErrNotExist) {
-		return "", fmt.Errorf("config: resolve root %q: %w", cleanRoot, rootErr)
-	}
-	if rootErr != nil {
-		resolvedRoot = cleanRoot
-	}
+	// Resolve the deepest existing ancestor first. A concurrent pull can
+	// create root during the walk, so compare only resolved paths even
+	// when root initially didn't exist (e.g. under /var on macOS).
 	prefix := cleanP
 	for {
 		resolved, err := filepath.EvalSymlinks(prefix)
 		if err == nil {
+			resolvedRoot, err := filepath.EvalSymlinks(cleanRoot)
+			if err != nil {
+				return "", fmt.Errorf("config: resolve root %q: %w", cleanRoot, err)
+			}
 			if !within(resolvedRoot, resolved) {
 				return "", fmt.Errorf("%w: %q resolves to %q outside %q", ErrPathEscape, cleanP, resolved, cleanRoot)
 			}
