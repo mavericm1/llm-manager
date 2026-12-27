@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -93,14 +94,35 @@ func (s *Supervisor) ListLeases(ctx context.Context) ([]store.ProcessLease, erro
 	if s.store == nil {
 		return nil, errors.New("supervisor: no store configured; no leases to list")
 	}
+	inventory := s.store.EngineInventory()
+	snapshot, err := inventory.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("supervisor: list leases: %w", err)
+	}
+	removed, err := store.ReconcileStaleLeases(snapshot)
+	if err != nil {
+		return nil, fmt.Errorf("supervisor: list leases: %w", err)
+	}
+	if len(removed) == 0 {
+		return snapshot.Leases, nil
+	}
+	// A start, exit, or another reconciliation may have won the race.
+	// Recheck the current inventory under the exclusive lock and abort
+	// the write if the stale leases are already gone.
+	unchanged := errors.New("leases already reconciled")
 	var leases []store.ProcessLease
-	if err := s.store.EngineInventory().Update(ctx, func(doc *store.EngineInventoryDoc) error {
-		if _, err := store.ReconcileStaleLeases(doc); err != nil {
+	err = inventory.Update(ctx, func(doc *store.EngineInventoryDoc) error {
+		removed, err := store.ReconcileStaleLeases(doc)
+		if err != nil {
 			return err
 		}
-		leases = append([]store.ProcessLease(nil), doc.Leases...)
+		leases = doc.Leases
+		if len(removed) == 0 {
+			return unchanged
+		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil && !errors.Is(err, unchanged) {
 		return nil, fmt.Errorf("supervisor: list leases: %w", err)
 	}
 	return leases, nil
@@ -115,15 +137,36 @@ func (s *Supervisor) ReadLogFile(instanceID string, maxBytes int) (string, error
 		return "", fmt.Errorf("supervisor: invalid instance id %q: %w", instanceID, err)
 	}
 	path := filepath.Join(s.paths.LogsDir(), instanceID+".log")
-	data, err := os.ReadFile(path)
+	data, err := readLogBytes(path, maxBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("supervisor: no log file for instance %q", instanceID)
 		}
 		return "", fmt.Errorf("supervisor: read log file %q: %w", path, err)
 	}
-	if maxBytes > 0 && len(data) > maxBytes {
-		data = data[len(data)-maxBytes:]
-	}
 	return string(data), nil
+}
+
+func readLogBytes(path string, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		return os.ReadFile(path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	// Read only the original tail, even if the log grows or rotates.
+	// A concurrent truncation may leave fewer bytes at that offset.
+	n := min(int64(maxBytes), info.Size())
+	tail := make([]byte, n)
+	got, err := f.ReadAt(tail, info.Size()-n)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return tail[:got], err
 }
