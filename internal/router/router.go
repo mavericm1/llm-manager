@@ -437,15 +437,14 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 		done(responseOutcome(rec.status, completed))
 	}
 	var failed *peer
+	var localDone func(affinityOutcome)
 	for {
 		selected, remote, done, ok := rt.resolve(route, rec, r, m.id, failed, hint)
 		if !ok {
 			return
 		}
 		if remote == nil {
-			if done != nil {
-				defer finish(done)
-			}
+			localDone = done
 			entry = selected
 			break
 		}
@@ -486,6 +485,9 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 			return
 		}
 		failed = remote
+	}
+	if localDone != nil {
+		defer finish(localDone)
 	}
 
 	// 3. Unprovisioned configured entries: actionable 503.
@@ -559,13 +561,6 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	if lease.workload.PublicModelID != entry.PublicID {
 		dest.publicID = entry.PublicID
 	}
-	// ReverseProxy aborts a truncated response without calling its error
-	// handler. Check the listener before releasing the lease in that case.
-	defer func() {
-		if !completed && rec.status != 0 {
-			dest.checkDisconnect(r.Context(), io.ErrUnexpectedEOF)
-		}
-	}()
 	if rank != nil && rank.returnDocuments {
 		// Keep the request charged while original documents are used in the response.
 		rt.proxyTo(route, rec, r, dest, outBody, outLen, nil, rank.attachDocuments)

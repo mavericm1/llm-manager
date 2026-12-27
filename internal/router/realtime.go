@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1" // RFC 6455 handshake
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -127,7 +128,7 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	defer transport.CloseIdleConnections()
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
-		target.checkDisconnect(ctx, err)
+		target.checkDisconnect(ctx, req.URL.Host, err)
 		if remote != nil && ctx.Err() == nil {
 			rt.cluster.drop(remote)
 		}
@@ -192,11 +193,17 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	w.beginStream()
 	// A peer can half-close after its Close frame. Give the other direction
 	// a bounded opportunity to return the final frame before closing both.
-	relay := func(dst io.Writer, src io.Reader) error {
-		_, err := io.Copy(dst, src)
+	var halfClose sync.Once
+	var deadline *time.Timer
+	relay := func(dst io.Writer, src *realtimeReader) error {
+		// Keep both directions streaming through a bounded, reusable buffer.
+		// Hide ReaderFrom so the TCP socket doesn't allocate its own buffer.
+		buf := sharedProxyBufPool.Get()
+		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, src, buf)
+		sharedProxyBufPool.Put(buf)
 		if err == nil {
 			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
-				time.AfterFunc(time.Second, closeBoth)
+				halfClose.Do(func() { deadline = time.AfterFunc(time.Second, closeBoth) })
 				return nil
 			}
 		}
@@ -207,10 +214,19 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	// Drain only the bytes buffered by net/http, then read the hijacked
 	// connection directly. Its HTTP reader cancels the request on read EOF,
 	// which would discard the engine's reply to a TCP half-close.
-	incoming := io.MultiReader(io.LimitReader(buffer.Reader, int64(buffer.Reader.Buffered())), client)
-	go func() { done <- relay(backend, incoming) }()
-	readErr := relay(client, backend)
+	incoming := realtimeReader{Reader: io.MultiReader(io.LimitReader(buffer.Reader, int64(buffer.Reader.Buffered())), client), masked: true}
+	outgoing := realtimeReader{Reader: backend}
+	go func() { done <- relay(backend, &incoming) }()
+	readErr := relay(client, &outgoing)
 	writeErr := <-done
+	if deadline != nil {
+		deadline.Stop()
+	}
+	// A bare FIN is ambiguous: the engine can have lost its listener just
+	// as the client disconnected. An orderly WebSocket close needs no dial.
+	if outgoing.closed || (incoming.closed && writeErr == nil) {
+		return
+	}
 	// A client FIN can close both relays before the backend EOF is read.
 	// Either copy may report nil, so normalize EOF after selecting the error.
 	if errors.Is(readErr, net.ErrClosed) {
@@ -219,5 +235,79 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	if readErr == nil {
 		readErr = io.EOF
 	}
-	w.lostEngine = target.checkDisconnect(ctx, readErr)
+	w.lostEngine = target.checkDisconnect(ctx, req.URL.Host, readErr)
+}
+
+// realtimeReader watches only the frame boundaries needed to recognize a
+// complete RFC 6455 Close frame. Never scan, unmask or buffer the payload.
+// If framing is invalid, keep relaying bytes and fall back to the TCP check.
+type realtimeReader struct {
+	io.Reader
+	masked    bool
+	header    [10]byte
+	have      int
+	remaining uint64
+	closed    bool
+	invalid   bool
+}
+
+func (r *realtimeReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.observe(p[:n])
+	return n, err
+}
+
+func (r *realtimeReader) observe(p []byte) {
+	for len(p) != 0 && !r.closed && !r.invalid {
+		if r.remaining == 0 {
+			if r.have < 2 {
+				n := copy(r.header[r.have:2], p)
+				r.have += n
+				p = p[n:]
+				if r.have < 2 {
+					return
+				}
+			}
+			first, size := r.header[0], r.header[1]&127
+			op := first & 0x0f
+			if (r.header[1]&128 != 0) != r.masked || first&0x70 != 0 ||
+				(op > 2 && op < 8) || op > 10 ||
+				(op >= 8 && (first&128 == 0 || size > 125)) || (op == 8 && size == 1) {
+				r.invalid = true
+				return
+			}
+			if size < 126 {
+				r.remaining = uint64(size)
+			} else {
+				need := 4
+				if size == 127 {
+					need = 10
+				}
+				n := copy(r.header[r.have:need], p)
+				r.have += n
+				if r.have < need {
+					return
+				}
+				p = p[n:]
+				if size == 126 {
+					r.remaining = uint64(binary.BigEndian.Uint16(r.header[2:4]))
+					r.invalid = r.remaining < 126
+				} else {
+					r.remaining = binary.BigEndian.Uint64(r.header[2:])
+					r.invalid = r.remaining < 1<<16 || r.remaining >= 1<<63
+				}
+				if r.invalid {
+					return
+				}
+			}
+			if r.masked {
+				r.remaining += 4 // masking key
+			}
+			r.have = 0
+		}
+		skip := min(r.remaining, uint64(len(p)))
+		r.remaining -= skip
+		p = p[skip:]
+		r.closed = r.remaining == 0 && r.header[0] == 0x88
+	}
 }

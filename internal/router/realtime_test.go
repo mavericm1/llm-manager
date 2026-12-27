@@ -1,10 +1,13 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,12 +24,47 @@ func realtimeRequest(target string) *http.Request {
 	return r
 }
 
+func TestRealtimeCloseFrames(t *testing.T) {
+	// A data frame may contain the same bytes as a Close. Neither payloads
+	// nor incomplete frames establish an orderly shutdown.
+	long := append([]byte{0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0}, bytes.Repeat([]byte{0x88, 0}, 1<<15)...)
+	masked := append([]byte{0x82, 0xfe, 0, 126, 1, 2, 3, 4}, make([]byte, 126)...)
+	for _, tc := range []struct {
+		name   string
+		wire   []byte
+		masked bool
+		closed bool
+	}{
+		{"empty", nil, false, false},
+		{"fragmented", []byte{1, 2, 0x88, 0, 0x89, 0, 0x80, 0, 0x88, 0}, false, true},
+		{"payload", long, false, false},
+		{"extended", append(bytes.Clone(long), 0x88, 2, 3, 232), false, true},
+		{"client", append(bytes.Clone(masked), 0x88, 0x80, 1, 2, 3, 4), true, true},
+		{"mask-missing", []byte{0x88, 0}, true, false},
+		{"partial-mask", []byte{0x88, 0x80, 1}, true, false},
+		{"partial-code", []byte{0x88, 2, 3}, false, false},
+		{"bad-length", []byte{0x88, 1, 0}, false, false},
+		{"overflow", []byte{0x82, 0xff, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 3, 0x88, 0x80, 1, 2, 3, 4}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, size := range []int{1, 3, 4096, 1 << 17} {
+				stream := realtimeReader{Reader: bytes.NewReader(tc.wire), masked: tc.masked}
+				var out bytes.Buffer
+				_, err := io.CopyBuffer(struct{ io.Writer }{&out}, &stream, make([]byte, size))
+				if err != nil || !bytes.Equal(out.Bytes(), tc.wire) || stream.closed != tc.closed {
+					t.Fatalf("buffer %d: closed = %t, forwarded %d of %d bytes, error %v", size, stream.closed, out.Len(), len(tc.wire), err)
+				}
+			}
+		})
+	}
+}
+
 func TestRealtimeUpgrade(t *testing.T) {
 	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost", "lost-client-fin"} {
 		t.Run(mode, func(t *testing.T) {
 			releaseBackend := make(chan struct{})
 			defer close(releaseBackend)
-			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.URL.Path != "/v1/realtime" || r.URL.Query().Get("model") != "org/voice" {
 					t.Error("unsafe upstream request")
 				}
@@ -56,6 +94,13 @@ func TestRealtimeUpgrade(t *testing.T) {
 					<-releaseBackend
 				}
 			}))
+			var connections atomic.Int32
+			up.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					connections.Add(1)
+				}
+			}
+			up.Start()
 			defer up.Close()
 			l, _ := newRecordingLoader(t, fake.LoaderConfig{})
 			entry := nativeEntry(t, "org/voice", Realtime)
@@ -179,6 +224,10 @@ func TestRealtimeUpgrade(t *testing.T) {
 			case "close", "half-close":
 				if rt.sched.statusFor(entry) != StatusReady || ended.RequestsFailed != failed {
 					t.Fatal("clean WebSocket close treated as engine failure")
+				}
+				up.Close()
+				if got := connections.Load(); got != 1 {
+					t.Fatalf("orderly session used %d backend connections, want only the upgrade", got)
 				}
 			}
 		})

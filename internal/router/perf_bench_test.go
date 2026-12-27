@@ -222,6 +222,32 @@ func BenchmarkLocalState50Models(b *testing.B) {
 	}
 }
 
+func BenchmarkUnreachableResident(b *testing.B) {
+	slot := &residentSlot{key: "x", state: slotReady, handle: &benchHandle{}, unreachable: true}
+	s := &scheduler{slots: map[string]*residentSlot{slot.key: slot}}
+	target := proxyTarget{resident: &Lease{key: slot.key, s: s, handle: slot.handle}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !target.checkDisconnect(b.Context(), "127.0.0.1:0", io.ErrUnexpectedEOF) {
+			b.Fatal("expected listener loss")
+		}
+	}
+}
+
+func BenchmarkRealtimeFrameTracking(b *testing.B) {
+	data := make([]byte, 4096)
+	data[0], data[1], data[2], data[3] = 0x82, 126, 0x0f, 0xfc
+	var stream realtimeReader
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		stream.observe(data)
+	}
+	if stream.invalid || stream.closed || stream.remaining != 0 {
+		b.Fatal("lost frame boundary")
+	}
+}
+
 func BenchmarkProxyChat(b *testing.B) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

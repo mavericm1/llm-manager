@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -372,6 +374,12 @@ func TestStreamConnectionLifetime(t *testing.T) {
 			var calls atomic.Int32
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := calls.Add(1)
+				// A server that closes before consuming the POST can reset
+				// the writer before it reads the response, even on loopback.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+					return
+				}
 				stream := n == 1 || n == 3
 				if want := stream && tc.closeAfterStream; r.Close != want {
 					t.Errorf("engine request %d Close = %t, want %t", n, r.Close, want)
@@ -458,6 +466,112 @@ func TestLostResidentDrainsBeforeAdmittingWaiters(t *testing.T) {
 	if evicted := rt.MetricsSnapshot().EvictionsTotal; evicted != 0 {
 		t.Fatalf("failed listener drain recorded %d evictions", evicted)
 	}
+}
+
+func TestConcurrentListenerChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		lost bool
+	}{
+		{"refused", syscall.ECONNREFUSED, true},
+		{"listening", nil, false},
+		{"timeout", context.DeadlineExceeded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				slot := &residentSlot{key: "x", state: slotReady, handle: &benchHandle{}}
+				s := &scheduler{slots: map[string]*residentSlot{slot.key: slot}}
+				l := &Lease{key: slot.key, s: s, handle: slot.handle}
+				unblock := make(chan struct{})
+				var calls atomic.Int32
+				probe := func(context.Context, string) error {
+					calls.Add(1)
+					<-unblock
+					return tc.err
+				}
+				const active = 32
+				results := make(chan bool, active)
+				for range active {
+					go func() { results <- l.checkListener(t.Context(), "server", probe) }()
+				}
+				synctest.Wait()
+				if calls.Load() != 1 || len(results) != 0 || !s.mu.TryLock() {
+					t.Fatal("expected one shared dial, no release, and no scheduler lock")
+				}
+				s.mu.Unlock()
+				ctx, cancel := context.WithCancel(t.Context())
+				canceled := make(chan bool, 1)
+				go func() { canceled <- l.checkListener(ctx, "server", probe) }()
+				synctest.Wait()
+				cancel()
+				if <-canceled {
+					t.Fatal("canceled waiter reported a loss")
+				}
+				close(unblock)
+				for range active {
+					if <-results != tc.lost {
+						t.Fatal("inconsistent result across leases")
+					}
+				}
+				if slot.unreachable != tc.lost || slot.draining != tc.lost || slot.listenerCheck != nil {
+					t.Fatal("incorrect listener state")
+				}
+				// Only a confirmed loss can short-circuit the next check.
+				want := int32(2)
+				if tc.lost {
+					want = 1
+				}
+				if l.checkListener(t.Context(), "server", probe) != tc.lost || calls.Load() != want {
+					t.Fatalf("got %d dials, want %d", calls.Load(), want)
+				}
+			})
+		})
+	}
+}
+
+func TestListenerCheckCancellationAndReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slot := &residentSlot{key: "x", state: slotReady, handle: &benchHandle{}}
+		s := &scheduler{slots: map[string]*residentSlot{slot.key: slot}}
+		l := &Lease{key: slot.key, s: s, handle: slot.handle}
+		ctx, cancel := context.WithCancel(t.Context())
+		owner := make(chan bool, 1)
+		go func() {
+			owner <- l.checkListener(ctx, "server", func(ctx context.Context, _ string) error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		}()
+		synctest.Wait()
+		unblock := make(chan struct{})
+		results := make(chan bool, 1)
+		var retries atomic.Int32
+		probe := func(context.Context, string) error {
+			retries.Add(1)
+			<-unblock
+			return syscall.ECONNREFUSED
+		}
+		go func() { results <- l.checkListener(t.Context(), "server", probe) }()
+		synctest.Wait()
+		cancel()
+		if <-owner {
+			t.Fatal("canceled owner reported a loss")
+		}
+		synctest.Wait()
+		// The supervisor can reap and replace a process before a dial returns.
+		replacement := &residentSlot{key: slot.key, state: slotReady, handle: &benchHandle{}}
+		s.mu.Lock()
+		s.slots[slot.key] = replacement
+		s.mu.Unlock()
+		close(unblock)
+		if !<-results || !l.checkListener(t.Context(), "server", probe) || retries.Load() != 1 {
+			t.Fatal("a live waiter must retry once and an exited handle must not dial")
+		}
+		if !replacement.isReady() || replacement.unreachable {
+			t.Fatal("old check drained the replacement")
+		}
+	})
 }
 
 func TestUnexpectedDisconnectKeepsListeningResident(t *testing.T) {

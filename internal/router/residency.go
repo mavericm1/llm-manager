@@ -185,12 +185,18 @@ func (l *Lease) markUnreachable() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	slot := s.slots[l.key]
-	if slot == nil || slot.handle != l.handle || slot.state != slotReady || slot.unreachable {
+	if slot != nil && slot.handle == l.handle {
+		s.markUnreachableLocked(slot)
+	}
+}
+
+func (s *scheduler) markUnreachableLocked(slot *residentSlot) {
+	if slot.state != slotReady || slot.unreachable {
 		return
 	}
 	slot.unreachable = true
 	slot.draining = true
-	s.failNoAutoloadLocked(l.key)
+	s.failNoAutoloadLocked(slot.key)
 	s.notifyChange()
 }
 
@@ -243,7 +249,8 @@ type residentSlot struct {
 	byOrigin            map[string]int
 	directInFlight      int // subset from clients connecting directly to a worker
 	draining            bool
-	unreachable         bool // listener lost before process exit was reported
+	unreachable         bool           // listener lost before process exit was reported
+	listenerCheck       *listenerCheck // shared by concurrent disconnects, protected by scheduler.mu
 	exited              chan struct{}
 	exitedOnce          sync.Once
 	reservationReleased bool
