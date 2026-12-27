@@ -28,6 +28,12 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      prebuilt_sha:
+        description: Verified commit eligible for merge (prebuilt updater only)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -180,3 +186,46 @@ jobs:
       - name: Install and verify the Apple Silicon vLLM runtime
         timeout-minutes: 15
         run: /tmp/llmmgr-darwin-arm64 engine install-prebuilt vllm/prebuilt-metal
+
+  merge-prebuilt:
+    needs: [check, docker, macos-arm64]
+    if: >-
+      success() && github.event_name == 'workflow_dispatch' &&
+      github.actor == 'github-actions[bot]' &&
+      startsWith(github.ref, 'refs/heads/automation/prebuilt-') &&
+      inputs.prebuilt_sha == github.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Merge only the tested bot update
+        run: |
+          set -euo pipefail
+          pulls="repos/$GITHUB_REPOSITORY/pulls"
+          number=$(gh api --method GET "$pulls" -f state=open -f base="$BASE" \
+            -f head="$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" |
+            jq -er 'map(select(.user.login == "github-actions[bot]" and
+              .head.repo.full_name == env.GITHUB_REPOSITORY and
+              .head.sha == env.GITHUB_SHA and .draft == false)) |
+              select(length == 1) | .[0].number')
+          gh api --method PUT "$pulls/$number/merge" -f sha="$GITHUB_SHA" \
+            -f merge_method=merge | jq -e '.merged == true'
+
+  # A merge with GITHUB_TOKEN does not trigger pull_request.closed.
+  publish-prebuilt:
+    needs: merge-prebuilt
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch protected registry release on the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          gh workflow run release-engines.yml --repo "$GITHUB_REPOSITORY" --ref "$BASE" \
+            -f channel=stable -f source=prebuilt -f snapshot=auto -f publish_pages=true
