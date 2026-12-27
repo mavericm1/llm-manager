@@ -24,7 +24,13 @@ import (
 type previewBackend struct {
 	*testAppBackend
 	verifications int
+	managers      int
 	channel       string
+}
+
+func (b *previewBackend) ModelManager() (*modelstore.Manager, error) {
+	b.managers++
+	return b.models, nil
 }
 
 func (b *previewBackend) ChannelOrDefault() string {
@@ -106,6 +112,9 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 		}
 	}
 	check(false, 1, 1)
+	if b.managers != 0 {
+		t.Fatalf("preview constructed %d managers despite receiving one", b.managers)
+	}
 	header := preview.rows["first"].files[0].header
 	if header == nil || header != preview.rows["second"].files[0].header {
 		t.Fatal("two profiles read the same model header twice")
@@ -131,6 +140,105 @@ func TestCatalogPreviewKeepsOnlyCurrentDisplayResults(t *testing.T) {
 	}
 	items = nil
 	check(false, 4, 3)
+}
+
+func TestPreviewHardwarePreservesExactFitThresholds(t *testing.T) {
+	host := hwdetect.Snapshot{
+		Memory: hwdetect.MemoryInfo{AvailableBytes: 1000, FreeBytes: 15},
+		CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{
+			{FreeVRAMBytes: 2000, FreeVRAMKnown: true},
+			{FreeVRAMBytes: 3000, FreeVRAMKnown: true},
+		}},
+	}
+	before := previewHardware(host)
+	row := previewRow{ram: 1000, vram: 2000}
+	if host.CUDA.GPUs[0].FreeVRAMBytes != 2000 {
+		t.Fatal("preview modified caller-owned GPU data")
+	}
+	host.Memory.FreeBytes++
+	host.Memory.Notes = []string{"irrelevant diagnostic"}
+	host.CPU.Notes, host.Glibc.Notes, host.CUDA.Notes = host.Memory.Notes, host.Memory.Notes, host.Memory.Notes
+	host.Vulkan.Notes, host.SYCL.Notes, host.ROCM.Notes, host.Metal.Notes = host.Memory.Notes, host.Memory.Notes, host.Memory.Notes, host.Memory.Notes
+	host.Memory.AvailableBytes++
+	host.CUDA.GPUs[0].FreeVRAMBytes++
+	if after := previewHardware(host); before.key != after.key || !row.sameBudget(before, after) {
+		t.Fatal("diagnostics or spare memory invalidated a full fit")
+	}
+	host.Memory.AvailableBytes = row.ram - 1
+	if row.sameBudget(before, previewHardware(host)) {
+		t.Fatal("missed a one-byte RAM threshold crossing")
+	}
+	host.Memory.AvailableBytes = row.ram
+	host.CUDA.GPUs[1].FreeVRAMBytes = row.vram - 1
+	if row.sameBudget(before, previewHardware(host)) {
+		t.Fatal("missed a one-byte VRAM threshold crossing on GPU 1")
+	}
+	smaller := previewRow{ram: 500, vram: 1000}
+	if !smaller.sameBudget(before, previewHardware(host)) {
+		t.Fatal("a larger model's fit change invalidated a smaller model")
+	}
+	host.CUDA.GPUs[1].FreeVRAMKnown = false
+	if before.key == previewHardware(host).key {
+		t.Fatal("failed to distinguish known and unreported free VRAM")
+	}
+}
+
+type budgetRunner struct{ free int }
+
+func (r *budgetRunner) Run(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+	if name == "nvidia-smi" {
+		return fmt.Appendf(nil, "0, NVIDIA RTX 3090, 580.22, 8.6, 24576, %d, GPU-001\n1, NVIDIA RTX 4090, 580.22, 8.9, 24576, 20480, GPU-002\n", r.free), nil, nil
+	}
+	return previewCPURunner{}.Run(ctx, name, args...)
+}
+
+func TestCatalogPreviewReranksOnlyWhenMemoryGetsTight(t *testing.T) {
+	svc, b, items := newPreviewFixture(t)
+	runner := &budgetRunner{free: 20480}
+	svc.Prober.Runner = runner
+	svc.Prober.ReadFile = func(path string) ([]byte, error) {
+		if path == "/proc/meminfo" {
+			return fmt.Appendf(nil, "MemTotal: 67108864 kB\nMemFree: %d kB\nMemAvailable: %d kB\n", runner.free, 32000000+runner.free), nil
+		}
+		return os.ReadFile(path)
+	}
+	host, err := svc.Prober.Detect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.activate(t, "b10")
+	b.activateBackend(t, "b11", "cuda", "prebuilt-cuda", &store.CompatibilitySummary{
+		OS: host.OS, Arch: host.Arch, Backend: "cuda", Linkage: "fully-static", Formats: []string{"gguf"},
+		CUDA: &store.CudaInfo{ToolkitVersion: "12.8", MinDriverVersion: "570.0", SMTargets: []string{"86"}},
+	})
+	b.activateBackend(t, "b12", "cuda", "prebuilt-cuda89", &store.CompatibilitySummary{
+		OS: host.OS, Arch: host.Arch, Backend: "cuda", Linkage: "fully-static", Formats: []string{"gguf"},
+		CUDA: &store.CudaInfo{ToolkitVersion: "12.8", MinDriverVersion: "570.0", SMTargets: []string{"89"}},
+	})
+	items[0].EnginePolicy = "auto"
+	var preview CatalogPreview
+	for _, tc := range []struct {
+		free, scans int
+		unchanged   bool
+		engine      string
+	}{
+		{20480, 1, false, "prebuilt-cuda"},
+		{20479, 1, true, "prebuilt-cuda"},
+		{1, 2, false, "prebuilt-cuda89"},
+		{20479, 3, false, "prebuilt-cuda"},
+	} {
+		runner.free = tc.free
+		if _, err := svc.Prober.DetectFresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := preview.FilesUnchanged(t.Context(), svc); got != tc.unchanged {
+			t.Fatalf("%d MiB: unchanged = %t", tc.free, got)
+		}
+		rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+		if err != nil || len(rows) != 2 || rows[0].Engine != "llama.cpp/"+tc.engine || b.idxHits != tc.scans {
+			t.Fatalf("%d MiB: rows = %+v, scans = %d, err = %v", tc.free, rows, b.idxHits, err)
+		}
+	}
 }
 
 func TestForcedCatalogPreviewProbesHardwareOncePerBatch(t *testing.T) {
@@ -594,9 +702,85 @@ func TestCatalogPreviewRechecksManagedPythonRuntime(t *testing.T) {
 		if len(rows) != 2 || rows[0].Provisioned != want || rows[1].Provisioned != want || b.verifications != i+1 {
 			t.Fatalf("scan %d, %d verifications, want provisioned=%t: %+v", i, b.verifications, want, rows)
 		}
-		if want && preview.FilesUnchanged(t.Context(), svc) {
-			t.Fatal("reload must recheck the complete managed Python install")
+		if preview.FilesUnchanged(t.Context(), svc) != want {
+			t.Fatal("only intact managed Python runtimes should be reusable")
 		}
+		if want {
+			if _, err := preview.Resolve(t.Context(), svc, b.models, items, false); err != nil || b.verifications != i+1 {
+				t.Fatalf("unchanged runtime was reverified: %v, checks = %d", err, b.verifications)
+			}
+		}
+	}
+	write(root, "requirements.txt", []byte("changed"))
+	if preview.FilesUnchanged(t.Context(), svc) {
+		t.Fatal("ignored a changed package lock")
+	}
+	rows, err := preview.Resolve(t.Context(), svc, b.models, items, false)
+	if err != nil || rows[0].Provisioned || rows[1].Provisioned || b.verifications != 4 {
+		t.Fatalf("lock change did not reverify both rows once: %+v, %v, checks = %d", rows, err, b.verifications)
+	}
+}
+
+func TestPreviewManagedRuntimeFiles(t *testing.T) {
+	for _, tc := range []struct{ backend, python, extra string }{
+		{"cpu", "python3.12", ""},
+		{"cuda", "python3.12", ""},
+		{"sycl", "python3.12", ""},
+		{"metal", "python3.12", "vllm_metal"},
+		{"rocm", "python3.12", "rocm_sdk"},
+		{"rocm", "python3.14", "rocm_sdk"},
+	} {
+		t.Run(tc.backend+"/"+tc.python, func(t *testing.T) {
+			root := t.TempDir()
+			in := store.EngineInstall{Linkage: store.LinkageManagedPython, Backend: tc.backend, InstallDir: root}
+			lib := "python/lib/" + tc.python + "/site-packages/"
+			names := []string{"python/bin/" + tc.python, lib + "vllm/entrypoints/cli/main.py", "requirements.txt"}
+			if tc.extra != "" {
+				names = append(names, lib+tc.extra+"/__init__.py")
+			}
+			for _, name := range names {
+				path := filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(name), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			engine := previewEngine{runtime: previewRuntimeFiles(in)}
+			if len(engine.runtime) != len(names) || !engine.unchanged(in) {
+				t.Fatalf("incorrect runtime files: %+v", engine.runtime)
+			}
+			if tc.backend == "rocm" && tc.python == "python3.12" {
+				upgrade := filepath.Join(root, "python/bin/python3.14")
+				if err := os.WriteFile(upgrade, nil, 0644); err != nil {
+					t.Fatal(err)
+				}
+				if engine.unchanged(in) {
+					t.Fatal("missed a new interpreter selected by the installer")
+				}
+				if err := os.Remove(upgrade); err != nil {
+					t.Fatal(err)
+				}
+			}
+			last := filepath.Join(root, names[len(names)-1])
+			if err := os.WriteFile(last, []byte("changed"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if engine.unchanged(in) {
+				t.Fatal("ignored a changed runtime dependency")
+			}
+			outside := filepath.Join(t.TempDir(), "outside")
+			if err := os.Rename(last, outside); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, last); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := installer.VLLMRuntimeFiles(root, tc.backend); !errors.Is(err, config.ErrPathEscape) {
+				t.Fatalf("escaped runtime path: %v", err)
+			}
+		})
 	}
 }
 

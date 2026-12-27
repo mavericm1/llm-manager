@@ -11,7 +11,6 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
-	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -195,7 +194,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	if err != nil {
 		return catalogLookupError(m, ref, err)
 	}
-	return a.resolveCatalogSet(ctx, m, set, gguf.ParseFile)
+	return a.resolveCatalogSet(ctx, models, m, set)
 }
 
 func unprovisionedCatalogEntry(id, reason string) router.CatalogEntry {
@@ -225,7 +224,7 @@ func catalogLookupError(m store.DownloadableModel, ref string, err error) router
 
 // resolveCatalogSet runs the same provisioning checks for a standalone
 // lookup or a model found in a catalog preview snapshot.
-func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableModel, set store.ModelSet, read readGGUF) router.CatalogEntry {
+func (a *Service) resolveCatalogSet(ctx context.Context, models *modelstore.Manager, m store.DownloadableModel, set store.ModelSet) router.CatalogEntry {
 	// Once inventory lookup succeeds, every local failure still identifies
 	// the requested weights. Only a matching peer may serve the same ID.
 	failed := unprovisionedCatalogEntry(m.ID, "")
@@ -244,14 +243,20 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		}
 		opts = parsed
 	}
-	w, err := a.ResolveWorkload(ctx, Request{
+	var headers previewHeaders
+	if a.batch != nil {
+		headers = a.batch.headers
+	} else {
+		headers = make(previewHeaders)
+	}
+	w, err := a.resolveWorkload(ctx, Request{
 		Set:           set,
 		EngineFamily:  family,
 		Variant:       variant,
 		Options:       opts,
 		AllowAcquire:  false, // the router never downloads
 		PublicModelID: m.ID,
-	})
+	}, models, headers.read)
 	if err != nil {
 		if errors.Is(err, modelstore.ErrVerificationPending) || errors.Is(err, modelstore.ErrSymlinkTargetChanged) {
 			failed.Verifying = errors.Is(err, modelstore.ErrVerificationPending)
@@ -322,7 +327,7 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		entry.HostOverheadBytes = sched.HostOverheadBytes
 		entry.EmbeddingMode = embeddingMode(w) || extAdapter.EmbeddingsOnly()
 	}
-	resolveAdditionalAPIs(&entry, read)
+	resolveAdditionalAPIs(&entry, headers.read)
 	return entry
 }
 

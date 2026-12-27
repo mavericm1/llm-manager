@@ -284,8 +284,10 @@ func prepareVLLM(ctx context.Context, root, uv string, archives []string, backen
 	return digest, patched, err
 }
 
-func vllmRuntimeDigest(root, backend string) (string, error) {
-	h := sha256.New()
+// VLLMRuntimeFiles returns the checked paths in digest order. Recompute
+// them before reusing a display result: ROCm installs can switch Python
+// versions, and a link inside the package can change its target.
+func VLLMRuntimeFiles(root, backend string) ([]string, error) {
 	files := []string{vllmInterpreter(root, backend), vllmPath(root, vllmEntry, backend), "requirements.txt"}
 	if backend == "rocm" {
 		files = append(files, vllmPath(root, "python/lib/python3.12/site-packages/rocm_sdk/__init__.py", backend))
@@ -293,11 +295,23 @@ func vllmRuntimeDigest(root, backend string) (string, error) {
 	if backend == "metal" {
 		files = append(files, vllmMetalEntry)
 	}
-	for _, rel := range files {
+	for i, rel := range files {
 		path, err := withinRoot(root, filepath.Join(root, rel))
 		if err != nil {
-			return "", err
+			return nil, err
 		}
+		files[i] = path
+	}
+	return files, nil
+}
+
+func vllmRuntimeDigest(root, backend string) (string, error) {
+	files, err := VLLMRuntimeFiles(root, backend)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, path := range files {
 		digest, err := hashFileSHA256(path)
 		if err != nil {
 			return "", err

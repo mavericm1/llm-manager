@@ -91,6 +91,7 @@ type resolveBatch struct {
 	retryHardware     bool // retry inconclusive GPU probes on catalog reload
 	models            *store.ModelInventoryDoc
 	modelsErr         error
+	headers           previewHeaders
 	inventory         *store.EngineInventoryDoc
 	views             map[string]selectionView
 	host              *hwdetect.Snapshot
@@ -100,6 +101,7 @@ type resolveBatch struct {
 	communityLoaded   bool
 	communityBench    []resolver.BenchmarkEvidence
 	execByDigest      map[string]cachedExec
+	previewRuntime    map[string][]previewFile // only display scans watch managed Python inputs
 	adapterReg        *adapters.Registry
 	externalLoaded    bool
 	externalCfg       config.ExternalEnginesConfig
@@ -122,6 +124,7 @@ func (a *Service) withBatch() *Service {
 		Progress:                   a.Progress,
 		ExternalEnginesConfig:      a.ExternalEnginesConfig,
 		batch: &resolveBatch{
+			headers:          make(previewHeaders),
 			views:            map[string]selectionView{},
 			execByDigest:     map[string]cachedExec{},
 			externalResolved: map[string]cachedExternal{},
@@ -273,15 +276,24 @@ func (s *Service) CheckLaunchModel(ctx context.Context, w adapters.Workload) err
 //     resolved through installer.ResolveExecutable so the archive digest
 //     and known revocations are re-enforced at launch time.
 func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Workload, error) {
+	return a.resolveWorkload(ctx, req, nil, gguf.ParseFile)
+}
+
+// Catalog resolution already has a model manager and a per-batch header
+// reader. Keep direct launches independent of both caches.
+func (a *Service) resolveWorkload(ctx context.Context, req Request, models *modelstore.Manager, read readGGUF) (adapters.Workload, error) {
 	if strings.TrimSpace(req.EngineBin) != "" && config.IsExternalEnginePolicy(req.EngineFamily) {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: cannot combine --engine %s with --engine-bin", strings.TrimSpace(req.EngineFamily))
 	}
 	if err := rejectInternalExternalDirectives(req.Options.ExtraArgs); err != nil {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: %w", err)
 	}
-	models, err := a.ModelManager()
-	if err != nil {
-		return adapters.Workload{}, err
+	if models == nil {
+		var err error
+		models, err = a.ModelManager()
+		if err != nil {
+			return adapters.Workload{}, err
+		}
 	}
 	resolve := models.ResolveMembers
 	if a.batch != nil && a.batch.cacheOnly {
@@ -321,7 +333,7 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 	// requested features before spawn"): run and serve share it, so a
 	// profile that requests an unsupported feature fails here with an
 	// actionable message instead of an opaque engine crash.
-	if err := a.validateWorkloadCapabilities(w); err != nil {
+	if err := a.validateWorkloadCapabilities(w, read); err != nil {
 		return adapters.Workload{}, err
 	}
 	return w, nil
@@ -342,7 +354,7 @@ func rejectInternalExternalDirectives(extraArgs []string) error {
 // validated workload against its engine adapter's capabilities and the
 // model metadata, failing the resolution on a fatal mismatch and printing
 // non-blocking warnings (e.g. context size above the trained length).
-func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
+func (a *Service) validateWorkloadCapabilities(w adapters.Workload, read readGGUF) error {
 	if err := rejectInternalExternalDirectives(w.Options.ExtraArgs); err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
@@ -355,7 +367,7 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 	if err := caps.CheckModel(w.Engine.Name, w.ModelSet.Format, w.ModelSet.Metadata.Architecture); err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
-	if err := checkEmbeddedMTP(w); err != nil {
+	if err := checkEmbeddedMTP(w, read); err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
 	hasMMProj := false
@@ -388,7 +400,7 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 
 // An explicit embedded MTP request can abort llama.cpp before readiness
 // when the export kept the prediction metadata but omitted the block.
-func checkEmbeddedMTP(w adapters.Workload) error {
+func checkEmbeddedMTP(w adapters.Workload, read readGGUF) error {
 	if w.Engine.Name != "llama.cpp" || w.Engine.Adapter != llama.AdapterName ||
 		w.ModelSet.Format != "gguf" || w.ModelSet.Metadata.Architecture != "qwen4exp" {
 		return nil
@@ -401,7 +413,7 @@ func checkEmbeddedMTP(w adapters.Workload) error {
 		if member.Role != adapters.RoleWeights {
 			continue
 		}
-		info, err := gguf.ParseFile(member.AbsPath)
+		info, err := read(member.AbsPath)
 		if err != nil {
 			return fmt.Errorf("check embedded MTP: %w", err)
 		}
@@ -494,6 +506,11 @@ func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.E
 	inst, err := a.Installer()
 	if err != nil {
 		return adapters.EngineRef{}, err
+	}
+	if b := a.batch; b != nil && b.previewRuntime != nil {
+		if in := b.inventory.Installs[sel.Artifact.SHA256]; in.Linkage == store.LinkageManagedPython {
+			b.previewRuntime[in.Digest] = previewRuntimeFiles(in)
+		}
 	}
 	engineRef, err := inst.ResolveExecutable(ctx, sel.Artifact.SHA256)
 	if err != nil {

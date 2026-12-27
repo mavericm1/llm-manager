@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ type CatalogPreview struct {
 	inputs        map[string]os.FileInfo
 	catalog       [32]byte
 	selection     [32]byte
-	hardware      [32]byte
+	hardware      previewHost
 	retryHardware bool
 	rows          map[string]previewRow
 	engines       map[string]previewEngine
@@ -51,15 +52,17 @@ type PreviewEntry struct {
 }
 
 type previewRow struct {
-	entry  PreviewEntry
-	key    [32]byte
-	engine string
-	files  []previewFile
+	entry     PreviewEntry
+	key       [32]byte
+	engine    string
+	files     []previewFile
+	ram, vram uint64
 }
 
 type previewEngine struct {
 	exec    cachedExec
 	file    previewFile
+	runtime []previewFile
 	install [32]byte
 }
 
@@ -115,6 +118,38 @@ func (r previewRow) unchanged() bool {
 	return true
 }
 
+// Take identities before the installer verifies the digest, so a later
+// replacement cannot acquire the verified result of an earlier version.
+func previewRuntimeFiles(in store.EngineInstall) []previewFile {
+	paths, err := installer.VLLMRuntimeFiles(in.InstallDir, in.Backend)
+	if err != nil {
+		return nil
+	}
+	files := make([]previewFile, len(paths))
+	for i, path := range paths {
+		files[i] = previewFile{path: path, info: previewStat(path)}
+	}
+	return files
+}
+
+func (e previewEngine) unchanged(in store.EngineInstall) bool {
+	if in.Linkage != store.LinkageManagedPython {
+		return e.file.unchanged()
+	}
+	// Recheck containment and the exact set of paths, including a possible
+	// interpreter version change on ROCm.
+	paths, err := installer.VLLMRuntimeFiles(in.InstallDir, in.Backend)
+	if err != nil || len(paths) != len(e.runtime) {
+		return false
+	}
+	for i, file := range e.runtime {
+		if file.path != paths[i] || !file.unchanged() {
+			return false
+		}
+	}
+	return true
+}
+
 // FilesUnchanged checks whether a router reload can reuse the displayed
 // results. Equal counts alone miss one model disappearing as another returns.
 // A scan in progress or an uncacheable workload requires a fresh preview.
@@ -131,9 +166,14 @@ func (p *CatalogPreview) filesUnchanged(ctx context.Context, svc *Service, inv *
 	if p.inputs == nil || p.paths != svc.Paths || p.channel != svc.ChannelOrDefault() || !p.provenanceUnchanged() {
 		return false
 	}
-	if p.hardware != [32]byte{} {
+	var current previewHost
+	if p.hardware.key != [32]byte{} {
 		host, ok := svc.Prober.Latest()
-		if !ok || previewHardware(host) != p.hardware {
+		if !ok {
+			return false
+		}
+		current = previewHardware(host)
+		if current.key != p.hardware.key {
 			return false
 		}
 	}
@@ -155,13 +195,13 @@ func (p *CatalogPreview) filesUnchanged(ctx context.Context, svc *Service, inv *
 			return false
 		}
 	}
-	for _, e := range p.engines {
-		if !e.file.unchanged() {
+	for digest, e := range p.engines {
+		if !e.unchanged(inv.Installs[digest]) {
 			return false
 		}
 	}
 	for _, row := range p.rows {
-		if !row.unchanged() {
+		if !row.sameBudget(p.hardware, current) || !row.unchanged() {
 			return false
 		}
 	}
@@ -206,11 +246,64 @@ func previewKey(parts ...any) [32]byte {
 	return sha256.Sum256(data)
 }
 
-// Selection depends on probe outcomes and available memory in addition to
-// the stable hardware identity used for benchmark ranking.
-func previewHardware(host hwdetect.Snapshot) [32]byte {
+type previewHost struct {
+	key  [32]byte
+	ram  uint64
+	vram []uint64
+}
+
+// Preserve probe outcomes, including unknown versus measured-zero VRAM.
+// Notes and MemFree are only displayed in explanations. Compare the actual
+// budgets per workload so a busy host doesn't invalidate every row.
+func previewHardware(host hwdetect.Snapshot) previewHost {
+	h := previewHost{ram: host.Memory.AvailableBytes}
 	host.CapturedAt = time.Time{}
-	return previewKey(host)
+	host.Memory.FreeBytes, host.Memory.AvailableBytes = 0, 0
+	host.Memory.Notes, host.CPU.Notes, host.Glibc.Notes = nil, nil, nil
+	host.CUDA.Notes, host.Vulkan.Notes, host.Metal.Notes = nil, nil, nil
+	host.ROCM.Notes, host.SYCL.Notes = nil, nil
+	host.CUDA.GPUs = slices.Clone(host.CUDA.GPUs)
+	for i, gpu := range host.CUDA.GPUs {
+		budget, _ := gpu.VRAMBudget()
+		h.vram = append(h.vram, budget)
+		host.CUDA.GPUs[i].FreeVRAMBytes = 0
+	}
+	h.key = previewKey(host)
+	return h
+}
+
+// Above the full-fit estimate, extra bytes cannot improve a candidate's
+// rank. Below it keep byte-exact changes, including partial offload and
+// weights-only thresholds. Consider alternatives, not just the winner.
+func (r *previewRow) setBudget(w adapters.Workload, host *hwdetect.Snapshot) {
+	var weights uint64
+	for _, m := range w.ModelSet.Members {
+		if m.Size > 0 {
+			weights += uint64(m.Size)
+		}
+	}
+	estimate := func(backend string) uint64 {
+		return hwdetect.EstimateWorkloadMemory(weights, w.ModelSet.Metadata, w.Options, backend).TotalBytes
+	}
+	r.ram = estimate("cpu")
+	if host.Metal.Available {
+		r.ram = max(r.ram, estimate("metal"))
+	}
+	if len(host.CUDA.GPUs) > 0 {
+		r.vram = estimate("cuda")
+	}
+}
+
+func (r previewRow) sameBudget(before, after previewHost) bool {
+	if min(before.ram, r.ram) != min(after.ram, r.ram) || len(before.vram) != len(after.vram) {
+		return false
+	}
+	for i, v := range before.vram {
+		if min(v, r.vram) != min(after.vram[i], r.vram) {
+			return false
+		}
+	}
+	return true
 }
 
 // A lease change cannot affect provisioning. A different installed engine
@@ -264,7 +357,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	}
 	if len(items) == 0 {
 		p.rows, p.engines, p.provenance, p.inputs = nil, nil, nil, nil
-		p.hardware, p.retryHardware = [32]byte{}, false
+		p.hardware, p.retryHardware = previewHost{}, false
 		return nil, nil
 	}
 	b := svc.withBatch()
@@ -300,6 +393,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		return nil, fmt.Errorf("read model inventory: %w", err)
 	}
 	b.batch.inventory = inv
+	b.batch.previewRuntime = make(map[string][]previewFile)
 	b.batch.forceHardware = force
 	b.batch.retryHardware = !cacheOnly && p.retryHardware
 	channel := b.ChannelOrDefault()
@@ -309,19 +403,21 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	sameSession := !force && p.paths == b.Paths
 	reuseEngines := sameSession && p.channel == channel && samePreviewFile(p.registry, registry) && p.provenanceUnchanged()
 	reuseRows := reuseEngines && samePreviewFile(p.localBench, localBench) && samePreviewFile(p.commBench, commBench)
-	if reuseRows && p.hardware != [32]byte{} {
+	var current previewHost
+	if reuseRows && p.hardware.key != [32]byte{} {
 		// Pin the same host for cached and newly resolved rows. A recovered
 		// GPU may change auto selection without changing any file or count.
 		host, err := b.selectionHardware(ctx, inv)
 		if err != nil {
 			return nil, err
 		}
-		reuseRows = !p.retryHardware && p.hardware == previewHardware(host)
+		current = previewHardware(host)
+		reuseRows = !p.retryHardware && p.hardware.key == current.key
 	}
 	// Separate unchanged executables from this scan's new checks. Those
 	// checks can include a failed verification for a previously cached ID.
 	unchanged := make(map[string]previewEngine)
-	headers := make(previewHeaders)
+	headers := b.batch.headers
 	if sameSession {
 		for _, row := range p.rows {
 			for _, f := range row.files {
@@ -334,9 +430,10 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 	if reuseEngines {
 		for digest, engine := range p.engines {
 			in, ok := inv.Installs[digest]
-			if ok && engine.install == previewKey(in) && engine.file.unchanged() {
+			if ok && engine.install == previewKey(in) && engine.unchanged(in) {
 				unchanged[digest] = engine
 				b.batch.execByDigest[digest] = engine.exec
+				b.batch.previewRuntime[digest] = engine.runtime
 			}
 		}
 	}
@@ -368,7 +465,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		prev, found := p.rows[m.ID]
 		verifiedEngine, verified := unchanged[prev.engine]
 		cacheable := key != [32]byte{} && policy != [32]byte{}
-		if reuseRows && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.unchanged() {
+		if reuseRows && cacheable && found && key == prev.key && (prev.engine == "" || verified) && prev.sameBudget(p.hardware, current) && prev.unchanged() {
 			result[i], rows[m.ID] = prev.entry, prev
 			if prev.engine != "" {
 				engines[prev.engine] = verifiedEngine
@@ -376,7 +473,7 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 			continue
 		}
 
-		entry := b.resolveCatalogSet(ctx, m, set, headers.read)
+		entry := b.resolveCatalogSet(ctx, models, m, set)
 		if !entry.Provisioned {
 			// Retry failures on the next visit, including missing or repaired files.
 			inputs = nil
@@ -386,18 +483,18 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		engine := entry.Workload.Engine
 		result[i] = PreviewEntry{Provisioned: true, Engine: engine.Name + "/" + engine.Variant,
 			Version: engine.Version, Endpoints: entry.InferenceEndpoints(), Operations: entry.Operations()}
-		// A managed Python install verifies multiple runtime files together.
-		// Recheck that set once per scan instead of caching just the interpreter.
-		if !cacheable || engine.Linkage == store.LinkageManagedPython {
+		if !cacheable {
 			inputs = nil
 			continue
 		}
 		row := previewRow{key: key, entry: result[i]}
 		if exec, managed := b.batch.execByDigest[engine.Digest]; managed && exec.err == nil && engine.Origin != adapters.OriginExternal {
 			row.engine = engine.Digest
+			row.setBudget(entry.Workload, b.batch.host)
 			if _, exists := engines[row.engine]; !exists {
 				engines[row.engine] = previewEngine{exec: exec, install: previewKey(inv.Installs[row.engine]),
-					file: previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)}}
+					runtime: b.batch.previewRuntime[row.engine],
+					file:    previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)}}
 			}
 		} else {
 			row.files = append(row.files, previewFile{path: engine.ExecutablePath, info: previewStat(engine.ExecutablePath)})
@@ -427,11 +524,14 @@ func (p *CatalogPreview) resolve(ctx context.Context, svc *Service, models *mode
 		}
 	}
 	p.localBench, p.commBench = localBench, commBench
-	p.hardware, p.retryHardware = [32]byte{}, false
+	p.hardware, p.retryHardware = previewHost{}, false
 	if host := b.batch.host; host != nil {
-		p.hardware = previewHardware(*host)
+		if current.key == [32]byte{} {
+			current = previewHardware(*host)
+		}
+		p.hardware = current
 		p.retryHardware = catalogProbeIncomplete(*host, inv)
-		if p.retryHardware || p.hardware == [32]byte{} {
+		if p.retryHardware || p.hardware.key == [32]byte{} {
 			inputs = nil
 		}
 	}

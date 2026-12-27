@@ -83,8 +83,29 @@ func TestEmbeddedMTPRequiresPredictionBlock(t *testing.T) {
 		Members:  []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: stripped}},
 	}
 	w.Options.ExtraArgs = []string{"--spec-type", "draft-mtp", "--spec-draft-n-max", "2"}
+	t.Run("catalog checks share a parsed header", func(t *testing.T) {
+		current := endpointFixture(t, fields, base, "blk.40.nextn.eh_proj.weight")
+		batched := svc.withBatch()
+		read := batched.batch.headers.read
+		entry := router.CatalogEntry{Workload: w}
+		entry.Workload.Members = []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: current}}
+		if err := batched.validateWorkloadCapabilities(entry.Workload, read); err != nil {
+			t.Fatal(err)
+		}
+		first := batched.batch.headers[current].header
+		resolveAdditionalAPIs(&entry, read)
+		if first == nil || batched.batch.headers[current].header != first {
+			t.Fatal("MTP and endpoint checks did not reuse the same header")
+		}
+		if err := os.Rename(endpointFixture(t, fields, base), current); err != nil {
+			t.Fatal(err)
+		}
+		if err := batched.validateWorkloadCapabilities(entry.Workload, read); err == nil || !strings.Contains(err.Error(), "--spec-type none") {
+			t.Fatalf("reused a header after replacement: %v", err)
+		}
+	})
 	var mismatch *adapters.ModelMismatchError
-	if err := svc.validateWorkloadCapabilities(w); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "--spec-type none") {
+	if err := svc.validateWorkloadCapabilities(w, gguf.ParseFile); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "--spec-type none") {
 		t.Fatalf("expected an actionable embedded MTP mismatch, got %v", err)
 	}
 	for _, tc := range []struct {
@@ -99,7 +120,7 @@ func TestEmbeddedMTPRequiresPredictionBlock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w.Members[0].AbsPath = tc.path
 			w.Options.ExtraArgs = tc.args
-			if err := svc.validateWorkloadCapabilities(w); err != nil {
+			if err := svc.validateWorkloadCapabilities(w, gguf.ParseFile); err != nil {
 				t.Fatalf("unexpected rejection for %q: %v", tc.args, err)
 			}
 		})
