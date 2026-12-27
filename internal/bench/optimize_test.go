@@ -126,17 +126,22 @@ func TestRankComparableLatency(t *testing.T) {
 }
 
 // TestRankComparableMemory verifies the memory goal ranks by the lowest
-// peak memory among records with positive throughput only.
+// peak memory among records with positive throughput only, and ranks
+// unmeasured memory (0) behind measured records.
 func TestRankComparableMemory(t *testing.T) {
 	hog := testRecord(t, "engine-a", "prof-a", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 100, PeakRSSBytes: 8 << 30, TTFTMs: 1})
 	slim := testRecord(t, "engine-b", "prof-b", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 100, PeakRSSBytes: 1 << 30, TTFTMs: 1})
+	unmeasured := testRecord(t, "engine-d", "prof-d", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 200, PeakRSSBytes: 0, PeakVRAMBytes: 0, TTFTMs: 0.5})
 	stalled := testRecord(t, "engine-c", "prof-c", "2026-01-01T00:00:00Z", Metrics{GenTokensPerSec: 0, PrefillTokensPerSec: 0, PeakRSSBytes: 1, TTFTMs: 1})
-	ranked := RankComparable([]Record{hog, slim, stalled}, CompareFilter{}, GoalMemory)
-	if len(ranked) != 2 {
-		t.Fatalf("ranked = %d, want 2 (the stalled record must be excluded)", len(ranked))
+	ranked := RankComparable([]Record{unmeasured, hog, slim, stalled}, CompareFilter{}, GoalMemory)
+	if len(ranked) != 3 {
+		t.Fatalf("ranked = %d, want 3 (the stalled record must be excluded)", len(ranked))
 	}
-	if ranked[0].Record.Key.EngineDigest != slim.Key.EngineDigest {
-		t.Errorf("top = %s, want the 1 GiB engine", ranked[0].Record.Key.EngineDigest[:12])
+	want := []string{slim.Key.EngineDigest, hog.Key.EngineDigest, unmeasured.Key.EngineDigest}
+	for i, w := range want {
+		if ranked[i].Record.Key.EngineDigest != w {
+			t.Errorf("rank %d = %s, want %s", i+1, ranked[i].Record.Key.EngineDigest[:12], w[:12])
+		}
 	}
 	if !strings.Contains(ranked[0].Reason, "peak RSS 1024.0 MiB") {
 		t.Errorf("reason %q must cite the peak RSS in MiB", ranked[0].Reason)

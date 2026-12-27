@@ -328,8 +328,8 @@ func (c evidenceRankContext) lessMeasured(a, b measuredCandidate) bool {
 		if liveA, liveB := evidenceHasThroughput(a), evidenceHasThroughput(b); liveA != liveB {
 			return liveA
 		}
-		if pa, pb := a.ev.PeakRSSBytes, b.ev.PeakRSSBytes; pa != pb {
-			return pa < pb
+		if cmp := cmpEvidenceMemory(a.ev.PeakRSSBytes, b.ev.PeakRSSBytes); cmp != 0 {
+			return cmp < 0
 		}
 	case OptimizeGoalBalanced:
 		sa, sb := c.balancedScore(a), c.balancedScore(b)
@@ -379,6 +379,28 @@ func (c evidenceRankContext) balancedScore(m measuredCandidate) float64 {
 // cmpEvidenceLatency compares two lower-is-better latency measurements: a
 // known value (> 0) always beats an unknown one (<= 0).
 func cmpEvidenceLatency(a, b float64) int {
+	switch {
+	case a > 0 && b > 0:
+		switch {
+		case a < b:
+			return -1
+		case a > b:
+			return 1
+		default:
+			return 0
+		}
+	case a > 0:
+		return -1
+	case b > 0:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// cmpEvidenceMemory compares two lower-is-better RSS measurements: a known
+// value (> 0) always beats an unknown one (0).
+func cmpEvidenceMemory(a, b uint64) int {
 	switch {
 	case a > 0 && b > 0:
 		switch {

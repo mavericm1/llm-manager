@@ -298,8 +298,9 @@ git add -A                                # Nix only sees tracked files!
 nix flake check                           # docs guard + frozen-doc SHA-256, shellcheck,
                                           # contract tests, go vet/test, static-binary gate
 nix develop --command golangci-lint run   # Go lint — 0 issues required
-nix develop --command bash -c 'CGO_ENABLED=1 go test -race ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/supervisor/... ./internal/tui/...'
+nix develop --command bash -c 'CGO_ENABLED=1 go test -race -count=1 ./internal/router/... ./internal/download/... ./internal/modelstore/... ./internal/hwdetect/... ./internal/engines/{index,installer,supervisor}/... ./internal/tui/...'
 nix develop --command python3 -m unittest discover -s build/tests -v
+nix develop --command python3 -m unittest discover -s tests/skills -v
 nix develop --command python3 -m unittest discover -s build/release -v
 nix develop --command python3 -m unittest discover -s build/verification -v
 nix develop --command ./scripts/package-llmmgr.sh --version ci-smoke --target all --out-dir /tmp/llmmgr-ci-dist
