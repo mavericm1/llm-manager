@@ -224,6 +224,24 @@ func TestBenchmarkBalancedAndLatencyGoals(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("memory ignores unmeasured zero RSS winner", func(t *testing.T) {
+		req := baseRequest(host, model)
+		req.Candidates = allCands
+		req.HostFingerprint = hostFP
+		req.OptimizeGoal = OptimizeGoalMemory
+		req.LocalBenchmarks = []BenchmarkEvidence{
+			ev(cuda, 400, 10, 0),
+			ev(slim, 40, 500, 1<<30),
+		}
+		dec, err := Resolve(req)
+		if err != nil {
+			t.Fatalf("Resolve(memory unmeasured): %v", err)
+		}
+		if dec.Selected.Artifact.Variant != "cpu-slim" {
+			t.Errorf("selected = %s, want cpu-slim over unmeasured PeakRSSBytes=0 (reason: %s)", dec.Selected.Artifact.Variant, dec.RankReason)
+		}
+	})
 }
 
 // withIdentity stamps the model set and host fingerprints onto evidence.

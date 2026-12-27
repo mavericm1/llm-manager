@@ -311,11 +311,11 @@ func (c rankContext) less(a, b rankedEntry) bool {
 		}
 	case GoalMemory:
 		pa, pb := peakMemoryBytes(a.rec), peakMemoryBytes(b.rec)
-		if pa != pb {
-			return pa < pb
+		if cmp := cmpKnownLowerU64(pa, pb); cmp != 0 {
+			return cmp < 0
 		}
-		if ma.TTFTMs != mb.TTFTMs {
-			return cmpKnownLower(ma.TTFTMs, mb.TTFTMs) < 0
+		if cmp := cmpKnownLower(ma.TTFTMs, mb.TTFTMs); cmp != 0 {
+			return cmp < 0
 		}
 	default: // GoalBalanced
 		if a.score != b.score {
@@ -360,6 +360,29 @@ func inverseU64Ratio(v, min uint64) float64 {
 // (v > 0) always beats an unknown one (v <= 0); among known values the
 // smaller wins. It returns -1, 0 or 1.
 func cmpKnownLower(a, b float64) int {
+	switch {
+	case a > 0 && b > 0:
+		switch {
+		case a < b:
+			return -1
+		case a > b:
+			return 1
+		default:
+			return 0
+		}
+	case a > 0:
+		return -1
+	case b > 0:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// cmpKnownLowerU64 is cmpKnownLower for unsigned byte measurements: a known
+// value (> 0) always beats an unknown one (0); among known values the smaller
+// wins.
+func cmpKnownLowerU64(a, b uint64) int {
 	switch {
 	case a > 0 && b > 0:
 		switch {

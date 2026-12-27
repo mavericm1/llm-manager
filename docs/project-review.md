@@ -78,6 +78,8 @@ nix develop --command go test ./internal/app -run '^$' \
 
 ## Independent feature proposals implemented for evaluation
 
+All four proposals below were merged for `v0.6.3`.
+
 | Branch | Question the user can answer | Boundary |
 | --- | --- | --- |
 | `feat/catalog-preflight` | Will this public ID resolve locally and expose my client's required operation? | Uses the router resolver. Live inference and remote capacity need separate tests. |

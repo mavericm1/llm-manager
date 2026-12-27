@@ -1,24 +1,22 @@
 # Changelog
 
-## Unreleased
+## v0.6.3
 
-- The router and TUI check linked weights in the background. Verified models remain available while other IDs show `verifying`. A matching mesh replica can serve those IDs. Otherwise clients receive HTTP 503 with `Retry-After: 5` until verification finishes.
-- The default cold-load timeout is now seven minutes. Slow Vulkan detection has up to eight seconds, and concurrent callers share one probe. Newer official llama.cpp `b<N>-r1` releases inherit compatible routes after the same model and workload checks.
-- Mesh routers keep failed local models visible and reject replicas with different weights. When a resident engine loses its listener, the router drains the broken instance and releases queued requests for recovery.
+- The router and TUI check linked weights in the background. Verified models remain available while other IDs show `verifying`. A matching cluster replica (master or mesh) can serve those IDs. Otherwise clients receive HTTP 503 with `Retry-After: 5` until verification finishes.
+- The default cold-load timeout is now seven minutes. Slow Vulkan detection has up to eight seconds, and concurrent callers share one probe. Newer official llama.cpp `b<N>-r1` releases inherit compatible routes after the same model and workload checks, and verified native routes are enabled for `llamAmpere v0.9.3.2-r1` and `seppia v0.8.5-r1`.
+- Cluster masters and mesh routers keep failed local models visible and reject replicas with different weights. When a resident engine loses its listener, the router drains the broken instance and releases queued requests for recovery. Local upstream connections now close after `"stream": true` on affected `llama.cpp` forks (`llamAmpere`, `ik_llama.cpp`, `prism-llama.cpp`, `llama-cpp-turboquant`) to prevent post-stream `502` errors.
+- Added pre-launch and runtime compatibility guards: `llamAmpere/prebuilt-cuda12-sm86` `v0.9.3.2-r1` vision workloads set `LLAMA_VISION_DYNAMIC_CACHE=0` by default to prevent prompt OOM, Qwen4 (`qwen4exp`) models missing embedded MTP blocks are rejected before launch with a `--spec-type none` hint, and invalid `HF_ENDPOINT` / `download.hf_endpoint` values no longer block local serving.
 - Catalog reloads validate the complete replacement before installing external adapters. The TUI reports reload failures, preserves session overrides across refreshes and prevents a background poll from reattaching a stopping server.
+- Check catalog entries and required routes offline with [`llmmgr catalog check`](docs/cli.md#llmmgr-catalog-check). Verified llama.cpp CPU builds now advertise embedding support even when offline.
+- [Verify installed models](docs/model-management.md) against their SHA-256 hashes with `llmmgr verify`. Preview which files would be deleted or kept with `llmmgr rm <query> --dry-run`.
+- The TUI updates catalog visibility in place and reuses provisioning checks. The dashboard and `/metrics` now show router startup and request timings.
+- Generated images omit local paths, image responses preserve public model IDs, and saved speech files have finalized WAV headers.
+- Improved cleanup after interrupted model imports, engine startup error reporting, and router request validation. Automatic engine selection prefers usable installed engines after updates, and `memory` optimization ranks measured memory ahead of unmeasured runs.
 - Hardened engine archive and companion extraction against symlink-parent chain escapes, duplicate-entry overwrites, wrapper-directory flattening escapes, and symlink `chmod` traversal, and enforced strict `..` segment rejection before path cleaning.
 - Strengthened supervisor lifecycle and listener verification: `Handle.Stop` now waits for finalization on terminal states, process-group termination tracks child reaping directly, and macOS `lsof` checks accept IPv6 loopback and wildcard listeners (`*`, `0.0.0.0`, `[::]`) while rejecting foreign process groups.
 - Hardened model/engine verification and revocation checks: verified listener ownership before readiness, preserved companion revocations across index refreshes and all-channel rechecks, bound imported symlink checksums to file identity, and detected same-size edits with restored mtimes.
 - Optimized router, store, installer, download, and TUI hot paths; recovered cleanly from corrupt or unreadable completed `.partial` downloads; fixed double-counted CLI/TUI scan-import results on catalog registration failures; and aligned TUI external-engine optimize filtering with CLI `ValidateWorkloadStatic`.
 - Updated engine and TUI documentation (`seppia/prebuilt-cuda12` CUDA 12.8 SM targets and CLI ↔ TUI parity matrix accuracy).
-
-## v0.6.3
-
-- Check catalog entries and required routes offline with [`llmmgr catalog check`](docs/cli.md#llmmgr-catalog-check). Verified llama.cpp CPU builds now advertise embedding support even when offline.
-- [Verify installed models](docs/model-management.md) against their SHA-256 hashes with `llmmgr verify`. Preview which files would be deleted or kept with `llmmgr rm <query> --dry-run`.
-- The TUI updates catalog visibility in place and reuses provisioning checks. The dashboard and `/metrics` now show router startup and request timings.
-- Generated images omit local paths, image responses preserve public model IDs, and saved speech files have finalized WAV headers.
-- Improved cleanup after interrupted model imports, engine startup error reporting, and router request validation. Automatic engine selection prefers usable installed engines after updates.
 
 ## v0.6.2
 

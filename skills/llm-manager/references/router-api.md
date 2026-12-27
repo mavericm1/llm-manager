@@ -188,11 +188,14 @@ when device capacity is unavailable. The device ledger reserves 5% headroom.
 
 `GET /metrics` returns Prometheus text by default. Use `?format=json` or
 `Accept: application/json` for aggregate counters, resident and queue gauges,
-device reservations and per-path `endpoints`. The `llmmgr_router_endpoint_*`
-series track attempts, errors, cancellations, streams started, active requests
-and cumulative duration including queueing and streaming. Per-path attempts
-include auth and body failures. Aggregate request counters begin after body
-read or WebSocket input validation. Check stream events for in-band errors.
+device reservations, latency histograms (`llmmgr_router_cold_load_seconds`,
+`llmmgr_router_failed_load_seconds`, and per-path
+`llmmgr_router_endpoint_{admission,first_body,stream}_seconds`) and per-path
+`endpoints`. The `llmmgr_router_endpoint_*` series track attempts, errors,
+cancellations, streams started, active requests and cumulative duration
+including queueing and streaming. Per-path attempts include auth and body
+failures. Aggregate request counters begin after body read or WebSocket input
+validation, and the router counts in-band SSE error events as failures.
 
 `in_flight_requests` counts local engine leases. A handler can release
 its lease just before it records the outcome. After stopping new traffic,
