@@ -536,6 +536,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.instancesRefreshing = false
 		m.instances = msg.instances
 		m.clampClusterCursor()
+		if !msg.checkedIPs && m.needsRouterIPs() {
+			// The dashboard opened during an off-tab refresh. Keep the
+			// previous addresses until the new discovery finishes.
+			return m, m.refreshInstances()
+		}
 		m.dash.ips = msg.ips
 		return m, nil
 
@@ -1087,6 +1092,12 @@ func (m *Model) tabHint() string {
 	return "? help"
 }
 
+// The instance endpoint maps wildcard listeners to loopback. Use the actual
+// bind to decide whether to discover LAN or Tailscale addresses.
+func (m *Model) needsRouterIPs() bool {
+	return m.tab == TabDashboard && m.server.Running && needsRouterInterfaces(m.server.Address)
+}
+
 // refreshInstances reloads the unified instance table (async, coalesced so
 // overlapping ticks never pile up concurrent store reads).
 func (m *Model) refreshInstances() tea.Cmd {
@@ -1095,12 +1106,9 @@ func (m *Model) refreshInstances() tea.Cmd {
 	}
 	m.instancesRefreshing = true
 	rt := m.rt
-	// The instance endpoint has already mapped wildcard listeners to
-	// loopback. Use the actual bind to decide if the dashboard needs any
-	// LAN or Tailscale addresses.
-	discoverIPs := m.tab == TabDashboard && m.server.Running && needsRouterInterfaces(m.server.Address)
+	discoverIPs := m.needsRouterIPs()
 	return func() tea.Msg {
-		msg := instancesMsg{instances: rt.ListInstances(context.Background())}
+		msg := instancesMsg{instances: rt.ListInstances(context.Background()), checkedIPs: discoverIPs}
 		if discoverIPs {
 			msg.ips = routerInterfaces()
 		}
@@ -1110,8 +1118,9 @@ func (m *Model) refreshInstances() tea.Cmd {
 
 // instancesMsg carries the instance table refresh.
 type instancesMsg struct {
-	instances []InstanceInfo
-	ips       []interfaceIP
+	instances  []InstanceInfo
+	checkedIPs bool
+	ips        []interfaceIP
 }
 
 // fitToHeight pads or truncates a rendered string to EXACTLY n lines so

@@ -12,6 +12,28 @@ import (
 	"github.com/mavericm1/llm-manager/internal/router"
 )
 
+func TestDashboardReturnsDuringInstanceRefresh(t *testing.T) {
+	m := newTestModel(t, TabModels)
+	m.server.Running, m.server.Address = true, "0.0.0.0:8080"
+	m.dash.ips = testRouterIPs()
+	pending := m.refreshInstances()
+	m.tab = TabDashboard
+	if m.refreshInstances() != nil {
+		t.Fatal("overlapping instance refresh")
+	}
+	_, retry := m.Update(pending())
+	if !slices.Equal(m.dash.ips, testRouterIPs()) || retry == nil {
+		t.Fatal("background result cleared dashboard addresses or delayed discovery")
+	}
+	if _, cmd := m.Update(retry()); cmd != nil || m.instancesRefreshing {
+		t.Fatal("interface discovery did not settle")
+	}
+	m.server.Address = "127.0.0.1:8080"
+	if _, cmd := m.Update(m.refreshInstances()()); cmd != nil || len(m.dash.ips) != 0 {
+		t.Fatal("loopback listener retained or rediscovered LAN addresses")
+	}
+}
+
 func testRouterIPs() []interfaceIP {
 	return []interfaceIP{
 		{"eth0", netip.MustParseAddr("fd00::4")},
