@@ -133,12 +133,22 @@ func (s *scheduler) leaseLocked(slot *residentSlot, directWorker bool, origin st
 }
 
 func (s *scheduler) newGroup(entry CatalogEntry, key string) *waitGroup {
+	// A GPU backend can first appear after verification or a hot reload.
+	// Preserve existing ledger reservations and run that workload alone
+	// when this ledger has no capacity measurement for its backend.
+	exclusive := entry.ExclusiveAll
+	if s.ledger != nil && s.cfg.PlacementPolicy != PolicyCPUOnly {
+		switch DeviceKind(entry.Workload.Engine.Backend) {
+		case DeviceKindCUDA, DeviceKindVulkan, DeviceKindSYCL, DeviceKindROCm:
+			exclusive = exclusive || !s.ledgerTracksBackend(entry.Workload.Engine.Backend)
+		}
+	}
 	return &waitGroup{
 		key:                key,
 		workload:           entry.Workload,
 		estimate:           s.estimateFor(entry),
 		exclusiveGPU:       entry.ExclusiveGPU,
-		exclusiveAll:       entry.ExclusiveAll,
+		exclusiveAll:       exclusive,
 		disableTensorSplit: entry.DisableTensorSplit,
 		allowedGPUs:        append([]int(nil), entry.AllowedGPUs...),
 		hostOverheadBytes:  entry.HostOverheadBytes,
@@ -300,7 +310,7 @@ func (s *scheduler) ledgerTracksBackend(backend string) bool {
 	if backend == "cpu" || backend == "metal" {
 		return true
 	}
-	return hasDeviceKind(s.ledger.Snapshot(), DeviceKind(backend))
+	return s.ledger.tracksKind(DeviceKind(backend))
 }
 
 // effectiveExclusiveAll reports whether g requires host-wide exclusivity.

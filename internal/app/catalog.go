@@ -11,7 +11,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
-	"github.com/mavericm1/llm-manager/internal/gguf"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -32,7 +32,100 @@ type CatalogEntryStatus struct {
 // router catalog entry with strict no-download resolution: a missing model
 // set or engine keeps the entry registered but unprovisioned.
 func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, int, error) {
-	doc, err := s.Stores().DownloadableModels().Read(ctx)
+	models, err := s.ModelManager()
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.withBatch().buildServeCatalog(ctx, models)
+}
+
+// PreparedCatalog is the initial snapshot and the resolver for its cold
+// entries. The resolver runs serially, with the same pinned external
+// configuration and inventory snapshot as the initial pass.
+type PreparedCatalog struct {
+	Entries     []router.CatalogEntry
+	Provisioned int
+	Resolve     func(context.Context, string) router.CatalogEntry
+}
+
+// PinCatalogAdapters binds each external workload to its immutable engine
+// definition so requests in flight keep using the same adapter on reload.
+func PinCatalogAdapters(sup *supervisor.Supervisor, entries []router.CatalogEntry) map[string]struct{} {
+	var keep map[string]struct{}
+	if sup == nil {
+		return nil
+	}
+	for i := range entries {
+		e := &entries[i]
+		engine := e.Workload.Engine
+		if !e.Provisioned || e.Adapter == nil || engine.Digest == "" || !external.IsExternalAdapter(engine.Adapter) {
+			continue
+		}
+		if keep == nil {
+			keep = make(map[string]struct{})
+		}
+		keep[engine.Digest] = struct{}{}
+		sup.RegisterDigestAdapter(engine.Digest, e.Adapter)
+	}
+	return keep
+}
+
+// Reload installs the candidate registry and digest pins only after the
+// router accepts every entry. A rejected catalog leaves both untouched.
+func (p *PreparedCatalog) Reload(rt *router.Router, sup *supervisor.Supervisor, ext config.ExternalEnginesConfig) error {
+	if sup == nil {
+		return rt.ReloadCatalog(p.Entries...)
+	}
+	reg := AdapterRegistryWithExternal(ext)
+	var keep map[string]struct{}
+	if err := rt.ReloadCatalogWithSetup(p.Entries, func() {
+		keep = PinCatalogAdapters(sup, p.Entries)
+		sup.UpdateRegistry(reg)
+	}); err != nil {
+		return err
+	}
+	sup.PruneDigestAdapters(keep)
+	return nil
+}
+
+// PrepareServeCatalog leaves only expensive, uncached imports pending.
+// Offline catalog checks and direct launches continue to verify synchronously.
+func (s *Service) PrepareServeCatalog(ctx context.Context) (*PreparedCatalog, error) {
+	models, err := s.ModelManager()
+	if err != nil {
+		return nil, err
+	}
+	// A reload after fixing the driver or PATH should retry a failed
+	// vulkaninfo immediately. The batch still probes at most once.
+	if s.Prober != nil {
+		s.Prober.InvalidateFailedVulkan()
+	}
+	batched := s.withBatch()
+	batched.batch.cacheOnly = true
+	batched.batch.retryHardware = true
+	rows, provisioned, err := batched.buildServeCatalog(ctx, models)
+	if err != nil {
+		return nil, err
+	}
+	batched.batch.cacheOnly = false
+	prepared := &PreparedCatalog{Entries: make([]router.CatalogEntry, len(rows)), Provisioned: provisioned}
+	pending := make(map[string]store.DownloadableModel)
+	for i, row := range rows {
+		prepared.Entries[i] = row.Entry
+		if row.Entry.Verifying {
+			pending[row.Model.ID] = row.Model
+		}
+	}
+	if len(pending) != 0 {
+		prepared.Resolve = func(ctx context.Context, id string) router.CatalogEntry {
+			return batched.ResolveCatalogEntry(ctx, models, pending[id])
+		}
+	}
+	return prepared, nil
+}
+
+func (batched *Service) buildServeCatalog(ctx context.Context, models *modelstore.Manager) ([]CatalogEntryStatus, int, error) {
+	doc, err := batched.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("llmmgr: read downloadableModels: %w", err)
 	}
@@ -42,12 +135,6 @@ func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, 
 	}
 	sort.Strings(ids)
 
-	models, err := s.ModelManager()
-	if err != nil {
-		return nil, 0, err
-	}
-
-	batched := s.withBatch()
 	out := make([]CatalogEntryStatus, 0, len(ids))
 	provisioned := 0
 	for _, id := range ids {
@@ -56,6 +143,11 @@ func (s *Service) BuildServeCatalog(ctx context.Context) ([]CatalogEntryStatus, 
 			continue
 		}
 		entry := batched.ResolveCatalogEntry(ctx, models, m)
+		// Cancellation during verification is a failed catalog build, not a
+		// missing model. Never publish a partially resolved batch on reload.
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
 		if entry.Provisioned {
 			provisioned++
 		}
@@ -143,7 +235,7 @@ func (a *Service) ResolveCatalogEntry(ctx context.Context, models *modelstore.Ma
 	if err != nil {
 		return catalogLookupError(m, ref, err)
 	}
-	return a.resolveCatalogSet(ctx, m, set, gguf.ParseFile)
+	return a.resolveCatalogSet(ctx, models, m, set)
 }
 
 func unprovisionedCatalogEntry(id, reason string) router.CatalogEntry {
@@ -173,7 +265,11 @@ func catalogLookupError(m store.DownloadableModel, ref string, err error) router
 
 // resolveCatalogSet runs the same provisioning checks for a standalone
 // lookup or a model found in a catalog preview snapshot.
-func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableModel, set store.ModelSet, read readGGUF) router.CatalogEntry {
+func (a *Service) resolveCatalogSet(ctx context.Context, models *modelstore.Manager, m store.DownloadableModel, set store.ModelSet) router.CatalogEntry {
+	// Once inventory lookup succeeds, every local failure still identifies
+	// the requested weights. Only a matching peer may serve the same ID.
+	failed := unprovisionedCatalogEntry(m.ID, "")
+	failed.Workload.ModelSet = set
 	family, variant := ParseEnginePolicy(m.EnginePolicy)
 	// Persisted runtime profile (2A): downloadableModels.json carries the
 	// normalized options (plus the fingerprint metadata key). A malformed
@@ -183,26 +279,40 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 	if m.RuntimeOptions != nil {
 		parsed, perr := profiles.FromMap(m.RuntimeOptions)
 		if perr != nil {
-			return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("runtime_options for %s: %v", m.ID, perr))
+			failed.ProvisionError = fmt.Sprintf("runtime_options for %s: %v", m.ID, perr)
+			return failed
 		}
 		opts = parsed
 	}
-	w, err := a.ResolveWorkload(ctx, Request{
+	var headers previewHeaders
+	if a.batch != nil {
+		headers = a.batch.headers
+	} else {
+		headers = make(previewHeaders)
+	}
+	w, err := a.resolveWorkload(ctx, Request{
 		Set:           set,
 		EngineFamily:  family,
 		Variant:       variant,
 		Options:       opts,
 		AllowAcquire:  false, // the router never downloads
 		PublicModelID: m.ID,
-	})
+	}, models, headers.read)
 	if err != nil {
+		if errors.Is(err, modelstore.ErrVerificationPending) || errors.Is(err, modelstore.ErrSymlinkTargetChanged) {
+			failed.Verifying = errors.Is(err, modelstore.ErrVerificationPending)
+			if !failed.Verifying {
+				failed.ProvisionError = fmt.Sprintf("import verification for %s: %v", m.ID, err)
+			}
+			return failed
+		}
 		// For explicit policies, explain the selected engine's rejection
 		// instead of listing unrelated variants rejected by the filter.
 		var mismatch *adapters.ModelMismatchError
 		if errors.As(err, &mismatch) {
-			entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason))
-			entry.ModelMismatch = true
-			return entry
+			failed.ProvisionError = fmt.Sprintf("engine for %s: %s", m.ID, mismatch.Reason)
+			failed.ModelMismatch = true
+			return failed
 		}
 		var noFit *resolver.NoFitError
 		if family != "" && family != resolver.EngineFamilyAuto && errors.As(err, &noFit) {
@@ -221,12 +331,13 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 				match = r
 			}
 			if match != nil {
-				entry := unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason))
-				entry.ModelMismatch = match.ModelMismatch
-				return entry
+				failed.ProvisionError = fmt.Sprintf("engine for %s: %s · %s", m.ID, match.Stage, match.Reason)
+				failed.ModelMismatch = match.ModelMismatch
+				return failed
 			}
 		}
-		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %v", m.ID, err))
+		failed.ProvisionError = fmt.Sprintf("engine for %s: %v", m.ID, err)
+		return failed
 	}
 	// Dynamic multi-engine adapter lookup: the entry is driven by the
 	// adapter the RESOLVED engine declares (llama-server, ik-llama-server
@@ -235,7 +346,8 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 	// the catalog gets its real adapter and Capabilities(engine).
 	adapter, aerr := a.LookupAdapter(w)
 	if aerr != nil {
-		return unprovisionedCatalogEntry(m.ID, fmt.Sprintf("engine for %s: %v", m.ID, aerr))
+		failed.ProvisionError = fmt.Sprintf("engine for %s: %v", m.ID, aerr)
+		return failed
 	}
 	entry := router.CatalogEntry{
 		PublicID:      m.ID,
@@ -256,7 +368,7 @@ func (a *Service) resolveCatalogSet(ctx context.Context, m store.DownloadableMod
 		entry.HostOverheadBytes = sched.HostOverheadBytes
 		entry.EmbeddingMode = embeddingMode(w) || extAdapter.EmbeddingsOnly()
 	}
-	resolveAdditionalAPIs(&entry, read)
+	resolveAdditionalAPIs(&entry, headers.read)
 	return entry
 }
 

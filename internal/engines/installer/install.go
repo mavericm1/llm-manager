@@ -803,6 +803,32 @@ func (in *Installer) checkNotRevoked(ctx context.Context, digests ...string) err
 // the private runtime. Only the pinned direct vLLM recipe qualifies.
 var errNoPythonAdapter = errors.New("installer: no managed Python adapter is available for this recipe")
 
+// RuntimeFiles returns the paths checked by the installer, without reading
+// their contents. Resolve them again before reusing file identities. A moved
+// parent directory can change containment without changing a single child.
+func RuntimeFiles(install store.EngineInstall) ([]string, error) {
+	if install.Linkage == store.LinkageManagedPython {
+		return vllmRuntimeFiles(install.InstallDir, install.Backend)
+	}
+	path, err := installedExecutablePath(install)
+	if err != nil {
+		return nil, err
+	}
+	return []string{path}, nil
+}
+
+func installedExecutablePath(install store.EngineInstall) (string, error) {
+	rel, err := install.RelativeExecutablePath()
+	if err != nil {
+		return "", err
+	}
+	path, err := withinRoot(install.InstallDir, filepath.Join(install.InstallDir, rel))
+	if err != nil {
+		return "", fmt.Errorf("%w: executable path of %s: %w", ErrNotInstalled, install.Digest, err)
+	}
+	return path, nil
+}
+
 // verifyInstalledExecutable verifies that the on-disk executable of an
 // installed engine exists and hashes to the recorded executable_sha256.
 // The executable path is resolved through the install record's
@@ -821,13 +847,9 @@ func verifyInstalledExecutable(install store.EngineInstall) error {
 			return fmt.Errorf("%w: vllm runtime", ErrExecutableDigestMismatch)
 		}
 	}
-	rel, err := install.RelativeExecutablePath()
+	execPath, err := installedExecutablePath(install)
 	if err != nil {
 		return err
-	}
-	execPath, err := withinRoot(install.InstallDir, filepath.Join(install.InstallDir, rel))
-	if err != nil {
-		return fmt.Errorf("%w: executable path of %s: %w", ErrNotInstalled, install.Digest, err)
 	}
 	fi, err := os.Stat(execPath)
 	if err != nil {

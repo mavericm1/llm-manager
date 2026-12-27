@@ -23,8 +23,8 @@ const (
 	// StatusDownloading means an operator-initiated model pull is in
 	// progress for the entry.
 	StatusDownloading ModelStatus = "downloading"
-	// StatusLoading means the entry's engine is starting (cold load in
-	// flight).
+	// StatusLoading covers cold engine startup and imported file checks.
+	// A verifying entry has no advertised routes and cannot be admitted.
 	StatusLoading ModelStatus = "loading"
 	// StatusReady means the entry's engine is resident and serving.
 	StatusReady ModelStatus = "ready"
@@ -59,6 +59,9 @@ type CatalogEntry struct {
 	// Provisioned reports whether the model file set and engine are
 	// locally available. Unprovisioned entries return actionable 503s.
 	Provisioned bool
+	// Verifying holds this ID out of admission and peer offers until its
+	// imported members pass verification. It is never persisted.
+	Verifying bool
 	// ProvisionError is the operator-facing reason provisioning failed
 	// (empty when no failure was recorded).
 	ProvisionError string
@@ -95,18 +98,19 @@ type CatalogEntry struct {
 	HostOverheadBytes uint64
 }
 
-type clusterDigestEntry struct {
-	setDigest string
-	format    string
-	members   []store.FileMember
-	digest    string
+// A record keeps the entry and its portable digest in the same generation.
+// members is private so edits to a Get/List result invalidate the digest.
+type catalogRecord struct {
+	entry   CatalogEntry
+	members []store.FileMember
+	digest  string
 }
 
 type catalogSnapshot struct {
-	entries          map[string]CatalogEntry
-	ordered          []CatalogEntry
-	clusterDigests   map[string]clusterDigestEntry
+	byID             map[string]int // immutable across verification updates
+	ordered          []*catalogRecord
 	provisionedCount int
+	verifyingCount   int
 }
 
 // Catalog is the provisioned model catalog: exact PublicID lookup only
@@ -131,12 +135,23 @@ func NewCatalog(entries ...CatalogEntry) (*Catalog, error) {
 // (CatalogEntry{}, false): callers must answer with an OpenAI-shaped 404 and
 // MUST NOT fetch anything from the network or invoke the loader.
 func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
-	snap := c.snap.Load()
-	if snap == nil {
+	record := c.lookup(publicID)
+	if record == nil {
 		return CatalogEntry{}, false
 	}
-	e, ok := snap.entries[publicID]
-	return e, ok
+	return record.entry, true
+}
+
+func (c *Catalog) lookup(publicID string) *catalogRecord {
+	snap := c.snap.Load()
+	if snap == nil {
+		return nil
+	}
+	i, ok := snap.byID[publicID]
+	if !ok {
+		return nil
+	}
+	return snap.ordered[i]
 }
 
 // Replace atomically hot-reloads the catalog with the given entries: EVERY
@@ -147,45 +162,76 @@ func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
 // readers see either the complete old or the complete new catalog, never a
 // torn state. An empty entry list is a valid (empty) catalog.
 func (c *Catalog) Replace(entries ...CatalogEntry) error {
-	next := make(map[string]CatalogEntry, len(entries))
-	ordered := make([]CatalogEntry, 0, len(entries))
-	digests := make(map[string]clusterDigestEntry, len(entries))
-	provisioned := 0
+	return c.replace(entries, nil)
+}
+
+func (c *Catalog) replace(entries []CatalogEntry, beforePublish func()) error {
+	byID := make(map[string]int, len(entries))
+	ordered := make([]*catalogRecord, len(entries))
+	provisioned, verifying := 0, 0
 	for i := range entries {
 		e := entries[i]
 		if strings.TrimSpace(e.PublicID) == "" {
 			return fmt.Errorf("router: catalog entry %d has an empty public ID", i)
 		}
-		if _, exists := next[e.PublicID]; exists {
+		if _, exists := byID[e.PublicID]; exists {
 			return fmt.Errorf("router: duplicate catalog entry for public ID %q", e.PublicID)
 		}
 		if e.Workload.ID == "" {
 			return fmt.Errorf("router: catalog entry %q has no workload", e.PublicID)
 		}
-		// Isolate snapshot Members from caller-side mutations, and retain a
-		// separate private copy for cluster-digest validation so even in-place
-		// edits to Get/List results cannot return a stale cached digest.
-		e.Workload.ModelSet.Members = slices.Clone(e.Workload.ModelSet.Members)
-		next[e.PublicID] = e
-		ordered = append(ordered, e)
+		if e.Verifying {
+			if e.Provisioned {
+				return fmt.Errorf("router: catalog entry %q cannot be provisioned during verification", e.PublicID)
+			}
+			verifying++
+		}
+		byID[e.PublicID] = i
+		ordered[i] = newCatalogRecord(e)
 		if e.Provisioned {
 			provisioned++
 		}
-		digests[e.PublicID] = clusterDigestEntry{
-			setDigest: e.Workload.ModelSet.SetDigest,
-			format:    e.Workload.ModelSet.Format,
-			members:   slices.Clone(e.Workload.ModelSet.Members),
-			digest:    clusterDigest(e.Workload),
-		}
 	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].PublicID < ordered[j].PublicID })
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].entry.PublicID < ordered[j].entry.PublicID })
+	for i, record := range ordered {
+		byID[record.entry.PublicID] = i
+	}
+	if beforePublish != nil {
+		beforePublish()
+	}
 	c.snap.Store(&catalogSnapshot{
-		entries:          next,
+		byID:             byID,
 		ordered:          ordered,
-		clusterDigests:   digests,
 		provisionedCount: provisioned,
+		verifyingCount:   verifying,
 	})
 	return nil
+}
+
+func newCatalogRecord(e CatalogEntry) *catalogRecord {
+	e.Workload.ModelSet.Members = slices.Clone(e.Workload.ModelSet.Members)
+	return &catalogRecord{
+		entry:   e,
+		members: slices.Clone(e.Workload.ModelSet.Members),
+		digest:  clusterDigest(e.Workload),
+	}
+}
+
+// Verification preserves IDs and order. Copy only a slice of pointers and
+// replace one record, sharing the index and every other record with readers
+// of the previous snapshot. A concurrent reload supersedes the entire pass.
+func (c *Catalog) completeVerification(old *catalogSnapshot, index int, entry CatalogEntry) *catalogSnapshot {
+	next := *old
+	next.ordered = slices.Clone(old.ordered)
+	next.ordered[index] = newCatalogRecord(entry)
+	next.verifyingCount--
+	if entry.Provisioned {
+		next.provisionedCount++
+	}
+	if !c.snap.CompareAndSwap(old, &next) {
+		return nil
+	}
+	return &next
 }
 
 // List returns all entries sorted by PublicID (deterministic listing).
@@ -194,30 +240,31 @@ func (c *Catalog) List() []CatalogEntry {
 	if snap == nil || len(snap.ordered) == 0 {
 		return []CatalogEntry{}
 	}
-	return slices.Clone(snap.ordered)
+	entries := make([]CatalogEntry, len(snap.ordered))
+	for i, record := range snap.ordered {
+		entries[i] = record.entry
+	}
+	return entries
 }
 
-// counts returns the total and provisioned catalog entry counts without
-// copying the catalog slice.
-func (c *Catalog) counts() (total, provisioned int) {
+// counts reads all availability counters from one immutable snapshot.
+func (c *Catalog) counts() (total, provisioned, verifying int) {
 	snap := c.snap.Load()
 	if snap == nil {
-		return 0, 0
+		return 0, 0, 0
 	}
-	return len(snap.ordered), snap.provisionedCount
+	return len(snap.ordered), snap.provisionedCount, snap.verifyingCount
 }
 
 // clusterDigestFor returns the precomputed portable content digest for e when
 // its digest inputs match the immutable snapshot copy, falling back to
 // recomputing clusterDigest otherwise.
 func (c *Catalog) clusterDigestFor(e CatalogEntry) string {
-	if snap := c.snap.Load(); snap != nil {
-		if cached, ok := snap.clusterDigests[e.PublicID]; ok &&
-			cached.setDigest == e.Workload.ModelSet.SetDigest &&
-			cached.format == e.Workload.ModelSet.Format &&
-			slices.Equal(cached.members, e.Workload.ModelSet.Members) {
-			return cached.digest
-		}
+	if cached := c.lookup(e.PublicID); cached != nil &&
+		cached.entry.Workload.ModelSet.SetDigest == e.Workload.ModelSet.SetDigest &&
+		cached.entry.Workload.ModelSet.Format == e.Workload.ModelSet.Format &&
+		slices.Equal(cached.members, e.Workload.ModelSet.Members) {
+		return cached.digest
 	}
 	return clusterDigest(e.Workload)
 }

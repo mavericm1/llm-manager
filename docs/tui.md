@@ -243,6 +243,13 @@ It flags unavailable models and keeps their inventory entries. Press Enter
 to inspect the expected paths. Restore the files or correct the storage
 path in Config, then press F5 to recheck.
 
+Opening the TUI also starts a background check of large linked catalog
+files, even with the router stopped. The progress row shows the catalog
+ID, reason and bytes read. In Catalog the router column shows `wait` for
+an enabled entry awaiting verification and `no` for a disabled entry.
+The saved toggle stays unchanged. You can start serving while the check
+runs. Dashboard shows the number of local IDs still being verified.
+
 The **loaded** badge marks a model set with a ready local engine, including
 direct runs and router residents. It follows the model set digest even when
 the engine uses a different alias.
@@ -539,7 +546,15 @@ Starting a model and reloading the router run their own verification.
 
 Press `t` to save the router flag and update both Catalog and Aliases.
 This keeps the current provisioning results. Press `R` to apply the saved
-catalog to the running router.
+catalog to the running router. For a detached router, the TUI waits for
+the router's reload counters before showing the new counts. If it cannot
+confirm the result within 20 seconds or cannot read `/metrics`, check the
+server log in the Logs tab. A rejected reload keeps the previous catalog.
+When the saved entries, their provisioning and verification counts, and
+the files behind the preview are unchanged, `R` skips the extra local
+hardware check. Moving a linked model can change which rows are available
+even when the total stays the same.
+Use `F5` for an explicit local hardware refresh.
 
 In the catalog add/edit form, open **companions** with Enter or a click.
 Choose a drafter, vision projector or LoRA adapter with the arrow keys.
@@ -675,7 +690,9 @@ logged or rendered anywhere).
 
 ## CLI ↔ TUI parity matrix
 
-Most interactive CLI workflows are reachable from the TUI (CLI-only diagnostic commands such as `llmmgr verify` and `llmmgr catalog check` / `--require` remain CLI-only):
+The table maps interactive workflows to TUI keys. Run `llmmgr verify` and
+`llmmgr catalog check` from the CLI. Use `catalog check --require` to test
+whether a model exposes a particular route.
 
 | CLI command | TUI tab | Keys |
 | --- | --- | --- |
@@ -695,7 +712,7 @@ Most interactive CLI workflows are reachable from the TUI (CLI-only diagnostic c
 | `llmmgr ps` | Dashboard | Instances (ps) table |
 | `llmmgr logs` / `logs rm` / `logs prune` | Logs | `Enter` (also Dashboard `l`), `d` delete, `P` prune |
 | `llmmgr engine list` | Engines | view |
-| `llmmgr engine external list` / `show` / `explain` / `validate` | Engines | `v` (external view), `Enter` (show), `e` (explain); reloads validate `external-engines.toml` |
+| `llmmgr engine external list` / `show` / `explain` / `validate` | Engines | `v` (external view), `Enter` (show), `e` (explain). Reloading validates `external-engines.toml`. |
 | `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
 | `llmmgr engine recipes` | Engines | `v` (recipes view) |
 | `llmmgr engine update` | Engines | `U` selected / `W` all |

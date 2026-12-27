@@ -84,7 +84,7 @@ func catalogAddCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 2 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr catalog add: an <id> and a <ref> are required")
@@ -226,7 +226,7 @@ func catalogListCommand(app *App, args []string) int {
 		fs.VisitAll(func(f *flag.Flag) { _, _ = fmt.Fprintf(app.Stderr, "  --%-12s %s\n", f.Name, f.Usage) })
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()
@@ -303,7 +303,7 @@ func catalogRmCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("catalog rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr catalog rm <id>")

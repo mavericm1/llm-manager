@@ -46,6 +46,34 @@ A Qwen4 file ending in `-PLE-Q4.gguf` or `-PLE-Q8_0.gguf` contains a lookup tabl
 
 Use `llmmgr inspect <ref>` before removal. It compares presence and size and displays stored hashes. A matching size alone cannot prove that content is unchanged. Symlink targets are revalidated before use.
 
+### Why a linked model may need another check
+
+For a linked file of at least 16 MiB, llmmgr reuses a successful SHA-256
+check when the target path, size, device, inode, modification time, change
+time and recorded digest still match. Smaller linked files are hashed on
+each resolution. Changing `models_dir` leaves the original import mode
+intact, even if the target is now inside the configured directory.
+
+The manager checks linked files again just before starting an engine.
+This catches changes after catalog startup or between an eviction and
+the next load. Requests to an already running engine do not repeat the
+check. Stop the engine before replacing files it may still have mapped.
+The check covers members of the selected model set. Passing a path in an
+engine argument does not add that file to the set. Use `llmmgr inspect`
+to see which files have recorded checksums.
+
+The disposable cache lives at `<CacheHome>/symlink-verify.json`. Schema 1
+could pair a digest with the identity of a replacement file. Schema 2
+binds the digest to the file read during verification. Upgrading from
+schema 1 requires one full read of each linked file as it comes into use.
+Missing, unreadable and malformed caches also trigger rechecks. A failed
+cache write produces a warning and the next use checks the file again.
+
+The [router](operations.md#while-linked-models-are-being-verified) and
+TUI can share an in-progress check. A digest mismatch keeps that model
+unavailable. Restore the original file or import the new content and
+update the catalog before reloading.
+
 ### Check file contents offline
 
 Run `llmmgr verify tiny` after moving a library or restoring a backup.

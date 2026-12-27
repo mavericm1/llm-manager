@@ -55,23 +55,21 @@ func TestEmbeddingBuildsMatchOnlyReviewedInstallations(t *testing.T) {
 			}
 			in.Variant = pin.Variant
 			in.Digest = pin.RecipeInstallSHA256
-			if !OfflineEmbeddings(in, nil) {
-				t.Fatal("direct recipe install not recognized")
-			}
-			if pin.NixOSExecutableSHA256 != "" {
-				in.ExecutableSHA256 = pin.NixOSExecutableSHA256
-				if !OfflineEmbeddings(in, nil) {
-					t.Fatal("reviewed NixOS build not recognized")
+			for _, digest := range append([]string{pin.ExecutableSHA256}, pin.NixOSExecutables...) {
+				direct := in
+				direct.ExecutableSHA256 = digest
+				if !OfflineEmbeddings(direct, nil) {
+					t.Fatalf("reviewed direct install %s not recognized", digest)
 				}
-			}
-			for _, d := range []string{pin.ArchiveSHA256, pin.ExecutableSHA256} {
-				if OfflineEmbeddings(in, map[string]bool{d: true}) {
-					t.Fatal("accepted revoked upstream input")
+				for _, revoked := range []string{digest, pin.ArchiveSHA256, pin.ExecutableSHA256} {
+					if OfflineEmbeddings(direct, map[string]bool{revoked: true}) {
+						t.Fatalf("build %s accepted revoked input %s", digest, revoked)
+					}
 				}
-			}
-			in.Digest = strings.Repeat("c", 64)
-			if OfflineEmbeddings(in, nil) {
-				t.Fatal("prebuilt executable in a different package")
+				direct.Digest = strings.Repeat("c", 64)
+				if OfflineEmbeddings(direct, nil) {
+					t.Fatalf("executable %s accepted in a different package", digest)
+				}
 			}
 		})
 	}

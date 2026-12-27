@@ -185,6 +185,7 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 		args = append(args, "--embeddings")
 	}
 	extraArgs := o.ExtraArgs
+	var extraEnv []string
 	if mmproj, ok := w.MMProjPath(); ok {
 		args = append(args, "--mmproj", mmproj)
 		// A persisted profile may repeat the very same projector in
@@ -193,6 +194,9 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 		// be used". Drop the redundant occurrences of THIS projector;
 		// differing --mmproj values (a deliberate override) pass through.
 		extraArgs = dropRepeatedFlagValue(extraArgs, "--mmproj", mmproj)
+		if disableVisionCache(w.Engine, extraArgs) {
+			extraEnv = append(extraEnv, "LLAMA_VISION_DYNAMIC_CACHE=0")
+		}
 	}
 	// Validated extra args (no NUL bytes, enforced by Workload.Validate)
 	// are appended verbatim, last.
@@ -201,9 +205,30 @@ func (a *Adapter) BuildCmd(w adapters.Workload, host string, port int) (adapters
 	return adapters.CmdSpec{
 		Executable: w.Engine.ExecutablePath,
 		Args:       args,
-		Env:        adapters.SanitizedEnv(),
+		Env:        adapters.SanitizedEnv(extraEnv...),
 		WorkDir:    filepath.Dir(primary),
 	}, nil
+}
+
+// This build can retain the GPU projector with only 512 MiB free, then
+// fail a 2.4 GiB prompt allocation. A higher retention threshold still
+// drops to 256 MiB between images. Keep GPU encoding but release the
+// projector after each encode on the affected build.
+func disableVisionCache(e adapters.EngineRef, args []string) bool {
+	if e.Name != "llamAmpere" || e.Version != "v0.9.3.2-r1" || e.Variant != "prebuilt-cuda12-sm86" ||
+		e.Backend != "cuda" || (e.Origin != adapters.OriginRegistry && e.Origin != adapters.OriginPrebuiltUpstream) {
+		return false
+	}
+	for _, arg := range args {
+		// An explicit dynamic policy opts into the engine's defaults.
+		// Rotation alone does not disable its dynamic projector cache.
+		flag, _, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "--mmproj-dynamic", "--no-mmproj-dynamic", "--no-mmproj-offload", "--no-mmproj":
+			return false
+		}
+	}
+	return true
 }
 
 // dropRepeatedFlagValue removes "--flag value" pairs (and the

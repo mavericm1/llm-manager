@@ -60,10 +60,19 @@ changes. SIGHUP reloads local catalogs and external definitions.
 2. Compare the client's authenticated `GET /v1/models` with local
    `llmmgr catalog list --endpoints --json` on each provider. For a missing
    ID check exposure, provisioning, memory fit, endpoint and conflicts.
-   A local eligible offer wins a digest conflict. Incompatible remote-only
-   copies hide the ID. Compare member roles, names, sizes and hashes with
-   `llmmgr inspect REF --json`. Give different quants or incompatible
-   profiles separate IDs.
+   With grouped IDs, a known local model can use a peer with matching
+   weights and the requested route even when the local copy is unavailable.
+   Incompatible remote-only copies hide the ID; an unavailable local entry
+   with an incompatible peer stays visible on `/v1/models` as `loading` or
+   `failed` while `cluster status` marks `conflict`. Compare member roles,
+   names, sizes and hashes with `llmmgr inspect REF --json`. Give different
+   quants or incompatible profiles separate IDs.
+   Without a matching provider, pending file checks show `"verifying":true`
+   and `"status":"loading"`. On HTTP 503 with `Retry-After: 5`, wait five
+   seconds before retrying.
+   Failed checks, insufficient capacity or missing routes leave a known
+   local ID visible as `failed` without routes. Run `llmmgr catalog check <id>`
+   on that host and check device capacity.
 3. To **pin a peer**, enable `--prefix-worker-models` on the entry node
    and copy the exact ID from its discovery response. Bare IDs now select only the local node.
    Check the returned model field in JSON and streaming responses where
@@ -74,7 +83,11 @@ changes. SIGHUP reloads local catalogs and external definitions.
    `--slots` on compatible replicas with the same ID and weights. Zero
    leaves concurrency to the engine. Aliases sharing an engine draw from the
    same parallel slots. Check spare residency capacity and
-   memory. With permission to generate load, hold one stream on a one-slot
+   memory. For clustered JSON inference, send the same opaque `X-Session-ID`
+   from the first turn of a conversation through the same router and model
+   ID. Follow-ups can queue on the original provider even with replication
+   enabled. Use distinct session IDs to test independent conversations.
+   With permission to generate load, hold one stream on a one-slot
    copy, overlap a second request and inspect active, queued and ready
    counts on each node. Confirm both requests finish and queues drain.
    Simultaneous requests at different entry nodes can race peer updates.

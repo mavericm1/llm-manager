@@ -172,10 +172,75 @@ func TestServiceSetRegistryOverrides(t *testing.T) {
 	if len(svc.pubkeysSnapshot()) != 1 {
 		t.Errorf("pubkeys = %v", svc.pubkeysSnapshot())
 	}
-	// Empty values never clobber.
+	// Clearing the form restores configured defaults for the session.
 	svc.SetRegistryOverrides("", "", nil)
-	if svc.ResolvedRegistryURL() != "https://example.invalid/v1" {
-		t.Errorf("empty override clobbered URL")
+	if svc.ResolvedRegistryURL() != config.DefaultRegistryURL || svc.ChannelOrDefault() != "stable" || len(svc.pubkeysSnapshot()) != 0 {
+		t.Error("empty fields did not clear the session overrides")
+	}
+}
+
+func TestRegistryEditorPreservesInheritedDefaultsAndClearsSession(t *testing.T) {
+	m := newTestModel(t, TabConfig)
+	open := func() *formModal {
+		m.openRegistryOverrideForm()
+		return m.modal.(*formModal)
+	}
+	submit := func(f *formModal) {
+		t.Helper()
+		cmd, ok := f.submitForm(m)
+		if !ok {
+			t.Fatal("valid override rejected")
+		}
+		drainTUICmds(t, m, cmd)
+	}
+	f := open()
+	if f.findField("registry-url").text() != "" || f.findField("channel").text() != "" {
+		t.Fatal("inherited defaults appeared as session overrides")
+	}
+	const keyFile = "../../testdata/registry/test-signing.pub"
+	f.findField("pubkeys").input.SetValue(keyFile)
+	submit(f)
+	if args := m.rt.registryOverrideArgs(); len(args) != 2 || args[0] != "--pubkey" || args[1] != keyFile {
+		t.Fatalf("editing the key pinned an inherited setting: %q", args)
+	}
+	cfg := m.svc.GetConfig()
+	cfg.Engine.RegistryURL, cfg.Engine.Channel = "https://config.example/v1", store.ChannelExperimental
+	if err := m.svc.SaveConfig(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if m.svc.ResolvedRegistryURL() != cfg.Engine.RegistryURL || m.svc.ChannelOrDefault() != cfg.Engine.Channel {
+		t.Fatal("key-only session edit masked later config changes")
+	}
+	f = open()
+	f.findField("registry-url").input.SetValue("https://session.example:8443/v1")
+	f.findField("channel").input.SetValue(store.ChannelStable)
+	submit(f)
+	f = open()
+	if f.findField("registry-url").text() != "https://session.example:8443/v1" ||
+		f.findField("channel").text() != store.ChannelStable || f.findField("pubkeys").text() != keyFile {
+		t.Fatal("editor lost explicit overrides")
+	}
+	for i := range f.fields {
+		f.fields[i].input.SetValue("")
+	}
+	submit(f)
+	if len(m.rt.registryOverrideArgs()) != 0 || m.svc.ResolvedRegistryURL() != cfg.Engine.RegistryURL || m.svc.ChannelOrDefault() != cfg.Engine.Channel {
+		t.Fatal("clearing the form did not restore the inherited settings")
+	}
+}
+
+func TestRegistryEditorRejectsInvalidInput(t *testing.T) {
+	m := newTestModel(t, TabConfig)
+	m.openRegistryOverrideForm()
+	f := m.modal.(*formModal)
+	for _, raw := range []string{"not a URL", "https://", "http://registry.example", "https://registry.example:65536", "https://name:secret@registry.example", "https://registry.example/?key=secret"} {
+		f.findField("registry-url").input.SetValue(raw)
+		f.findField("channel").input.SetValue("nightly")
+		_, ok := f.submitForm(m)
+		if ok || f.findField("channel").Error == "" || f.findField("registry-url").Error == "" ||
+			strings.Contains(f.findField("registry-url").Error, "secret") || len(m.rt.registryOverrideArgs()) != 0 {
+			t.Fatal("invalid overrides were accepted, leaked into diagnostics, or changed the session")
+		}
 	}
 }
 

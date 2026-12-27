@@ -70,13 +70,24 @@ const (
 	DeviceKindMetal DeviceKind = "metal"
 )
 
-// validDeviceKind reports whether k is one of the closed set of device kinds.
-func validDeviceKind(k DeviceKind) bool {
+// deviceKindBit assigns each supported kind a distinct inventory bit.
+// Unknown backends match no inventory and fail device validation.
+func deviceKindBit(k DeviceKind) uint8 {
 	switch k {
-	case DeviceKindRAM, DeviceKindCUDA, DeviceKindVulkan, DeviceKindSYCL, DeviceKindROCm, DeviceKindMetal:
-		return true
+	case DeviceKindRAM:
+		return 1 << 0
+	case DeviceKindCUDA:
+		return 1 << 1
+	case DeviceKindVulkan:
+		return 1 << 2
+	case DeviceKindSYCL:
+		return 1 << 3
+	case DeviceKindROCm:
+		return 1 << 4
+	case DeviceKindMetal:
+		return 1 << 5
 	default:
-		return false
+		return 0
 	}
 }
 
@@ -183,6 +194,7 @@ type ResourceLedger struct {
 	mu           sync.Mutex
 	devices      []DeviceCapacity        // deterministic insertion order
 	byID         map[DeviceID]int        // ID → index into devices
+	kinds        uint8                   // immutable device kind mask
 	reservations map[string]*Reservation // reservation ID → reservation
 	seq          int64                   // reservation ID counter
 }
@@ -200,10 +212,11 @@ func NewResourceLedger(devices []DeviceCapacity) (*ResourceLedger, error) {
 		reservations: map[string]*Reservation{},
 	}
 	for i, d := range devices {
+		kind := deviceKindBit(d.Kind)
 		switch {
 		case d.ID == "":
 			return nil, fmt.Errorf("router: ledger device %d has an empty ID", i)
-		case !validDeviceKind(d.Kind):
+		case kind == 0:
 			return nil, fmt.Errorf("router: ledger device %q has invalid kind %q", d.ID, d.Kind)
 		case d.Index < 0:
 			return nil, fmt.Errorf("router: ledger device %q has negative index %d", d.ID, d.Index)
@@ -225,6 +238,7 @@ func NewResourceLedger(devices []DeviceCapacity) (*ResourceLedger, error) {
 			return nil, fmt.Errorf("router: ledger device %q: ReservedBytes %d != 0 at construction (reservations must start empty)", d.ID, d.ReservedBytes)
 		}
 		l.byID[d.ID] = len(l.devices)
+		l.kinds |= kind
 		l.devices = append(l.devices, d)
 	}
 	return l, nil
@@ -235,18 +249,23 @@ func NewResourceLedger(devices []DeviceCapacity) (*ResourceLedger, error) {
 //
 //   - host RAM ("host-ram"): TotalBytes from MemTotal; the booking base is
 //     MemAvailable when > 0, else MemTotal;
-//   - every CUDA GPU "cuda:<index>": TotalBytes from TotalVRAMBytes; the
-//     booking base is FreeVRAMBytes when FreeVRAMKnown, else TotalVRAMBytes;
+//   - CUDA GPUs with a measured budget use reported free memory capped
+//     at the total, or the total alone when free memory is unknown.
+//     Devices with neither counter are untracked.
 //   - Vulkan devices are NOT tracked: hwdetect.VulkanDevice carries no
 //     memory fields, so their capacity is unknown — honest absence, never
 //     fabricated capacity (ARCHITECTURE.md §8).
 //
-// Every device's UsableBytes is the booking base floored to
+// When only a free or available reading exists, it is a conservative
+// lower bound on capacity. Every device's UsableBytes is the booking base floored to
 // (100 - headroomPct)% so the ledger never books 100.0% of RAM/VRAM.
 // headroomPct is clamped into [0, 100]; callers normally pass
 // DefaultHeadroomPercent (5). GPUs are emitted sorted by index for a
 // deterministic inventory.
 func LedgerFromSnapshot(snap hwdetect.Snapshot, headroomPct float64) *ResourceLedger {
+	if math.IsNaN(headroomPct) {
+		headroomPct = DefaultHeadroomPercent
+	}
 	if headroomPct < 0 {
 		headroomPct = 0
 	}
@@ -260,13 +279,16 @@ func LedgerFromSnapshot(snap hwdetect.Snapshot, headroomPct float64) *ResourceLe
 	ramBase := snap.Memory.TotalBytes
 	if snap.Memory.AvailableBytes > 0 {
 		ramBase = snap.Memory.AvailableBytes
+		if snap.Memory.TotalBytes > 0 {
+			ramBase = min(ramBase, snap.Memory.TotalBytes)
+		}
 	}
 	devices = append(devices, DeviceCapacity{
 		ID:          HostRAMDeviceID,
 		Kind:        DeviceKindRAM,
 		Index:       0,
 		Name:        "System RAM",
-		TotalBytes:  snap.Memory.TotalBytes,
+		TotalBytes:  max(snap.Memory.TotalBytes, ramBase),
 		UsableBytes: scaleDown(ramBase, scale),
 	})
 	// CUDA GPUs, sorted by index for determinism. Duplicate indices (a
@@ -278,17 +300,17 @@ func LedgerFromSnapshot(snap hwdetect.Snapshot, headroomPct float64) *ResourceLe
 		if g.Index < 0 || seenIndex[g.Index] {
 			continue
 		}
-		seenIndex[g.Index] = true
-		base := g.TotalVRAMBytes
-		if g.FreeVRAMKnown {
-			base = g.FreeVRAMBytes
+		base, known := g.VRAMBudget()
+		if !known {
+			continue
 		}
+		seenIndex[g.Index] = true
 		devices = append(devices, DeviceCapacity{
 			ID:          GPUDeviceID(DeviceKindCUDA, g.Index),
 			Kind:        DeviceKindCUDA,
 			Index:       g.Index,
 			Name:        g.Name,
-			TotalBytes:  g.TotalVRAMBytes,
+			TotalBytes:  max(g.TotalVRAMBytes, base),
 			UsableBytes: scaleDown(base, scale),
 		})
 	}
@@ -312,8 +334,8 @@ func scaleDown(base uint64, scale float64) uint64 {
 		return 0
 	}
 	v := math.Floor(float64(base) * scale)
-	if v >= math.MaxUint64 {
-		return math.MaxUint64
+	if v >= float64(base) {
+		return base
 	}
 	return uint64(v)
 }
@@ -506,6 +528,12 @@ func fitsWithEvictionsLocked(
 		}
 	}
 	return true
+}
+
+// tracksKind can run under the scheduler lock. Reservations change byte
+// counts only, so this lookup never needs the ledger lock.
+func (l *ResourceLedger) tracksKind(kind DeviceKind) bool {
+	return l.kinds&deviceKindBit(kind) != 0
 }
 
 // Snapshot returns a deep copy of the current per-device inventory in

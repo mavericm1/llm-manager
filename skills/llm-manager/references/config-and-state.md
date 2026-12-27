@@ -12,7 +12,12 @@ for setup and diagnostics.
 | `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`0600`) |
 | `$XDG_DATA_HOME` → `~/.local/share/llm-manager/` | data home | `models/`, `engines/` |
 | `$XDG_STATE_HOME` → `~/.local/state/llm-manager/` | state home | the five JSON files, `locks/`, `logs/` |
-| `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/`, `benchmarks/` |
+| `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json`, `symlink-verify.json` |
+
+The TUI uses `tui-sessions.json` to reattach to live sessions after checking
+the PID and process start time. `symlink-verify.json` lets the router and
+TUI reuse SHA-256 checks for linked files of at least 16 MiB while the file
+identity and recorded digest match. Deleting that cache triggers rechecks.
 
 Use `llmmgr bench list --json` to inspect local measurements cached in
 `<cache>/benchmarks/records.json`. Verified community imports use
@@ -47,7 +52,7 @@ max_loaded = 1                 # concurrently resident models; >= 1; default 1
 idle_ttl_seconds = 300         # idle engine unload TTL; >= 0; default 300 (5m)
 api_key_env = "LLMGR_ROUTER_API_KEY"   # env var NAME holding the bearer key
 # Optional overrides (0 / "" = unset, use built-in default; CLI flags win):
-load_timeout_seconds = 0       # engine readiness or free slot wait per request; >= 0; default 180 (3m)
+load_timeout_seconds = 0       # wait for engine readiness or a free slot, default 420 seconds (7m)
 startup_timeout_seconds = 0    # engine startup readiness bound; >= 0; default max(300s, load_timeout)
 orphan_load_grace_seconds = 0  # orphaned cold-load grace; default 30s (<0 disables)
 min_residency_seconds = 0      # minimum resident time before switch; >= 0; default 10s
@@ -60,7 +65,7 @@ channel = "stable"             # "stable" (default) | "experimental"
 registry_url = "https://mavericm1.github.io/llm-manager/registry/v1"  # must be https://
 
 [download]
-hf_endpoint = "https://huggingface.co"   # must be https://
+# hf_endpoint = "https://huggingface.co"  # Set only to override HF_ENDPOINT with an HTTPS URL.
 token_env = "HF_TOKEN"                   # env var NAME for the HF token
 concurrent = 4                           # concurrent file transfers; >= 1
 

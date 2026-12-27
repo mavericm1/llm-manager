@@ -246,6 +246,58 @@ func TestLlamaBuildCmdVision(t *testing.T) {
 	}
 }
 
+func TestLlamaBuildCmdVisionCache(t *testing.T) {
+	const key = "LLAMA_VISION_DYNAMIC_CACHE"
+	t.Setenv(key, "1")
+	a := NewAdapter(nil)
+	base := gpuEngineWorkload()
+	base.Engine.Name = "llamAmpere"
+	base.Engine.Variant = "prebuilt-cuda12-sm86"
+	base.Engine.Version = "v0.9.3.2-r1"
+	base.Engine.Linkage = adapters.LinkagePrebuiltUpstream
+	base.Members = append(base.Members, adapters.ResolvedMember{
+		Role: adapters.RoleMMProj, RelativePath: "vision.gguf",
+		AbsPath: "/models/test/vision.gguf", Size: 1, SHA256: strings.Repeat("f", 64),
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*adapters.Workload)
+		want   bool
+	}{
+		{"registered projector", nil, true},
+		{"upstream prebuilt", func(w *adapters.Workload) { w.Engine.Origin = adapters.OriginPrebuiltUpstream }, true},
+		{"unrelated flag", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--jinja"} }, true},
+		{"text only", func(w *adapters.Workload) { w.Members = w.Members[:1] }, false},
+		{"other engine", func(w *adapters.Workload) { w.Engine.Name = "llama.cpp" }, false},
+		{"other variant", func(w *adapters.Workload) { w.Engine.Variant = "cuda13" }, false},
+		{"other backend", func(w *adapters.Workload) { w.Engine.Backend = "vulkan" }, false},
+		{"other release", func(w *adapters.Workload) { w.Engine.Version = "v0.9.3.3-r1" }, false},
+		{"local build", func(w *adapters.Workload) { w.Engine.Origin = adapters.OriginLocalBuild }, false},
+		{"rotate with dynamic default", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--mmproj-rotate"} }, true},
+		{"explicit dynamic", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--mmproj-dynamic"} }, false},
+		{"explicit residency", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--no-mmproj-dynamic"} }, false},
+		{"CPU projector", func(w *adapters.Workload) { w.Options.ExtraArgs = []string{"--no-mmproj-offload"} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := base
+			if tc.change != nil {
+				tc.change(&w)
+			}
+			cmd, err := a.BuildCmd(w, "127.0.0.1", 8080)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := adapters.SanitizedEnv()
+			if tc.want {
+				want = adapters.SanitizedEnv(key + "=0")
+			}
+			if !slices.Equal(cmd.Env, want) {
+				t.Errorf("environment = %q, want %q", cmd.Env, want)
+			}
+		})
+	}
+}
+
 // TestLlamaBuildCmdMuseGlimmer verifies the Muse Glimmer 1.5 workload: the
 // mmproj vision member, flash attention on, q4_1 KV-cache quants and the
 // DFlash-2 speculative-decoding ExtraArgs are passed through verbatim.

@@ -16,9 +16,11 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -53,7 +55,8 @@ type routerMetrics struct {
 	// was full (HTTP 429).
 	queueRejects atomic.Uint64
 	// catalogReloads counts successful atomic catalog hot-reloads.
-	catalogReloads atomic.Uint64
+	catalogReloads        atomic.Uint64
+	catalogReloadFailures atomic.Uint64
 }
 
 type routeMetrics struct {
@@ -120,6 +123,9 @@ type MetricsSnapshot struct {
 	QueueRejectsTotal uint64 `json:"queue_rejects_total"`
 	// CatalogReloadsTotal is the total successful catalog hot-reloads.
 	CatalogReloadsTotal uint64 `json:"catalog_reloads_total"`
+	// CatalogReloadFailuresTotal counts rejected reloads, including errors
+	// reading the catalog or external engine configuration before the swap.
+	CatalogReloadFailuresTotal uint64 `json:"catalog_reload_failures_total"`
 
 	// MaxLoaded is the configured resident-slot limit.
 	MaxLoaded int `json:"max_loaded"`
@@ -138,6 +144,8 @@ type MetricsSnapshot struct {
 	CatalogModelsTotal int `json:"catalog_models_total"`
 	// CatalogModelsProvisioned is the number of provisioned catalog entries.
 	CatalogModelsProvisioned int `json:"catalog_models_provisioned"`
+	// CatalogModelsVerifying counts local IDs waiting on imported files.
+	CatalogModelsVerifying int `json:"catalog_models_verifying"`
 
 	// Devices is the per-device ledger gauge inventory (empty when the
 	// router runs without a resource ledger), in deterministic ledger
@@ -148,18 +156,19 @@ type MetricsSnapshot struct {
 // MetricsSnapshot returns one consistent telemetry view of the router.
 func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 	snap := MetricsSnapshot{
-		RequestsTotal:       rt.metrics.requestsTotal.Load(),
-		RequestsSucceeded:   rt.metrics.requestsSucceeded.Load(),
-		RequestsFailed:      rt.metrics.requestsFailed.Load(),
-		ColdLoadsTotal:      rt.metrics.coldLoads.Load(),
-		ColdLoad:            rt.metrics.coldLoad.snapshot(),
-		FailedLoad:          rt.metrics.failedLoad.snapshot(),
-		LoadFailuresTotal:   rt.metrics.loadFailures.Load(),
-		EvictionsTotal:      rt.metrics.evictions.Load(),
-		QueueRejectsTotal:   rt.metrics.queueRejects.Load(),
-		CatalogReloadsTotal: rt.metrics.catalogReloads.Load(),
-		Endpoints:           make([]EndpointMetrics, 0, len(inferenceRoutes)),
-		Devices:             []DeviceMetrics{},
+		RequestsTotal:              rt.metrics.requestsTotal.Load(),
+		RequestsSucceeded:          rt.metrics.requestsSucceeded.Load(),
+		RequestsFailed:             rt.metrics.requestsFailed.Load(),
+		ColdLoadsTotal:             rt.metrics.coldLoads.Load(),
+		ColdLoad:                   rt.metrics.coldLoad.snapshot(),
+		FailedLoad:                 rt.metrics.failedLoad.snapshot(),
+		LoadFailuresTotal:          rt.metrics.loadFailures.Load(),
+		EvictionsTotal:             rt.metrics.evictions.Load(),
+		QueueRejectsTotal:          rt.metrics.queueRejects.Load(),
+		CatalogReloadsTotal:        rt.metrics.catalogReloads.Load(),
+		CatalogReloadFailuresTotal: rt.metrics.catalogReloadFailures.Load(),
+		Endpoints:                  make([]EndpointMetrics, 0, len(inferenceRoutes)),
+		Devices:                    []DeviceMetrics{},
 	}
 
 	for i, route := range inferenceRoutes {
@@ -191,7 +200,7 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 	s.mu.Unlock()
 
 	// Catalog gauges (lock-free atomic snapshot read).
-	snap.CatalogModelsTotal, snap.CatalogModelsProvisioned = rt.catalog.counts()
+	snap.CatalogModelsTotal, snap.CatalogModelsProvisioned, snap.CatalogModelsVerifying = rt.catalog.counts()
 
 	// Per-device ledger gauges (only when a ledger is configured).
 	if s.ledger != nil {
@@ -220,13 +229,30 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 // telemetry wrapper.
 type statusRecorder struct {
 	http.ResponseWriter
+	ctx           context.Context // incoming request, valid until the handler returns
 	status        int
 	admitted      bool
 	metrics       *routeMetrics
 	started       time.Time
 	streamStarted time.Time
 	wroteBody     bool
+	replyBytes    int64
 	sse           *streamOutcome
+	lostEngine    bool // lost the local engine after a successful upgrade
+}
+
+// With immediate proxy flushing, a client can read Content-Length bytes
+// and close before the handler unwinds. Only a complete fixed-length reply
+// can override a canceled context. Never infer completion from a 200 alone.
+func (r *statusRecorder) clientCanceled(completed bool) bool {
+	if r.ctx == nil || r.ctx.Err() == nil {
+		return false
+	}
+	if !completed || r.replyBytes == 0 {
+		return true
+	}
+	length, err := strconv.ParseInt(r.Header().Get("Content-Length"), 10, 64)
+	return err != nil || length != r.replyBytes
 }
 
 func (r *statusRecorder) beginStream() {
@@ -258,9 +284,16 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	if r.status == 0 {
 		r.recordStatus(http.StatusOK)
 	}
+	// A disconnect during the final Write can follow delivery of its last
+	// byte. A disconnect before that Write is still a cancellation.
+	success := r.status >= 200 && r.status < 300
+	count := success && r.streamStarted.IsZero() && r.ctx != nil && r.ctx.Err() == nil
 	n, err := r.ResponseWriter.Write(p)
+	if count && err == nil {
+		r.replyBytes += int64(n)
+	}
 	// Record first body before examining SSE events. A heartbeat counts.
-	if !r.wroteBody && n > 0 && r.status >= 200 && r.status < 300 && r.metrics != nil && !r.started.IsZero() {
+	if !r.wroteBody && n > 0 && success && r.metrics != nil && !r.started.IsZero() {
 		r.wroteBody = true
 		r.metrics.firstBody.observe(time.Since(r.started))
 	}
@@ -325,6 +358,7 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 	writeCounter("llmmgr_router_evictions_total", "Total scheduler-initiated resident stops (eviction, drain, idle TTL).", s.EvictionsTotal)
 	writeCounter("llmmgr_router_queue_rejects_total", "Total admissions rejected because the queue was full.", s.QueueRejectsTotal)
 	writeCounter("llmmgr_router_catalog_reloads_total", "Total successful catalog hot-reloads.", s.CatalogReloadsTotal)
+	writeCounter("llmmgr_router_catalog_reload_failures_total", "Total failed catalog hot-reloads.", s.CatalogReloadFailuresTotal)
 
 	writeGauge("llmmgr_router_max_loaded", "Configured resident-slot limit.", s.MaxLoaded)
 	writeGauge("llmmgr_router_active_residents", "Number of ready resident slots.", s.ActiveResidents)
@@ -334,6 +368,7 @@ func renderPrometheusMetrics(s MetricsSnapshot) string {
 	writeGauge("llmmgr_router_queued_waiters", "Number of queued (not yet admitted) waiters.", s.QueuedWaiters)
 	writeGauge("llmmgr_router_catalog_models", "Number of catalog entries.", s.CatalogModelsTotal)
 	writeGauge("llmmgr_router_catalog_models_provisioned", "Number of provisioned catalog entries.", s.CatalogModelsProvisioned)
+	writeGauge("llmmgr_router_catalog_models_verifying", "Catalog entries awaiting imported file verification.", s.CatalogModelsVerifying)
 
 	writeDeviceGauge("llmmgr_router_device_total_bytes", "Total device capacity in bytes.", func(d DeviceMetrics) uint64 { return d.TotalBytes })
 	writeDeviceGauge("llmmgr_router_device_usable_bytes", "Bookable device capacity in bytes after the safety headroom.", func(d DeviceMetrics) uint64 { return d.UsableBytes })

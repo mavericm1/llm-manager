@@ -67,7 +67,7 @@ options:
 		fset.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fset, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fset.NArg() != 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr engine recipes: takes no positional arguments")

@@ -653,6 +653,29 @@ func TestFeatureRequirements(t *testing.T) {
 
 // Additional coverage: Vulkan advisory fit and CUDA unknown free VRAM.
 func TestGPUFitAdvisories(t *testing.T) {
+	t.Run("cuda distinguishes unreported VRAM from a full GPU", func(t *testing.T) {
+		host := baseSnapshot()
+		host.CUDA = hwdetectCUDAVerified("Unified GPU", "8.6", "86", 0, 0)
+		check := func(wantUnknown bool) {
+			t.Helper()
+			req := baseRequest(host, smallModel())
+			req.Candidates = []store.RegistryArtifact{baseArtifact("llama.cpp", "cuda12", "cuda")}
+			dec, err := Resolve(req)
+			if err != nil || dec.Selected == nil {
+				t.Fatalf("resolve: %v, %+v", err, dec)
+			}
+			if dec.Selected.Fit == FitFull || containsSub(dec.Selected.Notes, "no compatible GPU VRAM budget") != wantUnknown {
+				t.Fatalf("unknown=%t, fit %s, notes %v", wantUnknown, dec.Selected.Fit, dec.Selected.Notes)
+			}
+		}
+		check(true)
+		host.CUDA.GPUs[0].FreeVRAMKnown = true
+		host.CUDA.GPUs[0].TotalVRAMBytes = 1 << 30
+		check(false)
+		host.CUDA.GPUs[0].FreeVRAMBytes = 24 << 30
+		check(false)
+	})
+
 	t.Run("vulkan fit is uncertain with advisory note", func(t *testing.T) {
 		host := withVulkanDevice(baseSnapshot())
 		req := baseRequest(host, smallModel())
@@ -890,5 +913,25 @@ func TestVulkanMissingToolDiagnostic(t *testing.T) {
 	note, ok = checkVulkanBackend(store.RegistryArtifact{}, host)
 	if ok || strings.Contains(note, "not found on PATH") {
 		t.Fatalf("failed probe: %q, ok=%t", note, ok)
+	}
+}
+
+func TestVulkanProbeFailureDiagnostics(t *testing.T) {
+	for failure, want := range map[hwdetect.VulkanProbeFailure]string{
+		hwdetect.VulkanProbeTimeout:  "vulkaninfo --summary timed out",
+		hwdetect.VulkanProbeCanceled: "vulkaninfo --summary was canceled",
+		hwdetect.VulkanProbeFailed:   "vulkaninfo --summary failed",
+		"":                           "no vulkaninfo result",
+	} {
+		host := baseSnapshot()
+		host.Vulkan = hwdetect.VulkanInfo{
+			Confidence:   hwdetect.ConfidenceUnknown,
+			ProbeFailure: failure,
+			Notes:        []string{"private command stderr"},
+		}
+		note, ok := checkVulkanBackend(store.RegistryArtifact{}, host)
+		if ok || !strings.Contains(note, want) || strings.Contains(note, "private") {
+			t.Errorf("%q: got %q, ok=%t", failure, note, ok)
+		}
 	}
 }

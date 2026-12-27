@@ -72,7 +72,7 @@ type RouterConfig struct {
 	MaxLoaded              int    `toml:"max_loaded"`                          // default 1 (v1)
 	IdleTTLSeconds         int    `toml:"idle_ttl_seconds"`                    // default 300 (5 minutes)
 	APIKeyEnv              string `toml:"api_key_env"`                         // default LLMGR_ROUTER_API_KEY
-	LoadTimeoutSeconds     int    `toml:"load_timeout_seconds,omitempty"`      // 0 = default (180s / 3m)
+	LoadTimeoutSeconds     int    `toml:"load_timeout_seconds,omitempty"`      // 0 = default (420s / 7m)
 	StartupTimeoutSeconds  int    `toml:"startup_timeout_seconds,omitempty"`   // 0 = default (max(5m, load_timeout))
 	OrphanLoadGraceSeconds int    `toml:"orphan_load_grace_seconds,omitempty"` // 0 = default (30s); <0 disables
 	MinResidencySeconds    int    `toml:"min_residency_seconds,omitempty"`     // 0 = default (10s)
@@ -89,9 +89,11 @@ type EngineConfig struct {
 
 // DownloadConfig controls model downloads (ARCHITECTURE.md §3).
 type DownloadConfig struct {
-	HFEndpoint string `toml:"hf_endpoint"` // default https://huggingface.co
-	TokenEnv   string `toml:"token_env"`   // default HF_TOKEN
-	Concurrent int    `toml:"concurrent"`  // concurrent file transfers, default 4
+	// Keep an omitted override empty through edits and saves. Hub clients
+	// resolve HF_ENDPOINT and the built-in default at use time.
+	HFEndpoint string `toml:"hf_endpoint,omitempty"`
+	TokenEnv   string `toml:"token_env"`  // default HF_TOKEN
+	Concurrent int    `toml:"concurrent"` // concurrent file transfers, default 4
 }
 
 // DefaultConfig returns the conservative default configuration.
@@ -110,7 +112,6 @@ func DefaultConfig() *Config {
 			RegistryURL: DefaultRegistryURL,
 		},
 		Download: DownloadConfig{
-			HFEndpoint: "https://huggingface.co",
 			TokenEnv:   DefaultHFTokenEnv,
 			Concurrent: 4,
 		},
@@ -185,11 +186,10 @@ func (c *Config) Validate() error {
 	if err := validateHTTPSURL("engine.registry_url", c.Engine.RegistryURL); err != nil {
 		return err
 	}
-	if c.Download.HFEndpoint == "" {
-		return errors.New("download.hf_endpoint must not be empty")
-	}
-	if err := validateHTTPSURL("download.hf_endpoint", c.Download.HFEndpoint); err != nil {
-		return err
+	if c.Download.HFEndpoint != "" {
+		if err := validateHTTPSURL("download.hf_endpoint", c.Download.HFEndpoint); err != nil {
+			return err
+		}
 	}
 	if c.Download.TokenEnv == "" {
 		return errors.New("download.token_env must not be empty")

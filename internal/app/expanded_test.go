@@ -2,9 +2,11 @@ package app
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -14,10 +16,10 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
-func endpointFixture(t *testing.T, fields map[string]any) string {
+func endpointFixture(t *testing.T, fields map[string]any, tensors ...string) string {
 	t.Helper()
 	data := binary.LittleEndian.AppendUint32([]byte("GGUF"), 3)
-	data = binary.LittleEndian.AppendUint64(data, 1)
+	data = binary.LittleEndian.AppendUint64(data, uint64(max(1, len(tensors))))
 	data = binary.LittleEndian.AppendUint64(data, uint64(len(fields)))
 	add := func(s string) {
 		data = binary.LittleEndian.AppendUint64(data, uint64(len(s)))
@@ -32,6 +34,13 @@ func endpointFixture(t *testing.T, fields map[string]any) string {
 		case uint32:
 			data = binary.LittleEndian.AppendUint32(data, gguf.TypeUInt32)
 			data = binary.LittleEndian.AppendUint32(data, val)
+		case []string:
+			data = binary.LittleEndian.AppendUint32(data, gguf.TypeArray)
+			data = binary.LittleEndian.AppendUint32(data, gguf.TypeString)
+			data = binary.LittleEndian.AppendUint64(data, uint64(len(val)))
+			for _, item := range val {
+				add(item)
+			}
 		case bool:
 			data = binary.LittleEndian.AppendUint32(data, gguf.TypeBool)
 			if val {
@@ -43,11 +52,79 @@ func endpointFixture(t *testing.T, fields map[string]any) string {
 			t.Fatalf("unsupported fixture field %s", k)
 		}
 	}
+	for i, name := range tensors {
+		add(name)
+		data = binary.LittleEndian.AppendUint32(data, 1) // dimensions
+		data = binary.LittleEndian.AppendUint64(data, 8)
+		data = binary.LittleEndian.AppendUint32(data, 0) // F32
+		data = binary.LittleEndian.AppendUint64(data, uint64(i)*32)
+	}
 	path := filepath.Join(t.TempDir(), "model.gguf")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestEmbeddedMTPRequiresPredictionBlock(t *testing.T) {
+	svc, _, set := newTestExternalService(t)
+	set.Metadata.Architecture = "qwen4exp"
+	fields := map[string]any{
+		"general.architecture":          "qwen4exp",
+		"qwen4exp.block_count":          uint32(41),
+		"qwen4exp.nextn_predict_layers": uint32(1),
+	}
+	base := "blk.39.attn_norm.weight"
+	stripped := endpointFixture(t, fields, base)
+	complete := endpointFixture(t, fields, base, "blk.40.nextn.eh_proj.weight")
+	w := adapters.Workload{
+		Engine:   adapters.EngineRef{Name: "llama.cpp", Adapter: llama.AdapterName, AdapterVersion: 1, Origin: adapters.OriginRegistry},
+		ModelSet: set,
+		Members:  []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: stripped}},
+	}
+	w.Options.ExtraArgs = []string{"--spec-type", "draft-mtp", "--spec-draft-n-max", "2"}
+	t.Run("catalog checks share a parsed header", func(t *testing.T) {
+		current := endpointFixture(t, fields, base, "blk.40.nextn.eh_proj.weight")
+		batched := svc.withBatch()
+		read := batched.batch.headers.read
+		entry := router.CatalogEntry{Workload: w}
+		entry.Workload.Members = []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: current}}
+		if err := batched.validateWorkloadCapabilities(entry.Workload, read); err != nil {
+			t.Fatal(err)
+		}
+		first := batched.batch.headers[current].header
+		resolveAdditionalAPIs(&entry, read)
+		if first == nil || batched.batch.headers[current].header != first {
+			t.Fatal("MTP and endpoint checks did not reuse the same header")
+		}
+		if err := os.Rename(endpointFixture(t, fields, base), current); err != nil {
+			t.Fatal(err)
+		}
+		if err := batched.validateWorkloadCapabilities(entry.Workload, read); err == nil || !strings.Contains(err.Error(), "--spec-type none") {
+			t.Fatalf("reused a header after replacement: %v", err)
+		}
+	})
+	var mismatch *adapters.ModelMismatchError
+	if err := svc.validateWorkloadCapabilities(w, gguf.ParseFile); !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "--spec-type none") {
+		t.Fatalf("expected an actionable embedded MTP mismatch, got %v", err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		args       []string
+	}{
+		{"no speculation flags", stripped, nil},
+		{"disabled", stripped, []string{"--spec-type", "none"}},
+		{"separate draft", stripped, []string{"--spec-type=draft-mtp", "-md", complete}},
+		{"prediction block present", complete, []string{"--spec-type=draft-mtp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w.Members[0].AbsPath = tc.path
+			w.Options.ExtraArgs = tc.args
+			if err := svc.validateWorkloadCapabilities(w, gguf.ParseFile); err != nil {
+				t.Fatalf("unexpected rejection for %q: %v", tc.args, err)
+			}
+		})
+	}
 }
 
 func TestExtendedCatalogCapabilities(t *testing.T) {
@@ -65,11 +142,30 @@ func TestExtendedCatalogCapabilities(t *testing.T) {
 	}
 	rank := endpointFixture(t, map[string]any{"general.architecture": "qwen3", "qwen3.pooling_type": uint32(4)})
 	generation := endpointFixture(t, map[string]any{"general.architecture": "qwen3"})
+	fim := endpointFixture(t, map[string]any{
+		"general.architecture": "qwen3", "tokenizer.ggml.tokens": []string{"prefix", "suffix", "middle"},
+		"tokenizer.ggml.fim_pre_token_id": uint32(0), "tokenizer.ggml.fim_suf_token_id": uint32(1), "tokenizer.ggml.fim_mid_token_id": uint32(2),
+	})
+	for _, tc := range []struct {
+		path string
+		args []string
+		want router.NativeAPIs
+	}{
+		{generation, nil, router.AllNativeAPIs | router.LlamaCompletion},
+		{fim, nil, router.AllNativeAPIs | router.LlamaCompletion | router.LlamaInfill},
+		{fim, []string{"--api-prefix=/custom"}, 0},
+		{fim, []string{"--no-endpoint-completion"}, 0},
+	} {
+		if got := resolve("b13721-r1", "qwen3", tc.path, "", tc.args...).NativeAPIs; got != tc.want {
+			t.Errorf("new build with %v advertised %b, want %b", tc.args, got, tc.want)
+		}
+	}
 	for _, test := range []struct {
 		version, path, flag string
 		want                bool
 	}{
 		{"b13683-r1", rank, "--rerank", true}, {"b13449-r1", rank, "--reranking", true},
+		{"b13721-r1", rank, "--rerank", true}, {"b13721-r1", generation, "--rerank", false},
 		{"b13674-r1", rank, "--reranking", false}, {"b13683-r1", rank, "--embeddings", false}, {"b13683-r1", generation, "--rerank", false},
 	} {
 		e := resolve(test.version, "qwen3", test.path, "", test.flag)
@@ -90,6 +186,7 @@ func TestExtendedCatalogCapabilities(t *testing.T) {
 		want          router.NativeAPIs
 	}{
 		{"b13449-r1", input, router.Transcription | router.Realtime}, {"b13683-r1", output, router.Speech}, {"b13674-r1", input, 0}, {"b13449-r1", image, 0}, {"b13449-r1", "", 0},
+		{"b13721-r1", input, router.Transcription | router.Realtime}, {"b13721-r1", image, 0},
 	} {
 		e := resolve(test.version, "lfm3", audio, test.proj)
 		if got := e.NativeAPIs & (router.Transcription | router.Realtime | router.Speech); got != test.want {

@@ -158,6 +158,9 @@ type Config struct {
 	Store *store.Manager
 	// Registry resolves the workload's adapter by (name, version).
 	Registry *adapters.Registry
+	// CheckLaunchModel revalidates files that may have changed since the
+	// workload was resolved, including between port retries.
+	CheckLaunchModel func(context.Context, adapters.Workload) error
 	// CheckLaunchRevocations rechecks a resolved workload against current
 	// trust state immediately before each spawn, including port retries.
 	CheckLaunchRevocations func(context.Context, *store.Manager, adapters.EngineRef) error
@@ -211,6 +214,7 @@ type Supervisor struct {
 	healthPollInterval     time.Duration
 	shutdownGrace          time.Duration
 	maxPortRetries         int
+	checkLaunchModel       func(context.Context, adapters.Workload) error
 	checkLaunchRevocations func(context.Context, *store.Manager, adapters.EngineRef) error
 	onStateChange          func(adapters.StateEvent)
 
@@ -238,6 +242,7 @@ func NewSupervisor(cfg Config, opts ...Option) (*Supervisor, error) {
 		healthPollInterval:     cfg.HealthPollInterval,
 		shutdownGrace:          cfg.ShutdownGrace,
 		maxPortRetries:         cfg.MaxPortRetries,
+		checkLaunchModel:       cfg.CheckLaunchModel,
 		checkLaunchRevocations: cfg.CheckLaunchRevocations,
 		onStateChange:          cfg.OnStateChange,
 		handles:                map[string]*Handle{},
@@ -491,6 +496,12 @@ func (s *Supervisor) startAttempt(
 	cmd.Stderr = lw.StderrWriter()
 
 	watchWorkers := w.Engine.Linkage == store.LinkageManagedPython || w.Engine.Linkage == adapters.LinkageExternal
+	if s.checkLaunchModel != nil {
+		if err := s.checkLaunchModel(ctx, w); err != nil {
+			lw.Note("supervisor: model verification failed: %v", err)
+			return attemptResult{outcome: attemptFail, err: fmt.Errorf("supervisor: instance %q: %w", instanceID, err)}
+		}
+	}
 	if s.checkLaunchRevocations != nil {
 		if err := s.checkLaunchRevocations(ctx, s.store, w.Engine); err != nil {
 			lw.Note("supervisor: launch revocation check failed: %v", err)

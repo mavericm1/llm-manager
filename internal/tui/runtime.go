@@ -113,6 +113,9 @@ type ServerStatus struct {
 	// Metrics is the router telemetry snapshot (zero when stopped).
 	Metrics            router.MetricsSnapshot
 	MetricsUnavailable bool
+	// ClusterPending means that counters are available but the next full
+	// metrics poll has yet to establish the router's cluster role.
+	ClusterPending bool
 	// StartedAt is when the server was started.
 	StartedAt time.Time
 	// LastError is the last server error, if any.
@@ -193,6 +196,8 @@ type RuntimeManager struct {
 	mu sync.Mutex
 	// sup is the shared supervisor (created lazily on first use).
 	sup *supervisor.Supervisor
+	// Serialize the in-process catalog swap and its background verifier.
+	catalogMu sync.Mutex
 	// serverSup is the supervisor attached to the running router (may differ
 	// from sup when an explicit startup timeout was configured).
 	serverSup *supervisor.Supervisor
@@ -204,6 +209,11 @@ type RuntimeManager struct {
 	ln net.Listener
 	// serverRunning tracks the HTTP server lifecycle.
 	serverRunning bool
+	// A transition spans the unlocked work of starting or stopping. The
+	// generation also invalidates reattach polls that outlive a transition.
+	serverTransition      chan struct{}
+	serverTransitionState string
+	serverGeneration      uint64
 	// serverAuthEnabled tracks the bearer key PRESENCE without ever
 	// exposing the key value.
 	serverAuthEnabled bool
@@ -224,6 +234,7 @@ type RuntimeManager struct {
 	// (`Setsid: true`) `llmmgr serve` and `llmmgr run` subprocesses that
 	// survive TUI detachment and reattach on the next TUI launch.
 	metricsUnavailable bool
+	clusterKnown       bool
 	detachedServer     *DetachedSession
 	detachedMetrics    router.MetricsSnapshot
 	lastLoadFailures   uint64
@@ -503,7 +514,7 @@ func (r *RuntimeManager) ListInstances(ctx context.Context) []InstanceInfo {
 func (r *RuntimeManager) HasActiveRuntime() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.serverRunning || len(r.runs) > 0 || len(r.detachedRuns) > 0
+	return r.serverRunning || r.serverTransition != nil || len(r.runs) > 0 || len(r.detachedRuns) > 0
 }
 
 // ShutdownAll cleanly stops the HTTP server, closes the router, stops every
@@ -532,6 +543,16 @@ func (r *RuntimeManager) ShutdownAll(ctx context.Context) error {
 		}
 	}
 
+	r.mu.Lock()
+	transition := r.serverTransition
+	r.mu.Unlock()
+	if transition != nil {
+		select {
+		case <-transition:
+		case <-shutdownCtx.Done():
+			errs = append(errs, fmt.Sprintf("router transition: %v", shutdownCtx.Err()))
+		}
+	}
 	if r.ServerStatus().Running {
 		if err := r.StopServer(shutdownCtx); err != nil {
 			errs = append(errs, err.Error())

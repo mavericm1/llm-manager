@@ -136,7 +136,7 @@ func engineListCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	asJSON := fs.Bool("json", false, "print the installed engines as a JSON array")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	ctx, cancel := app.commandContext()
 	defer cancel()

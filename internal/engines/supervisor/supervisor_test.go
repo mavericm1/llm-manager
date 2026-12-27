@@ -576,6 +576,98 @@ func TestReadLogFileRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestReadLogFileTail(t *testing.T) {
+	sup, _, paths := newTestSupervisor(t, nil)
+	if _, err := sup.ReadLogFile("missing", 4); err == nil || !strings.Contains(err.Error(), "no log file") {
+		t.Fatalf("missing log: %v", err)
+	}
+	if err := os.MkdirAll(paths.LogsDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(paths.LogsDir(), "test.log")
+	for _, content := range []string{"", "prefix\nlast line\n"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, limit := range []int{-1, 0, 1, 7, len(content), len(content) + 1} {
+			want := content
+			if limit > 0 && len(content) > limit {
+				want = content[len(content)-limit:]
+			}
+			if got, err := sup.ReadLogFile("test", limit); err != nil || got != want {
+				t.Errorf("limit %d: got %q, %v, want %q", limit, got, err, want)
+			}
+		}
+	}
+}
+
+func BenchmarkReadLogFileTail(b *testing.B) {
+	paths := config.PathsFromRoot(b.TempDir())
+	sup := &Supervisor{paths: paths}
+	if err := os.MkdirAll(paths.LogsDir(), 0700); err != nil {
+		b.Fatal(err)
+	}
+	path := filepath.Join(paths.LogsDir(), "test.log")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.Truncate(path, 16<<20); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if tail, err := sup.ReadLogFile("test", 4096); err != nil || len(tail) != 4096 {
+			b.Fatalf("read %d bytes: %v", len(tail), err)
+		}
+	}
+}
+
+func TestListLeasesSkipsUnchangedInventory(t *testing.T) {
+	sup, _, paths := newTestSupervisor(t, nil)
+	if leases, err := sup.ListLeases(t.Context()); err != nil || len(leases) != 0 {
+		t.Fatalf("empty inventory: %v, %v", leases, err)
+	}
+	if _, err := os.Stat(paths.EngineInventoryPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("listing leases created inventory: %v", err)
+	}
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := store.ProcessLease{
+		LeaseID: "live", WorkloadID: "test", PID: os.Getpid(), ProcStartTime: start,
+		Endpoint: "127.0.0.1:1", State: "ready", CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := sup.store.EngineInventory().Update(t.Context(), func(doc *store.EngineInventoryDoc) error {
+		doc.Leases = append(doc.Leases, live)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(paths.EngineInventoryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second reader must not block a read-only poll.
+	reader, err := store.LockShared(t.Context(), paths.LocksDir(), store.StoreEngineInventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for range 2 {
+		leases, err := sup.ListLeases(ctx)
+		if err != nil || len(leases) != 1 || leases[0].LeaseID != live.LeaseID {
+			t.Fatalf("live leases: %v, %v", leases, err)
+		}
+		after, err := os.Stat(paths.EngineInventoryPath())
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatalf("unchanged inventory replaced: %v", err)
+		}
+	}
+}
+
 // TestListLeasesReconcilesStale verifies the ps reconciliation seam: a
 // lease whose process is gone is pruned and the pruned document persisted.
 func TestListLeasesReconcilesStale(t *testing.T) {

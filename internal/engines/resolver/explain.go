@@ -236,7 +236,7 @@ func hardwareEvidence(host hwdetect.Snapshot) []string {
 	// Vulkan.
 	switch {
 	case host.Vulkan.Confidence != hwdetect.ConfidenceVerified:
-		ev = append(ev, fmt.Sprintf("vulkan: unverified (confidence %s; vulkaninfo missing, failed or timed out)", host.Vulkan.Confidence))
+		ev = append(ev, fmt.Sprintf("vulkan: unverified (confidence %s, %s)", host.Vulkan.Confidence, host.Vulkan.UnverifiedReason()))
 	case !host.Vulkan.Available || len(host.Vulkan.Devices) == 0:
 		ev = append(ev, fmt.Sprintf("vulkan: verified, no Vulkan device available (loader present: %t)", host.Vulkan.LoaderPresent))
 	default:

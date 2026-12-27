@@ -13,6 +13,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -40,6 +41,85 @@ func newTestRuntime(t *testing.T) (*Service, *RuntimeManager) {
 // ---------------------------------------------------------------------------
 // Router server lifecycle.
 // ---------------------------------------------------------------------------
+
+func TestRouterStartupDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		load, startup, want time.Duration
+	}{
+		{"large cold models", 0, 0, 7 * time.Minute},
+		{"short request", 10 * time.Second, 0, 5 * time.Minute},
+		{"explicit startup", 0, 30 * time.Second, 30 * time.Second},
+		{"long request", 9 * time.Minute, time.Minute, 9 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rt := newTestRuntime(t)
+			zero := 0
+			opts := ServerStartOpts{Host: "127.0.0.1", Port: &zero, LoadTimeout: tc.load, StartupTimeout: tc.startup}
+			if err := rt.StartServer(t.Context(), opts); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rt.StopServer(t.Context()) }()
+			rt.mu.Lock()
+			sup := rt.serverSup
+			rt.mu.Unlock()
+			if got := sup.EffectiveStartupTimeout(adapters.Workload{}); got != tc.want {
+				t.Fatalf("supervisor readiness deadline = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServerStartReservesLifecycleThroughBindFailure(t *testing.T) {
+	svc, rt := newTestRuntime(t)
+	t.Setenv("PATH", t.TempDir())
+	// Hold startup in a multi-model hardware probe while the port belongs
+	// to another process. A competing start must not take over the runtime.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	svc.prober = &hwdetect.Prober{Clock: func() time.Time {
+		once.Do(func() { close(entered); <-release })
+		return time.Now()
+	}}
+	port := ln.Addr().(*net.TCPAddr).Port
+	opts := ServerStartOpts{Host: "127.0.0.1", Port: &port, MaxLoaded: 2}
+	done := make(chan error, 1)
+	go func() { done <- rt.StartServer(t.Context(), opts) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("startup never reached the probe")
+	}
+	if !rt.HasActiveRuntime() || rt.CanDetach() {
+		t.Error("quit would abandon a startup")
+	}
+	zero := 0
+	if err := rt.StartServer(t.Context(), ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != errServerTransition {
+		t.Errorf("overlapping start: %v", err)
+	}
+	if err := rt.StopServer(t.Context()); err != errServerTransition {
+		t.Errorf("overlapping stop: %v", err)
+	}
+	close(release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "listen") || rt.HasActiveRuntime() {
+		t.Fatalf("failed bind did not release the runtime: %v", err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.StartServer(t.Context(), opts); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := rt.StopServer(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestServerStartStopEphemeralPort(t *testing.T) {
 	_, rt := newTestRuntime(t)
@@ -386,5 +466,31 @@ drained:
 	}
 	if drained > 64 {
 		t.Errorf("drained %d events; want at most the channel capacity 64", drained)
+	}
+}
+
+func TestActiveSummaryDuringServerTransition(t *testing.T) {
+	_, rt := newTestRuntime(t)
+	rt.mu.Lock()
+	rt.beginServerTransitionLocked("starting")
+	rt.mu.Unlock()
+	if !rt.HasActiveRuntime() {
+		t.Fatal("HasActiveRuntime = false during starting transition")
+	}
+	if got := rt.ActiveSummary(); got != "router server (starting)" {
+		t.Errorf("ActiveSummary(starting) = %q, want %q", got, "router server (starting)")
+	}
+	rt.endServerTransition()
+
+	rt.mu.Lock()
+	rt.beginServerTransitionLocked("stopping")
+	rt.mu.Unlock()
+	if got := rt.ActiveSummary(); got != "router server (stopping)" {
+		t.Errorf("ActiveSummary(stopping) = %q, want %q", got, "router server (stopping)")
+	}
+	rt.endServerTransition()
+
+	if got := rt.ActiveSummary(); got != "no active runtime" {
+		t.Errorf("ActiveSummary(idle) = %q, want %q", got, "no active runtime")
 	}
 }

@@ -262,8 +262,24 @@ below and each directly registered peer acts like a worker. Each mesh node
 also serves incoming handoffs. The last point about a single access point
 applies only to master/worker deployments.
 
-- The master lists provisioned models from its own router and live workers, including unloaded models. Missing downloads and models known to exceed a node's ledger capacity are excluded from that node's offers. No weights are copied or downloaded. Standalone and worker catalogs keep their existing behavior.
-- Replicas share an exact public ID and normalized content digest (computed from member roles, sizes, and SHA-256 hashes without host-local symlink targets, using GGUF basenames when unique within each role and preserving relative paths for safetensors or colliding GGUF names). Local store and residency digests remain unchanged. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID from clients. The CLI and TUI mark it as `conflict`. Select it in the TUI model list to see which workers disagree.
+The master combines its own eligible models with offers from live workers,
+including unloaded models. Joining a cluster never downloads or copies
+weights. A node withholds missing downloads and unusable local copies.
+With grouped IDs, the router still checks the known local content digest.
+A peer with the same ID, digest and requested route can serve the request.
+Discovery then shows the eligible replica's routes and status.
+
+Without a matching provider, `GET /v1/models` keeps these local IDs visible
+with no advertised routes.
+
+| Local condition | Discovery | Request result |
+| --- | --- | --- |
+| Linked files under verification | `loading` with `"verifying":true` | HTTP 503 with `Retry-After: 5` |
+| Failed verification or compatibility check | `failed` | HTTP 503 with a hint to run `llmmgr catalog check <id>` |
+| Model exceeds device capacity | `failed` | HTTP 503 for insufficient capacity |
+| No supported routes | `failed` | HTTP 400 for an unsupported operation |
+
+- Replicas share an exact public ID and normalized content digest (computed from member roles, sizes, and SHA-256 hashes without host-local symlink targets, using GGUF basenames when unique within each role and preserving relative paths for safetensors or colliding GGUF names). Local store and residency digests remain unchanged. Use different IDs for different quantizations or runtime profiles. A provisioned local offer takes precedence over a conflicting remote digest. If only remote offers exist and their digests disagree, the master hides the ambiguous ID from clients and the CLI and TUI mark it as `conflict`. When a local catalog entry is unavailable (verifying, failed check, exceeds capacity, or no routes) and a peer offers an incompatible digest, `GET /v1/models` keeps the local `loading` or `failed` status without routes while `llmmgr cluster status` and the TUI also report `conflict` and list the incompatible peer in `models[].conflicts`. Select it in the TUI model list to see which workers disagree.
 - The master filters by endpoint, favors ready replicas, then pending loads, then empty nodes, then nodes with spare capacity. It uses reported load and outstanding requests to break ties. Each node retains its own queue, memory limits, idle timeout and eviction policy. Reports are snapshots, so a node may still queue or reject a request. Discovery combines capabilities across providers. A chat endpoint on a text-only replica can receive image requests if another replica advertises vision. Keep input capabilities and context limits consistent or assign separate IDs.
 - Both the master and worker enforce their own body limits and concurrent body budgets.
 - For a forwarded POST, the master waits for worker response headers for the load timeout plus up to 10 seconds. Allow time for cold starts and prompt processing. If the wait expires, the master drops the worker and returns `504 upstream_timeout` without retrying. The worker may already have processed the request.
@@ -282,7 +298,7 @@ reports the best available status across the cluster. A model shown as
 | --- | --- |
 | `models[].providers` | Eligible nodes, including unloaded copies. `local` means the reporting node. |
 | `models[].ready` | Nodes with a ready copy at the last update. An empty list means no ready copy. |
-| `models[].conflicts` | Workers with incompatible offers when no local offer resolves the conflict. |
+| `models[].conflicts` | Workers with incompatible offers when no eligible local offer resolves the conflict (including when an unavailable local entry disagrees with a peer). |
 | `registered` | On a worker, `true` confirms membership. The field is absent when false. |
 
 For a placement test, give both nodes model B and load model A on the

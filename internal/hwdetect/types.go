@@ -182,7 +182,7 @@ type CUDAGPU struct {
 	// SM is the normalized SM target without the dot (e.g. "86", "89",
 	// "90", "100"); empty when compute capability was not reported.
 	SM string `json:"sm"`
-	// TotalVRAMBytes is total device memory in exact bytes.
+	// TotalVRAMBytes is total device memory in exact bytes, or 0 if unreported.
 	TotalVRAMBytes uint64 `json:"total_vram_bytes"`
 	// FreeVRAMBytes is free device memory in exact bytes; meaningful only
 	// when FreeVRAMKnown is true (it is a changing snapshot,
@@ -193,6 +193,19 @@ type CUDAGPU struct {
 	FreeVRAMKnown bool `json:"free_vram_known"`
 	// UUID is the GPU UUID.
 	UUID string `json:"uuid"`
+}
+
+// VRAMBudget is the observed free memory, bounded by a reported total.
+// A measured zero is a real limit. Some unified-memory GPUs report
+// neither value, in which case there is no per-device budget to enforce.
+func (g CUDAGPU) VRAMBudget() (uint64, bool) {
+	if !g.FreeVRAMKnown {
+		return g.TotalVRAMBytes, g.TotalVRAMBytes > 0
+	}
+	if g.TotalVRAMBytes == 0 {
+		return g.FreeVRAMBytes, true
+	}
+	return min(g.FreeVRAMBytes, g.TotalVRAMBytes), true
 }
 
 // CUDAInfo is the NVIDIA GPU / driver capability section.
@@ -235,10 +248,21 @@ type VulkanDevice struct {
 	DriverInfo string `json:"driver_info"`
 }
 
+// VulkanProbeFailure classifies errors from a vulkaninfo invocation without
+// exposing command output in catalog diagnostics.
+type VulkanProbeFailure string
+
+const (
+	VulkanProbeTimeout  VulkanProbeFailure = "timeout"
+	VulkanProbeCanceled VulkanProbeFailure = "canceled"
+	VulkanProbeFailed   VulkanProbeFailure = "failed"
+)
+
 // VulkanInfo is the Vulkan loader / device capability section.
 type VulkanInfo struct {
 	// ToolMissing distinguishes PATH problems from a failed device probe.
-	ToolMissing bool `json:"tool_missing,omitempty"`
+	ToolMissing  bool               `json:"tool_missing,omitempty"`
+	ProbeFailure VulkanProbeFailure `json:"probe_failure,omitempty"`
 	// Available reports verified Vulkan device availability. It is false
 	// both for verified absence (vulkaninfo ran cleanly, no devices) and
 	// for unknown capability — check Confidence to distinguish.
@@ -254,6 +278,23 @@ type VulkanInfo struct {
 	Devices []VulkanDevice `json:"devices"`
 	// Notes records probe caveats and fallbacks.
 	Notes []string `json:"notes,omitempty"`
+}
+
+// UnverifiedReason describes an inconclusive probe without repeating stderr.
+func (v VulkanInfo) UnverifiedReason() string {
+	if v.ToolMissing {
+		return "vulkaninfo not found on PATH"
+	}
+	switch v.ProbeFailure {
+	case VulkanProbeTimeout:
+		return "vulkaninfo --summary timed out"
+	case VulkanProbeCanceled:
+		return "vulkaninfo --summary was canceled"
+	case VulkanProbeFailed:
+		return "vulkaninfo --summary failed"
+	default:
+		return "no vulkaninfo result"
+	}
 }
 
 func (v VulkanInfo) clone() VulkanInfo {

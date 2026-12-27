@@ -434,6 +434,17 @@ func (m *Manager) TouchLastUsed(ctx context.Context, setDigest string) error {
 //     RoleConfig and "tokenizer" becomes RoleTokenizer (safetensors
 //     snapshot sets, workstream 3A).
 func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]adapters.ResolvedMember, error) {
+	return m.resolveMembers(ctx, set, false)
+}
+
+// ResolveCachedMembers runs the same checks as ResolveMembers but returns
+// ErrVerificationPending instead of hashing a large uncached symlink target.
+// A caller may retry with ResolveMembers in the background.
+func (m *Manager) ResolveCachedMembers(ctx context.Context, set store.ModelSet) ([]adapters.ResolvedMember, error) {
+	return m.resolveMembers(ctx, set, true)
+}
+
+func (m *Manager) resolveMembers(ctx context.Context, set store.ModelSet, cacheOnly bool) ([]adapters.ResolvedMember, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -451,13 +462,18 @@ func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]ada
 		}
 	}
 	out := make([]adapters.ResolvedMember, 0, len(set.Members))
+	batch := verificationBatch{manager: m}
+	defer batch.flush(ctx) // retain successful checks if a later file fails
 	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		adapterRole, ok := mapStoreRole(mem.Role, modelCount)
 		if !ok {
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj|config|tokenizer",
 				set.SetDigest, mem.RelativePath, mem.Role)
 		}
-		absPath, rerr := m.resolveMemberPath(ctx, set, mem, absBase)
+		absPath, rerr := batch.resolveMemberPath(ctx, set, mem, absBase, cacheOnly)
 		if rerr != nil {
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q: %w", set.SetDigest, mem.RelativePath, rerr)
 		}
@@ -468,6 +484,10 @@ func (m *Manager) ResolveMembers(ctx context.Context, set store.ModelSet) ([]ada
 			Size:         mem.Size,
 			SHA256:       mem.SHA256,
 		})
+	}
+	batch.flush(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -498,9 +518,9 @@ func mapStoreRole(storeRole string, modelCount int) (string, bool) {
 
 // resolveMemberPath resolves and validates one member to its absolute path,
 // revalidating import-symlink targets before use.
-func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem store.FileMember, absBase string) (string, error) {
+func (b *verificationBatch) resolveMemberPath(ctx context.Context, set store.ModelSet, mem store.FileMember, absBase string, cacheOnly bool) (string, error) {
 	if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
-		return m.validateSymlinkTarget(ctx, mem)
+		return b.validateSymlinkTarget(ctx, mem, cacheOnly)
 	}
 	abs, fi, err := statManagedFile(absBase, mem.RelativePath)
 	if err != nil {
@@ -535,7 +555,86 @@ func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem
 // mismatch runs the full byte-for-byte SHA-256 re-hash; a matching re-hash
 // refreshes the cache entry, a mutated target fails with
 // ErrSymlinkTargetChanged.
-func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMember) (string, error) {
+func (b *verificationBatch) validateSymlinkTarget(ctx context.Context, mem store.FileMember, cacheOnly bool) (string, error) {
+	m := b.manager
+	target := mem.SymlinkTarget
+	reason, err := m.checkSymlinkTarget(mem)
+	if err != nil {
+		return "", err
+	}
+	if reason == "" {
+		return target, nil
+	}
+	var lock *ModelLock
+	if mem.Size >= symlinkVerifyCacheThreshold {
+		b.cold = true
+		if cacheOnly {
+			return "", ErrVerificationPending
+		}
+		// A TUI and its detached server may encounter the same cold file.
+		// Wait only on this target, then re-stat it before trusting a hit.
+		lock, err = b.lockTarget(ctx, mem)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			m.warnCache("verification lock unavailable, checking independently")
+		} else {
+			defer func() { lock.Unlock() }()
+			reason, err = m.checkSymlinkTarget(mem)
+			if err != nil {
+				return "", err
+			}
+			if reason == "" {
+				return target, nil
+			}
+		}
+	} else {
+		b.flush(ctx)
+	}
+	var tick func(int64)
+	if m.OnVerification != nil && mem.Size >= symlinkVerifyCacheThreshold && ctx.Err() == nil {
+		tick = m.OnVerification(reason, mem.Size)
+	}
+	var progress func(int64)
+	if tick != nil && ctx.Err() == nil {
+		tick(0)
+		// Reserve 100% for a matching digest and a stable file identity.
+		progress = func(done int64) {
+			if done < mem.Size && ctx.Err() == nil {
+				tick(done)
+			}
+		}
+	}
+	sha, fi, err := hashSymlinkTarget(ctx, target, progress)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
+	}
+	if sha != mem.SHA256 {
+		return "", fmt.Errorf("%w: target %q sha256 %s, recorded %s", ErrSymlinkTargetChanged, target, sha, mem.SHA256)
+	}
+	// Verified: refresh the disposable cache for large targets so the next
+	// validation skips the re-read.
+	if entry, ok := symlinkCacheEntryFor(target, fi, sha); ok {
+		b.pending = append(b.pending, verifiedTarget{entry, lock, tick})
+		lock = nil // the batch now owns the target lock through publication
+		b.bytes += entry.Size
+		if b.bytes >= maxVerificationBatchBytes {
+			b.flush(ctx)
+		}
+		return target, ctx.Err()
+	}
+	if tick != nil && ctx.Err() == nil {
+		tick(mem.Size)
+	}
+	return target, nil
+}
+
+// checkSymlinkTarget returns an empty reason only on an exact cache hit.
+func (m *Manager) checkSymlinkTarget(mem store.FileMember) (string, error) {
 	target := mem.SymlinkTarget
 	if !filepath.IsAbs(target) {
 		return "", fmt.Errorf("%w: symlink target %q is not absolute", ErrSymlinkTargetChanged, target)
@@ -556,24 +655,7 @@ func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMembe
 	// Fast path: a large target whose exact on-disk identity was verified
 	// against this very digest skips the full re-read (sub-millisecond).
 	if current, ok := symlinkCacheEntryFor(target, fi, mem.SHA256); ok {
-		if entry, hit := m.lookupSymlinkCacheEntry(target); hit && entry == current {
-			return target, nil
-		}
+		return m.symlinkRecheckReason(current), nil
 	}
-	sha, fi, err := hashSymlinkTarget(ctx, target)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if err != nil {
-		return "", fmt.Errorf("%w: target %q: %w", ErrSymlinkTargetChanged, target, err)
-	}
-	if sha != mem.SHA256 {
-		return "", fmt.Errorf("%w: target %q sha256 %s, recorded %s", ErrSymlinkTargetChanged, target, sha, mem.SHA256)
-	}
-	// Verified: refresh the disposable cache for large targets so the next
-	// validation skips the re-read.
-	if entry, ok := symlinkCacheEntryFor(target, fi, sha); ok {
-		m.updateSymlinkCacheEntry(target, entry)
-	}
-	return target, nil
+	return "file identity unavailable", nil
 }

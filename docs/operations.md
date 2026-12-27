@@ -9,6 +9,39 @@ For [multi-server routing](cluster.md), choose `--mesh URL,URL`, `--cluster-mast
 `--join URL` instead of `--standalone`. Use `llmmgr cluster status --json`
 on each entry node to see which providers have ready copies.
 
+## While linked models are being verified
+
+On startup and reload, `serve` makes verified entries available while it
+checks [uncached linked files](model-management.md#why-a-linked-model-may-need-another-check)
+in the background. The CLI reports the reason and byte counts on stderr.
+Each verified entry becomes available as soon as its remaining provisioning
+checks pass. You don't need to reload or change its router toggle.
+
+- `/healthz` can return 200 during verification. The local `/v1/models`
+  record shows `"status":"loading"` and `"verifying":true` with no advertised
+  inference routes. The JSON metrics field `catalog_models_verifying` and
+  Prometheus gauge `llmmgr_router_catalog_models_verifying` count pending IDs.
+- A pending copy is never offered to peers. A verified peer with the same
+  public ID and matching model content can still handle requests. Without an
+  available copy, the local router returns HTTP 503 with `Retry-After` and
+  leaves the inference queue free.
+- A rejected reload keeps the current catalog and verification work active.
+  The JSON metrics fields `catalog_reloads_total` and
+  `catalog_reload_failures_total` count successful and rejected reloads
+  separately. Failures include unreadable catalog or external engine files.
+  A successful reload supersedes the previous checks. A failed check leaves
+  the affected model unavailable and logs the reason for the operator.
+- A linked file can change after its catalog entry becomes available.
+  If verification fails at engine launch, the router returns HTTP 503
+  with `model_unavailable` and increments `load_failures_total`. Check
+  the instance log and run `llmmgr verify <model-ref>`. Restore the
+  original files before retrying, or import the new content, update the
+  catalog and reload.
+- When a router tracks memory reservations and a newly available GPU backend
+  has no measured capacity, that backend runs one model at a time, alone.
+  This applies after verification and on later reloads. A restart with that
+  backend already available uses the usual slot-count fallback.
+
 ## Check local provisioning before serving
 
 Run `llmmgr catalog check` to check every exposed local ID or name a
@@ -29,8 +62,26 @@ running server.
 
 For Vulkan, run `vulkaninfo --summary` in the same environment as the
 router. On NixOS, `nix run .#llmmgr -- catalog check` supplies vulkan-tools.
-The portable `result/bin/llmmgr` relies on the caller’s PATH. A missing
-probe leaves Vulkan capability unverified.
+The portable `result/bin/llmmgr` relies on the caller’s PATH. A catalog
+check runs at most one Vulkan probe across all entries. It allows up to
+eight seconds for device enumeration. If the tool was missing, timed out
+or failed, fix the cause and reload the router to retry immediately.
+
+Reload also retries inconclusive CUDA, ROCm, SYCL or Metal checks when
+the corresponding engine backend is installed. An automatic policy can
+switch from a CPU fallback to the recovered GPU even when the number of
+ready models stays the same. A successful scan that found no devices is
+still a valid result.
+
+Each process reuses its hardware snapshot for ten seconds because it
+includes changing values such as free GPU memory. Expiry triggers no
+background work. The next workload lookup refreshes the snapshot. Reopening
+an unchanged, fully verified Catalog view reuses the displayed results.
+Press F5 to request a fresh local check. The TUI and its detached router
+have separate snapshots. Canceling a refresh leaves the last completed
+snapshot intact. The [linked model verification
+cache](model-management.md#why-a-linked-model-may-need-another-check)
+is shared on disk and has no ten-second expiry.
 
 Use `llmmgr catalog check --json` for an array of results in ID order.
 A row can be `provisioned` and still have a `problem` when its required
@@ -147,6 +198,13 @@ still includes these responses. The router examines uncompressed events
 with a 16 KiB limit on line and joined data inspection. Clients should
 check their protocol’s completion marker too. A clean close alone cannot
 confirm that generation finished.
+
+HTTP 101 confirms a WebSocket upgrade. If a Realtime session ends and
+the local engine refuses connections, the serving router counts the
+session as a failure and stops sending new work to that engine. Check
+the serving node’s metrics for forwarded sessions. The router can start
+a replacement for queued requests, but it cannot replay a session that
+was already open.
 
 This PromQL query estimates the 95th percentile of time to the first body
 write for each route over five minutes.

@@ -434,6 +434,16 @@ func TestNewHubClientValidation(t *testing.T) {
 	}
 }
 
+func TestHubClientRejectsInvalidEnvironmentMirror(t *testing.T) {
+	for _, raw := range []string{"http://mirror.example", "https://private@mirror.example", "https://mirror.example/?private", "://private"} {
+		t.Setenv(EnvHFEndpoint, raw)
+		_, err := NewHubClient("", "secret")
+		if err == nil || !strings.Contains(err.Error(), EnvHFEndpoint) || strings.Contains(err.Error(), "private") {
+			t.Fatalf("expected a redacted mirror error, got %v", err)
+		}
+	}
+}
+
 func TestHubBaseURLPrecedence(t *testing.T) {
 	// t.Setenv forbids t.Parallel.
 	t.Setenv(EnvHFEndpoint, "https://mirror.example")

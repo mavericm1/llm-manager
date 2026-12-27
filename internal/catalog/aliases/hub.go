@@ -75,11 +75,16 @@ type HubClient struct {
 }
 
 // NewHubClient returns a HubClient for baseURL and token. baseURL may be
-// empty (DefaultHubBaseURL is used). The URL must be http or https with a
+// empty (HF_ENDPOINT, then DefaultHubBaseURL). The URL must be http or https with a
 // non-empty host and must not carry userinfo, a query or a fragment; a
 // trailing slash is trimmed.
 func NewHubClient(baseURL, token string) (*HubClient, error) {
-	base, err := normalizeBaseURL(baseURL)
+	base, err := normalizeBaseURL(HubBaseURL(baseURL))
+	if baseURL == "" && (err != nil || !strings.HasPrefix(base, "https://")) {
+		// Mirror values can contain credentials. Don't echo them or fall
+		// back to a different origin when the operator requested a mirror.
+		return nil, errors.New("aliases: hub: HF_ENDPOINT must be an HTTPS URL without credentials, query or fragment")
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -86,7 +86,10 @@ func (req *rankRequest) attachDocuments(resp *http.Response) error {
 		return errInvalidFields
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
-	if err != nil || len(b) > maxReply {
+	if err != nil {
+		return err
+	}
+	if len(b) > maxReply {
 		return errInvalidFields
 	}
 	out, err := requestFields(b)

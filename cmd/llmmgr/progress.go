@@ -9,7 +9,35 @@ import (
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/download"
+	"github.com/mavericm1/llm-manager/internal/modelstore"
 )
+
+func (a *App) outf(format string, args ...any) {
+	a.ioMu.Lock()
+	defer a.ioMu.Unlock()
+	_, _ = fmt.Fprintf(a.Stdout, format, args...)
+}
+
+func (a *App) errf(format string, args ...any) {
+	a.ioMu.Lock()
+	defer a.ioMu.Unlock()
+	_, _ = fmt.Fprintf(a.Stderr, format, args...)
+}
+
+// Number files across the command's model managers. Keep stdout usable
+// for JSON and avoid exposing local paths or digests in progress logs.
+func (a *App) withVerificationProgress(mgr *modelstore.Manager) *modelstore.Manager {
+	mgr.OnVerification = func(reason string, total int64) func(int64) {
+		file := a.verificationFiles.Add(1)
+		return func(done int64) {
+			a.errf("llmmgr: verifying imported file #%d %d/%d bytes (%s)\n", file, done, total, reason)
+		}
+	}
+	mgr.OnCacheWarning = func(reason string) {
+		a.errf("llmmgr: warning: imported model verification: %s\n", reason)
+	}
+	return mgr
+}
 
 // This file implements the single-line TTY download progress renderer and
 // the non-TTY milestone fallback for every long download the CLI performs

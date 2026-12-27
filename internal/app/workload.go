@@ -20,14 +20,17 @@ import (
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/sdcpp"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/engines/index"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
+	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
+	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -82,9 +85,13 @@ type cachedExternal struct {
 }
 
 type resolveBatch struct {
+	// The initial router pass must never wait on a cold imported file.
+	cacheOnly         bool
 	forceHardware     bool // explicit catalog refresh bypasses the shared prober TTL
+	retryHardware     bool // retry inconclusive GPU probes on catalog reload
 	models            *store.ModelInventoryDoc
 	modelsErr         error
+	headers           previewHeaders
 	inventory         *store.EngineInventoryDoc
 	views             map[string]selectionView
 	host              *hwdetect.Snapshot
@@ -94,6 +101,7 @@ type resolveBatch struct {
 	communityLoaded   bool
 	communityBench    []resolver.BenchmarkEvidence
 	execByDigest      map[string]cachedExec
+	previewRuntime    map[string][]previewFile // only display scans watch installed runtime inputs
 	adapterReg        *adapters.Registry
 	externalLoaded    bool
 	externalCfg       config.ExternalEnginesConfig
@@ -116,6 +124,7 @@ func (a *Service) withBatch() *Service {
 		Progress:                   a.Progress,
 		ExternalEnginesConfig:      a.ExternalEnginesConfig,
 		batch: &resolveBatch{
+			headers:          make(previewHeaders),
 			views:            map[string]selectionView{},
 			execByDigest:     map[string]cachedExec{},
 			externalResolved: map[string]cachedExternal{},
@@ -227,6 +236,34 @@ type Request struct {
 	PublicModelID string
 }
 
+// CheckLaunchModel closes the gap between resolving a catalog entry and
+// starting its engine, which can happen hours later or after eviction.
+// Reuse the normal file identity cache and check the original model set
+// even if an alias now points elsewhere.
+func (s *Service) CheckLaunchModel(ctx context.Context, w adapters.Workload) error {
+	if w.ModelSet.Origin != store.OriginImportSymlink {
+		return nil
+	}
+	models, err := s.ModelManager()
+	if err == nil {
+		_, err = models.ResolveMembers(ctx, w.ModelSet)
+	}
+	if err == nil {
+		return nil
+	}
+	if canceled := ctx.Err(); canceled != nil {
+		return canceled
+	}
+	if s.Warn != nil {
+		id := w.PublicModelID
+		if id == "" {
+			id = w.ID
+		}
+		s.Warn("linked model %q failed verification before launch. Check the original files with llmmgr verify.", id)
+	}
+	return fmt.Errorf("%w: %w", router.ErrModelVerification, err)
+}
+
 // ResolveWorkload resolves a model set plus engine into a spawn-ready,
 // validated workload (ARCHITECTURE.md §7/§8):
 //
@@ -239,17 +276,30 @@ type Request struct {
 //     resolved through installer.ResolveExecutable so the archive digest
 //     and known revocations are re-enforced at launch time.
 func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Workload, error) {
+	return a.resolveWorkload(ctx, req, nil, gguf.ParseFile)
+}
+
+// Catalog resolution already has a model manager and a per-batch header
+// reader. Keep direct launches independent of both caches.
+func (a *Service) resolveWorkload(ctx context.Context, req Request, models *modelstore.Manager, read readGGUF) (adapters.Workload, error) {
 	if strings.TrimSpace(req.EngineBin) != "" && config.IsExternalEnginePolicy(req.EngineFamily) {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: cannot combine --engine %s with --engine-bin", strings.TrimSpace(req.EngineFamily))
 	}
 	if err := rejectInternalExternalDirectives(req.Options.ExtraArgs); err != nil {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: %w", err)
 	}
-	models, err := a.ModelManager()
-	if err != nil {
-		return adapters.Workload{}, err
+	if models == nil {
+		var err error
+		models, err = a.ModelManager()
+		if err != nil {
+			return adapters.Workload{}, err
+		}
 	}
-	members, err := models.ResolveMembers(ctx, req.Set)
+	resolve := models.ResolveMembers
+	if a.batch != nil && a.batch.cacheOnly {
+		resolve = models.ResolveCachedMembers
+	}
+	members, err := resolve(ctx, req.Set)
 	if err != nil {
 		return adapters.Workload{}, fmt.Errorf("llmmgr: resolve model members: %w", err)
 	}
@@ -283,7 +333,7 @@ func (a *Service) ResolveWorkload(ctx context.Context, req Request) (adapters.Wo
 	// requested features before spawn"): run and serve share it, so a
 	// profile that requests an unsupported feature fails here with an
 	// actionable message instead of an opaque engine crash.
-	if err := a.validateWorkloadCapabilities(w); err != nil {
+	if err := a.validateWorkloadCapabilities(w, read); err != nil {
 		return adapters.Workload{}, err
 	}
 	return w, nil
@@ -304,7 +354,7 @@ func rejectInternalExternalDirectives(extraArgs []string) error {
 // validated workload against its engine adapter's capabilities and the
 // model metadata, failing the resolution on a fatal mismatch and printing
 // non-blocking warnings (e.g. context size above the trained length).
-func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
+func (a *Service) validateWorkloadCapabilities(w adapters.Workload, read readGGUF) error {
 	if err := rejectInternalExternalDirectives(w.Options.ExtraArgs); err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
@@ -315,6 +365,9 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 	caps := adapter.Capabilities(w.Engine)
 	// Older installed engines may lack the recipe's format metadata.
 	if err := caps.CheckModel(w.Engine.Name, w.ModelSet.Format, w.ModelSet.Metadata.Architecture); err != nil {
+		return fmt.Errorf("llmmgr: %w", err)
+	}
+	if err := checkEmbeddedMTP(w, read); err != nil {
 		return fmt.Errorf("llmmgr: %w", err)
 	}
 	hasMMProj := false
@@ -340,6 +393,32 @@ func (a *Service) validateWorkloadCapabilities(w adapters.Workload) error {
 	if extAdapter, ok := adapter.(*external.Adapter); ok {
 		if err := extAdapter.ValidateWorkloadStatic(w); err != nil {
 			return fmt.Errorf("llmmgr: %w", err)
+		}
+	}
+	return nil
+}
+
+// An explicit embedded MTP request can abort llama.cpp before readiness
+// when the export kept the prediction metadata but omitted the block.
+func checkEmbeddedMTP(w adapters.Workload, read readGGUF) error {
+	if w.Engine.Name != "llama.cpp" || w.Engine.Adapter != llama.AdapterName ||
+		w.ModelSet.Format != "gguf" || w.ModelSet.Metadata.Architecture != "qwen4exp" {
+		return nil
+	}
+	mode, draft, _ := profiles.SplitSpecArgs(w.Options.ExtraArgs)
+	if mode != "draft-mtp" || draft != "" {
+		return nil
+	}
+	for _, member := range w.Members {
+		if member.Role != adapters.RoleWeights {
+			continue
+		}
+		info, err := read(member.AbsPath)
+		if err != nil {
+			return fmt.Errorf("check embedded MTP: %w", err)
+		}
+		if info.MissingMTPBlock {
+			return &adapters.ModelMismatchError{Reason: "This Qwen4 GGUF declares an embedded MTP block but contains no tensors for it. Use --spec-type none or choose weights with embedded MTP."}
 		}
 	}
 	return nil
@@ -427,6 +506,10 @@ func (a *Service) resolveEngineRef(ctx context.Context, req Request) (adapters.E
 	inst, err := a.Installer()
 	if err != nil {
 		return adapters.EngineRef{}, err
+	}
+	if b := a.batch; b != nil && b.previewRuntime != nil {
+		in := b.inventory.Installs[sel.Artifact.SHA256]
+		b.previewRuntime[in.Digest] = previewRuntimeFiles(in)
 	}
 	engineRef, err := inst.ResolveExecutable(ctx, sel.Artifact.SHA256)
 	if err != nil {
@@ -715,6 +798,58 @@ func selectionCandidates(ctx context.Context, idx *index.Client, channel string,
 	return view, nil
 }
 
+// A fallback can be provisioned even when a GPU probe failed. Only retry
+// optional drivers for installed backends. Vulkan also supplies the TUI
+// badge, so a failed vulkaninfo is relevant before an engine is installed.
+func catalogProbeIncomplete(host hwdetect.Snapshot, inv *store.EngineInventoryDoc) bool {
+	if host.Vulkan.ProbeFailed() {
+		return true
+	}
+	for _, in := range inv.Installs {
+		var confidence hwdetect.Confidence
+		switch in.Backend {
+		case "cuda":
+			confidence = host.CUDA.Confidence
+		case "sycl":
+			confidence = host.SYCL.Confidence
+		case "rocm":
+			confidence = host.ROCM.Confidence
+		case "metal":
+			confidence = host.Metal.Confidence
+		}
+		if confidence == hwdetect.ConfidenceUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+// Pin one snapshot for the whole batch, including any reused preview rows.
+func (a *Service) selectionHardware(ctx context.Context, inv *store.EngineInventoryDoc) (hwdetect.Snapshot, error) {
+	b := a.batch
+	if b == nil {
+		return a.Prober.Detect(ctx)
+	}
+	if b.host != nil {
+		return *b.host, nil
+	}
+	fresh := b.forceHardware
+	if !fresh && b.retryHardware {
+		previous, ok := a.Prober.Latest()
+		fresh = ok && catalogProbeIncomplete(previous, inv)
+	}
+	detect := a.Prober.Detect
+	if fresh {
+		detect = a.Prober.DetectFresh
+	}
+	host, err := detect(ctx)
+	if err == nil {
+		b.host = &host
+		b.hwFingerprint = bench.HardwareFingerprint(host)
+	}
+	return host, err
+}
+
 func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled bool) (selection, error) {
 	channel := req.Channel
 	if channel == "" {
@@ -723,7 +858,6 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 	var (
 		inventory *store.EngineInventoryDoc
 		view      selectionView
-		host      hwdetect.Snapshot
 		err       error
 	)
 	if a.batch != nil && a.batch.inventory != nil {
@@ -780,22 +914,9 @@ func (a *Service) selectEngine(ctx context.Context, req Request, preferInstalled
 		}
 	}
 
-	if a.batch != nil && a.batch.host != nil {
-		host = *a.batch.host
-	} else {
-		if a.batch != nil && a.batch.forceHardware {
-			host, err = a.Prober.DetectFresh(ctx)
-		} else {
-			host, err = a.Prober.Detect(ctx)
-		}
-		if err != nil {
-			return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
-		}
-		if a.batch != nil {
-			hcopy := host
-			a.batch.host = &hcopy
-			a.batch.hwFingerprint = bench.HardwareFingerprint(host)
-		}
+	host, err := a.selectionHardware(ctx, inventory)
+	if err != nil {
+		return selection{}, fmt.Errorf("llmmgr: detect hardware: %w", err)
 	}
 
 	family := req.EngineFamily

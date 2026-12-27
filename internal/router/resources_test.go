@@ -49,6 +49,41 @@ func mustNewLedger(t *testing.T, devices ...DeviceCapacity) *ResourceLedger {
 	return l
 }
 
+func BenchmarkLedgerTracksKind(b *testing.B) {
+	devices := []DeviceCapacity{testHostRAM(64 * testGib)}
+	for i := range 8 {
+		devices = append(devices, testGPU(i, 24*testGib))
+	}
+	ledger, err := NewResourceLedger(devices)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if ledger.tracksKind(DeviceKindVulkan) {
+			b.Fatal("unexpected Vulkan device")
+		}
+	}
+}
+
+func TestLedgerTracksOnlyPresentKinds(t *testing.T) {
+	t.Parallel()
+	kinds := []DeviceKind{DeviceKindRAM, DeviceKindCUDA, DeviceKindVulkan, DeviceKindSYCL, DeviceKindROCm, DeviceKindMetal}
+	queries := append(kinds, "", "unknown")
+	for _, kind := range kinds {
+		d := DeviceCapacity{ID: GPUDeviceID(kind, 0), Kind: kind}
+		if kind == DeviceKindRAM {
+			d.ID = HostRAMDeviceID
+		}
+		ledger := mustNewLedger(t, d)
+		for _, query := range queries {
+			if ledger.tracksKind(query) != (query == kind) {
+				t.Errorf("inventory %q incorrectly classified %q", kind, query)
+			}
+		}
+	}
+}
+
 // deviceOf returns the snapshot entry with the given ID.
 func deviceOf(t *testing.T, l *ResourceLedger, id DeviceID) DeviceCapacity {
 	t.Helper()
@@ -143,6 +178,40 @@ func TestLedgerFromSnapshotInventory(t *testing.T) {
 	}
 	if err := l.InvariantCheck(); err != nil {
 		t.Errorf("InvariantCheck after snapshot: %v", err)
+	}
+}
+
+func TestLedgerFromSnapshotUnknownAndZeroVRAM(t *testing.T) {
+	snap := hwdetect.Snapshot{CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{
+		{Index: 0}, // unified memory with neither counter reported
+		{Index: 1, TotalVRAMBytes: 16 * testGib, FreeVRAMKnown: true},
+		{Index: 2, TotalVRAMBytes: 8 * testGib},
+	}}}
+	l := LedgerFromSnapshot(snap, 0)
+	if _, ok := findDevice(l.Snapshot(), "cuda:0"); ok {
+		t.Error("unknown memory was recorded as an empty GPU")
+	}
+	if d := deviceOf(t, l, "cuda:1"); d.UsableBytes != 0 || d.TotalBytes != 16*testGib {
+		t.Fatalf("measured zero must be enforced: %+v", d)
+	}
+	if d := deviceOf(t, l, "cuda:2"); d.UsableBytes != 8*testGib {
+		t.Fatalf("known total missing: %+v", d)
+	}
+}
+
+func TestLedgerFromSnapshotInconsistentCounters(t *testing.T) {
+	snap := hwdetect.Snapshot{
+		Memory: hwdetect.MemoryInfo{TotalBytes: 100, AvailableBytes: 250},
+		CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{
+			{Index: 0, TotalVRAMBytes: 200, FreeVRAMBytes: 900, FreeVRAMKnown: true},
+			{Index: 1, FreeVRAMBytes: 100, FreeVRAMKnown: true},
+		}},
+	}
+	l := LedgerFromSnapshot(snap, 5)
+	for id, want := range map[DeviceID]uint64{HostRAMDeviceID: 95, "cuda:0": 190, "cuda:1": 95} {
+		if d := deviceOf(t, l, id); d.UsableBytes != want || d.UsableBytes > d.TotalBytes {
+			t.Errorf("unsafe booking on %+v, want %d", d, want)
+		}
 	}
 }
 

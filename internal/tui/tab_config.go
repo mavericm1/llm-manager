@@ -7,13 +7,19 @@ package tui
 
 import (
 	"fmt"
+	"net/url"
+	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/router"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // refreshConfig reloads config.toml from disk so external CLI edits appear
@@ -184,7 +190,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 			newTextField("router.max_loaded", fmt.Sprintf("%d", cfg.Router.MaxLoaded), "concurrently resident models (>= 1)"),
 			newTextField("router.idle_ttl_seconds", fmt.Sprintf("%d", cfg.Router.IdleTTLSeconds), "idle engine unload TTL in seconds"),
 			newTextField("router.api_key_env", cfg.Router.APIKeyEnv, "environment variable holding the router API key"),
-			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), "engine readiness or free slot timeout in seconds (0 = default 180s)"),
+			newTextField("router.load_timeout_seconds", fmt.Sprintf("%d", cfg.Router.LoadTimeoutSeconds), fmt.Sprintf("engine readiness or free slot timeout in seconds (0 = default %ds)", router.DefaultLoadTimeout/time.Second)),
 			newTextField("router.startup_timeout_seconds", fmt.Sprintf("%d", cfg.Router.StartupTimeoutSeconds), "engine startup readiness timeout in seconds (0 = default max(300s, load_timeout))"),
 			newTextField("router.orphan_load_grace_seconds", fmt.Sprintf("%d", cfg.Router.OrphanLoadGraceSeconds), "keep orphaned cold load alive in seconds (0 = default 30s; <0 disables)"),
 			newTextField("router.min_residency_seconds", fmt.Sprintf("%d", cfg.Router.MinResidencySeconds), "minimum resident time before switch in seconds (0 = default 10s)"),
@@ -252,7 +258,7 @@ func (m *Model) routerConfigForm(routerOnly bool) tea.Cmd {
 		f.fields = append(f.fields,
 			newTextField("engine.channel", cfg.Engine.Channel, "registry channel: stable or experimental"),
 			newTextField("engine.registry_url", cfg.Engine.RegistryURL, "registry base URL"),
-			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "Hugging Face endpoint"),
+			newTextField("download.hf_endpoint", cfg.Download.HFEndpoint, "HTTPS Hub endpoint (empty uses HF_ENDPOINT, then huggingface.co)"),
 			newTextField("download.token_env", cfg.Download.TokenEnv, "environment variable holding the HF token"),
 			newTextField("download.concurrent", fmt.Sprintf("%d", cfg.Download.Concurrent), "concurrent file transfers"),
 		)
@@ -306,26 +312,68 @@ func (m *Model) openPathsForm() tea.Cmd {
 			p := svc.Paths()
 			m.addActivity(fmt.Sprintf("storage paths updated: models=%s engines=%s state=%s",
 				p.ModelsDir(), p.EnginesDir(), p.StateHome()))
-			return m.refreshModels()
+			var models tea.Cmd
+			if m.tab != TabModels {
+				models = m.refreshModels()
+			}
+			return tea.Batch(models, m.refreshAfterSettings())
 		},
 	}
 	return m.openModal(f)
 }
 
+func (m *Model) refreshAfterSettings() tea.Cmd {
+	switch m.tab {
+	case TabCatalog:
+		// A scan already in flight must follow up with the new settings.
+		return m.refreshCatalog()
+	case TabConfig:
+		return nil // rendered directly from the service
+	default:
+		return m.refreshTab()
+	}
+}
+
+func validateRegistryOverrides(values map[string]string) map[string]string {
+	errs := make(map[string]string)
+	switch strings.TrimSpace(values["channel"]) {
+	case "", store.ChannelStable, store.ChannelExperimental:
+	default:
+		errs["channel"] = "Use stable, experimental, or leave blank."
+	}
+	if raw := strings.TrimSpace(values["registry-url"]); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+			errs["registry-url"] = "Use an HTTPS base URL without credentials, query or fragment."
+		} else if port := u.Port(); port != "" {
+			if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+				errs["registry-url"] = "Port must be between 1 and 65535."
+			}
+		}
+	}
+	return errs
+}
+
 // openRegistryOverrideForm updates the session registry overrides (the
 // CLI's --registry-url / --channel / --pubkey flags).
 func (m *Model) openRegistryOverrideForm() tea.Cmd {
+	registryURL, channel, keys := m.svc.registryOverrides()
+	pubkeys := newTextField("pubkeys", "", "additional Minisign public keys, comma-separated (empty clears)")
+	pubkeys.input.CharLimit = 0
+	pubkeys.input.SetValue(strings.Join(keys, ","))
 	f := &formModal{
 		title: "Session registry overrides",
 		fields: []formField{
-			newTextField("registry-url", m.svc.ResolvedRegistryURL(), "registry base URL (empty keeps the current value)"),
-			newTextField("channel", m.svc.ChannelOrDefault(), "stable or experimental (empty keeps the current value)"),
-			newTextField("pubkeys", strings.Join(m.svc.pubkeysSnapshot(), ","), "trusted Minisign public keys, comma-separated (empty keeps the current set)"),
+			newTextField("registry-url", registryURL, "HTTPS registry base URL (empty uses config.toml)"),
+			newTextField("channel", channel, "stable or experimental (empty uses config.toml)"),
+			pubkeys,
 		},
+		validate: validateRegistryOverrides,
 		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
 			m.svc.SetRegistryOverrides(values["registry-url"], values["channel"], parseCSV(values["pubkeys"]))
 			m.setStatus("registry overrides updated: %s (channel %s)", m.svc.ResolvedRegistryURL(), m.svc.ChannelOrDefault())
-			return nil
+			return m.refreshAfterSettings()
 		},
 	}
 	return m.openModal(f)
@@ -409,7 +457,7 @@ func (m *Model) viewConfig() string {
 	fmt.Fprintf(&b, "  router.max_loaded:                %d\n", cfg.Router.MaxLoaded)
 	fmt.Fprintf(&b, "  router.idle_ttl_seconds:          %d\n", cfg.Router.IdleTTLSeconds)
 	fmt.Fprintf(&b, "  router.api_key_env:               %s\n", cfg.Router.APIKeyEnv)
-	fmt.Fprintf(&b, "  router.load_timeout_seconds:      %s\n", optIntVal(cfg.Router.LoadTimeoutSeconds, "180s"))
+	fmt.Fprintf(&b, "  router.load_timeout_seconds:      %s\n", optIntVal(cfg.Router.LoadTimeoutSeconds, fmt.Sprintf("%ds", router.DefaultLoadTimeout/time.Second)))
 	fmt.Fprintf(&b, "  router.startup_timeout_seconds:   %s\n", optIntVal(cfg.Router.StartupTimeoutSeconds, "max(300s, load_timeout)"))
 	fmt.Fprintf(&b, "  router.orphan_load_grace_seconds: %s\n", optGraceVal(cfg.Router.OrphanLoadGraceSeconds))
 	fmt.Fprintf(&b, "  router.min_residency_seconds:     %s\n", optIntVal(cfg.Router.MinResidencySeconds, "10s"))
@@ -418,7 +466,14 @@ func (m *Model) viewConfig() string {
 	fmt.Fprintf(&b, "  router.placement_policy:          %s\n", optPolicyVal(cfg.Router.PlacementPolicy))
 	fmt.Fprintf(&b, "  engine.channel:                   %s\n", cfg.Engine.Channel)
 	fmt.Fprintf(&b, "  engine.registry_url:              %s\n", cfg.Engine.RegistryURL)
-	fmt.Fprintf(&b, "  download.hf_endpoint:             %s\n", cfg.Download.HFEndpoint)
+	endpoint := cfg.Download.HFEndpoint
+	if endpoint == "" {
+		endpoint = aliases.DefaultHubBaseURL
+		if os.Getenv(aliases.EnvHFEndpoint) != "" {
+			endpoint = "from " + aliases.EnvHFEndpoint
+		}
+	}
+	fmt.Fprintf(&b, "  download.hf_endpoint:             %s\n", endpoint)
 	fmt.Fprintf(&b, "  download.token_env:               %s\n", cfg.Download.TokenEnv)
 	fmt.Fprintf(&b, "  download.concurrent:              %d\n\n", cfg.Download.Concurrent)
 

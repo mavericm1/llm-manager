@@ -26,7 +26,7 @@ func engineActivateCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine activate", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine activate <digest>")
@@ -46,7 +46,7 @@ func engineDeactivateCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine deactivate", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	var name, variant string
 	switch fs.NArg() {
@@ -77,7 +77,7 @@ func engineRmCommand(app *App, args []string) int {
 	fs.SetOutput(app.Stderr)
 	force := fs.Bool("force", false, "clear active/pin pointers if the engine is currently active or pinned")
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 1 {
 		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine rm [--force] <digest>")
@@ -97,7 +97,7 @@ func enginePinCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine pin", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 3 {
 		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine pin <name> <variant> <digest>")
@@ -116,7 +116,7 @@ func engineUnpinCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine unpin", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 2 {
 		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine unpin <name> <variant>")
@@ -135,7 +135,7 @@ func engineRollbackCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine rollback", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 2 {
 		_, _ = fmt.Fprintln(app.Stderr, "usage: llmmgr engine rollback <name> <variant>")
@@ -155,7 +155,7 @@ func enginePruneCommand(app *App, args []string) int {
 	fs := flag.NewFlagSet("engine prune", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	return runInstallerCmd(app, "prune", func(ctx context.Context, inst *installer.Installer) error {
 		result, err := inst.Prune(ctx)

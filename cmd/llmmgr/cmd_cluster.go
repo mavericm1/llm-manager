@@ -12,22 +12,26 @@ import (
 )
 
 func clusterCommand(app *App, args []string) int {
+	const usage = "usage: llmmgr cluster status [--address host:port] [--json]"
 	if len(args) == 0 || args[0] != "status" {
-		_, _ = fmt.Fprintln(app.Stdout, "usage: llmmgr cluster status [--address host:port] [--json]")
-		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		if len(args) == 1 && parentHelpRequested(args) {
+			_, _ = fmt.Fprintln(app.Stdout, usage)
 			return 0
 		}
+		if len(args) == 0 {
+			_, _ = fmt.Fprintln(app.Stderr, "llmmgr cluster: a subcommand is required (status)")
+		} else {
+			_, _ = fmt.Fprintf(app.Stderr, "llmmgr cluster: unknown subcommand %q\n", args[0])
+		}
+		_, _ = fmt.Fprintln(app.Stderr, usage)
 		return 2
 	}
 	fs := flag.NewFlagSet("cluster status", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	addr := fs.String("address", app.Config.Router.Bind, "local router IP:port (default router.bind)")
 	asJSON := fs.Bool("json", false, "print the cluster snapshot as JSON")
-	if err := fs.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
-			return 0
-		}
-		return 2
+	if err := parseInterspersedWithHelp(fs, args[1:], app.Stdout); err != nil {
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		fs.Usage()

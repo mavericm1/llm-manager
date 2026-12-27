@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -181,6 +183,20 @@ func testRouter(t *testing.T, cfg Config, loader adapters.WorkloadLoader, entrie
 		_ = rt.Close(ctx)
 	})
 	return rt, srv
+}
+
+// Keep the fake engine's port reserved. Closing its listener would let a
+// parallel test reuse the address before the router attempts the dial.
+// The replacement may get this same port once the old handle stops.
+func refuseResidentConnections(rt *Router, handle *fake.FakeHandle) {
+	address := strings.TrimPrefix(handle.Server().URL(), "http://")
+	dial := rt.transport.DialContext
+	rt.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == address && handle.State() == adapters.StateReady {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}
+		return dial(ctx, network, addr)
+	}
 }
 
 // errorEnvelope is the parsed OpenAI error shape for assertions.

@@ -11,11 +11,15 @@
 | `~/.local/state/llm-manager/engineInventory.json` | installed/built engines, active & last-known-good pointers, leases |
 | `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` |
 | `~/.local/share/llm-manager/` | `models/`, `engines/` |
-| `~/.cache/llm-manager/` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` |
+| `~/.cache/llm-manager/` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json`, `symlink-verify.json` |
 
 All XDG bases are honored (`XDG_STATE_HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_CACHE_HOME`). Locks live in `state/locks/`, engine logs
 in `state/logs/`.
+
+`tui-sessions.json` lets the TUI reattach to running sessions.
+`symlink-verify.json` records successful [linked file checks](model-management.md#why-a-linked-model-may-need-another-check).
+Removing it triggers a fresh read of each large linked file on next use.
 
 ## config.toml
 
@@ -49,7 +53,7 @@ channel = "stable"
 registry_url = "https://mavericm1.github.io/llm-manager/registry/v1"
 
 [download]
-hf_endpoint = "https://huggingface.co"
+# hf_endpoint = "https://huggingface.co"  # Set only to override HF_ENDPOINT.
 token_env = "HF_TOKEN"
 concurrent = 4
 
@@ -61,12 +65,17 @@ The timeout and capacity overrides below use zero to select defaults.
 
 | Router field | Effective default | Purpose |
 | --- | --- | --- |
-| `load_timeout_seconds` | 180 s | Client wait for engine readiness or a free parallel slot |
+| `load_timeout_seconds` | 420 s | Client wait for engine readiness or a free parallel slot |
 | `startup_timeout_seconds` | Larger of 300 s and load timeout | Engine readiness deadline |
 | `orphan_load_grace_seconds` | 30 s | Allow a client to retry an abandoned load. Negative disables the grace period. |
 | `min_residency_seconds` | 10 s | Minimum residence before switching workloads |
 | `max_queue` | 32 | Waiting requests |
 | `max_body_mb` | 16 MiB | Individual request limit |
+
+With both timeouts at zero, the router and managed engine supervisor allow
+seven minutes for a cold start. An explicit startup timeout can shorten
+the engine deadline. Setting a longer load timeout explicitly extends it.
+Direct runs and benchmarks keep their own startup deadlines.
 
 For [external engines](external-engines.md#health-checks), `llmmgr serve` uses
 `health.startup_timeout` (default `180s`) unless you pass a positive
@@ -154,7 +163,7 @@ Validate changes with `llmmgr engine external validate` and inspect dry-run comm
 | Variable | Purpose |
 | --- | --- |
 | `HF_TOKEN` | Hugging Face bearer token for gated repos (variable name configurable via `download.token_env`) |
-| `HF_ENDPOINT` | Override Hugging Face Hub base URL when `download.hf_endpoint` is not set explicitly |
+| `HF_ENDPOINT` | HTTPS Hub mirror for search, quant listings and pulls. An explicit `download.hf_endpoint` wins, even when it names the public Hub. Clear the field in the TUI to use the environment again. An invalid environment value blocks Hub requests. Local inventory, benchmarks and serving stay available. |
 | `LLMMGR_API_KEY` | Router bearer key (precedence: `--api-key` → `LLMMGR_API_KEY` → `router.api_key_env` / `LLMGR_ROUTER_API_KEY` → `LLMMGR_ROUTER_API_KEY` → `credentials.toml`) |
 | `LLMMGR_CLUSTER_TOKEN` | Shared registration secret, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key path or inline key (same as `--pubkey`) |

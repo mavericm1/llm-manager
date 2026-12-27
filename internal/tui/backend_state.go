@@ -45,6 +45,7 @@ type CatalogRow struct {
 	// Provisioned reports whether the model set and engine are locally
 	// available.
 	Provisioned bool
+	Verifying   bool
 	// ModelMismatch distinguishes a known incompatibility from a missing download.
 	ModelMismatch bool
 	// Status includes the actionable reason when provisioning fails.
@@ -53,10 +54,10 @@ type CatalogRow struct {
 
 // ListCatalog explicitly rechecks the catalog with live provisioning status.
 func (s *Service) ListCatalog(ctx context.Context) ([]CatalogRow, error) {
-	return s.listCatalog(ctx, true)
+	return s.listCatalog(ctx, true, false)
 }
 
-func (s *Service) listCatalog(ctx context.Context, force bool) ([]CatalogRow, error) {
+func (s *Service) listCatalog(ctx context.Context, force, cacheOnly bool) ([]CatalogRow, error) {
 	doc, err := s.Stores().DownloadableModels().Read(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("tui: read downloadableModels: %w", err)
@@ -72,7 +73,11 @@ func (s *Service) listCatalog(ctx context.Context, force bool) ([]CatalogRow, er
 		items[i] = doc.Models[id]
 	}
 	extSnap, _ := s.ReloadExternalEnginesSnapshot()
-	entries, err := s.catalogPreview.Resolve(ctx, s.workloadsWithExternal(&extSnap), models, items, force)
+	resolve := s.catalogPreview.Resolve
+	if cacheOnly {
+		resolve = s.catalogPreview.ResolveCached
+	}
+	entries, err := resolve(ctx, s.workloadsWithExternal(&extSnap), models, items, force)
 	if err != nil {
 		return nil, fmt.Errorf("tui: preview catalog: %w", err)
 	}
@@ -83,7 +88,10 @@ func (s *Service) listCatalog(ctx context.Context, force bool) ([]CatalogRow, er
 		row := CatalogRow{Model: m, Status: "provisioned"}
 		entry := entries[i]
 		row.Provisioned = entry.Provisioned
-		if entry.Provisioned {
+		if entry.Verifying {
+			row.Verifying = true
+			row.Status = "Verifying imported files"
+		} else if entry.Provisioned {
 			row.Engine, row.Version = entry.Engine, entry.Version
 			row.Endpoints, row.Operations = entry.Endpoints, entry.Operations
 		} else if reason, ok := strings.CutPrefix(entry.ProvisionError, "engine for "+m.ID+": "); ok {

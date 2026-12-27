@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -141,6 +142,52 @@ func TestPaletteOpensFiltersAndCloses(t *testing.T) {
 	m = updated.(*Model)
 	if m.modal != nil {
 		t.Error("Esc did not close the palette")
+	}
+}
+
+func TestDashboardServerActionsBeforeNextTick(t *testing.T) {
+	for _, detached := range []bool{false, true} {
+		name := "embedded"
+		if detached {
+			name = "detached"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := newTestModel(t, TabDashboard)
+			if detached {
+				exe, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(fakeHelperEnv, "1")
+				m.svc.cfg.SelfBinary = exe
+			}
+			defer func() { _ = m.rt.ShutdownAll(t.Context()) }()
+			zero := 0
+			opts := ServerStartOpts{Host: "127.0.0.1", Port: &zero}
+			for range 2 {
+				start := m.startServer(opts)
+				if start == nil {
+					t.Fatalf("start refused: %s", m.statusMsg)
+				}
+				if duplicate := m.startServer(opts); duplicate != nil {
+					t.Error("scheduled a second listener before the first start completed")
+				}
+				drainTUICmds(t, m, start)
+				if !m.server.sameListener(m.rt.ServerStatus()) || m.statusIsErr {
+					t.Fatalf("dashboard missed startup: %s", m.statusMsg)
+				}
+				_, reload := m.Update(key('R'))
+				drainTUICmds(t, m, reload)
+				if m.statusIsErr || m.server.Metrics.CatalogReloadsTotal != 1 {
+					t.Fatalf("immediate reload: %s", m.statusMsg)
+				}
+				_, stop := m.Update(key('x'))
+				drainTUICmds(t, m, stop)
+				if m.server.Running || m.rt.ServerStatus().Running || m.statusIsErr {
+					t.Fatalf("dashboard missed stop: %s", m.statusMsg)
+				}
+			}
+		})
 	}
 }
 
@@ -411,22 +458,61 @@ func TestQuitGate(t *testing.T) {
 	}
 }
 
-func TestWarningSinkDrainsIntoActivity(t *testing.T) {
+func TestVerificationActivity(t *testing.T) {
 	m := newTestModel(t, TabDashboard)
-	ch := make(chan string, 4)
-	ch <- "warning: disk almost full"
-	ch <- "warning: cache stale"
-	m.AttachWarningSink(ch)
+	manager, err := m.svc.ModelManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.OnVerification("cache missing", 32<<20)
+	manager.OnCacheWarning("cache write failed")
+	m.drainActivity()
+	if len(m.activity) < 2 || m.activity[0] != "warning: imported model verification: cache write failed" ||
+		!strings.HasPrefix(m.activity[1], "verifying imported file (") || !strings.Contains(m.activity[1], "cache missing") {
+		t.Fatalf("expected one warning followed by ordinary progress, got %v", m.activity)
+	}
+	n := len(m.activity)
+	m.drainActivity()
+	if len(m.activity) != n {
+		t.Fatal("drained messages appeared twice")
+	}
+}
 
-	m.drainWarnings()
-	if len(m.activity) < 2 {
-		t.Fatalf("activity = %v, want both warnings", m.activity)
+func TestServiceWarningsAppearBeforeJobCompletion(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	m.svc.warn("catalog alpha: verification failed")
+	m.svc.warn("catalog beta: verification failed")
+	m.Update(jobResult{Label: "catalog cache", Err: errors.New("failed verification")})
+	if len(m.activity) != 3 || !strings.HasPrefix(m.activity[0], "job catalog cache failed") ||
+		!strings.Contains(m.activity[1], "catalog beta") || !strings.Contains(m.activity[2], "catalog alpha") {
+		t.Fatalf("expected a newest-first summary and its diagnostics without waiting for a tick: %v", m.activity)
 	}
-	if !strings.Contains(m.activity[0], "cache stale") || !strings.Contains(m.activity[1], "disk almost full") {
-		t.Errorf("activity = %v, want newest-first warnings", m.activity)
+	m.Update(tickMsg{})
+	if len(m.activity) != 3 {
+		t.Fatalf("tick repeated warnings: %v", m.activity)
 	}
-	if len(ch) != 0 {
-		t.Error("sink not drained")
+}
+
+func TestServiceActivityBurst(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 60 {
+				m.svc.recordActivity("verifying imported file")
+			}
+		})
+	}
+	wg.Wait()
+	m.svc.warn("warning: cache write failed")
+	m.drainActivity()
+	if len(m.activity) != activityLimit || !strings.Contains(m.activity[0], "42 earlier") || m.activity[1] != "warning: cache write failed" {
+		t.Fatalf("burst hid the latest failure or omitted the overflow count: %d events, %v", len(m.activity), m.activity[:min(len(m.activity), 2)])
+	}
+	m.svc.warn("update last-used: %s", "failed")
+	m.drainActivity()
+	if m.activity[0] != "warning: update last-used: failed" {
+		t.Fatalf("overflow notice repeated or lost the next warning: %v", m.activity[0])
 	}
 }
 
@@ -880,5 +966,190 @@ func TestProgressRotation(t *testing.T) {
 	fourth()
 	if row := m.viewProgress(now.Add(16 * time.Second)); row != "" {
 		t.Fatalf("idle row = %q", row)
+	}
+}
+
+type recoveringBadgeRunner struct{ calls int }
+
+func (r *recoveringBadgeRunner) Run(_ context.Context, name string, _ ...string) ([]byte, []byte, error) {
+	if name != "vulkaninfo" {
+		return nil, nil, os.ErrNotExist
+	}
+	r.calls++
+	if r.calls == 1 {
+		return nil, nil, context.DeadlineExceeded
+	}
+	return []byte("Devices:\nGPU0:\n    deviceName = Recovered GPU\n    deviceType = DISCRETE_GPU\n"), nil, nil
+}
+
+func TestHardwareBadgeShowsFirstProbeError(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	m.svc.prober = hwdetect.NewProber()
+	m.width = 180
+	m.Update(hardwareMsg{err: errors.New("probe interrupted")})
+	if !strings.Contains(m.viewHeader(), "hw: probe interrupted") {
+		t.Fatal(m.viewHeader())
+	}
+	m.Update(hardwareMsg{snap: hwdetect.Snapshot{}})
+	if strings.Contains(m.viewHeader(), "probe interrupted") {
+		t.Fatal("successful scan retained a startup error")
+	}
+}
+
+func TestHardwareBadgeRecoversWithoutResolvableCatalog(t *testing.T) {
+	for _, mode := range []string{"empty", "missing model", "F5"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			if mode != "F5" {
+				zero := 0
+				if err := m.rt.StartServer(t.Context(), ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = m.rt.StopServer(t.Context()) }()
+				m.refreshServerStatus()
+			}
+			if mode == "missing model" {
+				if err := m.svc.UpsertCatalogEntry(t.Context(), store.DownloadableModel{
+					ID: "missing", HFRef: "hf:org/missing", EnginePolicy: "auto", RouterExposed: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &recoveringBadgeRunner{}
+			m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: runner}
+			m.Update(m.loadHardware()())
+			if mode == "F5" {
+				drainTUICmds(t, m, m.recheckTab())
+			} else {
+				drainTUICmds(t, m, m.reloadCatalog(true))
+			}
+			if m.statusIsErr || !m.catalog.loaded || runner.calls != 2 || acceleratorLabel(m.hw) != "Recovered GPU" {
+				t.Fatalf("reload %q, loaded %t, calls %d, badge %q", m.statusMsg, m.catalog.loaded, runner.calls, acceleratorLabel(m.hw))
+			}
+		})
+	}
+}
+
+func TestHardwareBadgeFollowsLatestCompletedScan(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	runner := &recoveringBadgeRunner{}
+	m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: runner}
+	first := m.loadHardware()()
+	m.Update(first)
+	if !m.hwLoaded || acceleratorLabel(m.hw) != "" {
+		t.Fatalf("startup: %+v", m.hw.Vulkan)
+	}
+	drainTUICmds(t, m, m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
+		return m.svc.prober.DetectFresh(ctx)
+	}, nil))
+	for _, phase := range []string{"catalog refresh", "late startup message"} {
+		if got := acceleratorLabel(m.hw); got != "Recovered GPU" || runner.calls != 2 {
+			t.Errorf("%s: badge %q, calls %d", phase, got, runner.calls)
+		}
+		m.Update(first)
+	}
+}
+
+func TestHardwareBadgeAccelerators(t *testing.T) {
+	vulkan := func(devices ...hwdetect.VulkanDevice) hwdetect.Snapshot {
+		return hwdetect.Snapshot{Vulkan: hwdetect.VulkanInfo{Available: true, Devices: devices}}
+	}
+	for _, tc := range []struct {
+		name string
+		snap hwdetect.Snapshot
+		want string
+	}{
+		{"integrated", vulkan(hwdetect.VulkanDevice{Name: "Intel Arc", DeviceType: "INTEGRATED_GPU"}), "Intel Arc"},
+		{"physical", vulkan(
+			hwdetect.VulkanDevice{Name: "llvmpipe", DeviceType: "PHYSICAL_DEVICE_TYPE_CPU"},
+			hwdetect.VulkanDevice{Name: "Intel(R) Arc(tm) B390 (PTL)", DeviceType: "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"},
+		), "Intel(R) Arc(tm) B390"},
+		{"software", vulkan(hwdetect.VulkanDevice{Name: "llvmpipe", DeviceType: "CPU"}), "CPU"},
+		{"discrete", vulkan(hwdetect.VulkanDevice{Name: "Radeon", DeviceType: "DISCRETE_GPU"}), "Radeon"},
+		{"hybrid", vulkan(
+			hwdetect.VulkanDevice{Name: "Integrated", DeviceType: "INTEGRATED_GPU"},
+			hwdetect.VulkanDevice{Name: "Discrete", DeviceType: "VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"},
+		), "Discrete"},
+		{"virtual first", vulkan(
+			hwdetect.VulkanDevice{Name: "Virtual", DeviceType: "VIRTUAL_GPU"},
+			hwdetect.VulkanDevice{Name: "Integrated", DeviceType: "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"},
+		), "Integrated"},
+		{"metal", hwdetect.Snapshot{Metal: hwdetect.MetalInfo{Available: true, DeviceName: "Apple M4"}}, "Apple M4"},
+		{"rocm", hwdetect.Snapshot{ROCM: hwdetect.ROCmInfo{Available: true, GPUs: []hwdetect.ROCmGPU{{MarketingName: "Radeon 890M"}}}}, "Radeon 890M"},
+		{"sycl", hwdetect.Snapshot{SYCL: hwdetect.SYCLInfo{Available: true, Devices: []hwdetect.SYCLDevice{{Name: "Intel Arc"}}}}, "Intel Arc"},
+		{"cuda", hwdetect.Snapshot{CUDA: hwdetect.CUDAInfo{GPUs: []hwdetect.CUDAGPU{{Name: "small", TotalVRAMBytes: 1 << 30}, {Name: "large", TotalVRAMBytes: 4 << 30}}}}, "large 4.0GiB VRAM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.snap.Memory.TotalBytes = 64 << 30
+			got := hardwareBadge(tc.snap)
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, "64.0GiB RAM") || (tc.name != "cuda" && strings.Contains(got, "VRAM")) {
+				t.Errorf("badge %q, want %q and system RAM", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSupersededReplaceableJobIgnoresLateError(t *testing.T) {
+	m := newTestModel(t, TabEngines)
+	var slot int
+	cmd1 := m.startReplaceableJob(&slot, "engines", func(context.Context, jobEmitter) (any, error) {
+		return nil, errors.New("stale failure")
+	}, func(any, error) tea.Cmd {
+		m.setStatusErr("stale handler ran")
+		return nil
+	})
+	firstID := slot
+	cmd2 := m.startReplaceableJob(&slot, "engines", func(context.Context, jobEmitter) (any, error) {
+		return "ok", nil
+	}, func(any, error) tea.Cmd {
+		m.setStatus("latest succeeded")
+		return nil
+	})
+
+	// Run the newer job first, then deliver the stale job's late failure.
+	m.Update(cmd2())
+	if m.statusMsg != "latest succeeded" || m.statusIsErr {
+		t.Fatalf("after latest job: status=(%q, err=%t), want latest succeeded", m.statusMsg, m.statusIsErr)
+	}
+	m.Update(cmd1())
+	if m.statusMsg != "latest succeeded" || m.statusIsErr {
+		t.Errorf("stale job overwrote status: (%q, err=%t), want latest succeeded", m.statusMsg, m.statusIsErr)
+	}
+	if m.supersededJobs[firstID] {
+		t.Errorf("superseded job ID %d was not cleaned up", firstID)
+	}
+}
+
+func TestEventServerRefreshesServerBeforeInstances(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.rt.mu.Lock()
+	m.rt.serverRunning = true
+	m.rt.detachedServer = &DetachedSession{ID: "srv-1", Address: "0.0.0.0:8080", PID: 1234}
+	m.rt.mu.Unlock()
+	// m.server still reflects the previous stopped state before EventServer.
+	if m.needsRouterIPs() {
+		t.Fatal("precondition failed: m.server should start stopped")
+	}
+
+	_, cmd := m.Update(runtimeEventMsg{event: RuntimeEvent{Kind: EventServer, Message: "server started"}})
+	if !m.server.Running || !m.needsRouterIPs() {
+		t.Fatalf("EventServer did not refresh m.server before evaluating needsRouterIPs: %+v", m.server)
+	}
+	m.rt.emit(EventServer, "unblock", "")
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg from EventServer, got %T", cmd())
+	}
+	foundCheckedIPs := false
+	for _, sub := range batch {
+		if sub == nil {
+			continue
+		}
+		if msg, ok := sub().(instancesMsg); ok && msg.checkedIPs {
+			foundCheckedIPs = true
+		}
+	}
+	if !foundCheckedIPs {
+		t.Error("refreshInstances did not observe updated wildcard server state (checkedIPs=false)")
 	}
 }

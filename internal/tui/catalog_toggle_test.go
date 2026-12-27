@@ -9,6 +9,66 @@ import (
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
+func TestCatalogReloadReusesMatchingPreview(t *testing.T) {
+	doc := store.NewDownloadableModelsDoc()
+	listed := store.DownloadableModel{ID: "listed", RouterExposed: true, EnginePolicy: "llama.cpp/prebuilt-vulkan"}
+	hidden := store.DownloadableModel{ID: "hidden"}
+	doc.Models[listed.ID], doc.Models[hidden.ID] = listed, hidden
+	cat := catalogState{filter: "hidden", rows: []CatalogRow{
+		{Model: listed, Provisioned: true},
+		{Model: hidden, Provisioned: true},
+	}}
+	got := catalogReloadResult{total: 1, provisioned: 1, saved: &doc}
+	if !cat.matchesReload(got, 0) {
+		t.Fatal("unchanged catalog would force another hardware check")
+	}
+	if cat.matchesReload(catalogReloadResult{total: 1, provisioned: 1}, 0) {
+		t.Fatal("missing saved snapshot suppressed recheck")
+	}
+	got.provisioned = 0
+	if cat.matchesReload(got, 0) {
+		t.Fatal("changed provisioning suppressed recheck")
+	}
+	cat.rows[0].Provisioned = false
+	cat.rows[0].Verifying = true
+	if cat.matchesReload(got, 0) || !cat.matchesReload(got, 1) {
+		t.Fatal("failed to distinguish a pending row from a failed row")
+	}
+	listed.EnginePolicy = "llama.cpp/prebuilt-cpu"
+	doc.Models[listed.ID] = listed
+	if cat.matchesReload(got, 1) {
+		t.Fatal("same-count CLI edit suppressed recheck")
+	}
+}
+
+func TestCatalogRefreshAfterSessionEdits(t *testing.T) {
+	for _, edit := range []string{"storage paths", "registry overrides"} {
+		t.Run(edit, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			seedCloneSource(t, m)
+			m.Update(key(':'))
+			for _, r := range edit {
+				m.Update(key(r))
+			}
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			fm, ok := m.modal.(*formModal)
+			if !ok || !strings.Contains(strings.ToLower(fm.title), edit) {
+				t.Fatalf("palette did not open %s from Catalog", edit)
+			}
+			values := map[string]string{"channel": "experimental"}
+			if edit == "storage paths" {
+				values = map[string]string{"state_dir": t.TempDir()}
+			}
+			m.catalog.loaded = false
+			drainTUICmds(t, m, fm.onSubmit(m, values, nil, nil))
+			if !m.catalog.loaded || (edit == "storage paths" && len(m.catalog.rows) != 0) ||
+				(edit == "registry overrides" && m.svc.ChannelOrDefault() != "experimental") {
+				t.Fatalf("catalog did not refresh after %s edit: loaded=%t, rows=%d, status=%q", edit, m.catalog.loaded, len(m.catalog.rows), m.statusMsg)
+			}
+		})
+	}
+}
+
 func TestCatalogToggleOnlyUpdatesSavedRow(t *testing.T) {
 	m := newTestModel(t, TabCatalog)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 64})

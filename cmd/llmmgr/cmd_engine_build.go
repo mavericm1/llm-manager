@@ -71,7 +71,7 @@ options:
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 
 	staged := strings.TrimSpace(*stagedDir)

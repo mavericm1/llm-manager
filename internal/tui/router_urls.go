@@ -15,6 +15,15 @@ type interfaceIP struct {
 	ip   netip.Addr
 }
 
+func needsRouterInterfaces(bind string) bool {
+	host, port, err := net.SplitHostPort(bind)
+	if err != nil || port == "" || port == "0" {
+		return false
+	}
+	ip, _ := netip.ParseAddr(host)
+	return host == "" || ip.Unmap().IsUnspecified()
+}
+
 func routerInterfaces() []interfaceIP {
 	var ips []interfaceIP
 	interfaces, _ := net.Interfaces()

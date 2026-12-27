@@ -23,6 +23,9 @@ import (
 
 // catalogState is the catalog tab state.
 type catalogState struct {
+	warming        chan struct{} // coalesced cache updates until the startup job ends
+	reloads        int           // outstanding reload jobs own the follow-up preview
+	reloadChanged  bool          // metrics changed before the job result arrived
 	refreshPending bool
 	refreshForced  bool
 	forcePending   bool
@@ -75,6 +78,37 @@ type presetOptions struct {
 	ExtraArgs   []string
 }
 
+type catalogReloadResult struct {
+	total, provisioned int
+	saved              *store.DownloadableModelsDoc
+}
+
+// Compare all saved rows, including ones hidden by the current filter.
+// A reload can include a CLI edit without changing the number of models.
+func (c catalogState) matchesReload(result catalogReloadResult, verifying int) bool {
+	if result.saved == nil || len(result.saved.Models) != len(c.rows) {
+		return false
+	}
+	var exposed, ready, pending int
+	for _, row := range c.rows {
+		saved, ok := result.saved.Models[row.Model.ID]
+		if !ok || !reflect.DeepEqual(saved, row.Model) {
+			return false
+		}
+		if !saved.RouterExposed {
+			continue
+		}
+		exposed++
+		if row.Provisioned {
+			ready++
+		}
+		if row.Verifying {
+			pending++
+		}
+	}
+	return exposed == result.total && ready == result.provisioned && pending == verifying
+}
+
 // Edits during a slow scan need only one follow-up with the latest inputs.
 func (m *Model) refreshCatalog() tea.Cmd {
 	if m.catalog.duringRefresh != nil {
@@ -88,8 +122,15 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 	m.catalog.duringRefresh = make(map[string]store.DownloadableModel)
 	m.catalog.refreshForced = force
 	svc := m.svc
+	// Local warmup already owns the import checks. Otherwise only a live
+	// router poll can defer them, and F5 explicitly asks for a local check.
+	cacheOnly := m.catalog.warming != nil || (!force && m.server.verifyingCatalog())
+	retryBadge := force && m.hw.Vulkan.ProbeFailed()
 	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
-		return svc.listCatalog(ctx, force)
+		if retryBadge {
+			svc.prober.InvalidateFailedVulkan()
+		}
+		return svc.listCatalog(ctx, force, cacheOnly)
 	}, func(value any, err error) tea.Cmd {
 		saved := m.catalog.duringRefresh
 		m.catalog.duringRefresh = nil
@@ -102,7 +143,7 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 		}
 		if err != nil {
 			m.setStatusErr("catalog: %v", err)
-			return nil
+			return m.refreshInvalidatedBadge()
 		}
 		m.catalog.rows, _ = value.([]CatalogRow)
 		for i := range m.catalog.rows {
@@ -124,14 +165,26 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 				if row.Model.ID == savedID && row.ModelMismatch {
 					m.setStatusErr("Saved %s. %s", savedID, row.Status)
 					if m.tab == TabCatalog && m.modal == nil {
-						return m.showModelMismatch(row)
+						return tea.Batch(m.showModelMismatch(row), m.refreshInvalidatedBadge())
 					}
 					break
 				}
 			}
 		}
-		return nil
+		return m.refreshInvalidatedBadge()
 	})
+}
+
+// Reload and F5 invalidate failed probes. A catalog with no resolvable
+// entries never reaches hardware selection. Retry only if the catalog
+// didn't publish a new snapshot itself.
+func (m *Model) refreshInvalidatedBadge() tea.Cmd {
+	if m.hw.Vulkan.ProbeFailed() {
+		if _, ok := m.svc.prober.Latest(); !ok {
+			return m.loadHardware()
+		}
+	}
+	return nil
 }
 
 // The catalog tab and the aliases tab edit the same record. A visibility
@@ -192,7 +245,7 @@ func (m *Model) toggleCatalogExposedJob(id string) tea.Cmd {
 }
 
 func (m *Model) showModelMismatch(row CatalogRow) tea.Cmd {
-	text := strings.TrimPrefix(row.Status, "Model mismatch · ") + "\n\nEdit the catalog entry to change the model ref or engine policy."
+	text := strings.TrimPrefix(row.Status, "Model mismatch · ") + "\n\nEdit the catalog entry to change the model ref, engine policy or runtime settings."
 	return m.openModal(newViewerModal("Model mismatch — "+row.Model.ID, strings.Join(wrapProseLines(text, m.width-12), "\n"), m.width, m.height))
 }
 
@@ -1028,7 +1081,11 @@ func (m *Model) viewCatalog() string {
 	for _, row := range filtered {
 		exposed := badge("muted", "no")
 		if row.Model.RouterExposed {
-			exposed = badge("ok", "yes")
+			if row.Verifying {
+				exposed = badge("warn", "wait")
+			} else {
+				exposed = badge("ok", "yes")
+			}
 		}
 		status := badge("ok", "provisioned")
 		if !row.Provisioned {

@@ -90,7 +90,7 @@ func benchRunCommand(app *App, args []string) int {
 		fs.PrintDefaults()
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	explicitStartup := flagExplicitlySet(fs, "startup-timeout") && *startupTimeout > 0
 	applyCommonFlagValues(app, registryURL, channel, pubkeys)
@@ -277,7 +277,7 @@ func benchListCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(app.Stderr, "llmmgr bench list: takes no positional arguments")
@@ -345,7 +345,7 @@ func benchImportCommunityCommand(app *App, args []string) int {
 		return 0
 	}
 	if _, err := parseInterspersed(fs, args); err != nil {
-		return 2
+		return flagExitCode(err)
 	}
 	applyCommonFlagValues(app, nil, nil, pubkeys)
 	if fs.NArg() != 1 {

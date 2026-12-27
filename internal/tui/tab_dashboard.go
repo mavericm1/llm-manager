@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 // dashboardState is the dashboard tab state.
 type dashboardState struct {
 	ips             []interfaceIP
+	starting        bool
 	cluster, models bool
 	clusterCursor   int
 	cursor          int
@@ -115,22 +117,30 @@ func (m *Model) selectedInstance() (InstanceInfo, bool) {
 
 // startServer starts the router server as a job.
 func (m *Model) startServer(opts ServerStartOpts) tea.Cmd {
+	if m.dash.starting {
+		m.setStatus("router server is starting")
+		return nil
+	}
 	if m.server.Running {
 		m.setStatusErr("the router server is already running")
 		return nil
 	}
 	rt := m.rt
+	m.dash.starting = true
 	return m.startJob("serve", func(ctx context.Context, emit jobEmitter) (any, error) {
 		emit("starting", "resolving catalog", -1, 0, 0)
 		return nil, rt.StartServer(ctx, opts)
 	}, func(_ any, err error) tea.Cmd {
+		m.dash.starting = false
+		refresh := m.refreshServerView()
 		if err != nil {
 			m.setStatusErr("serve: %v", err)
-			return nil
+			return refresh
 		}
-		st := rt.ServerStatus()
-		m.setStatus("server running · Bind: %s (auth %s)", st.Address, yesNo(st.AuthEnabled))
-		return m.refreshInstances()
+		if m.server.Running {
+			m.setStatus("server running · Bind: %s (auth %s)", m.server.Address, yesNo(m.server.AuthEnabled))
+		}
+		return tea.Batch(m.refreshInstances(), refresh)
 	})
 }
 
@@ -186,7 +196,7 @@ func (m *Model) openServeForm() tea.Cmd {
 		}, clusterFormFields(cfg.Cluster, "worker only · master URL"), []formField{
 			newPasswordField("cluster-token", "", "shared token · empty uses environment or credentials.toml"),
 			newTextField("idle-ttl", "", fmt.Sprintf("unload idle engines after, e.g. 30s, 5m (empty = config %ds)", cfg.Router.IdleTTLSeconds)),
-			newTextField("load-timeout", "", fmt.Sprintf("engine readiness or free slot wait per request, e.g. 3m (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, "default 3m"))),
+			newTextField("load-timeout", "", fmt.Sprintf("engine readiness or free slot wait per request (%s)", cfgHintDur(cfg.Router.LoadTimeoutSeconds, fmt.Sprintf("default %dm", router.DefaultLoadTimeout/time.Minute)))),
 			newTextField("startup-timeout", "", fmt.Sprintf("engine startup readiness bound, e.g. 5m (%s)", cfgHintDur(cfg.Router.StartupTimeoutSeconds, "max(5m, load-timeout)"))),
 			newTextField("orphan-load-grace", "", fmt.Sprintf("keep orphaned cold load alive for retries (%s)", cfgHintGrace(cfg.Router.OrphanLoadGraceSeconds))),
 			newTextField("min-residency", "", fmt.Sprintf("minimum resident time before a switch, e.g. 10s (%s)", cfgHintDur(cfg.Router.MinResidencySeconds, "default 10s"))),
@@ -306,12 +316,15 @@ func (m *Model) stopServer() tea.Cmd {
 	return m.startJob("stop server", func(ctx context.Context, _ jobEmitter) (any, error) {
 		return nil, rt.StopServer(ctx)
 	}, func(_ any, err error) tea.Cmd {
+		refresh := m.refreshServerView()
 		if err != nil {
 			m.setStatusErr("stop: %v", err)
-			return nil
+			return refresh
 		}
-		m.setStatus("server stopped")
-		return m.refreshInstances()
+		if !m.server.Running {
+			m.setStatus("server stopped")
+		}
+		return tea.Batch(m.refreshInstances(), refresh)
 	})
 }
 
@@ -322,19 +335,61 @@ func (m *Model) reloadServerCatalog() tea.Cmd {
 		m.setStatusErr("the router server is not running")
 		return nil
 	}
+	return m.reloadCatalog(false)
+}
+
+// After a local edit, rebuild the preview even if the router rejects it.
+// An explicit reload of unchanged settings can reuse the current display.
+func (m *Model) reloadCatalog(afterEdit bool) tea.Cmd {
 	rt := m.rt
+	svc := m.svc
+	status := m.statusMsg
+	onCatalog := m.tab == TabCatalog
+	m.catalog.reloads++
 	return m.startJob("catalog reload", func(ctx context.Context, _ jobEmitter) (any, error) {
 		total, prov, err := rt.ReloadServerCatalog(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return fmt.Sprintf("%d model(s), %d provisioned", total, prov), nil
+		result := catalogReloadResult{total: total, provisioned: prov}
+		if !afterEdit && onCatalog && svc.catalogPreview.FilesUnchanged(ctx, svc.workloads()) {
+			// A missing snapshot forces a normal recheck which surfaces the
+			// read error without misreporting the outcome of the reload.
+			result.saved, _ = svc.Stores().DownloadableModels().Read(ctx)
+		}
+		return result, nil
 	}, func(value any, err error) tea.Cmd {
+		m.catalog.reloads--
+		changed := m.refreshServerStatus()
 		if err != nil {
-			m.setStatusErr("reload: %v", err)
+			// A poll may already have resolved an unconfirmed SIGHUP.
+			if _, pending := errors.AsType[*unconfirmedReload](err); !pending && !errors.Is(err, errReloadRejected) {
+				m.setStatusErr("Server catalog reload failed: %v", err)
+			}
+			if afterEdit || (changed && m.tab == TabCatalog) {
+				return m.refreshCatalog()
+			}
 			return nil
 		}
-		m.setStatus("catalog reloaded: %v", value)
+		result := value.(catalogReloadResult)
+		if afterEdit {
+			if !m.statusIsErr && m.statusMsg == status {
+				m.setStatus("%s · server catalog reloaded", status)
+			}
+			return m.refreshCatalog()
+		}
+		m.setStatus("catalog reloaded: %d model(s), %d provisioned", result.total, result.provisioned)
+		// The router already checked hardware. Only repeat the local
+		// preview when the displayed catalog needs to change.
+		if m.tab == TabCatalog && !m.catalog.matchesReload(result, m.server.Metrics.CatalogModelsVerifying) {
+			if result.saved == nil {
+				return m.refreshCatalog()
+			}
+			return m.recheckTab()
+		}
+		if m.hw.Vulkan.ProbeFailed() {
+			return m.loadHardware()
+		}
 		return nil
 	})
 }
@@ -361,18 +416,18 @@ func (m *Model) probeServer() tea.Cmd {
 		}
 		return strings.Join(parts, "\n"), nil
 	}, func(value any, err error) tea.Cmd {
-		m.refreshServerStatus()
+		refresh := m.refreshServerView()
 		if !listener.sameListener(m.server) {
-			return nil
+			return refresh
 		}
 		if err != nil {
 			m.dash.probe = ""
 			m.setStatusErr("probe: %v", err)
-			return nil
+			return refresh
 		}
 		m.dash.probe, _ = value.(string)
 		m.setStatus("probe ok")
-		return nil
+		return refresh
 	})
 }
 
@@ -541,8 +596,12 @@ func (m *Model) dashboardServerLines() []string {
 		if st.MetricsUnavailable {
 			serverLines = append(serverLines, "Metrics unavailable")
 		} else {
+			catalog := fmt.Sprintf("Local catalog: %d · %d provisioned", st.TotalCatalogCount, st.ProvisionedCount)
+			if mt.CatalogModelsVerifying > 0 {
+				catalog += fmt.Sprintf(" · %d verifying", mt.CatalogModelsVerifying)
+			}
 			serverLines = append(serverLines,
-				fmt.Sprintf("Local catalog: %d · %d provisioned", st.TotalCatalogCount, st.ProvisionedCount),
+				catalog,
 				fmt.Sprintf("Local resident: %d/%d · %d in-flight", mt.ActiveResidents, mt.MaxLoaded, mt.InFlightRequests),
 				fmt.Sprintf("%d queued · %d requests", mt.QueuedWaiters, mt.RequestsTotal))
 		}

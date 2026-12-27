@@ -41,7 +41,9 @@ type enginesState struct {
 	modeFilter         string // "" | prebuilt | build
 	compatOnly         bool
 	loaded             bool
-	recipesDir         string
+	recipesDir     string
+	recipeJobID    int
+	installedJobID int
 }
 
 // refreshEngines reloads the active view.
@@ -67,7 +69,7 @@ func (m *Model) loadInstalledEngines(refresh bool) tea.Cmd {
 		status    string
 		available map[string]string
 	}
-	return m.startJob(label, func(ctx context.Context, _ jobEmitter) (any, error) {
+	return m.startReplaceableJob(&m.engines.installedJobID, label, func(ctx context.Context, _ jobEmitter) (any, error) {
 		view, err := svc.engineRegistry(ctx, refresh)
 		if err != nil {
 			return nil, err
@@ -116,7 +118,7 @@ func (m *Model) refreshRecipes() tea.Cmd {
 	svc := m.svc
 	mode := m.engines.modeFilter
 	dir := m.engines.recipesDir
-	return m.startJob("recipes", func(ctx context.Context, _ jobEmitter) (any, error) {
+	return m.startReplaceableJob(&m.engines.recipeJobID, "recipes", func(ctx context.Context, _ jobEmitter) (any, error) {
 		return svc.ListRecipes(ctx, mode, dir, false)
 	}, func(value any, err error) tea.Cmd {
 		if err != nil {
@@ -916,24 +918,11 @@ func (m *Model) refreshEngineCatalog() tea.Cmd {
 }
 
 func (m *Model) refreshCatalogAndRouter() tea.Cmd {
-	catalog := m.refreshCatalog()
-	rt := m.rt
-	if !rt.ServerStatus().Running {
-		return catalog
+	if !m.rt.ServerStatus().Running {
+		m.svc.prober.InvalidateFailedVulkan()
+		return m.refreshCatalog()
 	}
-	status := m.statusMsg
-	reload := m.startJob("reload server catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
-		_, _, err := rt.ReloadServerCatalog(ctx)
-		return nil, err
-	}, func(_ any, err error) tea.Cmd {
-		if err != nil {
-			m.setStatusErr("Server catalog reload failed: %v", err)
-		} else if !m.statusIsErr && m.statusMsg == status {
-			m.setStatus("%s · server catalog reload requested", status)
-		}
-		return nil
-	})
-	return tea.Batch(catalog, reload)
+	return m.reloadCatalog(true)
 }
 
 // openRemoveEngineConfirm confirms deleting one installed engine package.

@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/config"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -54,7 +57,7 @@ func runFakeServeHelper(args []string) int {
 		_, _ = fmt.Fprintf(os.Stderr, "listen: %v\n", err)
 		return 1
 	}
-	var reloads atomic.Uint64
+	var reloads, rejections atomic.Uint64
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -78,11 +81,16 @@ func runFakeServeHelper(args []string) int {
 		if !checkAuth(w, r) {
 			return
 		}
+		count := reloads.Load()
 		snap := router.MetricsSnapshot{
-			CatalogModelsTotal:       2,
-			CatalogModelsProvisioned: 2,
-			CatalogReloadsTotal:      reloads.Load(),
-			MaxLoaded:                1,
+			CatalogModelsTotal:         2,
+			CatalogModelsProvisioned:   1,
+			CatalogReloadsTotal:        count,
+			CatalogReloadFailuresTotal: rejections.Load(),
+			MaxLoaded:                  1,
+		}
+		if count > 0 {
+			snap.CatalogModelsProvisioned = 2
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(snap)
@@ -94,11 +102,17 @@ func runFakeServeHelper(args []string) int {
 	signal.Notify(hupCh, syscall.SIGHUP)
 	go func() {
 		for range hupCh {
+			if reloads.Load() > 0 {
+				rejections.Add(1)
+				continue
+			}
+			// Keep serving old counts during a slow hardware probe.
+			time.Sleep(400 * time.Millisecond)
 			reloads.Add(1)
 		}
 	}()
 
-	_, _ = fmt.Fprintf(os.Stdout, "llmmgr: serving 2 catalog model(s) (2 provisioned) on http://%s\n", ln.Addr().String())
+	_, _ = fmt.Fprintf(os.Stdout, "llmmgr: serving 2 catalog model(s) (1 provisioned) on http://%s\n", ln.Addr().String())
 	_ = os.Stdout.Sync()
 
 	sigCh := make(chan os.Signal, 2)
@@ -198,6 +212,337 @@ func TestSessionsReconcilePrunesDeadAndRecycledPIDs(t *testing.T) {
 	}
 }
 
+func TestDetachedHealthAndProbesUseLoopbackAndReuseConnections(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Host, "127.0.0.1:") {
+			t.Errorf("unexpected probe host %q", r.Host)
+		}
+		if r.URL.Path == "/v1/models" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = fmt.Fprintln(w, "ok")
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+	addr := strings.Replace(server.Listener.Addr().String(), "127.0.0.1", "0.0.0.0", 1)
+	logPath := t.TempDir() + "/serve.log"
+	if err := os.WriteFile(logPath, []byte("llmmgr: serving 0 catalog model(s) (0 provisioned) on http://"+addr+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if got, err := waitDetachedServeReady(ctx, logPath, "0.0.0.0", 0, nil); err != nil || got != addr {
+		t.Fatalf("bound address = %q, %v", got, err)
+	}
+	_, rt := newTestRuntime(t)
+	rt.detachedServer = &DetachedSession{Address: addr}
+	rt.serverRunning = true
+	for _, path := range []string{"/healthz", "/v1/models", "/healthz"} {
+		if _, err := rt.ProbeServer(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := connections.Load(); got != 1 {
+		t.Errorf("startup and three probes opened %d connections", got)
+	}
+}
+
+func TestDetachedBackgroundPollSkipsTopologyAndDashboardCatchesUp(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summaries, full atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snap := router.MetricsSnapshot{MaxLoaded: 2, CatalogModelsTotal: 8}
+		if r.URL.Query().Get("cluster") == "1" {
+			full.Add(1)
+			snap.Cluster = &router.ClusterStatus{Role: "mesh"}
+		} else {
+			summaries.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(snap)
+	}))
+	defer server.Close()
+	m := newTestModel(t, TabModels)
+	m.rt.detachedServer = &DetachedSession{ID: "live", PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+	m.rt.serverRunning = true
+	m.rt.detachedMetrics.Cluster = &router.ClusterStatus{Role: "worker"}
+	drainTUICmds(t, m, m.refreshDetachedCmd())
+	if summaries.Load() != 1 || full.Load() != 0 || m.server.TotalCatalogCount != 8 ||
+		m.server.Metrics.Cluster == nil || m.server.Metrics.Cluster.Role != "worker" {
+		t.Fatalf("summary lost dashboard state or fetched topology: %+v", m.server)
+	}
+	// The user changes tabs before the existing poll's completion arrives.
+	poll := m.refreshDetachedCmd()
+	m.tab = TabDashboard
+	if m.refreshDetachedCmd() != nil {
+		t.Fatal("overlapping poll")
+	}
+	drainTUICmds(t, m, poll)
+	if summaries.Load() != 2 || full.Load() != 1 || m.server.Metrics.Cluster == nil || m.server.Metrics.Cluster.Role != "mesh" {
+		t.Fatalf("dashboard did not immediately refresh topology: %+v", m.server)
+	}
+}
+
+func TestDetachedTopologyUnknownAfterSummaryRecovery(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthy atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy.Load() {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(router.MetricsSnapshot{MaxLoaded: 2})
+	}))
+	defer server.Close()
+	m := newTestModel(t, TabDashboard)
+	rt := m.rt
+	rt.serverRunning = true
+	rt.detachedServer = &DetachedSession{ID: "live", PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+	rt.detachedMetrics.Cluster = &router.ClusterStatus{Role: "mesh"}
+	rt.RefreshDetached(t.Context())
+	if st := rt.ServerStatus(); !st.MetricsUnavailable || st.Metrics.Cluster != nil {
+		t.Fatalf("failed poll kept stale topology: %+v", st)
+	}
+	healthy.Store(true)
+	rt.refreshDetached(t.Context(), false)
+	m.server = rt.ServerStatus()
+	if m.server.MetricsUnavailable || m.server.Metrics.MaxLoaded != 2 {
+		t.Fatal("summary did not restore counters")
+	}
+	for _, view := range []string{m.dashboardClusterStatus(80, 3), m.viewCluster()} {
+		if !strings.Contains(view, "Loading cluster") || strings.Contains(view, "Standalone") || strings.Contains(view, "No cluster reported") {
+			t.Errorf("missing pending state after summary recovery: %s", view)
+		}
+	}
+	rt.RefreshDetached(t.Context())
+	m.server = rt.ServerStatus()
+	if !strings.Contains(m.dashboardClusterStatus(80, 3), "Standalone") || !strings.Contains(m.viewCluster(), "No cluster reported") {
+		t.Fatal("full poll did not confirm standalone router")
+	}
+}
+
+func TestDelayedReattachCannotUndoStartAndStop(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_ = json.NewEncoder(w).Encode(router.MetricsSnapshot{MaxLoaded: 1})
+	}))
+	defer server.Close()
+	svc, rt := newTestRuntime(t)
+	sess := DetachedSession{ID: "old", Kind: SessionKindServe, PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+	if err := UpsertSession(svc.Paths(), sess); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan ReattachSummary, 1)
+	go func() { done <- rt.Reattach(t.Context()) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("reattach did not probe the recorded session")
+	}
+	// The earlier poll is still reading metrics when a separate lifetime
+	// of a router begins and ends.
+	zero := 0
+	if err := rt.StartServer(t.Context(), ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if err := rt.StopServer(t.Context()); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if summary := <-done; summary.Server != nil || rt.ServerStatus().Running {
+		t.Fatal("a stale attach overwrote a newer stop")
+	}
+}
+
+func TestDetachedPollCannotUndoReload(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		old  router.MetricsSnapshot
+	}{
+		{"successful reload", router.MetricsSnapshot{CatalogReloadsTotal: 1, CatalogReloadFailuresTotal: 1}},
+		{"rejected reload", router.MetricsSnapshot{CatalogReloadsTotal: 2}},
+		{"completed verification", router.MetricsSnapshot{CatalogReloadsTotal: 2, CatalogReloadFailuresTotal: 1, CatalogModelsVerifying: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			started, release := make(chan struct{}), make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-release
+				_ = json.NewEncoder(w).Encode(tc.old)
+			}))
+			defer server.Close()
+			rt := m.rt
+			rt.detachedServer = &DetachedSession{ID: "live", PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+			rt.serverRunning = true
+			done := make(chan struct{})
+			go func() { rt.RefreshDetached(t.Context()); close(done) }()
+			<-started
+			// Publish a newer result while the old HTTP reply is held.
+			rt.mu.Lock()
+			rt.detachedMetrics = router.MetricsSnapshot{CatalogReloadsTotal: 2, CatalogReloadFailuresTotal: 1,
+				CatalogModelsTotal: 3, CatalogModelsProvisioned: 2, MaxLoaded: 1}
+			rt.provisionedCount, rt.catalogCount = 2, 3
+			rt.mu.Unlock()
+			close(release)
+			<-done
+			st := rt.ServerStatus()
+			if st.Metrics.CatalogReloadsTotal != 2 || st.Metrics.CatalogReloadFailuresTotal != 1 ||
+				st.Metrics.CatalogModelsVerifying != 0 || st.ProvisionedCount != 2 || st.TotalCatalogCount != 3 {
+				t.Fatalf("stale poll overwrote confirmed metrics: %+v", st)
+			}
+		})
+	}
+}
+
+func TestDetachedExternalReloadRefreshesOpenCatalogOnce(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	m.rt.detachedServer = &DetachedSession{ID: "live", Address: "127.0.0.1:8765"}
+	m.rt.serverRunning = true
+	m.refreshServerStatus()
+	m.rt.detachedMetrics.CatalogReloadsTotal++
+	_, cmd := m.Update(detachedRefreshedMsg{})
+	if cmd == nil {
+		t.Fatal("missed an external or late reload with unchanged counts")
+	}
+	drainTUICmds(t, m, cmd)
+	if _, next := m.Update(detachedRefreshedMsg{}); next != nil || !m.catalog.loaded {
+		t.Fatal("unchanged poll should reuse the refreshed catalog")
+	}
+	m.rt.detachedMetrics.CatalogReloadFailuresTotal++
+	if _, next := m.Update(detachedRefreshedMsg{}); next != nil || !m.statusIsErr || !strings.Contains(m.statusMsg, "reload failed") {
+		t.Fatal("external rejection should be visible without replacing catalog rows")
+	}
+}
+
+func TestLateCatalogReloadStatus(t *testing.T) {
+	for _, outcome := range []string{"success", "rejected", "new status", "poll before callback"} {
+		t.Run(outcome, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			m.rt.detachedServer = &DetachedSession{ID: "live", Address: "127.0.0.1:8765"}
+			m.rt.serverRunning = true
+			before := router.MetricsSnapshot{CatalogReloadsTotal: 3, CatalogReloadFailuresTotal: 2}
+			m.rt.detachedMetrics = before
+			m.refreshServerStatus()
+			// Deliver the real timeout error after the signal was sent.
+			ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			_, err := waitForCatalogReload(ctx, *m.rt.detachedServer, "", before)
+			cmd := m.reloadServerCatalog()
+			m.jobs.CancelAll()
+			msg := cmd().(jobResult)
+			msg.Err = err
+			if outcome == "poll before callback" {
+				m.rt.detachedMetrics.CatalogReloadsTotal++
+				m.Update(detachedRefreshedMsg{})
+			}
+			_, next := m.Update(msg)
+			if outcome != "poll before callback" {
+				if !strings.Contains(m.statusMsg, "unconfirmed") || strings.Contains(m.statusMsg, "failed") ||
+					strings.Contains(strings.Join(m.activity, "\n"), "failed") {
+					t.Fatalf("reported a rejection before the outcome was known: %q %v", m.statusMsg, m.activity)
+				}
+				if outcome == "new status" {
+					m.setStatusErr("download failed")
+				}
+				if outcome == "rejected" {
+					m.rt.detachedMetrics.CatalogReloadFailuresTotal++
+				} else {
+					m.rt.detachedMetrics.CatalogReloadsTotal++
+				}
+				_, next = m.Update(detachedRefreshedMsg{})
+			}
+			drainTUICmds(t, m, next)
+			switch outcome {
+			case "rejected":
+				if !m.statusIsErr || !strings.Contains(m.statusMsg, "reload failed") {
+					t.Fatalf("missed late rejection: %q", m.statusMsg)
+				}
+			case "new status":
+				if m.statusMsg != "download failed" {
+					t.Fatalf("late success erased an unrelated error: %q", m.statusMsg)
+				}
+			default:
+				if !m.catalog.loaded || m.statusIsErr || !strings.Contains(m.statusMsg, "catalog reloaded") {
+					t.Fatalf("missed late confirmation: %q, loaded %t", m.statusMsg, m.catalog.loaded)
+				}
+			}
+		})
+	}
+}
+
+func TestDetachedEngineRefreshWaitsForReloadAndRecoversHardware(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeHelperEnv, "1")
+	m.svc.cfg.SelfBinary = exe
+	zero := 0
+	ctx := t.Context()
+	if err := m.rt.StartServer(ctx, ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.rt.StopServer(ctx) }()
+	m.refreshServerStatus()
+	seedLocalModelSet(t, m, "org", "repo", strings.Repeat("a", 40), "q4_k_m", "", false, nil)
+	if err := m.svc.UpsertCatalogEntry(ctx, store.DownloadableModel{ID: "chat", HFRef: "hf:org/repo", Quant: "q4_k_m", EnginePolicy: "auto", RouterExposed: true}); err != nil {
+		t.Fatal(err)
+	}
+	runner := &recoveringBadgeRunner{}
+	m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: runner}
+	m.Update(m.loadHardware()())
+	m.setStatus("Switched engine")
+	reload := m.refreshCatalogAndRouter()
+	if m.catalog.duringRefresh != nil {
+		t.Fatal("started catalog preview before reload confirmation")
+	}
+	// A tick between publication and job completion must not start a
+	// second preview or consume the confirmation.
+	result := reload()
+	if _, cmd := m.Update(detachedRefreshedMsg{}); cmd != nil {
+		t.Fatal("poll raced the local reload callback")
+	}
+	_, cmd := m.Update(result)
+	drainTUICmds(t, m, cmd)
+	if m.statusIsErr || !strings.Contains(m.statusMsg, "server catalog reloaded") ||
+		m.server.Metrics.CatalogReloadsTotal != 1 || !m.catalog.loaded ||
+		runner.calls != 2 || acceleratorLabel(m.hw) != "Recovered GPU" {
+		t.Fatalf("after update: %q, reloads %d, loaded %t, calls %d, badge %q", m.statusMsg, m.server.Metrics.CatalogReloadsTotal, m.catalog.loaded, runner.calls, acceleratorLabel(m.hw))
+	}
+	m.catalog.loaded = false
+	drainTUICmds(t, m, m.refreshCatalogAndRouter())
+	if !m.statusIsErr || !strings.Contains(m.statusMsg, "reload failed") || !m.catalog.loaded {
+		t.Fatalf("rejected reload lost error or hid local edit: %q, loaded %t", m.statusMsg, m.catalog.loaded)
+	}
+}
+
 func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -213,6 +558,7 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	rt1 := NewRuntimeManager(svc)
+	rt1.lastLoadFailures = 7
 	ctx := context.Background()
 
 	zero := 0
@@ -225,6 +571,13 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 	}()
 
 	st1 := rt1.ServerStatus()
+	rt1.mu.Lock()
+	initialFailures := rt1.lastLoadFailures
+	rt1.lastLoadFailures = 5 // Simulate failures seen by the first TUI.
+	rt1.mu.Unlock()
+	if initialFailures != st1.Metrics.LoadFailuresTotal {
+		t.Errorf("startup retained %d failures from another session", initialFailures)
+	}
 	if !st1.Running || !st1.AuthEnabled {
 		t.Fatalf("st1 = %+v, want Running=true AuthEnabled=true", st1)
 	}
@@ -267,6 +620,22 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 	if got := rt2.ServerStatus().Metrics.CatalogReloadsTotal; got < 1 {
 		t.Errorf("CatalogReloadsTotal after SIGHUP = %d, want >= 1", got)
 	}
+	if _, _, err := rt2.ReloadServerCatalog(ctx); err == nil || !strings.Contains(err.Error(), "reload failed") {
+		t.Fatalf("rejected reload did not report failure: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if _, err := waitForCatalogReload(short, *summary.Server, secretKey, router.MetricsSnapshot{
+		CatalogReloadsTotal: 1, CatalogReloadFailuresTotal: 1,
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unchanged counters should time out: %v", err)
+	}
+	// Without access to metrics a local catalog scan cannot establish
+	// whether the detached process accepted the new configuration.
+	if _, _, err := rt2.reloadDetachedServer(ctx, *summary.Server, "unavailable-key"); err == nil ||
+		!strings.Contains(err.Error(), "unconfirmed") || strings.Contains(err.Error(), "unavailable-key") {
+		t.Fatalf("reload without metrics access: %v", err)
+	}
 
 	// Authenticated /v1/models probe works on the reattached server.
 	probe, err := rt2.ProbeServer(ctx, "/v1/models")
@@ -276,8 +645,33 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 
 	// Clean stop from the reattached manager terminates the server and
 	// clears tui-sessions.json.
-	if err := rt2.StopServer(ctx); err != nil {
+	stopping, release := make(chan struct{}), make(chan struct{})
+	rt2.stopWorker = func() { close(stopping); <-release }
+	stopped := make(chan error, 1)
+	go func() { stopped <- rt2.StopServer(ctx) }()
+	<-stopping
+	rt2.RefreshDetached(ctx)
+	if rt2.ServerStatus().Running || rt2.Reattach(ctx).Server != nil {
+		t.Error("dashboard reattached a stopping server")
+	}
+	if sessions, err := ReconcileSessions(paths); err != nil || len(sessions) != 0 {
+		t.Errorf("stopping server still discoverable: %+v, %v", sessions, err)
+	}
+	if err := rt2.StartServer(ctx, ServerStartOpts{Host: "127.0.0.1", Port: &zero}); !errors.Is(err, errServerTransition) {
+		t.Errorf("start during shutdown: %v", err)
+	}
+	close(release)
+	if err := <-stopped; err != nil {
 		t.Fatalf("rt2.StopServer: %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); rt1.ServerStatus().Running && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	rt1.mu.Lock()
+	remainingFailures := rt1.lastLoadFailures
+	rt1.mu.Unlock()
+	if remainingFailures != 0 {
+		t.Errorf("exit watcher retained %d failures", remainingFailures)
 	}
 	if rt2.ServerStatus().Running {
 		t.Error("rt2 still reports running after StopServer")
