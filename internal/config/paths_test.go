@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultPathsXDGEnv(t *testing.T) {
@@ -197,5 +198,34 @@ func TestEnsureWithinRootSymlinkEscape(t *testing.T) {
 	// Lexical escape without any symlink is rejected too.
 	if _, err := EnsureWithinRoot(root, filepath.Join(root, "..", "outside")); err == nil {
 		t.Error("EnsureWithinRoot accepted a lexical escape")
+	}
+}
+
+func TestEnsureWithinRootConcurrentCreation(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	// Like macOS /var -> /private/var, the parent has two spellings.
+	// Another pull may create the root while we resolve a missing child.
+	for range 20 {
+		root := filepath.Join(link, "models")
+		child := filepath.Join(root, "org", "repo", "revision", "model")
+		done := make(chan error, 1)
+		go func() {
+			_, err := EnsureWithinRoot(root, child)
+			done <- err
+		}()
+		time.Sleep(25 * time.Microsecond)
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(root); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
