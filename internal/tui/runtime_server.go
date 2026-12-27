@@ -22,16 +22,52 @@ import (
 // Router server control.
 // ---------------------------------------------------------------------------
 
+var errServerTransition = errors.New("tui: the router server is already starting or stopping")
+
+func (r *RuntimeManager) beginServerTransitionLocked() {
+	r.serverGeneration++
+	r.serverTransition = make(chan struct{})
+}
+
+func (r *RuntimeManager) endServerTransition() {
+	r.mu.Lock()
+	close(r.serverTransition)
+	r.serverTransition = nil
+	r.mu.Unlock()
+}
+
+// Forget all session-specific state together, including metrics observed
+// by a previous detached child. The caller owns any remaining shutdown work.
+func (r *RuntimeManager) clearServerLocked() {
+	r.srv, r.rt, r.serverSup, r.ln = nil, nil, nil, nil
+	r.stopWorker = nil
+	r.serverRunning = false
+	r.serverAuthEnabled = false
+	r.serverAPIKey = ""
+	r.startedAt = time.Time{}
+	r.provisionedCount, r.catalogCount = 0, 0
+	r.detachedServer = nil
+	r.detachedMetrics = router.MetricsSnapshot{}
+	r.metricsUnavailable, r.clusterKnown = false, false
+	r.lastLoadFailures = 0
+}
+
 // StartServer validates the bind policy, builds the strict no-download
 // serve catalog, creates the router and starts the HTTP server. It never
 // logs or displays the API key.
 func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) error {
 	r.mu.Lock()
+	if r.serverTransition != nil {
+		r.mu.Unlock()
+		return errServerTransition
+	}
 	if r.serverRunning {
 		r.mu.Unlock()
 		return errors.New("tui: the router server is already running")
 	}
+	r.beginServerTransitionLocked()
 	r.mu.Unlock()
+	defer r.endServerTransition()
 
 	cfg := r.svc.GetConfig()
 	bindHost, bindPort := splitBind(cfg.Router.Bind)
@@ -191,22 +227,23 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 			routerCfg.Ledger = ledger
 		}
 	}
-	rt, err := router.NewRouter(routerCfg, catalog, sup)
-	if err != nil {
-		r.setLastError(err.Error())
-		return fmt.Errorf("tui: router: %w", err)
-	}
-
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		r.setLastError(err.Error())
 		return fmt.Errorf("tui: listen %s: %w", addr, err)
+	}
+	rt, err := router.NewRouter(routerCfg, catalog, sup)
+	if err != nil {
+		_ = ln.Close()
+		r.setLastError(err.Error())
+		return fmt.Errorf("tui: router: %w", err)
 	}
 
 	prov := plan.Provisioned
 	srv := &http.Server{Handler: rt.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	r.verifyPending(rt, sup, plan)
 	r.mu.Lock()
+	r.clearServerLocked()
 	r.rt = rt
 	r.serverSup = sup
 	r.srv = srv
@@ -242,27 +279,20 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		// under the lock (generation-checked, so a newer StartServer is
 		// never clobbered) — the UI must not show a phantom server.
 		r.mu.Lock()
-		deadRT := r.rt
-		var stopWorker func()
-		cleared := false
-		if r.srv == srv {
-			r.rt, r.serverSup, r.srv, r.ln = nil, nil, nil, nil
-			r.serverRunning = false
-			r.serverAuthEnabled = false
-			r.serverAPIKey = ""
-			stopWorker, r.stopWorker = r.stopWorker, nil
-			cleared = true
+		if r.srv != srv {
+			r.mu.Unlock()
+			return
 		}
+		stopWorker := r.stopWorker
+		r.clearServerLocked()
 		r.lastError = fmt.Sprintf("serve: %v", err)
 		r.mu.Unlock()
 		if stopWorker != nil {
 			stopWorker()
 		}
-		if cleared && deadRT != nil {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = deadRT.Close(closeCtx)
-			cancel()
-		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = rt.Close(closeCtx)
+		cancel()
 		r.emit(EventServer, fmt.Sprintf("server error: %v", err), "")
 	}()
 
@@ -346,23 +376,26 @@ func serveBodyLimits(maxBodyMB int) (perRequest, concurrent int64) {
 // (bounded timeout). Direct runs are untouched.
 func (r *RuntimeManager) StopServer(ctx context.Context) error {
 	r.mu.Lock()
+	if r.serverTransition != nil {
+		r.mu.Unlock()
+		return errServerTransition
+	}
 	if !r.serverRunning {
 		r.mu.Unlock()
 		return errors.New("tui: the router server is not running")
 	}
-	srv, rt := r.srv, r.rt
-	stopWorker := r.stopWorker
-	r.stopWorker = nil
+	r.beginServerTransitionLocked()
+	srv, rt, stopWorker := r.srv, r.rt, r.stopWorker
 	detached := r.detachedServer
-	r.srv, r.rt, r.serverSup, r.ln = nil, nil, nil, nil
-	r.detachedServer = nil
-	r.detachedMetrics = router.MetricsSnapshot{}
-	r.lastLoadFailures = 0
-	r.serverRunning = false
-	r.serverAuthEnabled = false
-	r.serverAPIKey = ""
+	r.clearServerLocked()
 	r.mu.Unlock()
+	defer r.endServerTransition()
 
+	if detached != nil {
+		if err := RemoveSession(r.svc.Paths(), detached.ID); err != nil {
+			r.svc.warn("remove stopping router session: %v", err)
+		}
+	}
 	if stopWorker != nil {
 		stopWorker()
 	}
@@ -472,6 +505,7 @@ func (r *RuntimeManager) ServerStatus() ServerStatus {
 		st.Address = r.detachedServer.Address
 		st.Metrics = r.detachedMetrics
 		st.MetricsUnavailable = r.metricsUnavailable
+		st.ClusterPending = !r.metricsUnavailable && !r.clusterKnown && st.Metrics.Cluster == nil
 	case r.ln != nil:
 		st.Address = r.ln.Addr().String()
 	}

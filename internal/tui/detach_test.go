@@ -292,6 +292,89 @@ func TestDetachedBackgroundPollSkipsTopologyAndDashboardCatchesUp(t *testing.T) 
 	}
 }
 
+func TestDetachedTopologyUnknownAfterSummaryRecovery(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var healthy atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !healthy.Load() {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(router.MetricsSnapshot{MaxLoaded: 2})
+	}))
+	defer server.Close()
+	m := newTestModel(t, TabDashboard)
+	rt := m.rt
+	rt.serverRunning = true
+	rt.detachedServer = &DetachedSession{ID: "live", PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+	rt.detachedMetrics.Cluster = &router.ClusterStatus{Role: "mesh"}
+	rt.RefreshDetached(t.Context())
+	if st := rt.ServerStatus(); !st.MetricsUnavailable || st.Metrics.Cluster != nil {
+		t.Fatalf("failed poll kept stale topology: %+v", st)
+	}
+	healthy.Store(true)
+	rt.refreshDetached(t.Context(), false)
+	m.server = rt.ServerStatus()
+	if m.server.MetricsUnavailable || m.server.Metrics.MaxLoaded != 2 {
+		t.Fatal("summary did not restore counters")
+	}
+	for _, view := range []string{m.dashboardClusterStatus(80, 3), m.viewCluster()} {
+		if !strings.Contains(view, "Loading cluster") || strings.Contains(view, "Standalone") || strings.Contains(view, "No cluster reported") {
+			t.Errorf("missing pending state after summary recovery: %s", view)
+		}
+	}
+	rt.RefreshDetached(t.Context())
+	m.server = rt.ServerStatus()
+	if !strings.Contains(m.dashboardClusterStatus(80, 3), "Standalone") || !strings.Contains(m.viewCluster(), "No cluster reported") {
+		t.Fatal("full poll did not confirm standalone router")
+	}
+}
+
+func TestDelayedReattachCannotUndoStartAndStop(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_ = json.NewEncoder(w).Encode(router.MetricsSnapshot{MaxLoaded: 1})
+	}))
+	defer server.Close()
+	svc, rt := newTestRuntime(t)
+	sess := DetachedSession{ID: "old", Kind: SessionKindServe, PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+	if err := UpsertSession(svc.Paths(), sess); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan ReattachSummary, 1)
+	go func() { done <- rt.Reattach(t.Context()) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("reattach did not probe the recorded session")
+	}
+	// The earlier poll is still reading metrics when a separate lifetime
+	// of a router begins and ends.
+	zero := 0
+	if err := rt.StartServer(t.Context(), ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	if err := rt.StopServer(t.Context()); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	if summary := <-done; summary.Server != nil || rt.ServerStatus().Running {
+		t.Fatal("a stale attach overwrote a newer stop")
+	}
+}
+
 func TestDetachedPollCannotUndoReload(t *testing.T) {
 	start, err := store.ReadProcStartTime(os.Getpid())
 	if err != nil {
@@ -475,6 +558,7 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	rt1 := NewRuntimeManager(svc)
+	rt1.lastLoadFailures = 7
 	ctx := context.Background()
 
 	zero := 0
@@ -487,6 +571,13 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 	}()
 
 	st1 := rt1.ServerStatus()
+	rt1.mu.Lock()
+	initialFailures := rt1.lastLoadFailures
+	rt1.lastLoadFailures = 5 // Simulate failures seen by the first TUI.
+	rt1.mu.Unlock()
+	if initialFailures != st1.Metrics.LoadFailuresTotal {
+		t.Errorf("startup retained %d failures from another session", initialFailures)
+	}
 	if !st1.Running || !st1.AuthEnabled {
 		t.Fatalf("st1 = %+v, want Running=true AuthEnabled=true", st1)
 	}
@@ -554,8 +645,33 @@ func TestDetachedServerLifecycleReattachReloadAndStop(t *testing.T) {
 
 	// Clean stop from the reattached manager terminates the server and
 	// clears tui-sessions.json.
-	if err := rt2.StopServer(ctx); err != nil {
+	stopping, release := make(chan struct{}), make(chan struct{})
+	rt2.stopWorker = func() { close(stopping); <-release }
+	stopped := make(chan error, 1)
+	go func() { stopped <- rt2.StopServer(ctx) }()
+	<-stopping
+	rt2.RefreshDetached(ctx)
+	if rt2.ServerStatus().Running || rt2.Reattach(ctx).Server != nil {
+		t.Error("dashboard reattached a stopping server")
+	}
+	if sessions, err := ReconcileSessions(paths); err != nil || len(sessions) != 0 {
+		t.Errorf("stopping server still discoverable: %+v, %v", sessions, err)
+	}
+	if err := rt2.StartServer(ctx, ServerStartOpts{Host: "127.0.0.1", Port: &zero}); !errors.Is(err, errServerTransition) {
+		t.Errorf("start during shutdown: %v", err)
+	}
+	close(release)
+	if err := <-stopped; err != nil {
 		t.Fatalf("rt2.StopServer: %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); rt1.ServerStatus().Running && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	rt1.mu.Lock()
+	remainingFailures := rt1.lastLoadFailures
+	rt1.mu.Unlock()
+	if remainingFailures != 0 {
+		t.Errorf("exit watcher retained %d failures", remainingFailures)
 	}
 	if rt2.ServerStatus().Running {
 		t.Error("rt2 still reports running after StopServer")

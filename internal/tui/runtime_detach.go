@@ -63,6 +63,12 @@ func (s ReattachSummary) Summary() string {
 // live detached `serve` and `run` sessions (PID + process start time
 // verified). It never blocks on slow probes.
 func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
+	// Read the generation before reading the session file. A slow metrics
+	// request can span both a start and a stop, leaving serverRunning false.
+	r.mu.Lock()
+	generation := r.serverGeneration
+	canAttach := !r.serverRunning && r.serverTransition == nil
+	r.mu.Unlock()
 	sessions, err := ReconcileSessions(r.svc.Paths())
 	if err != nil {
 		r.svc.warn("reconcile tui sessions: %v", err)
@@ -73,6 +79,9 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 		sess := s
 		switch sess.Kind {
 		case SessionKindServe:
+			if !canAttach {
+				continue
+			}
 			startedAt, _ := time.Parse(time.RFC3339, sess.StartedAt)
 			if startedAt.IsZero() {
 				startedAt = time.Now()
@@ -80,29 +89,17 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 			// Ambient key (memory-only) enables authenticated /metrics and
 			// /v1/models probes; never logged or persisted.
 			key := r.svc.Secrets().RouterAPIKey
-			var metrics router.MetricsSnapshot
-			prov, total := 0, 0
-			if snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key); ok {
-				metrics = snap
-				prov = snap.CatalogModelsProvisioned
-				total = snap.CatalogModelsTotal
+			metrics, _ := fetchMetricsSnapshot(ctx, sess.Address, key)
+			if ctx.Err() != nil || !isSessionAlive(sess) {
+				continue
 			}
 			r.mu.Lock()
-			if !r.serverRunning {
-				r.detachedServer = &sess
-				r.serverRunning = true
-				r.serverAuthEnabled = sess.AuthEnabled
-				r.serverAPIKey = key
-				r.startedAt = startedAt
-				r.lastError = ""
-				r.detachedMetrics = metrics
-				r.metricsUnavailable = metrics.MaxLoaded == 0
-				r.lastLoadFailures = metrics.LoadFailuresTotal
-				r.provisionedCount = prov
-				r.catalogCount = total
+			if !r.serverRunning && r.serverTransition == nil && generation == r.serverGeneration {
+				r.attachServerLocked(sess, key, startedAt, metrics)
 				summary.Server = &sess
 			}
 			r.mu.Unlock()
+			canAttach = false
 			if summary.Server != nil {
 				r.emit(EventServer, fmt.Sprintf("reattached to router server · Bind: %s (pid %d)", sess.Address, sess.PID), "")
 			}
@@ -123,6 +120,24 @@ func (r *RuntimeManager) Reattach(ctx context.Context) ReattachSummary {
 	return summary
 }
 
+// A new process starts its own counters, regardless of how the preceding
+// session ended or whether this TUI started it.
+func (r *RuntimeManager) attachServerLocked(sess DetachedSession, key string, startedAt time.Time, metrics router.MetricsSnapshot) {
+	r.serverGeneration++
+	r.detachedServer = &sess
+	r.serverRunning = true
+	r.serverAuthEnabled = sess.AuthEnabled
+	r.serverAPIKey = key
+	r.startedAt = startedAt
+	r.lastError = ""
+	r.detachedMetrics = metrics
+	r.metricsUnavailable = metrics.MaxLoaded == 0
+	r.clusterKnown = !r.metricsUnavailable
+	r.lastLoadFailures = metrics.LoadFailuresTotal
+	r.provisionedCount = metrics.CatalogModelsProvisioned
+	r.catalogCount = metrics.CatalogModelsTotal
+}
+
 // A delayed poll can finish after a confirmed SIGHUP. Within a single
 // successful catalog generation, pending verifications can only finish.
 func olderCatalogMetrics(next, current router.MetricsSnapshot) bool {
@@ -141,6 +156,8 @@ func (r *RuntimeManager) acceptDetachedMetricsLocked(snap router.MetricsSnapshot
 		// Reload counters and background polls omit topology. Only a
 		// full dashboard poll can replace the last reported cluster.
 		snap.Cluster = r.detachedMetrics.Cluster
+	} else {
+		r.clusterKnown = true
 	}
 	r.detachedMetrics = snap
 	r.metricsUnavailable = false
@@ -159,7 +176,7 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 func (r *RuntimeManager) refreshDetached(ctx context.Context, includeCluster bool) {
 	r.mu.Lock()
 	var srvCopy *DetachedSession
-	serverRunning := r.serverRunning
+	canAttach := !r.serverRunning && r.serverTransition == nil
 	before := r.detachedMetrics
 	if r.detachedServer != nil {
 		cp := *r.detachedServer
@@ -172,7 +189,7 @@ func (r *RuntimeManager) refreshDetached(ctx context.Context, includeCluster boo
 	}
 	r.mu.Unlock()
 
-	if srvCopy == nil && !serverRunning {
+	if srvCopy == nil && canAttach {
 		// Pick up an externally started `llmmgr serve` (e.g. launched from
 		// another terminal after the TUI was already open).
 		r.Reattach(ctx)
@@ -183,12 +200,7 @@ func (r *RuntimeManager) refreshDetached(ctx context.Context, includeCluster boo
 			r.mu.Lock()
 			cleared := false
 			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID {
-				r.detachedServer = nil
-				r.serverRunning = false
-				r.serverAuthEnabled = false
-				r.serverAPIKey = ""
-				r.detachedMetrics = router.MetricsSnapshot{}
-				r.lastLoadFailures = 0
+				r.clearServerLocked()
 				cleared = true
 			}
 			r.mu.Unlock()
@@ -212,13 +224,18 @@ func (r *RuntimeManager) refreshDetached(ctx context.Context, includeCluster boo
 				if detail != "" {
 					msg = fmt.Sprintf("engine startup failed (%d total): %s — press 8 for Logs", newFailureCount, detail)
 				}
-				r.setLastError(msg)
-				r.emitErr(EventServer, msg, "")
+				r.mu.Lock()
+				if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID && r.lastLoadFailures == newFailureCount {
+					r.lastError = msg
+					r.emitErr(EventServer, msg, "")
+				}
+				r.mu.Unlock()
 			}
 		} else {
 			r.mu.Lock()
 			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID && !olderCatalogMetrics(before, r.detachedMetrics) {
 				r.metricsUnavailable = true
+				r.clusterKnown = false
 				r.detachedMetrics.Cluster = nil
 			}
 			r.mu.Unlock()
@@ -246,7 +263,7 @@ func (r *RuntimeManager) CanDetach() bool {
 	defer r.mu.Unlock()
 	hasDetached := r.detachedServer != nil || len(r.detachedRuns) > 0
 	hasInProcess := r.srv != nil || len(r.runs) > 0
-	return hasDetached && !hasInProcess
+	return hasDetached && !hasInProcess && r.serverTransition == nil
 }
 
 // ActiveSummary returns a concise human-readable description of the active
@@ -404,25 +421,9 @@ func (r *RuntimeManager) startDetachedServer(
 		r.svc.warn("record detached serve session: %v", err)
 	}
 
-	var metrics router.MetricsSnapshot
-	prov, total := 0, 0
-	if snap, ok := fetchMetricsSnapshot(ctx, boundAddr, key); ok {
-		metrics = snap
-		prov = snap.CatalogModelsProvisioned
-		total = snap.CatalogModelsTotal
-	}
-
+	metrics, _ := fetchMetricsSnapshot(ctx, boundAddr, key)
 	r.mu.Lock()
-	r.detachedServer = &sess
-	r.serverRunning = true
-	r.serverAuthEnabled = key != ""
-	r.serverAPIKey = key
-	r.startedAt = time.Now()
-	r.lastError = ""
-	r.detachedMetrics = metrics
-	r.metricsUnavailable = metrics.MaxLoaded == 0
-	r.provisionedCount = prov
-	r.catalogCount = total
+	r.attachServerLocked(sess, key, time.Now(), metrics)
 	r.mu.Unlock()
 
 	// Watch the child we spawned so an unexpected exit clears UI state right
@@ -433,11 +434,7 @@ func (r *RuntimeManager) startDetachedServer(
 		r.mu.Lock()
 		cleared := false
 		if r.detachedServer != nil && r.detachedServer.ID == sess.ID {
-			r.detachedServer = nil
-			r.serverRunning = false
-			r.serverAuthEnabled = false
-			r.serverAPIKey = ""
-			r.detachedMetrics = router.MetricsSnapshot{}
+			r.clearServerLocked()
 			if werr != nil {
 				r.lastError = fmt.Sprintf("serve exited: %v", werr)
 			}
@@ -456,7 +453,7 @@ func (r *RuntimeManager) startDetachedServer(
 
 	counts := "metrics unavailable"
 	if metrics.MaxLoaded != 0 {
-		counts = fmt.Sprintf("%d local catalog model(s), %d provisioned", total, prov)
+		counts = fmt.Sprintf("%d local catalog model(s), %d provisioned", metrics.CatalogModelsTotal, metrics.CatalogModelsProvisioned)
 	}
 	r.emit(EventServer, fmt.Sprintf("server started · Bind: %s (pid %d; %s)", boundAddr, pid, counts), "")
 	return nil
@@ -531,10 +528,18 @@ func parseServeBoundAddr(logText string) string {
 }
 
 func (r *RuntimeManager) stopDetachedServer(ctx context.Context, sess DetachedSession) error {
-	err := stopVerifiedProcess(ctx, sess)
-	_ = RemoveSession(r.svc.Paths(), sess.ID)
+	if err := stopVerifiedProcess(ctx, sess); err != nil {
+		// A live child must still be discoverable if signalling failed.
+		if isSessionAlive(sess) {
+			if restoreErr := UpsertSession(r.svc.Paths(), sess); restoreErr != nil {
+				r.svc.warn("restore router session after failed stop: %v", restoreErr)
+			}
+		}
+		r.setLastError(err.Error())
+		return err
+	}
 	r.emit(EventServer, fmt.Sprintf("server stopped (pid %d)", sess.PID), "")
-	return err
+	return nil
 }
 
 // The signal was delivered, but a poll may be the first to observe its
@@ -896,11 +901,7 @@ func waitDetachedRunReady(ctx context.Context, logPath string, startupTimeout ti
 
 func (r *RuntimeManager) registryOverrideArgs() []string {
 	var args []string
-	r.svc.mu.RLock()
-	regURL := strings.TrimSpace(r.svc.cfg.RegistryURL)
-	ch := strings.TrimSpace(r.svc.cfg.Channel)
-	pks := append([]string(nil), r.svc.cfg.Pubkeys...)
-	r.svc.mu.RUnlock()
+	regURL, ch, pks := r.svc.registryOverrides()
 	if regURL != "" {
 		args = append(args, "--registry-url", regURL)
 	}
@@ -1149,5 +1150,8 @@ func fetchDetachedMetrics(ctx context.Context, addr, apiKey string, includeClust
 		fetch = internalapp.RouterMetrics
 	}
 	snap, err := fetch(ctx, addr, apiKey)
-	return snap, err == nil
+	if err != nil {
+		return router.MetricsSnapshot{}, false
+	}
+	return snap, true
 }

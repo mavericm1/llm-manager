@@ -13,6 +13,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -66,6 +67,57 @@ func TestRouterStartupDeadline(t *testing.T) {
 				t.Fatalf("supervisor readiness deadline = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestServerStartReservesLifecycleThroughBindFailure(t *testing.T) {
+	svc, rt := newTestRuntime(t)
+	t.Setenv("PATH", t.TempDir())
+	// Hold startup in a multi-model hardware probe while the port belongs
+	// to another process. A competing start must not take over the runtime.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	svc.prober = &hwdetect.Prober{Clock: func() time.Time {
+		once.Do(func() { close(entered); <-release })
+		return time.Now()
+	}}
+	port := ln.Addr().(*net.TCPAddr).Port
+	opts := ServerStartOpts{Host: "127.0.0.1", Port: &port, MaxLoaded: 2}
+	done := make(chan error, 1)
+	go func() { done <- rt.StartServer(t.Context(), opts) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("startup never reached the probe")
+	}
+	if !rt.HasActiveRuntime() || rt.CanDetach() {
+		t.Error("quit would abandon a startup")
+	}
+	zero := 0
+	if err := rt.StartServer(t.Context(), ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != errServerTransition {
+		t.Errorf("overlapping start: %v", err)
+	}
+	if err := rt.StopServer(t.Context()); err != errServerTransition {
+		t.Errorf("overlapping stop: %v", err)
+	}
+	close(release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "listen") || rt.HasActiveRuntime() {
+		t.Fatalf("failed bind did not release the runtime: %v", err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.StartServer(t.Context(), opts); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := rt.StopServer(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -127,6 +127,9 @@ func (m *Model) viewCluster() string {
 		if m.server.Running {
 			msg = "No cluster reported. Save a master, worker or mesh role and restart the router."
 		}
+		if m.server.ClusterPending {
+			msg = "Loading cluster status…"
+		}
 		if m.server.MetricsUnavailable {
 			msg = "Metrics unavailable. Check the local router and its API key."
 		}
@@ -173,6 +176,8 @@ func (m *Model) dashboardClusterStatus(width, height int) string {
 		return mutedStyle.Render("Router stopped · C configure")
 	case m.server.MetricsUnavailable:
 		return errStyle.Render("Metrics unavailable")
+	case m.server.ClusterPending:
+		return mutedStyle.Render("Loading cluster status…")
 	case c == nil:
 		return mutedStyle.Render("Standalone · C configure")
 	}
