@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -89,13 +90,33 @@ func (m *Manager) lockSetOwner(ctx context.Context, digest, proposed string) (*s
 // file is <locksDir>/model-<sha256(key)>.lock; the key is hashed so any
 // safe or long identity maps to a fixed-size, filename-safe lock name.
 func acquireModelLock(ctx context.Context, locksDir, key string) (*ModelLock, error) {
-	sum := sha256.Sum256([]byte(key))
-	path := filepath.Join(locksDir, "model-"+hex.EncodeToString(sum[:])+".lock")
+	path := modelLockPath(locksDir, key)
 	f, err := store.AcquireFileLock(ctx, path, true)
 	if err != nil {
 		return nil, err
 	}
 	return &ModelLock{path: path, file: f}, nil
+}
+
+func modelLockPath(locksDir, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(locksDir, "model-"+hex.EncodeToString(sum[:])+".lock")
+}
+
+// tryModelLock never waits while a verification batch holds other targets.
+// On any failure the caller publishes the batch and retries through the
+// regular context-aware lock path, which also handles missing directories.
+func tryModelLock(locksDir, key string) *ModelLock {
+	path := modelLockPath(locksDir, key)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return nil
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil
+	}
+	return &ModelLock{path: path, file: f}
 }
 
 // Path returns the lock file path.

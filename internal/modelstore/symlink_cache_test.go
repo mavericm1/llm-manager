@@ -2,16 +2,65 @@ package modelstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/fileidentity"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+// Model a sharded entry in a larger catalog without allocating model bytes.
+func BenchmarkResolveCachedShards(b *testing.B) {
+	paths := config.PathsFromRoot(b.TempDir())
+	ms := NewManager(paths, store.NewManager(paths), nil, nil)
+	set := store.ModelSet{Origin: store.OriginImportSymlink, BaseDir: "models"}
+	doc := symlinkVerifyCacheDoc{Schema: symlinkVerifyCacheSchema, Entries: make(map[string]symlinkVerifyEntry)}
+	dir := b.TempDir()
+	for i := range 256 {
+		name := fmt.Sprintf("shard-%04d.gguf", i)
+		target := filepath.Join(dir, name)
+		digest := strings.Repeat("a", 64)
+		entry := symlinkVerifyEntry{Target: target, Size: symlinkVerifyCacheThreshold, SHA256: digest}
+		if i < 16 {
+			if err := os.WriteFile(target, nil, 0600); err != nil {
+				b.Fatal(err)
+			}
+			if err := os.Truncate(target, entry.Size); err != nil {
+				b.Fatal(err)
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				b.Fatal(err)
+			}
+			var ok bool
+			if entry, ok = symlinkCacheEntryFor(target, info, digest); !ok {
+				b.Skip("file identity unavailable")
+			}
+			set.Members = append(set.Members, store.FileMember{
+				Role: "model", RelativePath: name, SymlinkTarget: target, Size: entry.Size, SHA256: digest,
+			})
+		}
+		doc.Entries[target] = entry
+	}
+	if err := saveSymlinkCache(ms.symlinkCachePath(), doc); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ms.ResolveCachedMembers(b.Context(), set); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 // bigSyntheticGGUF builds a synthetic GGUF padded to exactly
 // symlinkVerifyCacheThreshold bytes (16 MiB) so symlink cache rules apply.
@@ -505,5 +554,150 @@ func TestColdChecksShareOneVerification(t *testing.T) {
 	}
 	if _, err := other.ResolveCachedMembers(ctx, set); !errors.Is(err, ErrVerificationPending) {
 		t.Fatalf("cached a failed verification: %v", err)
+	}
+}
+
+func linkedShards(t *testing.T) (*Manager, store.ModelSet) {
+	t.Helper()
+	m, _ := newTestManager(t, "", nil)
+	dir, data := realTempDir(t), bigSyntheticGGUF(t)
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	set := store.ModelSet{Origin: store.OriginImportSymlink, BaseDir: "models"}
+	for _, name := range []string{"a.gguf", "b.gguf"} {
+		path := filepath.Join(dir, name)
+		writeFile(t, path, data)
+		set.Members = append(set.Members, store.FileMember{
+			Role: "model", RelativePath: name, SymlinkTarget: path, Size: int64(len(data)), SHA256: digest,
+		})
+	}
+	return m, set
+}
+
+func TestVerificationPublishesShardsTogether(t *testing.T) {
+	m, set := linkedShards(t)
+	path := m.symlinkCachePath()
+	var started, completed int
+	m.OnVerification = func(_ string, total int64) func(int64) {
+		started++
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("published cache before completing set: %v", err)
+		}
+		return func(done int64) {
+			if done == total {
+				completed++
+				if got := len(readVerifyCache(t, path).Entries); got != len(set.Members) {
+					t.Fatalf("saw only %d verified entries at completion", got)
+				}
+			}
+		}
+	}
+	if cold, err := m.WarmVerificationCache(t.Context(), set); err != nil || !cold {
+		t.Fatalf("first warm: cold=%v, err=%v", cold, err)
+	}
+	if started != 2 || completed != 2 {
+		t.Fatalf("started=%d, completed=%d", started, completed)
+	}
+	if cold, err := m.WarmVerificationCache(t.Context(), set); err != nil || cold {
+		t.Fatalf("reused cache: cold=%v, err=%v", cold, err)
+	}
+	if _, err := m.ResolveMembers(t.Context(), set); err != nil {
+		t.Fatal(err)
+	}
+	// Even a valid replacement from a different writer must be visible
+	// to a manager with an already populated in-memory snapshot.
+	doc := readVerifyCache(t, path)
+	delete(doc.Entries, set.Members[1].SymlinkTarget)
+	if err := saveSymlinkCache(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ResolveCachedMembers(t.Context(), set); !errors.Is(err, ErrVerificationPending) {
+		t.Fatalf("stale snapshot after external replacement: %v", err)
+	}
+}
+
+func TestVerificationBatchesWithOppositeTargetOrder(t *testing.T) {
+	m, set := linkedShards(t)
+	other := NewManager(m.paths, m.stores, nil, nil)
+	reverse := set
+	reverse.Members = []store.FileMember{set.Members[1], set.Members[0]}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var hashes atomic.Int32
+	bothStarted := make(chan struct{})
+	m.OnVerification = func(string, int64) func(int64) {
+		// Each reader owns its first target before either can move on.
+		if hashes.Add(1) == 2 {
+			close(bothStarted)
+		}
+		select {
+		case <-bothStarted:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	other.OnVerification = m.OnVerification
+	results := make(chan error, 2)
+	go func() {
+		_, err := m.ResolveMembers(ctx, set)
+		results <- err
+	}()
+	go func() {
+		_, err := other.WarmVerificationCache(ctx, reverse)
+		results <- err
+	}()
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if hashes.Load() != 2 {
+		t.Errorf("hashed %d files, want one check per target", hashes.Load())
+	}
+	if _, err := m.ResolveCachedMembers(t.Context(), set); err != nil {
+		t.Fatalf("lost an update: %v", err)
+	}
+}
+
+func TestVerificationRetainsCompletedShardsOnFailure(t *testing.T) {
+	m, set := linkedShards(t)
+	set.Members[1].SHA256 = strings.Repeat("0", 64)
+	if _, err := m.ResolveMembers(t.Context(), set); !errors.Is(err, ErrSymlinkTargetChanged) {
+		t.Fatalf("invalid second member accepted: %v", err)
+	}
+	doc := readVerifyCache(t, m.symlinkCachePath())
+	if len(doc.Entries) != 1 || doc.Entries[set.Members[0].SymlinkTarget].SHA256 != set.Members[0].SHA256 {
+		t.Fatalf("expected only the verified first member: %v", doc.Entries)
+	}
+}
+
+func TestCancelPartialVerificationBatch(t *testing.T) {
+	m, set := linkedShards(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := 0
+	m.OnCacheWarning = func(reason string) { t.Errorf("spurious warning: %s", reason) }
+	m.OnVerification = func(_ string, total int64) func(int64) {
+		started++
+		if started == 2 {
+			cancel()
+		}
+		return func(done int64) {
+			if done == total {
+				t.Error("reported completion of a canceled batch")
+			}
+		}
+	}
+	if _, err := m.WarmVerificationCache(ctx, set); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled warm returned %v", err)
+	}
+	if _, err := os.Stat(m.symlinkCachePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled batch published cache: %v", err)
+	}
+	// A retry must be able to acquire both target locks.
+	retry, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	m.OnVerification = nil
+	if _, err := m.ResolveMembers(retry, set); err != nil {
+		t.Fatal(err)
 	}
 }

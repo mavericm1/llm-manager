@@ -100,6 +100,7 @@ type Manager struct {
 	resolver      *aliases.Resolver
 	download      *download.Client
 	maxConcurrent int
+	verification  symlinkCacheView
 
 	// OnVerification starts a large imported-file check. The optional
 	// callback receives byte counts for this file, starting at zero.

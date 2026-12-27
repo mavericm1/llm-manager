@@ -462,13 +462,18 @@ func (m *Manager) resolveMembers(ctx context.Context, set store.ModelSet, cacheO
 		}
 	}
 	out := make([]adapters.ResolvedMember, 0, len(set.Members))
+	batch := verificationBatch{manager: m}
+	defer batch.flush(ctx) // retain successful checks if a later file fails
 	for _, mem := range set.Members {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		adapterRole, ok := mapStoreRole(mem.Role, modelCount)
 		if !ok {
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q has role %q, want model|mmproj|config|tokenizer",
 				set.SetDigest, mem.RelativePath, mem.Role)
 		}
-		absPath, rerr := m.resolveMemberPath(ctx, set, mem, absBase, cacheOnly)
+		absPath, rerr := batch.resolveMemberPath(ctx, set, mem, absBase, cacheOnly)
 		if rerr != nil {
 			return nil, fmt.Errorf("modelstore: resolve members of set %q: member %q: %w", set.SetDigest, mem.RelativePath, rerr)
 		}
@@ -479,6 +484,10 @@ func (m *Manager) resolveMembers(ctx context.Context, set store.ModelSet, cacheO
 			Size:         mem.Size,
 			SHA256:       mem.SHA256,
 		})
+	}
+	batch.flush(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -509,9 +518,9 @@ func mapStoreRole(storeRole string, modelCount int) (string, bool) {
 
 // resolveMemberPath resolves and validates one member to its absolute path,
 // revalidating import-symlink targets before use.
-func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem store.FileMember, absBase string, cacheOnly bool) (string, error) {
+func (b *verificationBatch) resolveMemberPath(ctx context.Context, set store.ModelSet, mem store.FileMember, absBase string, cacheOnly bool) (string, error) {
 	if set.Origin == store.OriginImportSymlink && mem.SymlinkTarget != "" {
-		return m.validateSymlinkTarget(ctx, mem, cacheOnly)
+		return b.validateSymlinkTarget(ctx, mem, cacheOnly)
 	}
 	abs, fi, err := statManagedFile(absBase, mem.RelativePath)
 	if err != nil {
@@ -546,7 +555,8 @@ func (m *Manager) resolveMemberPath(ctx context.Context, set store.ModelSet, mem
 // mismatch runs the full byte-for-byte SHA-256 re-hash; a matching re-hash
 // refreshes the cache entry, a mutated target fails with
 // ErrSymlinkTargetChanged.
-func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMember, cacheOnly bool) (string, error) {
+func (b *verificationBatch) validateSymlinkTarget(ctx context.Context, mem store.FileMember, cacheOnly bool) (string, error) {
+	m := b.manager
 	target := mem.SymlinkTarget
 	reason, err := m.checkSymlinkTarget(mem)
 	if err != nil {
@@ -555,20 +565,22 @@ func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMembe
 	if reason == "" {
 		return target, nil
 	}
+	var lock *ModelLock
 	if mem.Size >= symlinkVerifyCacheThreshold {
+		b.cold = true
 		if cacheOnly {
 			return "", ErrVerificationPending
 		}
 		// A TUI and its detached server may encounter the same cold file.
 		// Wait only on this target, then re-stat it before trusting a hit.
-		lock, err := acquireModelLock(ctx, m.paths.LocksDir(), "verify:"+target)
+		lock, err = b.lockTarget(ctx, mem)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 			m.warnCache("verification lock unavailable, checking independently")
 		} else {
-			defer lock.Unlock()
+			defer func() { lock.Unlock() }()
 			reason, err = m.checkSymlinkTarget(mem)
 			if err != nil {
 				return "", err
@@ -577,6 +589,8 @@ func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMembe
 				return target, nil
 			}
 		}
+	} else {
+		b.flush(ctx)
 	}
 	var tick func(int64)
 	if m.OnVerification != nil && mem.Size >= symlinkVerifyCacheThreshold {
@@ -605,13 +619,13 @@ func (m *Manager) validateSymlinkTarget(ctx context.Context, mem store.FileMembe
 	// Verified: refresh the disposable cache for large targets so the next
 	// validation skips the re-read.
 	if entry, ok := symlinkCacheEntryFor(target, fi, sha); ok {
-		_, writeErr := m.updateSymlinkCache(ctx, entry)
-		if err := ctx.Err(); err != nil {
-			return "", err
+		b.pending = append(b.pending, verifiedTarget{entry, lock, tick})
+		lock = nil // the batch now owns the target lock through publication
+		b.bytes += entry.Size
+		if b.bytes >= maxVerificationBatchBytes {
+			b.flush(ctx)
 		}
-		if writeErr != nil {
-			m.warnCache(cacheWriteFailed)
-		}
+		return target, ctx.Err()
 	}
 	if tick != nil {
 		tick(mem.Size)
