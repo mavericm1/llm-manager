@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.4
+
+- Fixed installation of Seppia v0.8.6 CUDA 12 in the TUI and CLI. The installer now allows up to 3 GiB of unpacked files for upstream Seppia CUDA packages while keeping the existing archive and per-file limits.
+- Seppia CUDA 13.4 now tracks CUDA 12.8 in automatic updates. Both variants ship at v0.8.6 with v0.8.5 retained. Select `seppia/prebuilt-cuda13` to follow new releases. Existing v0.8.3 installations keep their versioned name.
+
 ## v0.6.3
 
 - The router and TUI check linked weights in the background. Verified models remain available while other IDs show `verifying`. A matching cluster replica (master or mesh) can serve those IDs. Otherwise clients receive HTTP 503 with `Retry-After: 5` until verification finishes.
