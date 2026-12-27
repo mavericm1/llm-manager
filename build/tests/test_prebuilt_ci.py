@@ -22,11 +22,21 @@ PR = {
 
 # Never execute a real GitHub request, even when running inside Actions.
 FAKE_GH = """
+exec 3>&2
+sleep() { echo "sleep $*" >&2; }
 gh() {
-    echo "$*" >&2
+    echo "$*" >&3
     case "$3" in
         GET) echo "$PRS" ;;
-        PUT) echo "$RESPONSE" ;;
+        PUT)
+            if (( pending > 0 )); then
+                pending=$((pending - 1))
+                echo 'gh: Repository rule violations found' >&2
+                echo 'Required status check "flake check + lint + tests + release smoke" is in progress.' >&2
+                echo ' (HTTP 405)' >&2
+                return 1
+            fi
+            echo "$RESPONSE" ;;
         *) return 1 ;;
     esac
 }
@@ -34,12 +44,13 @@ gh() {
 
 
 class PrebuiltCI(unittest.TestCase):
-    def run_merge(self, prs, merged=True):
+    def run_merge(self, prs, merged=True, pending=0):
         return subprocess.run(
             ["bash", "-ec", FAKE_GH + SCRIPT],
             env={
                 "PATH": os.environ["PATH"],
                 "PRS": json.dumps(prs),
+                "pending": str(pending),
                 "RESPONSE": json.dumps({"merged": merged}),
                 "BASE": "main",
                 "GITHUB_REPOSITORY": "owner/project",
@@ -80,7 +91,17 @@ class PrebuiltCI(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("PUT", result.stderr)
 
+    def test_pending_required_check_retries_same_head(self):
+        result = self.run_merge([PR], pending=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count(f"PUT repos/owner/project/pulls/123/merge -f sha={SHA}"), 2)
+
+    def test_pending_check_timeout_blocks_release(self):
+        result = self.run_merge([PR], pending=100)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(result.stderr.count("PUT"), 100)
+
     def test_rejected_merge_blocks_release(self):
         result = self.run_merge([PR], merged=False)
-        self.assertIn("PUT", result.stderr)
+        self.assertEqual(result.stderr.count("PUT"), 1)
         self.assertNotEqual(result.returncode, 0)

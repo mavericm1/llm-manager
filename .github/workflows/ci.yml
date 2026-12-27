@@ -215,8 +215,23 @@ jobs:
               .head.repo.full_name == env.GITHUB_REPOSITORY and
               .head.sha == env.GITHUB_SHA and .draft == false)) |
               select(length == 1) | .[0].number')
-          gh api --method PUT "$pulls/$number/merge" -f sha="$GITHUB_SHA" \
-            -f merge_method=merge | jq -e '.merged == true'
+          # The PR run can still be finishing when dispatch CI passes.
+          # Retry only this temporary refusal, always pinning the tested SHA.
+          response=$(mktemp)
+          errors=$(mktemp)
+          trap 'rm -f "$response" "$errors"' EXIT
+          for attempt in {1..21}; do
+            if gh api --method PUT "$pulls/$number/merge" -f sha="$GITHUB_SHA" \
+                -f merge_method=merge >"$response" 2>"$errors"; then
+              jq -e '.merged == true' "$response"
+              break
+            fi
+            cat "$errors" >&2
+            if (( attempt == 21 )) || ! grep -q 'Required status check .* is in progress' "$errors"; then
+              exit 1
+            fi
+            sleep 15
+          done
 
   # A merge with GITHUB_TOKEN does not trigger pull_request.closed.
   publish-prebuilt:
