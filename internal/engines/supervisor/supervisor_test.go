@@ -856,3 +856,49 @@ func equalStates(a, b []adapters.InstanceState) bool {
 	}
 	return true
 }
+
+func TestHandleStopWaitsForReapDoneOnTerminalState(t *testing.T) {
+	for _, state := range []adapters.InstanceState{adapters.StateStopped, adapters.StateCrashed} {
+		t.Run(string(state), func(t *testing.T) {
+			h := &Handle{
+				instanceID: "inst-finalizing",
+				state:      state,
+				reapDone:   make(chan struct{}),
+			}
+			// Stop must wait for finalize() to finish lease/log cleanup instead
+			// of returning early while reapDone is still open.
+			shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			defer cancel()
+			if err := h.Stop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Stop with open reapDone = %v, want context.DeadlineExceeded", err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				done <- h.Stop(context.Background())
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("Stop returned early before reapDone closed: %v", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+
+			close(h.reapDone)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Stop after reapDone closed = %v, want nil", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Stop did not return after reapDone closed")
+			}
+
+			// Once finalized, Stop remains idempotent even with a canceled context.
+			canceledCtx, cancelNow := context.WithCancel(context.Background())
+			cancelNow()
+			if err := h.Stop(canceledCtx); err != nil {
+				t.Fatalf("idempotent Stop after reapDone = %v, want nil", err)
+			}
+		})
+	}
+}

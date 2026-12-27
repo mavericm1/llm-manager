@@ -542,10 +542,10 @@ func (in *Installer) stageAndVerify(ctx context.Context, artifact store.Registry
 		_ = os.RemoveAll(staged)
 		return "", "", fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err)
 	}
-	execPath := filepath.Join(extractRoot, filepath.FromSlash(artifact.ExecutablePath))
-	if err := os.Chmod(execPath, 0o755); err != nil {
+	execPath, err := ensureRegularExecutable(extractRoot, artifact.ExecutablePath)
+	if err != nil {
 		_ = os.RemoveAll(staged)
-		return "", "", fmt.Errorf("installer: chmod %s: %w", execPath, err)
+		return "", "", err
 	}
 	got, err := hashFileSHA256(execPath)
 	if err != nil {
@@ -658,6 +658,11 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 		}
 		entries = inner
 		base = wrapper
+		if limits.AllowInRootSymlinks {
+			if verr := verifyExtractedSymlinks(base); verr != nil {
+				return fmt.Errorf("installer: companion %d (%s) after flattening: %w", index, comp.SHA256, verr)
+			}
+		}
 	}
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return fmt.Errorf("installer: create companion destination %s: %w", destDir, err)
@@ -672,6 +677,11 @@ func (in *Installer) extractCompanion(ctx context.Context, staged, execPath stri
 		}
 	}
 	_ = os.RemoveAll(tmp)
+	if limits.AllowInRootSymlinks {
+		if verr := verifyExtractedSymlinks(staged); verr != nil {
+			return fmt.Errorf("installer: companion %d (%s) symlink verification: %w", index, comp.SHA256, verr)
+		}
+	}
 	return nil
 }
 

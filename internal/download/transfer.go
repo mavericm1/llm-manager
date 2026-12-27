@@ -281,13 +281,27 @@ func (c *Client) Download(ctx context.Context, req Request) (Result, error) {
 	}
 
 	// A stop during verification leaves a complete, identity-matched file.
-	// Recheck every byte locally before making any HTTP request.
+	// Recheck every byte locally before making any HTTP request. If the
+	// recovered .partial fails integrity checks or hits a transient local I/O
+	// error, discard it and fall through to download cleanly from byte 0
+	// rather than failing without trying any mirror.
 	if offset > 0 && offset == req.ExpectedSize {
 		res, out, err := verifyAndPromote(ctx, ts, req.URLs[0])
-		if out == outcomeRetry {
-			return Result{}, ts.lastErr
+		switch {
+		case out == outcomeDone:
+			return res, nil
+		case out == outcomeRetry || errors.Is(err, ErrDigestMismatch) || errors.Is(err, ErrSizeMismatch):
+			ts.discard()
+			ts.offset, ts.resumedFrom = 0, 0
+			if serr := CheckDiskSpace(partialPath, req.ExpectedSize+overhead); serr != nil {
+				return Result{}, serr
+			}
+			if rerr := recordIdentity(); rerr != nil {
+				return Result{}, rerr
+			}
+		default:
+			return res, err
 		}
-		return res, err
 	}
 
 	for mi := 0; mi < len(req.URLs); mi++ {

@@ -1191,3 +1191,102 @@ func TestDownloadDigestMismatchDoesNotFallThroughToMirror(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadCorruptCompletedPartialRedownloads(t *testing.T) {
+	content := testPayload(t)
+	corrupt := append([]byte(nil), content...)
+	corrupt[0] ^= 0xff
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Range") != "" {
+			t.Errorf("unexpected Range header after discarding corrupt partial: %q", r.Header.Get("Range"))
+		}
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "weights.gguf")
+	bk := bookkeeping{
+		ExpectedSHA256: hexSHA256(content),
+		ExpectedSize:   int64(len(content)),
+		DestPath:       dest,
+	}
+	if err := os.WriteFile(dest+".partial", corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONFile(bookkeepingPath(dir, dest), bk); err != nil {
+		t.Fatal(err)
+	}
+
+	req := Request{
+		URLs:           []string{srv.URL},
+		DestPath:       dest,
+		BookkeepingDir: dir,
+		ExpectedSize:   bk.ExpectedSize,
+		ExpectedSHA256: bk.ExpectedSHA256,
+	}
+	res, err := newTestClient().Download(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Download with corrupt completed partial failed: %v", err)
+	}
+	if hits.Load() != 1 || res.Attempts != 1 || res.ResumedFrom != 0 || res.SHA256 != bk.ExpectedSHA256 {
+		t.Fatalf("res = %+v, hits = %d", res, hits.Load())
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil || hexSHA256(data) != bk.ExpectedSHA256 {
+		t.Fatalf("promoted file mismatch: err=%v", err)
+	}
+}
+
+func TestDownloadUnreadableCompletedPartialRedownloads(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("chmod 000 remains readable when running as root")
+	}
+	content := testPayload(t)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Range") != "" {
+			t.Errorf("unexpected Range header after discarding unreadable partial: %q", r.Header.Get("Range"))
+		}
+		serveContentWithRange(t, w, r, content, nil)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "weights.gguf")
+	partial := dest + ".partial"
+	bk := bookkeeping{
+		ExpectedSHA256: hexSHA256(content),
+		ExpectedSize:   int64(len(content)),
+		DestPath:       dest,
+	}
+	if err := os.WriteFile(partial, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(partial, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(partial, 0o600) })
+	if err := writeJSONFile(bookkeepingPath(dir, dest), bk); err != nil {
+		t.Fatal(err)
+	}
+
+	req := Request{
+		URLs:           []string{srv.URL},
+		DestPath:       dest,
+		BookkeepingDir: dir,
+		ExpectedSize:   bk.ExpectedSize,
+		ExpectedSHA256: bk.ExpectedSHA256,
+	}
+	res, err := newTestClient().Download(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Download with unreadable completed partial failed: %v", err)
+	}
+	if hits.Load() != 1 || res.Attempts != 1 || res.ResumedFrom != 0 || res.SHA256 != bk.ExpectedSHA256 {
+		t.Fatalf("res = %+v, hits = %d", res, hits.Load())
+	}
+}

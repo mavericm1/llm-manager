@@ -266,18 +266,23 @@ func (s *Service) BulkImportScan(ctx context.Context, dir string, copyMode, regi
 			}
 			continue
 		}
-		summary.Imported++
-		if existingDigests[set.SetDigest] {
-			summary.AlreadyPresent++
-		} else {
-			existingDigests[set.SetDigest] = true
-		}
+		alreadyPresent := existingDigests[set.SetDigest]
+		existingDigests[set.SetDigest] = true
 		summary.Results = append(summary.Results, set)
 		if registerCatalog {
 			if cerr := s.registerCatalogEntryForSet(ctx, cand.Alias, set); cerr != nil {
 				summary.Failed++
 				summary.Errors = append(summary.Errors, fmt.Sprintf("%s: imported but catalog registration failed: %v", cand.Alias, cerr))
+				if onProgress != nil {
+					onProgress(i+1, total, cand.Alias)
+				}
+				continue
 			}
+		}
+		if alreadyPresent {
+			summary.AlreadyPresent++
+		} else {
+			summary.Imported++
 		}
 		if onProgress != nil {
 			onProgress(i+1, total, cand.Alias)

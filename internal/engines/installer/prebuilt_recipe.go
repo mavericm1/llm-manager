@@ -367,9 +367,9 @@ func (in *Installer) stagePrebuilt(ctx context.Context, artifact store.RegistryA
 	if err := Extract(ctx, artifact.ArchiveFormat, archivePath, extractRoot, artifact.ExecutablePath, limits); err != nil {
 		return fail(fmt.Errorf("installer: extract %s: %w", artifact.SHA256, err))
 	}
-	execPath := filepath.Join(extractRoot, filepath.FromSlash(artifact.ExecutablePath))
-	if err := os.Chmod(execPath, 0o755); err != nil {
-		return fail(fmt.Errorf("installer: chmod %s: %w", execPath, err))
+	execPath, err := ensureRegularExecutable(extractRoot, artifact.ExecutablePath)
+	if err != nil {
+		return fail(err)
 	}
 	got, err := hashFileSHA256(execPath)
 	if err != nil {

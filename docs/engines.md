@@ -22,7 +22,7 @@ For protocol support by engine version, see the [native API compatibility matrix
 | `vllm/prebuilt-rocm` | safetensors | `managed-python` | AMD ROCm 10.1, see recipe for supported gfx targets | Linux x86_64, glibc ≥ 2.35 |
 | `vllm/prebuilt-xpu` | safetensors | `managed-python` | Intel XPU, SYCL and Level Zero | Linux x86_64, glibc ≥ 2.35 |
 | `vllm/prebuilt-metal`, `prebuilt-cpu-macos` | safetensors | `managed-python` | Apple Silicon | macOS 15 or later |
-| `seppia/prebuilt-cuda12`, `prebuilt-cuda13-v0.8.3` | GGUF, safetensors | `prebuilt-upstream` | NVIDIA driver + CUDA 12 (SM 80+) or CUDA 13.4 (driver ≥ 580.65.06) | Linux x86_64, glibc ≥ 2.35 |
+| `seppia/prebuilt-cuda12`, `prebuilt-cuda13-v0.8.3` | GGUF, safetensors | `prebuilt-upstream` | NVIDIA driver + CUDA 12.8 (SM 86, 89, 120) or CUDA 13.4 (driver ≥ 580.65.06) | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/vulkan`, `cuda12`, `rocm` | GGUF | Experimental `driver-dependent` source builds | AVX2, F16C, FMA and a matching GPU runtime | Linux x86_64, glibc ≥ 2.35 |
 | `ik_llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU | any x86_64 Linux |
 | `mistral.rs/cpu-generic` | safetensors + GGUF | `fully-static` (musl, Rust `crt-static`) | none | any x86_64 Linux |

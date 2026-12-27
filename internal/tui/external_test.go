@@ -1588,3 +1588,92 @@ chat_completions = true
 		t.Fatalf("openRunEnginePicker unexpectedly touched disk / reloaded external-engines.toml: %v", m.svc.ExternalEnginesErr())
 	}
 }
+
+func TestExternalOptimizeFiltersViaValidateWorkloadStatic(t *testing.T) {
+	ctx := context.Background()
+	paths := config.PathsFromRoot(t.TempDir())
+	loader, err := fake.NewLoader(fake.LoaderConfig{
+		Server: fake.ServerConfig{ModelID: "upstream-static-check"},
+	})
+	if err != nil {
+		t.Fatalf("fake.NewLoader: %v", err)
+	}
+	t.Cleanup(func() { _ = loader.Close() })
+	svc, err := NewService(ServiceConfig{
+		Paths:               paths,
+		Version:             "test",
+		DisableEmbeddedKeys: true,
+		LoaderOverride:      loader,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	binDir := t.TempDir()
+	extBin, marker := writeNoExecScript(t, binDir, "strict-ext")
+	// Configure optional_args.embeddings and optional_args.vision so
+	// SupportsOption("embeddings") and SupportsOption("vision") are both true,
+	// while capabilities.embeddings is false and the GGUF model has no mmproj
+	// (so ${MMPROJ_PATH} fails template expansion). Only ValidateWorkloadStatic
+	// catches both cases and filters those profiles out cleanly.
+	writeExternalEnginesFile(t, svc, fmt.Sprintf(`schema = 1
+
+[engines.strict-ext]
+executable = %q
+formats = ["gguf"]
+backend = "cpu"
+upstream_model_id = "upstream-static-check"
+args = ["--host", "${HOST}", "--port", "${PORT}", "--model", "${MODEL_PATH}"]
+
+[[engines.strict-ext.optional_args]]
+when = "context_size"
+args = ["--ctx-size", "${CONTEXT_SIZE}"]
+
+[[engines.strict-ext.optional_args]]
+when = "embeddings"
+args = ["--embeddings"]
+
+[[engines.strict-ext.optional_args]]
+when = "vision"
+args = ["--mmproj", "${MMPROJ_PATH}"]
+
+[engines.strict-ext.capabilities]
+chat_completions = true
+vision = true
+`, extBin))
+	if err := svc.ReloadExternalEngines(); err != nil {
+		t.Fatalf("ReloadExternalEngines: %v", err)
+	}
+	seedLocalGGUFModel(t, svc, "text-only-gguf")
+
+	for _, p := range []profiles.Profile{
+		{Name: "valid-ctx", Options: adapters.RuntimeOptions{ContextSize: 2048}},
+		{Name: "invalid-embed", Options: adapters.RuntimeOptions{Embeddings: true}},
+		{Name: "invalid-vision", Options: adapters.RuntimeOptions{Vision: true}},
+	} {
+		if err := svc.SaveProfile(p); err != nil {
+			t.Fatalf("SaveProfile(%s): %v", p.Name, err)
+		}
+	}
+
+	report, err := svc.RunOptimize(ctx, OptimizeOpts{
+		Query:        "local:text-only-gguf",
+		Goal:         bench.GoalBalanced,
+		Engine:       "external:strict-ext",
+		ProfileNames: []string{"valid-ctx", "invalid-embed", "invalid-vision"},
+		PromptTokens: 16,
+		GenTokens:    8,
+		Runs:         1,
+		Warmup:       0,
+	})
+	if err != nil {
+		t.Fatalf("RunOptimize: %v", err)
+	}
+	if report.Recommended == nil || report.Recommended.Record.ProfileName != "valid-ctx" {
+		t.Fatalf("recommended = %+v, want valid-ctx", report.Recommended)
+	}
+	if len(report.Ranked) != 1 {
+		t.Fatalf("ranked len = %d, want 1 (invalid-embed and invalid-vision must be filtered out)", len(report.Ranked))
+	}
+	assertNotExecuted(t, marker)
+}
