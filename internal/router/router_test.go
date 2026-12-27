@@ -468,6 +468,68 @@ func TestLostResidentDrainsBeforeAdmittingWaiters(t *testing.T) {
 	}
 }
 
+func TestListenerCheckHoldsAdmission(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+		entry := nativeEntry(t, "checking", 0)
+		entry.Workload.Options.ParallelSlots = 2
+		rt, _ := testRouter(t, Config{}, loader, entry)
+		acquire := func() *Lease {
+			t.Helper()
+			l, err := rt.sched.Acquire(t.Context(), entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+		checking, other := acquire(), acquire()
+		started, resume := make(chan struct{}), make(chan struct{})
+		done := make(chan bool, 1)
+		go func() {
+			defer checking.Release()
+			done <- checking.checkListener(t.Context(), "server", func(ctx context.Context, _ string) error {
+				close(started)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-resume:
+				}
+				if refused {
+					return syscall.ECONNREFUSED
+				}
+				return nil
+			})
+		}()
+		<-started
+		next := make(chan error, 1)
+		go func() {
+			l, err := rt.sched.Acquire(t.Context(), entry)
+			if err == nil {
+				l.Release()
+			}
+			next <- err
+		}()
+		waitMetrics(t, rt, "one queued", func(m MetricsSnapshot) bool { return m.QueuedWaiters == 1 })
+		// A different request frees a slot before the dial finishes.
+		other.Release()
+		queued := rt.MetricsSnapshot().QueuedWaiters
+		close(resume)
+		if lost := <-done; lost != refused || queued != 1 {
+			t.Fatalf("refused=%t: lost=%t, waiters during check=%d", refused, lost, queued)
+		}
+		if err := <-next; err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if refused {
+			want = 2
+		}
+		if starts := loader.startCount(); starts != want {
+			t.Fatalf("refused=%t: engine starts=%d, want %d", refused, starts, want)
+		}
+	}
+}
+
 func TestConcurrentListenerChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -517,8 +579,9 @@ func TestConcurrentListenerChecks(t *testing.T) {
 				if slot.unreachable != tc.lost || slot.draining != tc.lost || slot.listenerCheck != nil {
 					t.Fatal("incorrect listener state")
 				}
-				// Only a confirmed loss can short-circuit the next check.
-				want := int32(2)
+				// Later disconnects share one follow-up if the first dial
+				// didn't confirm loss. A new disconnect needs a new check.
+				want := int32(3)
 				if tc.lost {
 					want = 1
 				}
@@ -526,6 +589,53 @@ func TestConcurrentListenerChecks(t *testing.T) {
 					t.Fatalf("got %d dials, want %d", calls.Load(), want)
 				}
 			})
+		})
+	}
+}
+
+func TestDisconnectDuringListenerCheck(t *testing.T) {
+	for _, first := range []error{nil, context.DeadlineExceeded} {
+		synctest.Test(t, func(t *testing.T) {
+			slot := &residentSlot{key: "x", state: slotReady, handle: &benchHandle{}}
+			s := &scheduler{slots: map[string]*residentSlot{slot.key: slot}}
+			l := &Lease{key: slot.key, s: s, handle: slot.handle}
+			early, late := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			probe := func(context.Context, string) error {
+				if calls.Add(1) == 1 {
+					<-early
+					return first
+				}
+				<-late
+				return syscall.ECONNREFUSED
+			}
+			owner := make(chan bool, 1)
+			go func() { owner <- l.checkListener(t.Context(), "server", probe) }()
+			synctest.Wait()
+			// The engine dies after the first probe started. All later
+			// disconnects must be checked against the new listener state.
+			results := make(chan bool, 16)
+			for range cap(results) {
+				go func() { results <- l.checkListener(t.Context(), "server", probe) }()
+			}
+			synctest.Wait()
+			close(early)
+			synctest.Wait()
+			if calls.Load() != 2 || len(results) != 0 || slot.hasCapacity() {
+				t.Fatalf("initial result %v: %d calls, %d stale results, capacity %t", first, calls.Load(), len(results), slot.hasCapacity())
+			}
+			close(late)
+			if <-owner {
+				t.Fatal("initial probe did not observe a refusal")
+			}
+			for range cap(results) {
+				if !<-results {
+					t.Fatal("later disconnect missed listener loss")
+				}
+			}
+			if calls.Load() != 2 || !slot.unreachable || !slot.draining || slot.listenerCheck != nil {
+				t.Fatal("expected one shared follow-up and a drained listener")
+			}
 		})
 	}
 }

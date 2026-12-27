@@ -267,6 +267,11 @@ func (sl *residentSlot) isReady() bool {
 // hasCapacity reports whether the slot can admit another concurrent request.
 // A nonpositive ParallelSlots leaves concurrency control to the engine.
 func (sl *residentSlot) hasCapacity() bool {
+	// A concurrent lease may finish while failed streams are checking the
+	// listener. Keep both fast-path admissions and queued jobs off it.
+	if sl.listenerCheck != nil {
+		return false
+	}
 	limit := sl.workload.Options.ParallelSlots
 	return limit <= 0 || sl.inFlight < limit
 }

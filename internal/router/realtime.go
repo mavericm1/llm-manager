@@ -195,11 +195,12 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	// a bounded opportunity to return the final frame before closing both.
 	var halfClose sync.Once
 	var deadline *time.Timer
-	relay := func(dst io.Writer, src *realtimeReader) error {
+	relay := func(dst io.Writer, src io.Reader) error {
 		// Keep both directions streaming through a bounded, reusable buffer.
-		// Hide ReaderFrom so the TCP socket doesn't allocate its own buffer.
+		// Hide ReaderFrom and WriterTo so the socket and MultiReader
+		// don't bypass the shared buffer.
 		buf := sharedProxyBufPool.Get()
-		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, src, buf)
+		_, err := io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, buf)
 		sharedProxyBufPool.Put(buf)
 		if err == nil {
 			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
@@ -214,17 +215,18 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 	// Drain only the bytes buffered by net/http, then read the hijacked
 	// connection directly. Its HTTP reader cancels the request on read EOF,
 	// which would discard the engine's reply to a TCP half-close.
-	incoming := realtimeReader{Reader: io.MultiReader(io.LimitReader(buffer.Reader, int64(buffer.Reader.Buffered())), client), masked: true}
+	incoming := io.MultiReader(io.LimitReader(buffer.Reader, int64(buffer.Reader.Buffered())), client)
 	outgoing := realtimeReader{Reader: backend}
-	go func() { done <- relay(backend, &incoming) }()
+	go func() { done <- relay(backend, incoming) }()
 	readErr := relay(client, &outgoing)
 	writeErr := <-done
 	if deadline != nil {
 		deadline.Stop()
 	}
-	// A bare FIN is ambiguous: the engine can have lost its listener just
-	// as the client disconnected. An orderly WebSocket close needs no dial.
-	if outgoing.closed || (incoming.closed && writeErr == nil) {
+	// A client can write its Close into a socket buffer even after the
+	// engine lost its listener. Only a backend Close confirms an orderly
+	// WebSocket shutdown.
+	if outgoing.closed {
 		return
 	}
 	// A client FIN can close both relays before the backend EOF is read.
@@ -239,11 +241,10 @@ func (rt *Router) handleRealtime(route inferenceRoute, w *statusRecorder, r *htt
 }
 
 // realtimeReader watches only the frame boundaries needed to recognize a
-// complete RFC 6455 Close frame. Never scan, unmask or buffer the payload.
+// complete server Close frame. Never scan or buffer the payload.
 // If framing is invalid, keep relaying bytes and fall back to the TCP check.
 type realtimeReader struct {
 	io.Reader
-	masked    bool
 	header    [10]byte
 	have      int
 	remaining uint64
@@ -270,7 +271,7 @@ func (r *realtimeReader) observe(p []byte) {
 			}
 			first, size := r.header[0], r.header[1]&127
 			op := first & 0x0f
-			if (r.header[1]&128 != 0) != r.masked || first&0x70 != 0 ||
+			if r.header[1]&128 != 0 || first&0x70 != 0 ||
 				(op > 2 && op < 8) || op > 10 ||
 				(op >= 8 && (first&128 == 0 || size > 125)) || (op == 8 && size == 1) {
 				r.invalid = true
@@ -299,9 +300,6 @@ func (r *realtimeReader) observe(p []byte) {
 				if r.invalid {
 					return
 				}
-			}
-			if r.masked {
-				r.remaining += 4 // masking key
 			}
 			r.have = 0
 		}

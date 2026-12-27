@@ -139,57 +139,68 @@ func probeListener(ctx context.Context, host string) error {
 }
 
 type listenerCheck struct {
-	done        chan struct{}
-	lost, retry bool // immutable after done closes
+	// Protected by scheduler.mu. A dial covers the disconnects that
+	// preceded it. Only a confirmed loss also covers later disconnects.
+	started, completed int
+	callers            int
+	busy               chan struct{}
 }
 
-// Wait for an overlapping check before releasing capacity to a queued caller.
-// Never hold the scheduler lock across a dial or reuse a successful check for
-// a later disconnect. An owner that was canceled cannot speak for other leases.
+// Serialize dials per resident. Disconnects during an inconclusive or
+// successful dial share one fresh check. A canceled caller never supplies
+// a result for another lease. Every caller still holds its lease, so the
+// final Release will wake the queue after admission resumes.
 func (l *Lease) checkListener(ctx context.Context, host string, probe func(context.Context, string) error) bool {
 	s := l.s
+	s.mu.Lock()
+	slot := s.slots[l.key]
+	// watchExit removes a reaped slot before closing its exited channel.
+	if slot == nil || slot.handle != l.handle || slot.unreachable {
+		s.mu.Unlock()
+		return ctx.Err() == nil
+	}
+	if slot.listenerCheck == nil {
+		slot.listenerCheck = &listenerCheck{}
+	}
+	check := slot.listenerCheck
+	check.callers++
+	defer func() {
+		check.callers--
+		if check.callers == 0 {
+			slot.listenerCheck = nil
+		}
+		s.mu.Unlock()
+	}()
+	want := check.started + 1
 	for ctx.Err() == nil {
-		s.mu.Lock()
-		slot := s.slots[l.key]
-		// watchExit removes a reaped slot before closing its exited channel.
-		if slot == nil || slot.handle != l.handle || slot.unreachable {
-			s.mu.Unlock()
+		if s.slots[l.key] != slot || slot.unreachable {
 			return true
 		}
-		if s.closed || slot.state != slotReady {
-			s.mu.Unlock()
+		if s.closed || slot.state != slotReady || check.completed >= want {
 			return false
 		}
-		if check := slot.listenerCheck; check != nil {
+		if done := check.busy; done != nil {
 			s.mu.Unlock()
 			select {
 			case <-ctx.Done():
-				return false
-			case <-check.done:
-				if check.retry {
-					continue
-				}
-				return check.lost && ctx.Err() == nil
+			case <-done:
 			}
+			s.mu.Lock()
+			continue
 		}
-		check := &listenerCheck{done: make(chan struct{})}
-		slot.listenerCheck = check
+		check.started++
+		check.busy = make(chan struct{})
 		s.mu.Unlock()
-
 		err := probe(ctx, host)
 		s.mu.Lock()
-		check.retry = ctx.Err() != nil
-		if !check.retry {
-			check.lost = s.slots[l.key] != slot || slot.unreachable
-			if !check.lost && errors.Is(err, syscall.ECONNREFUSED) {
+		close(check.busy)
+		check.busy = nil
+		if ctx.Err() == nil {
+			check.completed = check.started
+			if s.slots[l.key] == slot && errors.Is(err, syscall.ECONNREFUSED) {
 				s.markUnreachableLocked(slot)
-				check.lost = true
 			}
 		}
-		slot.listenerCheck = nil
-		close(check.done)
-		s.mu.Unlock()
-		return check.lost
 	}
 	return false
 }

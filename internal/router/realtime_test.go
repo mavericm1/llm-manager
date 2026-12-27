@@ -28,27 +28,25 @@ func TestRealtimeCloseFrames(t *testing.T) {
 	// A data frame may contain the same bytes as a Close. Neither payloads
 	// nor incomplete frames establish an orderly shutdown.
 	long := append([]byte{0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0}, bytes.Repeat([]byte{0x88, 0}, 1<<15)...)
-	masked := append([]byte{0x82, 0xfe, 0, 126, 1, 2, 3, 4}, make([]byte, 126)...)
+	medium := append([]byte{0x82, 126, 0, 126}, make([]byte, 126)...)
 	for _, tc := range []struct {
 		name   string
 		wire   []byte
-		masked bool
 		closed bool
 	}{
-		{"empty", nil, false, false},
-		{"fragmented", []byte{1, 2, 0x88, 0, 0x89, 0, 0x80, 0, 0x88, 0}, false, true},
-		{"payload", long, false, false},
-		{"extended", append(bytes.Clone(long), 0x88, 2, 3, 232), false, true},
-		{"client", append(bytes.Clone(masked), 0x88, 0x80, 1, 2, 3, 4), true, true},
-		{"mask-missing", []byte{0x88, 0}, true, false},
-		{"partial-mask", []byte{0x88, 0x80, 1}, true, false},
-		{"partial-code", []byte{0x88, 2, 3}, false, false},
-		{"bad-length", []byte{0x88, 1, 0}, false, false},
-		{"overflow", []byte{0x82, 0xff, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 3, 0x88, 0x80, 1, 2, 3, 4}, true, false},
+		{"empty", nil, false},
+		{"fragmented", []byte{1, 2, 0x88, 0, 0x89, 0, 0x80, 0, 0x88, 0}, true},
+		{"payload", long, false},
+		{"extended", append(bytes.Clone(long), 0x88, 2, 3, 232), true},
+		{"medium", append(medium, 0x88, 0), true},
+		{"masked-server", []byte{0x88, 0x80, 1, 2, 3, 4}, false},
+		{"partial-code", []byte{0x88, 2, 3}, false},
+		{"bad-length", []byte{0x88, 1, 0}, false},
+		{"overflow", []byte{0x82, 127, 255, 255, 255, 255, 255, 255, 255, 255, 0x88, 0}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, size := range []int{1, 3, 4096, 1 << 17} {
-				stream := realtimeReader{Reader: bytes.NewReader(tc.wire), masked: tc.masked}
+				stream := realtimeReader{Reader: bytes.NewReader(tc.wire)}
 				var out bytes.Buffer
 				_, err := io.CopyBuffer(struct{ io.Writer }{&out}, &stream, make([]byte, size))
 				if err != nil || !bytes.Equal(out.Bytes(), tc.wire) || stream.closed != tc.closed {
@@ -60,7 +58,7 @@ func TestRealtimeCloseFrames(t *testing.T) {
 }
 
 func TestRealtimeUpgrade(t *testing.T) {
-	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost", "lost-client-fin"} {
+	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost", "lost-client-fin", "lost-client-close"} {
 		t.Run(mode, func(t *testing.T) {
 			releaseBackend := make(chan struct{})
 			defer close(releaseBackend)
@@ -85,8 +83,13 @@ func TestRealtimeUpgrade(t *testing.T) {
 					return
 				}
 				buf := make([]byte, 6)
-				if _, err := io.ReadFull(b, buf); err == nil && string(buf) == "\x88\x80abcd" {
+				if _, err := io.ReadFull(b, buf); err == nil && string(buf) == "\x88\x80abcd" && mode != "lost-client-close" {
 					_, _ = c.Write([]byte{0x88, 0})
+				}
+				if mode == "lost-client-close" {
+					// Read the client's FIN, then send a bare FIN instead
+					// of acknowledging Close.
+					_, _ = io.Copy(io.Discard, b)
 				}
 				if mode == "lost-client-fin" {
 					// Hold the accepted connection open until the client FIN
@@ -183,10 +186,22 @@ func TestRealtimeUpgrade(t *testing.T) {
 				}
 			}
 			failed := rt.MetricsSnapshot().RequestsFailed
-			if mode == "lost-client-fin" {
+			if mode == "lost-client-fin" || mode == "lost-client-close" {
 				_ = up.Listener.Close()
+				if mode == "lost-client-close" {
+					// A client can finish writing Close before it notices
+					// that the backend has stopped accepting connections.
+					if _, err := io.WriteString(resp.Body.(io.Writer), "\x88\x80abcd"); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := resp.Body.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
 					t.Fatal(err)
+				}
+				if mode == "lost-client-close" {
+					if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if mode == "lost" {
@@ -217,7 +232,7 @@ func TestRealtimeUpgrade(t *testing.T) {
 				t.Fatalf("WebSocket timing: %+v", ep)
 			}
 			switch mode {
-			case "lost", "lost-client-fin":
+			case "lost", "lost-client-fin", "lost-client-close":
 				if rt.sched.statusFor(entry) != StatusFailed || ended.RequestsFailed != failed+1 || l.startCount() != 1 {
 					t.Fatalf("lost session: model = %s, new failures = %d, starts = %d", rt.sched.statusFor(entry), ended.RequestsFailed-failed, l.startCount())
 				}
