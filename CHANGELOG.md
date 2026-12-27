@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The router and TUI check linked weights in the background. Verified models remain available while other IDs show `verifying`. A matching mesh replica can serve those IDs. Otherwise clients receive HTTP 503 with `Retry-After: 5` until verification finishes.
+- The default cold-load timeout is now seven minutes. Slow Vulkan detection has up to eight seconds, and concurrent callers share one probe. Newer official llama.cpp `b<N>-r1` releases inherit compatible routes after the same model and workload checks.
+- Mesh routers keep failed local models visible and reject replicas with different weights. When a resident engine loses its listener, the router drains the broken instance and releases queued requests for recovery.
+- Catalog reloads validate the complete replacement before installing external adapters. The TUI reports reload failures, preserves session overrides across refreshes and prevents a background poll from reattaching a stopping server.
 - Hardened engine archive and companion extraction against symlink-parent chain escapes, duplicate-entry overwrites, wrapper-directory flattening escapes, and symlink `chmod` traversal, and enforced strict `..` segment rejection before path cleaning.
 - Strengthened supervisor lifecycle and listener verification: `Handle.Stop` now waits for finalization on terminal states, process-group termination tracks child reaping directly, and macOS `lsof` checks accept IPv6 loopback and wildcard listeners (`*`, `0.0.0.0`, `[::]`) while rejecting foreign process groups.
 - Hardened model/engine verification and revocation checks: verified listener ownership before readiness, preserved companion revocations across index refreshes and all-channel rechecks, bound imported symlink checksums to file identity, and detected same-size edits with restored mtimes.

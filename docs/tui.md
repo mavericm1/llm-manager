@@ -690,7 +690,9 @@ logged or rendered anywhere).
 
 ## CLI ↔ TUI parity matrix
 
-Most interactive CLI workflows are reachable from the TUI (CLI-only diagnostic commands such as `llmmgr verify` and `llmmgr catalog check` / `--require` remain CLI-only):
+The table maps interactive workflows to TUI keys. Run `llmmgr verify` and
+`llmmgr catalog check` from the CLI. Use `catalog check --require` to test
+whether a model exposes a particular route.
 
 | CLI command | TUI tab | Keys |
 | --- | --- | --- |
@@ -710,7 +712,7 @@ Most interactive CLI workflows are reachable from the TUI (CLI-only diagnostic c
 | `llmmgr ps` | Dashboard | Instances (ps) table |
 | `llmmgr logs` / `logs rm` / `logs prune` | Logs | `Enter` (also Dashboard `l`), `d` delete, `P` prune |
 | `llmmgr engine list` | Engines | view |
-| `llmmgr engine external list` / `show` / `explain` / `validate` | Engines | `v` (external view), `Enter` (show), `e` (explain); reloads validate `external-engines.toml` |
+| `llmmgr engine external list` / `show` / `explain` / `validate` | Engines | `v` (external view), `Enter` (show), `e` (explain). Reloading validates `external-engines.toml`. |
 | `llmmgr engine install` / `install-prebuilt` | Engines | `I` (registry), recipes `Enter`/`a`/`i`/`I` |
 | `llmmgr engine recipes` | Engines | `v` (recipes view) |
 | `llmmgr engine update` | Engines | `U` selected / `W` all |
