@@ -194,6 +194,12 @@ and cumulative duration including queueing and streaming. Per-path attempts
 include auth and body failures. Aggregate request counters begin after body
 read or WebSocket input validation. Check stream events for in-band errors.
 
+`in_flight_requests` counts local engine leases. A handler can release
+its lease just before it records the outcome. After stopping new traffic,
+wait for `queued_waiters` and `in_flight_requests` to reach zero and for
+`requests_succeeded` plus `requests_failed` to equal `requests_total` on
+each router before checking the final counts.
+
 `catalog_models_verifying` counts local IDs awaiting file verification.
 Compare `catalog_reloads_total` with `catalog_reload_failures_total` to
 distinguish successful reloads from rejected ones. A rejected reload keeps

@@ -58,7 +58,7 @@ func TestRealtimeCloseFrames(t *testing.T) {
 }
 
 func TestRealtimeUpgrade(t *testing.T) {
-	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost", "lost-client-fin", "lost-client-close"} {
+	for _, mode := range []string{"close", "half-close", "disconnect", "shutdown", "failed", "blocked", "lost", "lost-client-fin", "lost-client-close", "lost-client-reset"} {
 		t.Run(mode, func(t *testing.T) {
 			releaseBackend := make(chan struct{})
 			defer close(releaseBackend)
@@ -83,7 +83,19 @@ func TestRealtimeUpgrade(t *testing.T) {
 					return
 				}
 				buf := make([]byte, 6)
-				if _, err := io.ReadFull(b, buf); err == nil && string(buf) == "\x88\x80abcd" && mode != "lost-client-close" {
+				_, readErr := io.ReadFull(b, buf)
+				if mode == "lost-client-reset" {
+					// The backend lost its listener and reset this connection
+					// without acknowledging the client Close.
+					if readErr != nil || string(buf) != "\x88\x80abcd" {
+						t.Errorf("expected masked Close before reset, got %x, err %v", buf, readErr)
+					}
+					if err := c.(*net.TCPConn).SetLinger(0); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				if readErr == nil && string(buf) == "\x88\x80abcd" && mode != "lost-client-close" {
 					_, _ = c.Write([]byte{0x88, 0})
 				}
 				if mode == "lost-client-close" {
@@ -144,6 +156,7 @@ func TestRealtimeUpgrade(t *testing.T) {
 			if l.startCount() != 0 {
 				t.Fatal("invalid handshake caused load")
 			}
+			before := rt.MetricsSnapshot().RequestsTotal
 			req := realtimeRequest(srv.URL)
 			req.Header.Set("Cookie", "secret")
 			resp, err := srv.Client().Do(req)
@@ -157,8 +170,9 @@ func TestRealtimeUpgrade(t *testing.T) {
 				}
 				return
 			}
-			if resp.StatusCode != 101 || rt.MetricsSnapshot().InFlightRequests != 1 {
-				t.Fatalf("upgrade %d", resp.StatusCode)
+			open := rt.MetricsSnapshot()
+			if resp.StatusCode != 101 || open.InFlightRequests != 1 || open.RequestsTotal != before+1 {
+				t.Fatalf("upgrade %d, in flight = %d, new requests = %d", resp.StatusCode, open.InFlightRequests, open.RequestsTotal-before)
 			}
 			if mode == "close" || mode == "half-close" {
 				alt := realtimeRequest(srv.URL)
@@ -185,10 +199,10 @@ func TestRealtimeUpgrade(t *testing.T) {
 					t.Fatal(p, err)
 				}
 			}
-			failed := rt.MetricsSnapshot().RequestsFailed
-			if mode == "lost-client-fin" || mode == "lost-client-close" {
+			clientClose := mode == "lost-client-close" || mode == "lost-client-reset"
+			if mode == "lost-client-fin" || clientClose {
 				_ = up.Listener.Close()
-				if mode == "lost-client-close" {
+				if clientClose {
 					// A client can finish writing Close before it notices
 					// that the backend has stopped accepting connections.
 					if _, err := io.WriteString(resp.Body.(io.Writer), "\x88\x80abcd"); err != nil {
@@ -198,7 +212,7 @@ func TestRealtimeUpgrade(t *testing.T) {
 				if err := resp.Body.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
 					t.Fatal(err)
 				}
-				if mode == "lost-client-close" {
+				if clientClose {
 					if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 						t.Fatal(err)
 					}
@@ -224,20 +238,24 @@ func TestRealtimeUpgrade(t *testing.T) {
 			} else {
 				_ = resp.Body.Close()
 			}
-			ended := waitMetrics(t, rt, "release", func(s MetricsSnapshot) bool {
-				return s.InFlightRequests == 0 && endpointTiming(t, s, "/v1/realtime").Stream != nil
+			// Releasing the slot and observing the stream duration both
+			// precede the handler's final request counter. Wait for all
+			// admitted requests, including the earlier invalid model IDs.
+			ended := waitMetrics(t, rt, "release and request outcomes", func(s MetricsSnapshot) bool {
+				return s.InFlightRequests == 0 && s.RequestsFailed+s.RequestsSucceeded == s.RequestsTotal &&
+					endpointTiming(t, s, "/v1/realtime").Stream != nil
 			})
 			ep := endpointTiming(t, ended, "/v1/realtime")
 			if ep.Admission == nil || ep.Stream.Count != 1 || ep.FirstBody != nil {
 				t.Fatalf("WebSocket timing: %+v", ep)
 			}
 			switch mode {
-			case "lost", "lost-client-fin", "lost-client-close":
-				if rt.sched.statusFor(entry) != StatusFailed || ended.RequestsFailed != failed+1 || l.startCount() != 1 {
-					t.Fatalf("lost session: model = %s, new failures = %d, starts = %d", rt.sched.statusFor(entry), ended.RequestsFailed-failed, l.startCount())
+			case "lost", "lost-client-fin", "lost-client-close", "lost-client-reset":
+				if rt.sched.statusFor(entry) != StatusFailed || ended.RequestsFailed != ended.RequestsTotal || l.startCount() != 1 {
+					t.Fatalf("lost session: model = %s, failures = %d/%d, starts = %d", rt.sched.statusFor(entry), ended.RequestsFailed, ended.RequestsTotal, l.startCount())
 				}
 			case "close", "half-close":
-				if rt.sched.statusFor(entry) != StatusReady || ended.RequestsFailed != failed {
+				if rt.sched.statusFor(entry) != StatusReady || ended.RequestsSucceeded != 1 {
 					t.Fatal("clean WebSocket close treated as engine failure")
 				}
 				up.Close()
