@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13725/llama-b13725-bin-ubuntu-x64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13726/llama-b13726-bin-ubuntu-x64.tar.gz",
 ]
-sha256 = "951bc946345dbd7a290e7eef5ef73bb9179bc305dbcb82f520fadd76ded4915d"
+sha256 = "3d9ca1807d3fa5f7d420995741bc728dc02cea6288ea0df34356f177b7e7ba2c"
 archive_format = "tar.gz"
-executable_path = "llama-b13725/llama-server"
-executable_sha256 = "dc2c325341b4409fb136b74142812e9a6ea6a60aa3a07dc0443d4551358a9ce8"
+executable_path = "llama-b13726/llama-server"
+executable_sha256 = "67f633e359f8ccd2dd7463cd32d3d59b5094e2541aeb901002aa358f1930c41c"
 
 [compatibility]
 os = "linux"
@@ -27,5 +27,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13725/LICENSE",
+  "llama-b13726/LICENSE",
 ]
