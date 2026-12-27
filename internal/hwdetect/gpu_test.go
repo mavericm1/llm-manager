@@ -388,6 +388,26 @@ func TestExecRunnerReportsDeadlineWhenKillingProbe(t *testing.T) {
 	}
 }
 
+func TestProbeVulkanAlreadyCanceled(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tc := range []struct {
+		ctx  context.Context
+		want VulkanProbeFailure
+	}{
+		{canceled, VulkanProbeCanceled},
+		{expired, VulkanProbeTimeout},
+	} {
+		runner := newNotFoundRunner()
+		info := ProbeVulkan(tc.ctx, runner, fakeStat())
+		if info.ProbeFailure != tc.want || !info.ProbeFailed() || info.ToolMissing || info.Confidence != ConfidenceUnknown || runner.callCount() != 0 {
+			t.Errorf("pre-canceled probe %s: %+v, tool calls %d", tc.want, info, runner.callCount())
+		}
+	}
+}
+
 func TestProbeVulkanDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 	defer cancel()

@@ -135,28 +135,38 @@ func (p *Prober) detect(ctx context.Context, fresh bool) (Snapshot, error) {
 		p.running = run
 		p.mu.Unlock()
 
-		snap := p.probe(ctx)
+		if snap := p.runProbe(ctx, run); snap != nil {
+			return snap.clone(), nil
+		}
+	}
+	return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", ctx.Err())
+}
+
+// Always release waiters, even if the owner panics. Only a completed
+// scan can be published. A live waiter retries a canceled or aborted scan.
+func (p *Prober) runProbe(ctx context.Context, run *probeRun) (result *Snapshot) {
+	var completedAt time.Time
+	defer func() {
 		p.mu.Lock()
-		// A canceled owner must not publish a partial scan or cancel
-		// unrelated waiters. A live waiter can start the next scan.
-		err := ctx.Err()
-		if err == nil {
-			if run.retryFailedVulkan && snap.Vulkan.ProbeFailed() {
+		if ctx.Err() != nil {
+			result = nil
+		}
+		if result != nil {
+			if run.retryFailedVulkan && result.Vulkan.ProbeFailed() {
 				p.cached = nil
 			} else {
-				p.cached = &snap
-				p.cachedAt = p.now()
-				run.result = &snap
+				p.cached = result
+				p.cachedAt = completedAt
+				run.result = result
 			}
 		}
 		p.running = nil
 		close(run.done)
 		p.mu.Unlock()
-		if err == nil {
-			return snap.clone(), nil
-		}
-	}
-	return Snapshot{}, fmt.Errorf("hwdetect: probe cancelled: %w", ctx.Err())
+	}()
+	snap := p.probe(ctx)
+	completedAt = p.now()
+	return &snap
 }
 
 // probe builds a fresh snapshot, recording file and tool errors as notes.

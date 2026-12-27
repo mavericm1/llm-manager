@@ -340,6 +340,47 @@ func TestProberCanceledOwnerDoesNotCancelWaiter(t *testing.T) {
 	})
 }
 
+func TestProberPanickedOwnerReleasesWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, _ := newTestProber(t, newFakeClock())
+		read := p.ReadFile
+		started, release := make(chan struct{}), make(chan struct{})
+		calls := 0
+		p.ReadFile = func(path string) ([]byte, error) {
+			if path == "/proc/cpuinfo" {
+				calls++
+				if calls == 1 {
+					close(started)
+					<-release
+					panic("probe interrupted")
+				}
+			}
+			return read(path)
+		}
+		recovered := make(chan any, 1)
+		go func() {
+			defer func() { recovered <- recover() }()
+			_, _ = p.DetectFresh(t.Context())
+		}()
+		<-started
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		waiter := make(chan error, 1)
+		go func() { _, err := p.Detect(ctx); waiter <- err }()
+		synctest.Wait()
+		close(release)
+		if got := <-recovered; got != "probe interrupted" {
+			t.Fatalf("owner panic = %v", got)
+		}
+		if err := <-waiter; err != nil || calls != 2 {
+			t.Fatalf("waiter did not retry: %v, scans %d", err, calls)
+		}
+		if snap, ok := p.Latest(); !ok || snap.OS != "linux" {
+			t.Fatalf("retry did not publish a complete snapshot: %+v", snap)
+		}
+	})
+}
+
 func TestProberDefaultTTL(t *testing.T) {
 	if DefaultCacheTTL != 10*time.Second {
 		t.Errorf("DefaultCacheTTL = %v, want 10s", DefaultCacheTTL)

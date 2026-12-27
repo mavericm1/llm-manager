@@ -266,6 +266,10 @@ func ProbeVulkan(ctx context.Context, runner CommandRunner, stat StatFunc) Vulka
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		info.ProbeFailure = VulkanProbeCanceled
+		if errors.Is(err, context.DeadlineExceeded) {
+			info.ProbeFailure = VulkanProbeTimeout
+		}
 		info.Notes = append(info.Notes, fmt.Sprintf("Vulkan probe skipped: %v", err))
 		return info
 	}
