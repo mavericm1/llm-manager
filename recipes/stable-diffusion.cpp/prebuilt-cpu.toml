@@ -6,9 +6,9 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1339-75c49f8/sd-master-75c49f8-bin-Linux-Ubuntu-24.04-x86_64.zip",
+  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1346-a70c685/sd-master-a70c685-bin-Linux-Ubuntu-24.04-x86_64.zip",
 ]
-sha256 = "cdae08920db83e1ad5ea5cfc3c2ebb83b62640142a4b0344e4bf60ce8cce12c3"
+sha256 = "f55709cab829a2483361dba88b98d6e5657c37f45400d59fc97388a0ea017f1e"
 archive_format = "zip"
 executable_path = "sd-server"
 executable_sha256 = "758948fc7d2771b325911c0d3c64877e208782b4db6d3858f390c194f9145cf1"

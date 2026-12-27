@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1339-75c49f8/sd-master-75c49f8-bin-Darwin-macOS-26.7.3-arm64.zip",
+  "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1346-a70c685/sd-master-a70c685-bin-Darwin-macOS-26.7.3-arm64.zip",
 ]
-sha256 = "d6f85fd373d21e0105792248a3ef4dda2ab15e14222c7ff245c9cdcf2e6754ce"
+sha256 = "c98f2392b2f36b30c423aea9b485c0a6839810f795729b64b6f0d6f84f391224"
 archive_format = "zip"
 executable_path = "sd-server"
-executable_sha256 = "a5bcca90ade4d3869ee8b7c13c0ef2851ebffbf9e6adb2d58ab6b29c439ec8fc"
+executable_sha256 = "183645bedb734ae8fe74fe1870896a712478cc9dc4233dbbb7149192ed62b7e7"
 
 [compatibility]
 os = "darwin"
