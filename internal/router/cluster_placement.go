@@ -57,8 +57,8 @@ type nodeState struct {
 	// A local routing lookup only builds the requested offer. Keep the
 	// occupied slots separately to avoid counting active requests twice.
 	resident map[string]bool
-	// A pending or incompatible local model can constrain replica identity
-	// without ever being offered as a provider on the wire.
+	// A local model can constrain replica identity even when this node
+	// cannot offer it. Keep these constraints off the wire.
 	expected    map[string]expectedModel
 	MaxLoaded   int              `json:"max_loaded"`
 	Queued      int              `json:"queued"`
@@ -123,34 +123,44 @@ func (rt *Router) localState(entries []CatalogEntry) nodeState {
 	var now int64
 	for i := range entries {
 		e := &entries[i]
-		if !e.Provisioned || e.Downloading {
-			if e.Verifying || (!e.Provisioned && e.Workload.ModelSet.SetDigest != "") {
-				if state.expected == nil {
-					state.expected = make(map[string]expectedModel)
-				}
-				state.expected[e.PublicID] = expectedModel{digest: rt.catalog.clusterDigestFor(*e), index: i}
+		if e.Provisioned {
+			if e.Downloading {
+				continue
 			}
+			if state.Models == nil {
+				now = time.Now().Unix()
+				state.Models = make(map[string]offer, len(entries))
+			}
+			if rt.addOffer(&state, *e, now, "") {
+				continue
+			}
+		}
+		if !e.Verifying && e.Workload.ModelSet.SetDigest == "" {
 			continue
 		}
-		if state.Models == nil {
-			now = time.Now().Unix()
-			state.Models = make(map[string]offer, len(entries))
+		// No routes or insufficient device capacity still leave a known
+		// local identity. Only a matching replica may serve this ID.
+		if state.expected == nil {
+			state.expected = make(map[string]expectedModel)
 		}
-		rt.addOffer(&state, *e, now, "")
+		state.expected[e.PublicID] = expectedModel{digest: rt.catalog.clusterDigestFor(*e), index: i}
 	}
 	rt.addLoad(&state, "", true)
 	return state
 }
 
-func (rt *Router) addOffer(state *nodeState, e CatalogEntry, now int64, origin string) {
+func (rt *Router) addOffer(state *nodeState, e CatalogEntry, now int64, origin string) bool {
 	model := rt.modelEntryJSONFor(e, now)
 	if len(model.Endpoints)+len(model.Operations) == 0 {
-		return
+		return false
 	}
-	o := offer{Model: model, Digest: rt.catalog.clusterDigestFor(e)}
-	if rt.sched.placementHint(e, &o, origin) {
-		state.Models[e.PublicID] = o
+	o := offer{Model: model}
+	if !rt.sched.placementHint(e, &o, origin) {
+		return false
 	}
+	o.Digest = rt.catalog.clusterDigestFor(e)
+	state.Models[e.PublicID] = o
+	return true
 }
 
 // Only report the requesting router's share of the current load. Local
@@ -343,6 +353,15 @@ func mergeStrings(a, b []string) []string {
 	return out
 }
 
+func (n nodeState) addUnavailableIDs(ids map[string]bool, entries []CatalogEntry) {
+	for id, expected := range n.expected {
+		e := &entries[expected.index]
+		if e.Provisioned || e.Verifying || e.ProvisionError != "" {
+			ids[id] = true
+		}
+	}
+}
+
 func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	local := rt.localState(entries)
 	c := rt.cluster
@@ -357,9 +376,7 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	ids := make(map[string]bool, len(local.Models)+len(local.expected))
 	// Keep the status of a known local model visible through verification
 	// and failure. A matching usable replica still takes precedence.
-	for id := range local.expected {
-		ids[id] = true
-	}
+	local.addUnavailableIDs(ids, entries)
 	for id := range local.Models {
 		ids[id] = true
 	}
@@ -375,7 +392,12 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 		if len(providers) == 0 {
 			if expected, ok := local.expected[id]; ok {
 				e := &entries[expected.index]
-				if e.Verifying || e.ProvisionError != "" {
+				if e.Provisioned {
+					// A blocked workload must not advertise its engine's routes.
+					m := rt.modelEntryJSONFor(CatalogEntry{PublicID: id}, created)
+					m.Status = StatusFailed
+					out = append(out, m)
+				} else if e.Verifying || e.ProvisionError != "" {
 					out = append(out, rt.modelEntryJSONFor(*e, created))
 				}
 			}
@@ -508,12 +530,12 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 			return
 		}
-		if entry.Verifying {
-			route.writeVerifying(w)
+		if forwarded && ((!entry.Provisioned && !entry.Verifying) || r.Header.Get(digestHeader) != rt.catalog.clusterDigestFor(entry)) {
+			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
 			return
 		}
-		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != rt.catalog.clusterDigestFor(entry)) {
-			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
+		if entry.Verifying {
+			route.writeVerifying(w)
 			return
 		}
 		return entry, nil, nil, true
@@ -536,19 +558,6 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	if failed != nil && (len(choices) == 0 || choices[0].offer.Digest != failed.state.Models[id].Digest) {
 		c.mu.Unlock()
 		route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
-		return
-	}
-	if len(choices) == 0 {
-		c.mu.Unlock()
-		if entry.Verifying {
-			route.writeVerifying(w)
-			return
-		}
-		if _, known := local.expected[id]; known && entry.ProvisionError != "" {
-			// Use the local provisioning error path without admission.
-			return entry, nil, nil, true
-		}
-		route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 		return
 	}
 	var best provider
@@ -581,6 +590,22 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 		c.mu.Unlock()
 		if failed != nil {
 			route.writeError(w, 503, errTypeServer, "model_unavailable", "model", "The serving node disconnected.")
+			return
+		}
+		if entry.Verifying {
+			route.writeVerifying(w)
+			return
+		}
+		if _, offered := local.Models[id]; !offered && exists && entry.Provisioned && !entry.Downloading {
+			// No replica serves this operation. Let local validation and
+			// admission report the actual endpoint or capacity error.
+			return entry, nil, nil, true
+		}
+		if len(choices) == 0 {
+			if _, known := local.expected[id]; known && entry.ProvisionError != "" {
+				return entry, nil, nil, true
+			}
+			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
 			return
 		}
 		code := "unsupported_endpoint"

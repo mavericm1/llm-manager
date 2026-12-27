@@ -295,6 +295,149 @@ func TestPendingCatalogUsesVerifiedPeer(t *testing.T) {
 	}
 }
 
+func TestClusterWithheldProvisionedModels(t *testing.T) {
+	for _, mode := range []string{"master", "mesh"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := masterConfig()
+			if mode == "mesh" {
+				cfg.Cluster = ClusterConfig{MeshPeers: "http://localhost:9000", Token: joinSecret}
+			}
+			cfg.Ledger = mustNewLedger(t, testHostRAM(2*testGib))
+			large := ledgerEntry(t, ledgerWorkload(t, "large", "cpu", testGib), &hwdetect.MemoryEstimate{TotalBytes: 4 * testGib})
+			alias := large
+			alias.PublicID, alias.Workload.PublicModelID = "alias", "alias"
+			alias.Capabilities.Endpoints = nil
+			alias.MemoryEstimate = &hwdetect.MemoryEstimate{TotalBytes: testGib}
+			large.NativeAPIs = Responses
+			local, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "home"}})
+			rt, front := testRouter(t, cfg, local, large, alias)
+			if len(rt.advertisedState("").Models) != 0 {
+				t.Fatal("offered a local model without capacity or routes")
+			}
+			checkLocal := func() {
+				t.Helper()
+				models := clusterList(t, front)
+				if len(models) != 2 || models[0].ID != "alias" || models[1].ID != "large" {
+					t.Fatalf("missing local models: %+v", models)
+				}
+				for _, m := range models {
+					if m.Status != StatusFailed || len(m.Endpoints)+len(m.Operations)+len(m.Capabilities) != 0 {
+						t.Fatalf("advertised an unusable model: %+v", m)
+					}
+				}
+				if body := clusterChat(t, front, "large", 503); !strings.Contains(body, "insufficient_capacity") {
+					t.Fatal(body)
+				}
+				if body := clusterChat(t, front, "alias", 400); !strings.Contains(body, "endpoint_unsupported") {
+					t.Fatal(body)
+				}
+			}
+			checkLocal()
+			if models := rt.ClusterStatus().Models; len(models) != 2 || models[0].Status != StatusFailed || models[1].Status != StatusFailed {
+				t.Fatalf("operator cannot see blocked models: %+v", models)
+			}
+			join := func(loader *recordingLoader, digest string) func() {
+				t.Helper()
+				primary := provisionedEntry(t, "large")
+				primary.Workload.ModelSet.SetDigest = digest
+				other := primary
+				other.PublicID, other.Workload.PublicModelID = "alias", "alias"
+				peerCfg := workerConfig(front)
+				if mode == "mesh" {
+					peerCfg.Cluster = ClusterConfig{MeshPeers: front.URL, Token: joinSecret}
+				}
+				peer, back := testRouter(t, peerCfg, loader, primary, other)
+				return joinWorker(t, peer, back)
+			}
+			wrong, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			join(wrong, strings.Repeat("f", 64))
+			checkLocal()
+			if models := rt.ClusterStatus().Models; len(models) != 2 || models[0].Status != StatusConflict || models[1].Status != StatusConflict {
+				t.Fatalf("missing replica conflict: %+v", models)
+			}
+			good, _ := newRecordingLoader(t, fake.LoaderConfig{Server: fake.ServerConfig{ChatReply: "matching-peer"}})
+			leave := join(good, large.Workload.ModelSet.SetDigest)
+			// Only the blocked local model supports Responses.
+			resp := postJSON(t, front, "/v1/responses", `{"model":"large","input":"hi"}`)
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != 503 || !strings.Contains(string(body), "insufficient_capacity") {
+				t.Fatalf("lost local capacity error behind chat-only peer: %d %s", resp.StatusCode, body)
+			}
+			for _, id := range []string{"alias", "large"} {
+				if reply := clusterChat(t, front, id, 200); !strings.Contains(reply, "matching-peer") {
+					t.Fatal(reply)
+				}
+			}
+			if wrong.startCount() != 0 || local.startCount() != 0 || good.startCount() != 1 {
+				t.Fatal("only the matching peer should start one shared engine")
+			}
+			leave()
+			large.MemoryEstimate = &hwdetect.MemoryEstimate{TotalBytes: testGib}
+			if err := rt.ReloadCatalog(large); err != nil {
+				t.Fatal(err)
+			}
+			if reply := clusterChat(t, front, "large", 200); !strings.Contains(reply, "home") {
+				t.Fatal(reply)
+			}
+		})
+	}
+}
+
+func TestPendingCatalogNarrowerPeer(t *testing.T) {
+	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, front := testRouter(t, masterConfig(), local, pendingEntry(t, "shared"))
+	worker, back := testRouter(t, workerConfig(front), remote, provisionedEntry(t, "shared"))
+	joinWorker(t, worker, back)
+	resp := postJSON(t, front, "/v1/responses", `{"model":"shared","input":"hi"}`)
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") != "5" || !strings.Contains(string(body), "model_unavailable") {
+		t.Fatalf("expected retry during verification: %d %s", resp.StatusCode, body)
+	}
+	clusterChat(t, front, "shared", 200)
+	if local.startCount() != 0 || remote.startCount() != 1 {
+		t.Fatal("chat should still use the matching peer")
+	}
+	if err := rt.ReloadCatalog(provisionedEntry(t, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	after := postJSON(t, front, "/v1/responses", `{"model":"shared","input":"hi"}`)
+	_ = after.Body.Close()
+	if after.StatusCode != 400 || after.Header.Get("Retry-After") != "" {
+		t.Fatalf("unsupported route should stop retrying after verification: %d", after.StatusCode)
+	}
+}
+
+func TestClusterForwardedVerificationDigest(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	entry := pendingEntry(t, "shared")
+	rt, _ := testRouter(t, Config{Cluster: ClusterConfig{MeshPeers: "http://localhost:9000"}}, loader, entry)
+	check := func(digest string, status int, code, retry string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", clusterPath+"/v1/chat/completions", strings.NewReader(chatBody("shared", false)))
+		req.Header.Set("Authorization", "Bearer "+rt.cluster.session)
+		req.Header.Set(digestHeader, digest)
+		rec := httptest.NewRecorder()
+		rt.Handler().ServeHTTP(rec, req)
+		if rec.Code != status || rec.Header().Get("Retry-After") != retry || !strings.Contains(rec.Body.String(), code) {
+			t.Fatalf("forwarded request: %d %s, want %d %s", rec.Code, rec.Body.String(), status, code)
+		}
+	}
+	match := clusterDigest(entry.Workload)
+	check(strings.Repeat("f", 64), 409, "model_changed", "")
+	check(match, 503, "model_unavailable", "5")
+	entry.Verifying = false
+	if err := rt.ReloadCatalog(entry); err != nil {
+		t.Fatal(err)
+	}
+	check(match, 409, "model_changed", "")
+	if loader.startCount() != 0 {
+		t.Fatal("forwarded an unverified workload to the loader")
+	}
+}
+
 func TestPendingCatalogRejectsDifferentPeerWeights(t *testing.T) {
 	local, _ := newRecordingLoader(t, fake.LoaderConfig{})
 	remote, _ := newRecordingLoader(t, fake.LoaderConfig{})
