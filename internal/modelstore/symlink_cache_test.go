@@ -676,28 +676,37 @@ func TestCancelPartialVerificationBatch(t *testing.T) {
 	defer cancel()
 	started := 0
 	m.OnCacheWarning = func(reason string) { t.Errorf("spurious warning: %s", reason) }
-	m.OnVerification = func(_ string, total int64) func(int64) {
+	m.OnVerification = func(string, int64) func(int64) {
 		started++
 		if started == 2 {
 			cancel()
 		}
 		return func(done int64) {
-			if done == total {
-				t.Error("reported completion of a canceled batch")
+			if ctx.Err() != nil {
+				t.Errorf("reported progress %d after cancellation", done)
 			}
 		}
 	}
 	if _, err := m.WarmVerificationCache(ctx, set); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled warm returned %v", err)
 	}
-	if _, err := os.Stat(m.symlinkCachePath()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("canceled batch published cache: %v", err)
+	doc := readVerifyCache(t, m.symlinkCachePath())
+	if len(doc.Entries) != 1 || doc.Entries[set.Members[0].SymlinkTarget].SHA256 != set.Members[0].SHA256 {
+		t.Fatalf("expected only the completed first shard, got %v", doc.Entries)
 	}
-	// A retry must be able to acquire both target locks.
+	// A fresh manager must be able to resume at the second shard.
 	retry, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
-	m.OnVerification = nil
-	if _, err := m.ResolveMembers(retry, set); err != nil {
+	other := NewManager(m.paths, m.stores, nil, nil)
+	hashes := 0
+	other.OnVerification = func(string, int64) func(int64) {
+		hashes++
+		return nil
+	}
+	if _, err := other.ResolveMembers(retry, set); err != nil {
 		t.Fatal(err)
+	}
+	if hashes != 1 {
+		t.Fatalf("retry hashed %d targets, want only the interrupted shard", hashes)
 	}
 }

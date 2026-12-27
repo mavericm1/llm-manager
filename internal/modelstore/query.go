@@ -593,15 +593,15 @@ func (b *verificationBatch) validateSymlinkTarget(ctx context.Context, mem store
 		b.flush(ctx)
 	}
 	var tick func(int64)
-	if m.OnVerification != nil && mem.Size >= symlinkVerifyCacheThreshold {
+	if m.OnVerification != nil && mem.Size >= symlinkVerifyCacheThreshold && ctx.Err() == nil {
 		tick = m.OnVerification(reason, mem.Size)
 	}
 	var progress func(int64)
-	if tick != nil {
+	if tick != nil && ctx.Err() == nil {
 		tick(0)
 		// Reserve 100% for a matching digest and a stable file identity.
 		progress = func(done int64) {
-			if done < mem.Size {
+			if done < mem.Size && ctx.Err() == nil {
 				tick(done)
 			}
 		}
@@ -627,7 +627,7 @@ func (b *verificationBatch) validateSymlinkTarget(ctx context.Context, mem store
 		}
 		return target, ctx.Err()
 	}
-	if tick != nil {
+	if tick != nil && ctx.Err() == nil {
 		tick(mem.Size)
 	}
 	return target, nil

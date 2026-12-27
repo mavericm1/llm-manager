@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/fileidentity"
@@ -298,7 +299,12 @@ func (b *verificationBatch) flush(ctx context.Context) {
 	for i, target := range pending {
 		entries[i] = target.entry
 	}
-	_, err := b.manager.updateSymlinkCache(ctx, entries...)
+	// A canceled scan can still have complete, identity-checked shards.
+	// Give just their publication a bounded chance to acquire the cache
+	// lock. The caller's context still governs hashing and progress.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	_, err := b.manager.updateSymlinkCache(writeCtx, entries...)
+	cancel()
 	for _, target := range pending {
 		target.lock.Unlock()
 	}
