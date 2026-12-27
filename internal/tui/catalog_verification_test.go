@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
 
@@ -43,10 +44,8 @@ func TestCancelCatalogWarmupDoesNotRestartVerification(t *testing.T) {
 	}
 }
 
-func TestWarmCatalogOnDashboardWithoutRouter(t *testing.T) {
-	m := newTestModel(t, TabDashboard)
-	defer m.CancelJobs()
-	m.Update(tea.WindowSizeMsg{Width: 180, Height: 36})
+func seedColdCatalogImports(t *testing.T, m *Model) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "large.gguf")
 	data, err := os.ReadFile("../../testdata/models/stories260K-f32.gguf")
 	if err != nil {
@@ -73,6 +72,56 @@ func TestWarmCatalogOnDashboardWithoutRouter(t *testing.T) {
 	if err := os.Remove(filepath.Join(m.svc.Paths().CacheHome(), "symlink-verify.json")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCatalogRecoversFromStaleVerifyingCount(t *testing.T) {
+	for _, action := range []string{"metrics unavailable", "server stopped", "F5"} {
+		t.Run(action, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			defer m.CancelJobs()
+			m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: &recoveringBadgeRunner{}}
+			seedColdCatalogImports(t, m)
+			m.rt.detachedServer = &DetachedSession{ID: "live", Address: "127.0.0.1:8765"}
+			m.rt.serverRunning = true
+			m.rt.detachedMetrics.CatalogModelsVerifying = 1
+			m.refreshServerStatus()
+			drainTUICmds(t, m, m.refreshCatalog())
+			if len(m.catalog.rows) != 2 || !m.catalog.rows[0].Verifying {
+				t.Fatalf("expected a cache-only preview during router verification: %+v", m.catalog.rows)
+			}
+			var next tea.Cmd
+			switch action {
+			case "metrics unavailable":
+				m.rt.metricsUnavailable = true
+				_, next = m.Update(detachedRefreshedMsg{})
+			case "server stopped":
+				m.rt.serverRunning = false
+				_, next = m.Update(detachedRefreshedMsg{})
+			case "F5":
+				m.catalog.warming = make(chan struct{})
+				drainTUICmds(t, m, m.recheckTab())
+				if !m.catalog.rows[0].Verifying {
+					t.Fatal("F5 competed with the local startup check")
+				}
+				m.catalog.warming = nil
+				_, next = m.Update(tea.KeyMsg{Type: tea.KeyF5})
+			}
+			drainTUICmds(t, m, next)
+			if len(m.catalog.rows) != 2 || m.catalog.rows[0].Verifying || m.catalog.rows[1].Verifying {
+				t.Fatalf("stale counter blocked local checks after %s: %+v", action, m.catalog.rows)
+			}
+			if _, err := os.Stat(filepath.Join(m.svc.Paths().CacheHome(), "symlink-verify.json")); err != nil {
+				t.Fatalf("verification did not rebuild the local cache: %v", err)
+			}
+		})
+	}
+}
+
+func TestWarmCatalogOnDashboardWithoutRouter(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	defer m.CancelJobs()
+	m.Update(tea.WindowSizeMsg{Width: 180, Height: 36})
+	seedColdCatalogImports(t, m)
 	m.Init()
 	if m.catalog.warming == nil || m.server.Running {
 		t.Fatal("Dashboard should start warming the cache without starting serve")
@@ -85,7 +134,7 @@ func TestWarmCatalogOnDashboardWithoutRouter(t *testing.T) {
 		t.Fatalf("pending status missing: %s", table)
 	}
 	var starts, ends int
-	err = m.svc.verifyCatalogImports(t.Context(), func(phase, detail string, percent float64, done, total int64) {
+	err := m.svc.verifyCatalogImports(t.Context(), func(phase, detail string, percent float64, done, total int64) {
 		if phase == "checking" {
 			return
 		}

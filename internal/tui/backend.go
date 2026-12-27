@@ -381,21 +381,21 @@ func (s *Service) ReloadExternalEnginesSnapshot() (config.ExternalEnginesConfig,
 	return cloneExternalEnginesConfig(extCfg), nil
 }
 
-// SetRegistryOverrides updates the session registry overrides (the
-// --registry-url / --channel / --pubkey equivalents). Empty values never
-// clobber existing ones.
+// SetRegistryOverrides replaces all session overrides. Empty fields restore
+// the configured URL and channel, or remove the additional public keys.
 func (s *Service) SetRegistryOverrides(registryURL, channel string, pubkeys []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if strings.TrimSpace(registryURL) != "" {
-		s.cfg.RegistryURL = strings.TrimSpace(registryURL)
-	}
-	if strings.TrimSpace(channel) != "" {
-		s.cfg.Channel = strings.TrimSpace(channel)
-	}
-	if len(pubkeys) > 0 {
-		s.cfg.Pubkeys = append([]string(nil), pubkeys...)
-	}
+	s.cfg.RegistryURL = strings.TrimSpace(registryURL)
+	s.cfg.Channel = strings.TrimSpace(channel)
+	s.cfg.Pubkeys = append([]string(nil), pubkeys...)
+}
+
+// Keep inherited defaults out of the editor and detached command flags.
+func (s *Service) registryOverrides() (registryURL, channel string, pubkeys []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return strings.TrimSpace(s.cfg.RegistryURL), strings.TrimSpace(s.cfg.Channel), append([]string(nil), s.cfg.Pubkeys...)
 }
 
 // ResolvedRegistryURL returns the effective registry base URL: the session
@@ -425,9 +425,8 @@ func (s *Service) ChannelOrDefault() string {
 
 // pubkeysSnapshot returns a copy of the session trusted public keys.
 func (s *Service) pubkeysSnapshot() []string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return append([]string(nil), s.cfg.Pubkeys...)
+	_, _, keys := s.registryOverrides()
+	return keys
 }
 
 // Secrets resolves runtime credentials. Only display RedactedSecrets.

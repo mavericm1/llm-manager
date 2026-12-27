@@ -42,6 +42,8 @@ type enginesState struct {
 	compatOnly         bool
 	loaded             bool
 	recipesDir         string
+	recipeLoadID       int
+	installedLoadID    int
 }
 
 // refreshEngines reloads the active view.
@@ -58,6 +60,8 @@ func (m *Model) refreshEngines() tea.Cmd {
 
 func (m *Model) loadInstalledEngines(refresh bool) tea.Cmd {
 	svc := m.svc
+	m.engines.installedLoadID++
+	loadID := m.engines.installedLoadID
 	label := "engines"
 	if refresh {
 		label = "refresh registry"
@@ -92,6 +96,9 @@ func (m *Model) loadInstalledEngines(refresh bool) tea.Cmd {
 		}
 		return r, nil
 	}, func(value any, err error) tea.Cmd {
+		if loadID != m.engines.installedLoadID {
+			return nil
+		}
 		if err != nil {
 			m.setStatusErr("%v", err)
 			return nil
@@ -116,9 +123,14 @@ func (m *Model) refreshRecipes() tea.Cmd {
 	svc := m.svc
 	mode := m.engines.modeFilter
 	dir := m.engines.recipesDir
+	m.engines.recipeLoadID++
+	loadID := m.engines.recipeLoadID
 	return m.startJob("recipes", func(ctx context.Context, _ jobEmitter) (any, error) {
 		return svc.ListRecipes(ctx, mode, dir, false)
 	}, func(value any, err error) tea.Cmd {
+		if loadID != m.engines.recipeLoadID {
+			return nil
+		}
 		if err != nil {
 			m.setStatusErr("recipes: %v", err)
 			return nil

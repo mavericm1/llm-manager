@@ -15,8 +15,55 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mavericm1/llm-manager/internal/download"
 	"github.com/mavericm1/llm-manager/internal/engines/installer"
+	"github.com/mavericm1/llm-manager/internal/hwdetect"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
+
+func TestRecipeRefreshIgnoresLateFilterResults(t *testing.T) {
+	m := newTestModel(t, TabEngines)
+	m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: &recoveringBadgeRunner{}}
+	m.engines.view = 1
+	_, prebuilt := m.Update(key('m'))
+	_, build := m.Update(key('m'))
+	drainTUICmds(t, m, build)
+	drainTUICmds(t, m, prebuilt)
+	if m.statusIsErr || m.engines.modeFilter != ModeBuild || len(m.engines.recipes) == 0 {
+		t.Fatalf("expected build recipes, got %d rows: %s", len(m.engines.recipes), m.statusMsg)
+	}
+	for _, recipe := range m.engines.recipes {
+		if recipe.Entry.Mode != ModeBuild {
+			t.Fatal("older prebuilt results replaced the current build filter")
+		}
+	}
+}
+
+func TestEngineViewRefreshesAfterSessionEdits(t *testing.T) {
+	m := newTestModel(t, TabEngines)
+	stale := m.refreshEngines()()
+	submit := func(label, value string) {
+		t.Helper()
+		f := m.modal.(*formModal)
+		f.findField(label).input.SetValue(value)
+		cmd, ok := f.submitForm(m)
+		if !ok {
+			t.Fatal("edit rejected")
+		}
+		m.modal = nil
+		drainTUICmds(t, m, cmd)
+		if !m.engines.loaded || m.statusIsErr || !strings.Contains(m.engines.registryStatus, "experimental") {
+			t.Fatalf("engine list did not refresh after %s: %q, %q", label, m.engines.registryStatus, m.statusMsg)
+		}
+	}
+	m.openRegistryOverrideForm()
+	submit("channel", store.ChannelExperimental)
+	m.Update(stale)
+	if !strings.Contains(m.engines.registryStatus, "experimental") {
+		t.Fatal("a delayed registry read replaced the current channel")
+	}
+	m.engines.loaded = false
+	m.openPathsForm()
+	submit("state_dir", t.TempDir())
+}
 
 func TestEngineRegistryActions(t *testing.T) {
 	var hits atomic.Int32

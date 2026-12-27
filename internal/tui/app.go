@@ -250,11 +250,16 @@ func (s ServerStatus) sameListener(other ServerStatus) bool {
 	return s.Running && other.Running && s.Address == other.Address && s.StartedAt.Equal(other.StartedAt)
 }
 
+func (s ServerStatus) verifyingCatalog() bool {
+	return s.Running && !s.MetricsUnavailable && s.Metrics.CatalogModelsVerifying > 0
+}
+
 // A reload by another client (or a late SIGHUP) can replace the catalog
 // without changing a single count.
 func (m *Model) refreshServerStatus() bool {
 	current := m.rt.ServerStatus()
 	changed := current.Metrics.CatalogModelsVerifying != m.server.Metrics.CatalogModelsVerifying ||
+		current.verifyingCatalog() != m.server.verifyingCatalog() ||
 		current.Metrics.CatalogReloadsTotal != m.server.Metrics.CatalogReloadsTotal
 	if !current.sameListener(m.server) {
 		m.dash.probe = ""
@@ -511,6 +516,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case jobResult:
+		// Drain the job's warnings before posting its summary, so the
+		// newest-first feed shows both together even before the next tick.
+		m.drainActivity()
 		m.syncHardwareBadge()
 		handler, ok := m.pending[msg.ID]
 		delete(m.pending, msg.ID)
@@ -964,12 +972,10 @@ func (m *Model) viewHeader() string {
 
 	// Hardware badge.
 	hwBadge := badge("muted", "hardware: unknown")
-	if m.hwLoaded {
-		if m.hwErr != "" {
-			hwBadge = badge("err", "hw: "+m.hwErr)
-		} else {
-			hwBadge = hardwareBadge(m.hw)
-		}
+	if m.hwErr != "" {
+		hwBadge = badge("err", "hw: "+m.hwErr)
+	} else if m.hwLoaded {
+		hwBadge = hardwareBadge(m.hw)
 	}
 
 	// Server pill.

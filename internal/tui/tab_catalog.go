@@ -122,8 +122,14 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 	m.catalog.duringRefresh = make(map[string]store.DownloadableModel)
 	m.catalog.refreshForced = force
 	svc := m.svc
-	cacheOnly := m.catalog.warming != nil || m.server.Metrics.CatalogModelsVerifying > 0
+	// Local warmup already owns the import checks. Otherwise only a live
+	// router poll can defer them, and F5 explicitly asks for a local check.
+	cacheOnly := m.catalog.warming != nil || (!force && m.server.verifyingCatalog())
+	retryBadge := force && m.hw.Vulkan.ProbeFailed()
 	return m.startJob("catalog", func(ctx context.Context, _ jobEmitter) (any, error) {
+		if retryBadge {
+			svc.prober.InvalidateFailedVulkan()
+		}
 		return svc.listCatalog(ctx, force, cacheOnly)
 	}, func(value any, err error) tea.Cmd {
 		saved := m.catalog.duringRefresh
@@ -137,7 +143,7 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 		}
 		if err != nil {
 			m.setStatusErr("catalog: %v", err)
-			return nil
+			return m.refreshInvalidatedBadge()
 		}
 		m.catalog.rows, _ = value.([]CatalogRow)
 		for i := range m.catalog.rows {
@@ -159,14 +165,26 @@ func (m *Model) loadCatalog(force bool) tea.Cmd {
 				if row.Model.ID == savedID && row.ModelMismatch {
 					m.setStatusErr("Saved %s. %s", savedID, row.Status)
 					if m.tab == TabCatalog && m.modal == nil {
-						return m.showModelMismatch(row)
+						return tea.Batch(m.showModelMismatch(row), m.refreshInvalidatedBadge())
 					}
 					break
 				}
 			}
 		}
-		return nil
+		return m.refreshInvalidatedBadge()
 	})
+}
+
+// Reload and F5 invalidate failed probes. A catalog with no resolvable
+// entries never reaches hardware selection. Retry only if the catalog
+// didn't publish a new snapshot itself.
+func (m *Model) refreshInvalidatedBadge() tea.Cmd {
+	if m.hw.Vulkan.ProbeFailed() {
+		if _, ok := m.svc.prober.Latest(); !ok {
+			return m.loadHardware()
+		}
+	}
+	return nil
 }
 
 // The catalog tab and the aliases tab edit the same record. A visibility

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -474,6 +475,21 @@ func TestVerificationActivity(t *testing.T) {
 	m.drainActivity()
 	if len(m.activity) != n {
 		t.Fatal("drained messages appeared twice")
+	}
+}
+
+func TestServiceWarningsAppearBeforeJobCompletion(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	m.svc.warn("catalog alpha: verification failed")
+	m.svc.warn("catalog beta: verification failed")
+	m.Update(jobResult{Label: "catalog cache", Err: errors.New("failed verification")})
+	if len(m.activity) != 3 || !strings.HasPrefix(m.activity[0], "job catalog cache failed") ||
+		!strings.Contains(m.activity[1], "catalog beta") || !strings.Contains(m.activity[2], "catalog alpha") {
+		t.Fatalf("expected a newest-first summary and its diagnostics without waiting for a tick: %v", m.activity)
+	}
+	m.Update(tickMsg{})
+	if len(m.activity) != 3 {
+		t.Fatalf("tick repeated warnings: %v", m.activity)
 	}
 }
 
@@ -964,6 +980,54 @@ func (r *recoveringBadgeRunner) Run(_ context.Context, name string, _ ...string)
 		return nil, nil, context.DeadlineExceeded
 	}
 	return []byte("Devices:\nGPU0:\n    deviceName = Recovered GPU\n    deviceType = DISCRETE_GPU\n"), nil, nil
+}
+
+func TestHardwareBadgeShowsFirstProbeError(t *testing.T) {
+	m := newTestModel(t, TabCatalog)
+	m.svc.prober = hwdetect.NewProber()
+	m.width = 180
+	m.Update(hardwareMsg{err: errors.New("probe interrupted")})
+	if !strings.Contains(m.viewHeader(), "hw: probe interrupted") {
+		t.Fatal(m.viewHeader())
+	}
+	m.Update(hardwareMsg{snap: hwdetect.Snapshot{}})
+	if strings.Contains(m.viewHeader(), "probe interrupted") {
+		t.Fatal("successful scan retained a startup error")
+	}
+}
+
+func TestHardwareBadgeRecoversWithoutResolvableCatalog(t *testing.T) {
+	for _, mode := range []string{"empty", "missing model", "F5"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newTestModel(t, TabCatalog)
+			if mode != "F5" {
+				zero := 0
+				if err := m.rt.StartServer(t.Context(), ServerStartOpts{Host: "127.0.0.1", Port: &zero}); err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = m.rt.StopServer(t.Context()) }()
+				m.refreshServerStatus()
+			}
+			if mode == "missing model" {
+				if err := m.svc.UpsertCatalogEntry(t.Context(), store.DownloadableModel{
+					ID: "missing", HFRef: "hf:org/missing", EnginePolicy: "auto", RouterExposed: true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &recoveringBadgeRunner{}
+			m.svc.prober = &hwdetect.Prober{ReadFile: os.ReadFile, Runner: runner}
+			m.Update(m.loadHardware()())
+			if mode == "F5" {
+				drainTUICmds(t, m, m.recheckTab())
+			} else {
+				drainTUICmds(t, m, m.reloadCatalog(true))
+			}
+			if m.statusIsErr || !m.catalog.loaded || runner.calls != 2 || acceleratorLabel(m.hw) != "Recovered GPU" {
+				t.Fatalf("reload %q, loaded %t, calls %d, badge %q", m.statusMsg, m.catalog.loaded, runner.calls, acceleratorLabel(m.hw))
+			}
+		})
+	}
 }
 
 func TestHardwareBadgeFollowsLatestCompletedScan(t *testing.T) {

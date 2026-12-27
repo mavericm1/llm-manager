@@ -7,9 +7,11 @@ package tui
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/catalog/aliases"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/router"
+	"github.com/mavericm1/llm-manager/internal/store"
 )
 
 // refreshConfig reloads config.toml from disk so external CLI edits appear
@@ -309,32 +312,68 @@ func (m *Model) openPathsForm() tea.Cmd {
 			p := svc.Paths()
 			m.addActivity(fmt.Sprintf("storage paths updated: models=%s engines=%s state=%s",
 				p.ModelsDir(), p.EnginesDir(), p.StateHome()))
-			if m.tab == TabCatalog {
-				return tea.Batch(m.refreshModels(), m.refreshCatalog())
+			var models tea.Cmd
+			if m.tab != TabModels {
+				models = m.refreshModels()
 			}
-			return m.refreshModels()
+			return tea.Batch(models, m.refreshAfterSettings())
 		},
 	}
 	return m.openModal(f)
 }
 
+func (m *Model) refreshAfterSettings() tea.Cmd {
+	switch m.tab {
+	case TabCatalog:
+		// A scan already in flight must follow up with the new settings.
+		return m.refreshCatalog()
+	case TabConfig:
+		return nil // rendered directly from the service
+	default:
+		return m.refreshTab()
+	}
+}
+
+func validateRegistryOverrides(values map[string]string) map[string]string {
+	errs := make(map[string]string)
+	switch strings.TrimSpace(values["channel"]) {
+	case "", store.ChannelStable, store.ChannelExperimental:
+	default:
+		errs["channel"] = "Use stable, experimental, or leave blank."
+	}
+	if raw := strings.TrimSpace(values["registry-url"]); raw != "" {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.HasSuffix(u.Host, ":") {
+			errs["registry-url"] = "Use an HTTPS base URL without credentials, query or fragment."
+		} else if port := u.Port(); port != "" {
+			if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+				errs["registry-url"] = "Port must be between 1 and 65535."
+			}
+		}
+	}
+	return errs
+}
+
 // openRegistryOverrideForm updates the session registry overrides (the
 // CLI's --registry-url / --channel / --pubkey flags).
 func (m *Model) openRegistryOverrideForm() tea.Cmd {
+	registryURL, channel, keys := m.svc.registryOverrides()
+	pubkeys := newTextField("pubkeys", "", "additional Minisign public keys, comma-separated (empty clears)")
+	pubkeys.input.CharLimit = 0
+	pubkeys.input.SetValue(strings.Join(keys, ","))
 	f := &formModal{
 		title: "Session registry overrides",
 		fields: []formField{
-			newTextField("registry-url", m.svc.ResolvedRegistryURL(), "registry base URL (empty keeps the current value)"),
-			newTextField("channel", m.svc.ChannelOrDefault(), "stable or experimental (empty keeps the current value)"),
-			newTextField("pubkeys", strings.Join(m.svc.pubkeysSnapshot(), ","), "trusted Minisign public keys, comma-separated (empty keeps the current set)"),
+			newTextField("registry-url", registryURL, "HTTPS registry base URL (empty uses config.toml)"),
+			newTextField("channel", channel, "stable or experimental (empty uses config.toml)"),
+			pubkeys,
 		},
+		validate: validateRegistryOverrides,
 		onSubmit: func(m *Model, values map[string]string, _ map[string]bool, _ map[string]int) tea.Cmd {
 			m.svc.SetRegistryOverrides(values["registry-url"], values["channel"], parseCSV(values["pubkeys"]))
 			m.setStatus("registry overrides updated: %s (channel %s)", m.svc.ResolvedRegistryURL(), m.svc.ChannelOrDefault())
-			if m.tab == TabCatalog {
-				return m.refreshCatalog()
-			}
-			return nil
+			return m.refreshAfterSettings()
 		},
 	}
 	return m.openModal(f)
