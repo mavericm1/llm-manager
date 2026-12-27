@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Hardened engine archive and companion extraction against symlink-parent chain escapes, duplicate-entry overwrites, wrapper-directory flattening escapes, and symlink `chmod` traversal, and enforced strict `..` segment rejection before path cleaning.
+- Strengthened supervisor lifecycle and listener verification: `Handle.Stop` now waits for finalization on terminal states, process-group termination tracks child reaping directly, and macOS `lsof` checks accept IPv6 loopback and wildcard listeners (`*`, `0.0.0.0`, `[::]`) while rejecting foreign process groups.
+- Hardened model/engine verification and revocation checks: verified listener ownership before readiness, preserved companion revocations across index refreshes and all-channel rechecks, bound imported symlink checksums to file identity, and detected same-size edits with restored mtimes.
+- Optimized router, store, installer, download, and TUI hot paths; recovered cleanly from corrupt or unreadable completed `.partial` downloads; fixed double-counted CLI/TUI scan-import results on catalog registration failures; and aligned TUI external-engine optimize filtering with CLI `ValidateWorkloadStatic`.
+- Updated engine and TUI documentation (`seppia/prebuilt-cuda12` CUDA 12.8 SM targets and CLI ↔ TUI parity matrix accuracy).
+
 ## v0.6.3
 
 - Check catalog entries and required routes offline with [`llmmgr catalog check`](docs/cli.md#llmmgr-catalog-check). Verified llama.cpp CPU builds now advertise embedding support even when offline.
