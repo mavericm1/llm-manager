@@ -63,8 +63,14 @@ curl -fsS "${auth[@]}" "$base/metrics?format=json"
   arrays as empty. `capabilities` and `architecture.input_modalities` /
   `output_modalities` describe the workload. Catalog tags cannot enable routes.
 - `status` may be `unloaded` (cold start on demand), `loading`, `ready`,
-  `missing` (needs provisioning), `failed` or `downloading`. Check the serve
-  startup log for local provisioning details.
+  `missing` (needs provisioning), `failed` or `downloading`.
+- `"status":"loading"` with `"verifying":true` means local file checks are
+  pending. That copy advertises no routes. With no matching peer, inference
+  returns HTTP 503 with `Retry-After: 5`. Retry after five seconds.
+- A failed provisioning check leaves a known local ID `failed` without
+  routes. Run `llmmgr catalog check <id>` on that host. A master or mesh
+  router can also show `failed` for a model that exceeds local capacity or
+  lacks routes. A matching eligible peer can still serve a grouped ID.
 
 ## Configured external engines
 
@@ -188,6 +194,26 @@ and cumulative duration including queueing and streaming. Per-path attempts
 include auth and body failures. Aggregate request counters begin after body
 read or WebSocket input validation. Check stream events for in-band errors.
 
+`catalog_models_verifying` counts local IDs awaiting file verification.
+Compare `catalog_reloads_total` with `catalog_reload_failures_total` to
+distinguish successful reloads from rejected ones. A rejected reload keeps
+the current catalog.
+
+Latency histograms appear after the first observation. JSON includes
+`count`, `sum_seconds` and cumulative `buckets`. The intervals overlap.
+Prometheus prefixes load histograms with `llmmgr_router_` and per-path
+histograms with `llmmgr_router_endpoint_`.
+
+| JSON histogram | What it measures |
+| --- | --- |
+| `cold_load_seconds` | One successful local engine start through readiness, shared by all waiting requests. |
+| `failed_load_seconds` | One failed or canceled local engine start. |
+| `endpoints[].admission_seconds` | Time to acquire a local engine lease, including queueing and startup. Only successful admissions count. |
+| `endpoints[].first_body_seconds` | Handler entry through the first nonempty 2xx body write. An SSE heartbeat counts, so this can precede the first token. |
+| `endpoints[].stream_seconds` | From 2xx SSE headers or a WebSocket upgrade until handler exit, including disconnects. |
+
+For forwarded requests, check startup and admission on the serving host.
+
 ## Diagnose failures
 
 Use `curl -i` to retain status and error details. Router errors on Anthropic
@@ -206,7 +232,7 @@ errors can carry their own payloads. SD WebUI errors are sanitized.
 | 413 | `request_too_large` | Reduce the body or review `--max-body-mb`. |
 | 429 | `queue_full` | Back off and check queued waiters. |
 | 502 | `upstream_error` | Check engine logs for a failed upstream request or WebSocket upgrade. |
-| 503 | `model_unavailable` | Inspect the startup `missing:` reason. Check `llmmgr inspect <ref> --json` and `llmmgr engine list --json` or `llmmgr engine external list --json`. Provision and reload. |
+| 503 | `model_unavailable` | Honor `Retry-After` while verification runs. For failed checks, run `llmmgr catalog check <id>` on the serving host. Check `llmmgr inspect <ref> --json` and `llmmgr engine list --json` or `llmmgr engine external list --json`. Fix provisioning and reload. |
 | 503 | `model_not_loaded` | Omit `autoload=false` if a cold load is acceptable. |
 | 503 | `insufficient_capacity`, `engine_start_failed` | Check free memory, file integrity and compatibility. Use `llmmgr ps --json`, `llmmgr logs` and `llmmgr logs <instance> --tail 200000`. |
 | 503 | `router_closing` | Wait for the supervised service to restart. |

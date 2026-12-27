@@ -129,7 +129,14 @@ A missing build number in the table, such as llama.cpp b13674, is intentional.
 
 ## Additional inference operations
 
-| Protocol | Managed builds | Model gate and verification |
+The table lists the builds reviewed at source. For reranking, audio,
+Realtime, raw completion and infill, newer official llama.cpp builds also
+qualify under the **Assumed** rule above. Registry and managed upstream
+builds named `b<N>-r1` with `N > 13683` must still pass the same workload
+and metadata checks. Check the model's `endpoints` and `operations` in
+`GET /v1/models` after upgrading.
+
+| Protocol | Reviewed builds | Model gate and verification |
 | --- | --- | --- |
 | Rerank and three aliases | All 28 llama-server adapter pins above | [Qwen3 with explicit rank pooling and ranking profile](evidence/endpoint-verification.md#reranking). Tested on b13449 CPU AVX2 and llamAmpere v0.9.3.2 CUDA. |
 | Transcription, speech, Realtime | All 13 llama.cpp pins above | [LFM3 projector checks](evidence/endpoint-verification.md#audio-and-realtime). Real on b13449 CPU AVX2 through a WebSocket session update. |
@@ -137,4 +144,4 @@ A missing build number in the table, such as llama.cpp b13674, is intentional.
 | Infill | All 28 llama-server pins | [FIM vocabulary](evidence/endpoint-verification.md#raw-completion-and-infill). Tested on b13449 CPU AVX2 and llamAmpere v0.9.3.2 CUDA. |
 | SD WebUI txt2img and img2img | [Eleven SD.cpp builds with variant allowlist](evidence/endpoint-verification.md#sdcpp-webui) | Original full checkpoint header. Source and simulated success, binary registration probe only. |
 
-The remaining builds have no declarations for these additions. The [method table](evidence/endpoint-coverage.md) includes the discovery alias and reasons for deferring incompatible operations.
+The [method table](evidence/endpoint-coverage.md) includes the discovery alias and reasons for deferring incompatible operations.

@@ -11,11 +11,15 @@
 | `~/.local/state/llm-manager/engineInventory.json` | installed/built engines, active & last-known-good pointers, leases |
 | `~/.config/llm-manager/` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` |
 | `~/.local/share/llm-manager/` | `models/`, `engines/` |
-| `~/.cache/llm-manager/` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` |
+| `~/.cache/llm-manager/` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json`, `symlink-verify.json` |
 
 All XDG bases are honored (`XDG_STATE_HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_CACHE_HOME`). Locks live in `state/locks/`, engine logs
 in `state/logs/`.
+
+`tui-sessions.json` lets the TUI reattach to running sessions.
+`symlink-verify.json` records successful [linked file checks](model-management.md#why-a-linked-model-may-need-another-check).
+Removing it triggers a fresh read of each large linked file on next use.
 
 ## config.toml
 

@@ -12,7 +12,12 @@ for setup and diagnostics.
 | `$XDG_CONFIG_HOME` → `~/.config/llm-manager/` | config home | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`0600`) |
 | `$XDG_DATA_HOME` → `~/.local/share/llm-manager/` | data home | `models/`, `engines/` |
 | `$XDG_STATE_HOME` → `~/.local/state/llm-manager/` | state home | the five JSON files, `locks/`, `logs/` |
-| `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/`, `benchmarks/` |
+| `$XDG_CACHE_HOME` → `~/.cache/llm-manager/` | cache home | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json`, `symlink-verify.json` |
+
+The TUI uses `tui-sessions.json` to reattach to live sessions after checking
+the PID and process start time. `symlink-verify.json` lets the router and
+TUI reuse SHA-256 checks for linked files of at least 16 MiB while the file
+identity and recorded digest match. Deleting that cache triggers rechecks.
 
 Use `llmmgr bench list --json` to inspect local measurements cached in
 `<cache>/benchmarks/records.json`. Verified community imports use

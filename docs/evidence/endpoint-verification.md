@@ -5,6 +5,14 @@ The [engine matrix](../engine-native-matrix.md#source-pins) identifies the revis
 reviewed for each workload. Source checks establish handler behavior at those
 pins. The runtime results below apply only to the named builds and fixtures.
 
+The [catalog](../../internal/app/native.go) also assumes forward compatibility
+for official llama.cpp registry and managed upstream builds named `b<N>-r1`
+with `N > 13683`. Eligible generation workloads inherit Responses, Messages
+and token counting. Reranking, audio, Realtime, raw completion and infill
+each retain the model and launch requirements below. The [version tests](../../internal/app/native_test.go)
+and [model fixtures](../../internal/app/expanded_test.go) check discovery
+for newer builds, including `b13721-r1`, without running inference.
+
 | Workload | Strongest recorded check | Remaining limits |
 | --- | --- | --- |
 | Reranking | Four paths through the router, including document restoration | Qwen3 on llama.cpp b13449 CPU AVX2 and llamAmpere v0.9.3.2 CUDA |
