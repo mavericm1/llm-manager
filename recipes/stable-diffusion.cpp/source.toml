@@ -4,7 +4,7 @@ name = "stable-diffusion.cpp"
 
 [source]
 repo = "https://github.com/leejet/stable-diffusion.cpp.git"
-commit = "75c49f8551fd1c9fb2b7747a78311a138a7e29e6"
-upstream_version = "master-1339-75c49f8"
+commit = "a70c685bed70988219708ed808bc02256f045519"
+upstream_version = "master-1346-a70c685"
 submodules = []
 dep = []
