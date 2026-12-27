@@ -388,14 +388,8 @@ func scanImportCommand(app *App, ctx context.Context, dir string, opts scanImpor
 			results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: "failed", Error: importErrorMessage(ierr)})
 			continue
 		}
-		status := "imported"
-		if existingDigests[set.SetDigest] {
-			status = "already-present"
-			present++
-		} else {
-			imported++
-			existingDigests[set.SetDigest] = true
-		}
+		alreadyPresent := existingDigests[set.SetDigest]
+		existingDigests[set.SetDigest] = true
 		if opts.Catalog {
 			if cerr := registerCatalogEntryForSet(app, ctx, c.Alias, set); cerr != nil {
 				failed++
@@ -403,6 +397,13 @@ func scanImportCommand(app *App, ctx context.Context, dir string, opts scanImpor
 					Error: fmt.Sprintf("imported but catalog registration failed: %v", cerr)})
 				continue
 			}
+		}
+		status := "imported"
+		if alreadyPresent {
+			status = "already-present"
+			present++
+		} else {
+			imported++
 		}
 		results = append(results, scanImportResult{Alias: c.Alias, Path: c.PrimaryPath, Status: status, Digest: set.SetDigest})
 	}

@@ -606,12 +606,21 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 	if err != nil {
 		return bench.OptimizeReport{}, err
 	}
+	template := adapters.Workload{
+		ID:       "optimize-" + ShortDigest(set.SetDigest),
+		ModelSet: set,
+		Members:  members,
+		Engine:   engines[0],
+	}
+	if extAdapter != nil {
+		template.PublicModelID = extAdapter.TranslateModelID(DefaultRunAlias(opts.Query, set), template)
+	}
 	profileSets, err := s.optimizeProfiles(opts.ProfileNames)
 	if err != nil {
 		return bench.OptimizeReport{}, err
 	}
 	if extAdapter != nil {
-		profileSets, err = s.filterExternalOptimizeProfiles(extAdapter, profileSets)
+		profileSets, err = s.filterExternalOptimizeProfiles(extAdapter, template, profileSets)
 		if err != nil {
 			return bench.OptimizeReport{}, err
 		}
@@ -638,15 +647,8 @@ func (s *Service) RunOptimize(ctx context.Context, opts OptimizeOpts) (bench.Opt
 		return bench.OptimizeReport{}, err
 	}
 
-	template := adapters.Workload{
-		ID:       "optimize-" + ShortDigest(set.SetDigest),
-		ModelSet: set,
-		Members:  members,
-		Engine:   engines[0],
-	}
 	optStartupTimeout := bench.DefaultStartupTimeout
 	if extAdapter != nil {
-		template.PublicModelID = extAdapter.TranslateModelID(DefaultRunAlias(opts.Query, set), template)
 		if d := extAdapter.StartupTimeout(template); d > 0 {
 			optStartupTimeout = d
 		}
@@ -686,18 +688,23 @@ type optimizeProfileSet struct {
 	opts  adapters.RuntimeOptions
 }
 
-// filterExternalOptimizeProfiles drops candidate profiles that request runtime
-// options the external engine's configured templates/optional_args cannot
-// represent, preventing unsupported flags from sweeping into guaranteed failures.
-func (s *Service) filterExternalOptimizeProfiles(ext *external.Adapter, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
+// filterExternalOptimizeProfiles drops candidate profiles that fail the
+// external adapter's authoritative static workload validation (which checks
+// scoped option representability via SupportsOption, capabilities, extra_args,
+// and template expansion), preventing unsupported profiles from sweeping into
+// guaranteed failures.
+func (s *Service) filterExternalOptimizeProfiles(ext *external.Adapter, base adapters.Workload, sets []optimizeProfileSet) ([]optimizeProfileSet, error) {
 	kept := make([]optimizeProfileSet, 0, len(sets))
 	var skippedReasons []string
 	defaults := ext.ExternalConfig().Defaults
 	for _, ps := range sets {
 		ps.opts = workloads.EffectiveExternalOptions(defaults, ps.opts)
-		if ok, reason := externalAdapterSupportsOptions(ext, ps.opts); ok {
+		cand := base
+		cand.Options = ps.opts
+		if err := ext.ValidateWorkloadStatic(cand); err == nil {
 			kept = append(kept, ps)
 		} else {
+			reason := err.Error()
 			skippedReasons = append(skippedReasons, fmt.Sprintf("%s (%s)", ps.label, reason))
 			if ps.name != "" {
 				s.warn("warning: skipping profile %q for external engine %q: %s", ps.name, ext.EngineName(), reason)
@@ -709,58 +716,6 @@ func (s *Service) filterExternalOptimizeProfiles(ext *external.Adapter, sets []o
 			ext.EngineName(), strings.Join(skippedReasons, "; "))
 	}
 	return kept, nil
-}
-
-func externalAdapterSupportsOptions(ext *external.Adapter, opts adapters.RuntimeOptions) (bool, string) {
-	if opts.ContextSize > 0 && !ext.SupportsOption("context_size") {
-		return false, "unsupported option context_size"
-	}
-	if opts.Threads > 0 && !ext.SupportsOption("threads") {
-		return false, "unsupported option threads"
-	}
-	if opts.BatchSize > 0 && !ext.SupportsOption("batch_size") {
-		return false, "unsupported option batch_size"
-	}
-	if opts.ParallelSlots > 0 && !ext.SupportsOption("parallel_slots") {
-		return false, "unsupported option parallel_slots"
-	}
-	if opts.GPULayers != nil {
-		if ext.ExternalConfig().Backend == "cpu" {
-			if *opts.GPULayers != 0 {
-				return false, fmt.Sprintf("gpu_layers=%d conflicts with cpu backend", *opts.GPULayers)
-			}
-		} else if !ext.SupportsOption("gpu_layers") {
-			return false, "unsupported option gpu_layers"
-		}
-	}
-	if opts.FlashAttention != nil {
-		if !*opts.FlashAttention {
-			return false, "explicit flash_attention=false is not representable"
-		}
-		if !ext.SupportsOption("flash_attention") {
-			return false, "unsupported option flash_attention"
-		}
-	}
-	if opts.KVCacheTypeK != "" || opts.KVCacheTypeV != "" {
-		return false, "unsupported option kv_cache_type"
-	}
-	if opts.Embeddings && !ext.SupportsOption("embeddings") {
-		return false, "unsupported option embeddings"
-	}
-	if opts.Vision && !ext.SupportsOption("vision") {
-		return false, "unsupported option vision"
-	}
-	if len(opts.ExtraArgs) > 0 {
-		mode, file, leftover := profiles.SplitSpecArgs(opts.ExtraArgs)
-		if mode != "" && file != "" && len(leftover) == 0 {
-			if !ext.SupportsOption("draft_model_path") {
-				return false, "unsupported option draft_model_path"
-			}
-		} else {
-			return false, "unsupported extra_args"
-		}
-	}
-	return true, ""
 }
 
 // optimizeProfiles builds the profile side of the candidate matrix.
