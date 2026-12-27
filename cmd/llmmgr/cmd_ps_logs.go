@@ -163,17 +163,13 @@ Delete all inactive .log files in the logs directory while keeping active logs.
 options:
   --dry-run    show inactive logs that would be removed without deleting them
 `
-	if flagHelpRequested(args) {
-		_, _ = fmt.Fprint(app.Stdout, pruneUsage)
-		return 0
-	}
 	fs := flag.NewFlagSet("logs prune", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	dryRun := fs.Bool("dry-run", false, "show inactive logs that would be removed without deleting them")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stderr, pruneUsage)
+		_, _ = fmt.Fprint(fs.Output(), pruneUsage)
 	}
-	if _, err := parseInterspersed(fs, args); err != nil {
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
 		return flagExitCode(err)
 	}
 	if fs.NArg() != 0 {
@@ -234,17 +230,13 @@ Active logs are refused unless --force is passed.
 options:
   --force    delete even if the log is currently active
 `
-	if flagHelpRequested(args) {
-		_, _ = fmt.Fprint(app.Stdout, rmUsage)
-		return 0
-	}
 	fs := flag.NewFlagSet("logs rm", flag.ContinueOnError)
 	fs.SetOutput(app.Stderr)
 	force := fs.Bool("force", false, "delete even if the log is currently active")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(app.Stderr, rmUsage)
+		_, _ = fmt.Fprint(fs.Output(), rmUsage)
 	}
-	if _, err := parseInterspersed(fs, args); err != nil {
+	if err := parseInterspersedWithHelp(fs, args, app.Stdout); err != nil {
 		return flagExitCode(err)
 	}
 	if fs.NArg() < 1 {
