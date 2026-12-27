@@ -37,7 +37,7 @@ func TestReviewedNativeAPIs(t *testing.T) {
 		{ls, "llama-cpp-turboquant", []string{"tqp-v0.3.0-r1", "tqp-v0.4.0-r1"}},
 		{ikllama.NewAdapter(nil), "ik_llama.cpp", []string{"main-d3d432da-r1"}},
 		{mistralrs.NewAdapter(nil), "mistral.rs", []string{"v0.9.4-r1", "v0.9.5-r1"}},
-		{seppia.NewAdapter(nil), "seppia", []string{"v0.8.2-r1", "v0.8.3-r1"}},
+		{seppia.NewAdapter(nil), "seppia", []string{"v0.8.2-r1", "v0.8.3-r1", "v0.8.5-r1"}},
 		{vllm.Adapter{}, "vllm", []string{"v0.34.0-r1", "v0.35.0-r1", "v0.35.0-r2"}},
 	} {
 		for _, version := range tc.versions {
@@ -71,6 +71,7 @@ func TestNativeAPIsRequireCompatibleWorkload(t *testing.T) {
 		{ls, "llama.cpp", "b13683-r2"},
 		{ls, "llamAmpere", "b13683-r1"},
 		{ls, "llamAmpere", "v0.9.3.2-r2"},
+		{seppia.NewAdapter(nil), "seppia", "v0.8.5-r2"},
 		{ls, "prism-llama.cpp", "b13683-r1"},
 		{ls, "llama-cpp-turboquant", "v0.9.3-r1"},
 		{ls, "unreviewed-fork", "b13683-r1"},

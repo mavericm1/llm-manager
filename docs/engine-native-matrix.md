@@ -18,6 +18,7 @@ generation workloads with the reviewed recipe revisions. Versions use
 | llama-cpp-turboquant | tqp-v0.3.0, tqp-v0.4.0 | Source | Source | Source | Source | Unverified |
 | mistral.rs | v0.9.4, v0.9.5 | Source | Source | Source | Source | Source |
 | seppia | v0.8.2, v0.8.3 | Source | Source | Source | Source | Source |
+| seppia | v0.8.5 | CUDA | CUDA | CUDA | CUDA | CUDA |
 | vLLM | v0.34.0, v0.35.0 (r1 and r2) | Source | Source | Source | Source | Unverified |
 | stable-diffusion.cpp | master builds 1288, 1290–1295, 1297–1300 | No | No | No | N/A | N/A |
 | Router test doubles | Synthetic requests | Simulated | Simulated | Simulated | Simulated | Simulated |
@@ -28,11 +29,11 @@ generation workloads with the reviewed recipe revisions. Versions use
   [real tests](../internal/router/real_test.go) exercise JSON and SSE for
   both generation routes. They skip missing local binaries. GPU builds
   and other model families have no implied real-inference coverage.
-- **CUDA** records a separate test on the SM 86 CUDA 12 prebuilt with an
-  RTX 3090. Inkling and NemoChonk served JSON, streaming and token-count
-  requests through local and peer routers. See the
-  [projector memory policy](engines.md#gpu-memory-for-llamampere-vision)
-  for image requests on this build.
+- **CUDA** records tests on an RTX 3090 with CUDA 12 prebuilts. Both
+  llamAmpere SM 86 (Inkling and NemoChonk) and seppia (Qwen4) served
+  JSON, streaming and token-count requests through local and peer routers.
+  See the [projector memory policy](engines.md#gpu-memory-for-llamampere-vision)
+  for image requests on the tested llamAmpere build.
 - **Assumed** means that newer numbered llama.cpp builds from the registry
   or a managed upstream prebuilt inherit the reviewed routes. The version
   must match `b<number>-r1`. Older gaps, other recipe revisions, local
@@ -72,6 +73,11 @@ Messages and token counting. See the examples for the first event's
 missing `output` field and the raw completion log probability format.
 Both behaviors also reproduced against llama-server directly.
 
+On seppia v0.8.5-r1 with Qwen4, the same clients completed Responses and
+Messages tool calls through both routers. Each client sent a fixed result
+with the returned call ID and received the expected final answer. The OpenAI
+`responses.stream()` helper also assembled the final response on this build.
+
 ## Engine-specific limits
 
 - [llama.cpp handlers](https://github.com/ggml-org/llama.cpp/blob/0e66caddc718cfabf35b7c04c4097a8cfa26eb4e/tools/server/server-context.cpp#L6376)
@@ -109,7 +115,7 @@ A missing build number in the table, such as llama.cpp b13674, is intentional.
 - **llamAmpere** — [v0.9.2.4](https://github.com/JakeATX/llamAmpere/blob/005919bf0875dbfaaad9cacce1d35e03decdc877/tools/server/server.cpp), [v0.9.3](https://github.com/JakeATX/llamAmpere/blob/04850848481d846998c32ad8b7182172a98e8659/tools/server/server.cpp), [v0.9.3.2](https://github.com/JakeATX/llamAmpere/blob/de00bc7d9717437a80b850c9714fe3659a1e0a1f/tools/server/server.cpp#L259-L291).
 - **llama-cpp-turboquant** — [tqp-v0.3.0](https://github.com/TheTom/llama-cpp-turboquant/blob/30d6881eb97be0844b77ff7bc93175e15972d689/tools/server/server.cpp), [tqp-v0.4.0](https://github.com/TheTom/llama-cpp-turboquant/blob/bcb85fc3ae85efa0f5f392c6c880dfc524923860/tools/server/server.cpp).
 - **mistral.rs** — [v0.9.4](https://github.com/EricLBuehler/mistral.rs/blob/4400935451da5e2dc7379a3f92fbbada66557f6c/mistralrs-server-core/src/route_registry.rs), [v0.9.5](https://github.com/EricLBuehler/mistral.rs/blob/465191d0b0a7e2432d327b0de06204ab3f94d3a2/mistralrs-server-core/src/route_registry.rs).
-- **seppia** — [v0.8.2](https://github.com/sfumato-ai/seppia/blob/ea36f3c35904ffc8603fcc630f0da66388678e55/src/serve/http.cpp), [v0.8.3](https://github.com/sfumato-ai/seppia/blob/2db56b2d330acfe5388029bdbba344bc5858c920/src/serve/http.cpp).
+- **seppia** — [v0.8.2](https://github.com/sfumato-ai/seppia/blob/ea36f3c35904ffc8603fcc630f0da66388678e55/src/serve/http.cpp), [v0.8.3](https://github.com/sfumato-ai/seppia/blob/2db56b2d330acfe5388029bdbba344bc5858c920/src/serve/http.cpp), [v0.8.5](https://github.com/sfumato-ai/seppia/blob/a34f3d7fe0c620d86badb84bfed6758fcef53fff/src/serve/http.cpp#L764-L777).
 - **vLLM** — [v0.34.0](https://github.com/vllm-project/vllm/blob/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca/vllm/entrypoints/generate/api_router.py), [v0.35.0](https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/entrypoints/generate/api_router.py).
 - **stable-diffusion.cpp** — [master-1288-addada6](https://github.com/leejet/stable-diffusion.cpp/blob/addada676a2a1f23b49c69ad416185b72b74084d/examples/server/routes_openai.cpp), [master-1290-a23ce37](https://github.com/leejet/stable-diffusion.cpp/blob/a23ce379777c3d11cf52d0c5a92fe13dd4abe634/examples/server/routes_openai.cpp), [master-1291-6dcded7](https://github.com/leejet/stable-diffusion.cpp/blob/6dcded753bf42eb7208452f9418f112103b9ee9f/examples/server/routes_openai.cpp), [master-1292-3375dd8](https://github.com/leejet/stable-diffusion.cpp/blob/3375dd827b4865bdf7a90c4226702913e4a48130/examples/server/routes_openai.cpp), [master-1293-4d6d662](https://github.com/leejet/stable-diffusion.cpp/blob/4d6d662a7145f613c6d7702bb726dbefbfd42e0f/examples/server/routes_openai.cpp), [master-1294-d47b15f](https://github.com/leejet/stable-diffusion.cpp/blob/d47b15fd804b8e20f1067cc5ef799954e4f1bb3a/examples/server/routes_openai.cpp), [master-1295-0ea696d](https://github.com/leejet/stable-diffusion.cpp/blob/0ea696d6e9d671612705ed218979167e9adc1206/examples/server/routes_openai.cpp), [master-1297-56bf821](https://github.com/leejet/stable-diffusion.cpp/blob/56bf821e9653765a5f11e431602da4dd24e32bbe/examples/server/routes_openai.cpp), [master-1298-20c6e04](https://github.com/leejet/stable-diffusion.cpp/blob/20c6e041aaf392462f7baf8c5bd9d5a52eb86cdb/examples/server/routes_openai.cpp), [master-1299-3972554](https://github.com/leejet/stable-diffusion.cpp/blob/3972554839a853ee82f8284d35187b40afa460d6/examples/server/routes_openai.cpp), [master-1300-43c763e](https://github.com/leejet/stable-diffusion.cpp/blob/43c763e8e1ea88b6fa50a0fa32d420c58ae027ff/examples/server/routes_openai.cpp).
 

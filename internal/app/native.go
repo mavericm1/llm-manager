@@ -40,7 +40,7 @@ var reviewedBuilds = map[string]struct {
 	"llama-cpp-turboquant": {llama.AdapterName, []string{"tqp-v0.3.0-r1", "tqp-v0.4.0-r1"}, router.AllNativeAPIs},
 	"ik_llama.cpp":         {ikllama.AdapterName, []string{"main-d3d432da-r1"}, router.AllNativeAPIs},
 	"mistral.rs":           {mistralrs.AdapterName, []string{"v0.9.4-r1", "v0.9.5-r1"}, router.AllNativeAPIs},
-	"seppia":               {seppia.AdapterName, []string{"v0.8.2-r1", "v0.8.3-r1"}, router.AllNativeAPIs},
+	"seppia":               {seppia.AdapterName, []string{"v0.8.2-r1", "v0.8.3-r1", "v0.8.5-r1"}, router.AllNativeAPIs},
 	"vllm":                 {vllm.AdapterName, []string{"v0.34.0-r1", "v0.35.0-r1", "v0.35.0-r2"}, router.AllNativeAPIs},
 }
 
