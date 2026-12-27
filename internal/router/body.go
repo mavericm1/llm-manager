@@ -263,6 +263,7 @@ type modelSpan struct {
 	spanStart int
 	spanEnd   int
 	json      bool
+	stream    bool // a top-level stream:true, independent of field order
 }
 
 // ErrModelMissing marks a request body without a usable top-level string
@@ -295,7 +296,12 @@ func extractModel(body []byte) (modelSpan, error) {
 		if err != nil {
 			return modelSpan{}, errInvalidFields
 		}
-		if keyTok.String() == "model" {
+		switch keyTok.String() {
+		case "stream":
+			// Leave validation and duplicate-key semantics to the engine.
+			// Any true value can require a dedicated stream connection.
+			found.stream = found.stream || dec.PeekKind() == 't'
+		case "model":
 			if found.json || badModel || dec.PeekKind() != '"' {
 				badModel = true
 				if err := dec.SkipValue(); err != nil {
@@ -314,7 +320,9 @@ func extractModel(body []byte) (modelSpan, error) {
 				badModel = true
 				continue
 			}
-			found = modelSpan{id: id, spanStart: start, spanEnd: end, json: true}
+			found.id = id
+			found.spanStart, found.spanEnd = start, end
+			found.json = true
 			continue
 		}
 		if err := dec.SkipValue(); err != nil {

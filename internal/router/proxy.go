@@ -106,6 +106,7 @@ type proxyTarget struct {
 	publicID                 string
 	worker                   *peer
 	resident                 *Lease
+	closeAfterStream         bool
 }
 
 func connectionClosed(err error) bool {
@@ -268,6 +269,9 @@ func (rt *Router) proxyTo(route inferenceRoute, w http.ResponseWriter, r *http.R
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.Out.Host = target.Host
+			// ReverseProxy clears Close before calling Rewrite. This affects
+			// only the engine connection, never the client or forwarding hop.
+			pr.Out.Close = dest.closeAfterStream
 		},
 		ErrorLog: proxyDiscardLogger, // transport errors can contain private URLs
 		ModifyResponse: func(resp *http.Response) error {

@@ -353,6 +353,61 @@ func TestProxyFailuresAreVisibleWithoutPrivateDetails(t *testing.T) {
 	}
 }
 
+func TestStreamConnectionLifetime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		engine           string
+		closeAfterStream bool
+	}{
+		{"llamAmpere", true},
+		{"ik_llama.cpp", true},
+		{"prism-llama.cpp", true},
+		{"llama-cpp-turboquant", true},
+		{"llama.cpp", false},
+		{"seppia", false},
+	} {
+		t.Run(tc.engine, func(t *testing.T) {
+			// A server may send the final chunk before it closes its socket.
+			// Check the actual engine request without racing the TCP close.
+			var calls atomic.Int32
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				stream := n == 1 || n == 3
+				if want := stream && tc.closeAfterStream; r.Close != want {
+					t.Errorf("engine request %d Close = %t, want %t", n, r.Close, want)
+				}
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
+					return
+				}
+				_, _ = io.WriteString(w, `{"type":"message"}`)
+			}))
+			defer backend.Close()
+			loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+			entry := nativeEntry(t, "model", Messages)
+			entry.Workload.Engine.Name = tc.engine
+			_, srv := testRouter(t, Config{}, nativeLoader{loader, backend.URL}, entry)
+			for _, body := range []string{
+				`{"stream":true,"model":"model"}`,
+				`{"model":"model","tool":{"stream":true}}`,
+				`{"model":"model","stre\u0061m":true}`,
+				`{"model":"model","stream":false}`,
+			} {
+				resp := postJSON(t, srv, "/v1/messages", body)
+				_, err := io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if err != nil || resp.StatusCode != 200 || resp.Close {
+					t.Fatalf("client status=%d, Close=%t, err=%v", resp.StatusCode, resp.Close, err)
+				}
+			}
+			if calls.Load() != 4 || loader.startCount() != 1 {
+				t.Fatalf("got %d requests, %d loads", calls.Load(), loader.startCount())
+			}
+		})
+	}
+}
+
 func TestLostResidentDrainsBeforeAdmittingWaiters(t *testing.T) {
 	t.Parallel()
 	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})

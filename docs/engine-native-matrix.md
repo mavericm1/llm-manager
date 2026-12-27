@@ -80,6 +80,14 @@ with the returned call ID and received the expected final answer. The OpenAI
 
 ## Engine-specific limits
 
+- The reviewed [llamAmpere](https://github.com/JakeATX/llamAmpere/blob/de00bc7d9717437a80b850c9714fe3659a1e0a1f/tools/server/server-http.cpp#L766-L787),
+  [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp/blob/d3d432da88ac67a9a16b1d7be8ed7da0b85e319b/examples/server/server.cpp#L1366-L1383),
+  [Prism](https://github.com/PrismML-Eng/llama.cpp/blob/30256a29ac568755d53fc5ee2eea3facd0a780a9/tools/server/server-http.cpp#L647-L667) and
+  [TurboQuant](https://github.com/TheTom/llama-cpp-turboquant/blob/bcb85fc3ae85efa0f5f392c6c880dfc524923860/tools/server/server-http.cpp#L551-L571) builds can close a connection after the final stream chunk
+  despite advertising keep-alive. The next request can then fail with 502.
+  For these engines the router closes the local HTTP connection after a
+  `"stream": true` request. The model stays loaded. Ordinary JSON requests
+  and the connections to clients and peers can still use keep-alive.
 - [llama.cpp handlers](https://github.com/ggml-org/llama.cpp/blob/0e66caddc718cfabf35b7c04c4097a8cfa26eb4e/tools/server/server-context.cpp#L6376)
   and [ik_llama.cpp handlers](https://github.com/ikawrakow/ik_llama.cpp/blob/d3d432da88ac67a9a16b1d7be8ed7da0b85e319b/examples/server/server.cpp#L1491)
   implement these protocols using the engine's own chat machinery. Their HTTP

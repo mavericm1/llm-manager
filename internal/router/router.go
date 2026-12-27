@@ -548,6 +548,13 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	//    propagation. release is called as soon as the request body
 	//    has been transmitted upstream (and guarded by defer release()).
 	dest := proxyTarget{address: lease.Endpoint(), resident: lease}
+	// These cpp-httplib forks finish the last chunk, then return false
+	// from the stream provider. The server closes the socket even when it
+	// advertised keep-alive. Never pool it for another (non-replayable) POST.
+	switch lease.workload.Engine.Name {
+	case "llamAmpere", "ik_llama.cpp", "prism-llama.cpp", "llama-cpp-turboquant":
+		dest.closeAfterStream = m.stream
+	}
 	// An engine shared by aliases may echo the ID used to start it.
 	if lease.workload.PublicModelID != entry.PublicID {
 		dest.publicID = entry.PublicID
