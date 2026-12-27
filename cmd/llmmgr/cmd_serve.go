@@ -269,13 +269,13 @@ func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervi
 		closeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := rt.Close(closeCtx); err != nil {
-			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: router close: %v\n", err)
+			app.errf("llmmgr: warning: router close: %v\n", err)
 		}
 		if err := sup.ShutdownAll(closeCtx); err != nil {
-			_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: engine shutdown: %v\n", err)
+			app.errf("llmmgr: warning: engine shutdown: %v\n", err)
 		}
 		if code == 0 {
-			_, _ = fmt.Fprintln(app.Stdout, "llmmgr: stopped")
+			app.outf("llmmgr: stopped\n")
 		}
 	}()
 	cluster, key, resolvedMaxLoaded := routerCfg.Cluster, routerCfg.APIKey, routerCfg.MaxLoaded
@@ -294,30 +294,30 @@ func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervi
 	sighupCh := make(chan os.Signal, 1)
 	signal.Notify(sighupCh, syscall.SIGHUP)
 	defer signal.Stop(sighupCh)
-	app.verifyPending(rt, sup, plan)
 	reloadCtx, stopReload := context.WithCancel(ctx)
 	var reload sync.WaitGroup
 	reload.Go(func() { watchCatalogReload(app, reloadCtx, rt, sup, sighupCh) })
 
 	if cluster.MeshPeers != "" {
-		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
+		app.outf("llmmgr: cluster mesh (prefix-worker-models=%t, replicate-on-busy=%t)\n", cluster.PrefixWorkerModels, cluster.ReplicateOnBusy)
 	} else if routerCfg.Cluster.Master {
-		_, _ = fmt.Fprintf(app.Stdout, "llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
+		app.outf("llmmgr: cluster master (replicate-on-busy=%t)\n", routerCfg.Cluster.ReplicateOnBusy)
 	}
-	_, _ = fmt.Fprintf(app.Stdout, "llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
+	app.outf("llmmgr: serving %d catalog model(s) (%d provisioned) on http://%s\n",
 		len(plan.Entries), plan.Provisioned, ln.Addr().String())
 	if resolvedMaxLoaded > 1 {
 		if routerCfg.Ledger != nil {
-			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
+			app.outf("llmmgr: multi-model residency enabled (max-loaded %d, reservation-backed admission)\n", resolvedMaxLoaded)
 		} else {
-			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: multi-model residency enabled (max-loaded %d, slot-count admission)\n", resolvedMaxLoaded)
+			app.outf("llmmgr: multi-model residency enabled (max-loaded %d, slot-count admission)\n", resolvedMaxLoaded)
 		}
 	}
 	if key != "" {
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: bearer API key enabled (never printed)")
+		app.outf("llmmgr: bearer API key enabled (never printed)\n")
 	} else {
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: no API key configured; loopback-only bind policy applies")
+		app.outf("llmmgr: no API key configured; loopback-only bind policy applies\n")
 	}
+	app.verifyPending(rt, sup, plan)
 
 	reqBaseCtx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
@@ -332,11 +332,11 @@ func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervi
 	if cluster.Join != "" || cluster.MeshPeers != "" {
 		stopWorker := rt.StartWorker(ctx, ln.Addr().(*net.TCPAddr).Port, func(online bool) {
 			if online && cluster.MeshPeers != "" {
-				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with all mesh peers")
+				app.errf("llmmgr: registered with all mesh peers\n")
 			} else if online {
-				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: registered with cluster master")
+				app.errf("llmmgr: registered with cluster master\n")
 			} else {
-				_, _ = fmt.Fprintln(app.Stderr, "llmmgr: cluster registration failed, retrying. Check token and two-way connectivity")
+				app.errf("llmmgr: cluster registration failed, retrying. Check token and two-way connectivity\n")
 			}
 		})
 		defer stopWorker()
@@ -372,7 +372,7 @@ func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervi
 			code = fail(app, fmt.Errorf("serve: %w", err))
 		}
 	case <-ctx.Done():
-		_, _ = fmt.Fprintln(app.Stdout, "llmmgr: shutting down")
+		app.outf("llmmgr: shutting down\n")
 	}
 	stopReload()
 
@@ -383,7 +383,7 @@ func (app *App) serveRouter(ctx context.Context, rt *router.Router, sup *supervi
 	httpCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := srv.Shutdown(httpCtx); err != nil {
 		cancelRequests()
-		_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: HTTP shutdown: %v\n", err)
+		app.errf("llmmgr: warning: HTTP shutdown: %v\n", err)
 	}
 	httpCancel()
 	cancelRequests()
@@ -444,7 +444,7 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 			if err != nil {
 				rt.RecordCatalogReloadFailure()
 				app.recordExternalEnginesError(err)
-				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: external-engines.toml reload failed (%v); keeping the previous catalog and external engine configuration active\n", err)
+				app.errf("llmmgr: warning: external-engines.toml reload failed (%v); keeping the previous catalog and external engine configuration active\n", err)
 				continue
 			}
 			plan, err := app.prepareServeCatalog(ctx, &snap)
@@ -453,18 +453,18 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 			}
 			if err != nil {
 				rt.RecordCatalogReloadFailure()
-				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
+				app.errf("llmmgr: warning: catalog reload failed (%v); keeping the previous catalog active\n", err)
 				continue
 			}
 			entries, provisioned := plan.Entries, plan.Provisioned
 			if err := plan.Reload(rt, sup, snap); err != nil {
-				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload rejected (%v); keeping the previous catalog active\n", err)
+				app.errf("llmmgr: warning: catalog reload rejected (%v); keeping the previous catalog active\n", err)
 				continue
 			}
 			app.setExternalEnginesSnapshot(snap)
-			app.verifyPending(rt, sup, plan)
-			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
+			app.outf("llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
 				len(entries), provisioned)
+			app.verifyPending(rt, sup, plan)
 		}
 	}
 }
@@ -475,7 +475,7 @@ func (a *App) prepareServeCatalog(ctx context.Context, ext *config.ExternalEngin
 		return nil, err
 	}
 	for _, entry := range plan.Entries {
-		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
+		a.outf("llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
 	}
 	return plan, nil
 }
@@ -486,7 +486,8 @@ func (a *App) verifyPending(rt *router.Router, sup *supervisor.Supervisor, plan 
 	}
 	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
 		internalapp.PinCatalogAdapters(sup, []router.CatalogEntry{entry})
-		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
+	}, func(entry router.CatalogEntry) {
+		a.outf("llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
 	})
 }
 

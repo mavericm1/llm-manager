@@ -4,9 +4,11 @@ import "context"
 
 // VerifyPending resolves cold entries one at a time and publishes each
 // completed result in an immutable catalog snapshot. Run it after initial
-// setup or a successful reload. The callback pins any external adapter
-// before its workload becomes visible. Neither callback runs on a request.
-func (rt *Router) VerifyPending(resolve func(context.Context, string) CatalogEntry, beforePublish func(CatalogEntry)) {
+// setup or a successful reload. beforePublish runs under verifyMu to pin any
+// external adapter before its workload becomes visible; afterPublish runs
+// once the updated snapshot has been published. Neither callback runs on a
+// request.
+func (rt *Router) VerifyPending(resolve func(context.Context, string) CatalogEntry, beforePublish func(CatalogEntry), afterPublish ...func(CatalogEntry)) {
 	rt.verifyMu.Lock()
 	defer rt.verifyMu.Unlock()
 	snapshot := rt.catalog.snap.Load()
@@ -57,6 +59,11 @@ func (rt *Router) VerifyPending(resolve func(context.Context, string) CatalogEnt
 				return
 			}
 			rt.sched.notifyChange()
+			for _, fn := range afterPublish {
+				if fn != nil {
+					fn(entry)
+				}
+			}
 		}
 	}()
 }

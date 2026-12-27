@@ -1088,3 +1088,68 @@ func TestHardwareBadgeAccelerators(t *testing.T) {
 		})
 	}
 }
+
+func TestSupersededReplaceableJobIgnoresLateError(t *testing.T) {
+	m := newTestModel(t, TabEngines)
+	var slot int
+	cmd1 := m.startReplaceableJob(&slot, "engines", func(context.Context, jobEmitter) (any, error) {
+		return nil, errors.New("stale failure")
+	}, func(any, error) tea.Cmd {
+		m.setStatusErr("stale handler ran")
+		return nil
+	})
+	firstID := slot
+	cmd2 := m.startReplaceableJob(&slot, "engines", func(context.Context, jobEmitter) (any, error) {
+		return "ok", nil
+	}, func(any, error) tea.Cmd {
+		m.setStatus("latest succeeded")
+		return nil
+	})
+
+	// Run the newer job first, then deliver the stale job's late failure.
+	m.Update(cmd2())
+	if m.statusMsg != "latest succeeded" || m.statusIsErr {
+		t.Fatalf("after latest job: status=(%q, err=%t), want latest succeeded", m.statusMsg, m.statusIsErr)
+	}
+	m.Update(cmd1())
+	if m.statusMsg != "latest succeeded" || m.statusIsErr {
+		t.Errorf("stale job overwrote status: (%q, err=%t), want latest succeeded", m.statusMsg, m.statusIsErr)
+	}
+	if m.supersededJobs[firstID] {
+		t.Errorf("superseded job ID %d was not cleaned up", firstID)
+	}
+}
+
+func TestEventServerRefreshesServerBeforeInstances(t *testing.T) {
+	m := newTestModel(t, TabDashboard)
+	m.rt.mu.Lock()
+	m.rt.serverRunning = true
+	m.rt.detachedServer = &DetachedSession{ID: "srv-1", Address: "0.0.0.0:8080", PID: 1234}
+	m.rt.mu.Unlock()
+	// m.server still reflects the previous stopped state before EventServer.
+	if m.needsRouterIPs() {
+		t.Fatal("precondition failed: m.server should start stopped")
+	}
+
+	_, cmd := m.Update(runtimeEventMsg{event: RuntimeEvent{Kind: EventServer, Message: "server started"}})
+	if !m.server.Running || !m.needsRouterIPs() {
+		t.Fatalf("EventServer did not refresh m.server before evaluating needsRouterIPs: %+v", m.server)
+	}
+	m.rt.emit(EventServer, "unblock", "")
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg from EventServer, got %T", cmd())
+	}
+	foundCheckedIPs := false
+	for _, sub := range batch {
+		if sub == nil {
+			continue
+		}
+		if msg, ok := sub().(instancesMsg); ok && msg.checkedIPs {
+			foundCheckedIPs = true
+		}
+	}
+	if !foundCheckedIPs {
+		t.Error("refreshInstances did not observe updated wildcard server state (checkedIPs=false)")
+	}
+}

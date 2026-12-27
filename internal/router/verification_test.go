@@ -538,3 +538,37 @@ func TestPendingReloadSerializesChecksAndHonorsCloseDeadline(t *testing.T) {
 	unblock()
 	waitVerification(t, rt)
 }
+
+func TestVerifyPendingAfterPublishSeesPublishedSnapshot(t *testing.T) {
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	pending := pendingEntry(t, "m")
+	ready := provisionedEntry(t, "m")
+	rt, _ := testRouter(t, Config{}, loader, pending)
+
+	seen := make(chan struct{})
+	var beforeVerifying, afterVerifying int
+	var afterProvisioned bool
+	rt.VerifyPending(func(context.Context, string) CatalogEntry {
+		return ready
+	}, func(CatalogEntry) {
+		beforeVerifying = rt.MetricsSnapshot().CatalogModelsVerifying
+	}, func(CatalogEntry) {
+		afterVerifying = rt.MetricsSnapshot().CatalogModelsVerifying
+		if e, ok := rt.catalog.Get("m"); ok {
+			afterProvisioned = e.Provisioned && !e.Verifying
+		}
+		close(seen)
+	})
+	select {
+	case <-seen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("afterPublish never ran")
+	}
+	waitVerification(t, rt)
+	if beforeVerifying != 1 {
+		t.Errorf("beforePublish CatalogModelsVerifying = %d, want 1", beforeVerifying)
+	}
+	if afterVerifying != 0 || !afterProvisioned {
+		t.Errorf("afterPublish saw verifying=%d provisioned=%t, want 0 and true", afterVerifying, afterProvisioned)
+	}
+}

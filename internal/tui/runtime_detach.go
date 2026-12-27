@@ -281,6 +281,12 @@ func (r *RuntimeManager) ActiveSummary() string {
 		default:
 			parts = append(parts, "router server")
 		}
+	} else if r.serverTransition != nil {
+		state := r.serverTransitionState
+		if state == "" {
+			state = "starting/stopping"
+		}
+		parts = append(parts, fmt.Sprintf("router server (%s)", state))
 	}
 	runCount := len(r.runs) + len(r.detachedRuns)
 	if runCount > 0 {

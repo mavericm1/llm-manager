@@ -468,3 +468,29 @@ drained:
 		t.Errorf("drained %d events; want at most the channel capacity 64", drained)
 	}
 }
+
+func TestActiveSummaryDuringServerTransition(t *testing.T) {
+	_, rt := newTestRuntime(t)
+	rt.mu.Lock()
+	rt.beginServerTransitionLocked("starting")
+	rt.mu.Unlock()
+	if !rt.HasActiveRuntime() {
+		t.Fatal("HasActiveRuntime = false during starting transition")
+	}
+	if got := rt.ActiveSummary(); got != "router server (starting)" {
+		t.Errorf("ActiveSummary(starting) = %q, want %q", got, "router server (starting)")
+	}
+	rt.endServerTransition()
+
+	rt.mu.Lock()
+	rt.beginServerTransitionLocked("stopping")
+	rt.mu.Unlock()
+	if got := rt.ActiveSummary(); got != "router server (stopping)" {
+		t.Errorf("ActiveSummary(stopping) = %q, want %q", got, "router server (stopping)")
+	}
+	rt.endServerTransition()
+
+	if got := rt.ActiveSummary(); got != "no active runtime" {
+		t.Errorf("ActiveSummary(idle) = %q, want %q", got, "no active runtime")
+	}
+}

@@ -57,8 +57,9 @@ type App struct {
 	// external-engines.toml so unrelated managed commands keep functioning
 	// while external engine commands surface the error cleanly.
 	ExternalEnginesErr error
-	extMu              sync.RWMutex
-	verificationFiles  atomic.Int64
+	extMu             sync.RWMutex
+	ioMu              sync.Mutex
+	verificationFiles atomic.Int64
 
 	// Stdout, Stderr and Stdin are the process streams; tests redirect
 	// them. Never print secrets (API keys, tokens) to any of them.

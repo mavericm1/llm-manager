@@ -211,8 +211,9 @@ type RuntimeManager struct {
 	serverRunning bool
 	// A transition spans the unlocked work of starting or stopping. The
 	// generation also invalidates reattach polls that outlive a transition.
-	serverTransition chan struct{}
-	serverGeneration uint64
+	serverTransition      chan struct{}
+	serverTransitionState string
+	serverGeneration      uint64
 	// serverAuthEnabled tracks the bearer key PRESENCE without ever
 	// exposing the key value.
 	serverAuthEnabled bool

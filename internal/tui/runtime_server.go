@@ -23,15 +23,17 @@ import (
 
 var errServerTransition = errors.New("tui: the router server is already starting or stopping")
 
-func (r *RuntimeManager) beginServerTransitionLocked() {
+func (r *RuntimeManager) beginServerTransitionLocked(state string) {
 	r.serverGeneration++
 	r.serverTransition = make(chan struct{})
+	r.serverTransitionState = state
 }
 
 func (r *RuntimeManager) endServerTransition() {
 	r.mu.Lock()
 	close(r.serverTransition)
 	r.serverTransition = nil
+	r.serverTransitionState = ""
 	r.mu.Unlock()
 }
 
@@ -64,7 +66,7 @@ func (r *RuntimeManager) StartServer(ctx context.Context, opts ServerStartOpts) 
 		r.mu.Unlock()
 		return errors.New("tui: the router server is already running")
 	}
-	r.beginServerTransitionLocked()
+	r.beginServerTransitionLocked("starting")
 	r.mu.Unlock()
 	defer r.endServerTransition()
 
@@ -308,6 +310,7 @@ func (r *RuntimeManager) verifyPending(rt *router.Router, sup *supervisor.Superv
 	}
 	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
 		internalapp.PinCatalogAdapters(sup, []router.CatalogEntry{entry})
+	}, func(entry router.CatalogEntry) {
 		if !entry.Provisioned {
 			r.emitErr(EventServer, fmt.Sprintf("catalog %s: %s", entry.PublicID, entry.ProvisionError), "")
 			return
@@ -364,7 +367,7 @@ func (r *RuntimeManager) StopServer(ctx context.Context) error {
 		r.mu.Unlock()
 		return errors.New("tui: the router server is not running")
 	}
-	r.beginServerTransitionLocked()
+	r.beginServerTransitionLocked("stopping")
 	srv, rt, stopWorker := r.srv, r.rt, r.stopWorker
 	detached := r.detachedServer
 	r.clearServerLocked()

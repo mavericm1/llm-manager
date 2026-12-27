@@ -91,7 +91,7 @@ whole XDG tree owned by `llmmgr:llmmgr` (`10001:10001`):
 | `/data/share/llm-manager/engines` | installed engine packages (`XDG_DATA_HOME=/data/share`) |
 | `/data/share/llm-manager/models` | models pulled/imported into the store (`XDG_DATA_HOME`) |
 | `/data/state/llm-manager` | the five JSON state files, `locks/`, `logs/` (`XDG_STATE_HOME=/data/state`) |
-| `/data/cache/llm-manager` | `downloads/`, `indexes/`, `benchmarks/`, `tui-sessions.json` (`XDG_CACHE_HOME=/data/cache`) |
+| `/data/cache/llm-manager` | `downloads/`, `indexes/`, `benchmarks/`, `symlink-verify.json`, `tui-sessions.json` (`XDG_CACHE_HOME=/data/cache`) |
 | `/data/config/llm-manager` | `config.toml`, `aliases.toml`, `profiles.toml`, `external-engines.toml`, optional private `credentials.toml` (`XDG_CONFIG_HOME=/data/config`) |
 | `/models` | conventional mount point for a host model library (read-only) |
 

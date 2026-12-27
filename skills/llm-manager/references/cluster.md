@@ -93,7 +93,9 @@ change when the original provider becomes unavailable.
    no advertised routes. Run `llmmgr catalog check <id>` on the affected
    host and check memory limits. Look for `conflict` and `conflicts` in
    `llmmgr cluster status --json`. Incompatible remote-only copies hide
-   the ID from clients.
+   the ID from clients, while an unavailable local entry with an
+   incompatible peer stays visible on `GET /v1/models` as `loading` or
+   `failed` and also reports `conflict` in `cluster status`.
 3. Compare `llmmgr inspect REF --json` on each provider. Replica matching
    uses the public ID and normalized member identity. Compare roles, sizes,
    SHA-256 hashes and filenames. Symlink targets are ignored. GGUF uses

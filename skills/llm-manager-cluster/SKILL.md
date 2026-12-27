@@ -62,7 +62,9 @@ changes. SIGHUP reloads local catalogs and external definitions.
    ID check exposure, provisioning, memory fit, endpoint and conflicts.
    With grouped IDs, a known local model can use a peer with matching
    weights and the requested route even when the local copy is unavailable.
-   Incompatible remote-only copies hide the ID. Compare member roles,
+   Incompatible remote-only copies hide the ID; an unavailable local entry
+   with an incompatible peer stays visible on `/v1/models` as `loading` or
+   `failed` while `cluster status` marks `conflict`. Compare member roles,
    names, sizes and hashes with `llmmgr inspect REF --json`. Give different
    quants or incompatible profiles separate IDs.
    Without a matching provider, pending file checks show `"verifying":true`

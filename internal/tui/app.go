@@ -178,6 +178,9 @@ type Model struct {
 	// pending maps job IDs to their completion handlers (invoked in
 	// Update; the returned tea.Cmd is chained into the next batch).
 	pending map[int]func(value any, err error) tea.Cmd
+	// supersededJobs holds job IDs replaced by a newer load so their late
+	// errors or cancellations do not overwrite footer status or activity.
+	supersededJobs map[int]bool
 
 	// quitting gates the final tea.Quit; detached marks an exit that leaves
 	// detached `serve`/`run` subprocesses running for automatic reattach.
@@ -199,11 +202,12 @@ type Model struct {
 // download count with the catalog's default result limit.
 func New(svc *Service, rt *RuntimeManager, startTab Tab) *Model {
 	m := &Model{
-		svc:     svc,
-		rt:      rt,
-		jobs:    newJobRunner(),
-		pending: map[int]func(any, error) tea.Cmd{},
-		tab:     startTab,
+		svc:            svc,
+		rt:             rt,
+		jobs:           newJobRunner(),
+		pending:        map[int]func(any, error) tea.Cmd{},
+		supersededJobs: map[int]bool{},
+		tab:            startTab,
 	}
 	m.input = textinput.New()
 	m.input.CharLimit = 256
@@ -382,6 +386,28 @@ func (m *Model) startJob(label string, fn func(ctx context.Context, emit jobEmit
 	return cmd
 }
 
+func (m *Model) startReplaceableJob(slot *int, label string, fn func(ctx context.Context, emit jobEmitter) (any, error), onDone func(value any, err error) tea.Cmd) tea.Cmd {
+	if slot != nil && *slot != 0 {
+		prev := *slot
+		if _, stillPending := m.pending[prev]; stillPending {
+			m.jobs.Cancel(prev)
+			delete(m.pending, prev)
+			if m.supersededJobs == nil {
+				m.supersededJobs = map[int]bool{}
+			}
+			m.supersededJobs[prev] = true
+		}
+	}
+	id, cmd := m.jobs.start(label, fn)
+	if onDone != nil {
+		m.pending[id] = onDone
+	}
+	if slot != nil {
+		*slot = id
+	}
+	return cmd
+}
+
 // setStatus records the footer status message.
 func (m *Model) setStatus(format string, args ...any) {
 	m.pendingReload = nil
@@ -508,7 +534,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// also refresh the instance table.
 		cmd := m.watchEvents()
 		if msg.event.Kind == EventServer {
-			return m, tea.Batch(cmd, m.refreshInstances(), m.refreshServerView())
+			refresh := m.refreshServerView()
+			return m, tea.Batch(cmd, refresh, m.refreshInstances())
 		}
 		if msg.event.Kind == EventRun {
 			return m, tea.Batch(cmd, m.refreshInstances())
@@ -520,6 +547,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// newest-first feed shows both together even before the next tick.
 		m.drainActivity()
 		m.syncHardwareBadge()
+		if m.supersededJobs[msg.ID] {
+			delete(m.supersededJobs, msg.ID)
+			delete(m.pending, msg.ID)
+			return m, nil
+		}
 		handler, ok := m.pending[msg.ID]
 		delete(m.pending, msg.ID)
 		if u, ok := errors.AsType[*unconfirmedReload](msg.Err); ok || errors.Is(msg.Err, errReloadRejected) {
