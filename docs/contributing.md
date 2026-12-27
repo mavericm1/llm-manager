@@ -177,9 +177,10 @@ instead of recompiling. From-source recipes remain the pinned fallback.
 
 On the default branch, open **Actions → Update prebuilt engines → Run workflow**.
 Leave **dry_run** checked to verify new archives and see the proposed changes
-in the run summary. Clear it to open a review PR. Scheduled runs at 00:17
-and 12:17 UTC also propose changes. While a bot update PR is open, automatic
-updates wait for it to be merged or closed. Dry runs still work.
+in the run summary. Clear it to open a PR and start CI automatically.
+Scheduled runs at 00:17 and 12:17 UTC do the same. While a bot update PR
+is open, automatic updates wait for it to be merged or closed. Dry runs
+still work.
 
 The [retention policy](../build/release/prebuilt-retention.toml) keeps the
 two newest stable releases and ten newest nightly builds **per engine**, by
@@ -220,14 +221,22 @@ New versions reuse the approved variant set. The updater verifies new
 downloads, checks Linux ELF linkage or the Darwin ARM64 Mach-O header, and
 validates the candidate recipes. It separates prebuilt variants from any
 shared source build before changing the pin. A failed engine stays unchanged.
-Other verified changes can still get a PR, and the run reports failure.
-Review the compatibility metadata, licenses and proposed prebuilt
-`PUBLISH` entries before merging. An existing HOLD or missing approval on
-the template blocks rotation.
+Other verified changes can still get a PR and CI, but a partial failure
+disables automatic merging. Review the compatibility metadata, licenses and
+proposed prebuilt `PUBLISH` entries before merging a partial update. An
+existing HOLD or missing approval on the template blocks rotation.
 
 Enable **Allow GitHub Actions to create and approve pull requests** in the
-repository's Actions settings. Approve the PR's CI run if prompted. Merging
-the bot's PR dispatches **release engines** on the default branch with
+repository's Actions settings. The updater dispatches **CI** on the bot
+branch using the built-in token. GitHub may also show a separate PR run
+waiting for approval. The dispatched run needs no manual approval.
+
+After successful verification and Linux, Docker and macOS checks, CI merges
+only the exact commit proposed by the updater. Branch rules still apply.
+If the branch changes, falls behind the default branch or fails a check,
+inspect the PR or close it to let the next scheduled run regenerate it.
+
+Merging the bot's PR dispatches **release engines** on the default branch with
 `source=prebuilt`, `channel=stable` and `snapshot=auto`. Approve the existing
 `release-signing` environment to publish. Automatic numbering advances past
 both the channel's Pages snapshot and existing release tags. If dispatch or
