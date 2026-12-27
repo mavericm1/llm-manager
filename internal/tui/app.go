@@ -297,7 +297,7 @@ func (m *Model) refreshServerView() tea.Cmd {
 
 // detachedRefreshedMsg marks the completion of an async detached-session
 // liveness + /metrics poll.
-type detachedRefreshedMsg struct{}
+type detachedRefreshedMsg struct{ summaryOnly bool }
 
 func (m *Model) refreshDetachedCmd() tea.Cmd {
 	if m.detachedRefreshing {
@@ -305,9 +305,10 @@ func (m *Model) refreshDetachedCmd() tea.Cmd {
 	}
 	m.detachedRefreshing = true
 	rt := m.rt
+	includeCluster := m.tab == TabDashboard
 	return func() tea.Msg {
-		rt.RefreshDetached(context.Background())
-		return detachedRefreshedMsg{}
+		rt.refreshDetached(context.Background(), includeCluster)
+		return detachedRefreshedMsg{summaryOnly: !includeCluster}
 	}
 }
 
@@ -573,6 +574,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case detachedRefreshedMsg:
 		m.detachedRefreshing = false
+		if msg.summaryOnly && m.tab == TabDashboard {
+			// The user returned to the dashboard during a background poll.
+			return m, tea.Batch(m.refreshServerView(), m.refreshDetachedCmd())
+		}
 		return m, m.refreshServerView()
 
 	case inferModelsMsg:
@@ -599,7 +604,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// ~0.8s while a runtime is active) instead of hammering flock+JSON on
 		// every 400ms tick; lifecycle events still trigger instant refreshes.
 		instEvery := 5
-		if m.rt.HasActiveRuntime() {
+		active := m.rt.HasActiveRuntime()
+		if active {
 			instEvery = 2
 		}
 		if m.tickCount%instEvery == 0 {
@@ -607,7 +613,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if m.tickCount%3 == 0 && (m.rt.HasActiveRuntime() || m.tab == TabDashboard) {
+		if m.tickCount%3 == 0 && (active || m.tab == TabDashboard) {
 			cmds = append(cmds, m.refreshDetachedCmd())
 		}
 		// While the Downloads sub-tab is open, periodically rescan so
@@ -1089,13 +1095,14 @@ func (m *Model) refreshInstances() tea.Cmd {
 	}
 	m.instancesRefreshing = true
 	rt := m.rt
+	// The instance endpoint has already mapped wildcard listeners to
+	// loopback. Use the actual bind to decide if the dashboard needs any
+	// LAN or Tailscale addresses.
+	discoverIPs := m.tab == TabDashboard && m.server.Running && needsRouterInterfaces(m.server.Address)
 	return func() tea.Msg {
 		msg := instancesMsg{instances: rt.ListInstances(context.Background())}
-		for _, inst := range msg.instances {
-			if inst.Source == "tui-router" {
-				msg.ips = routerInterfaces()
-				break
-			}
+		if discoverIPs {
+			msg.ips = routerInterfaces()
 		}
 		return msg
 	}

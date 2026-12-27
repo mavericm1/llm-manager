@@ -212,6 +212,44 @@ func TestSessionsReconcilePrunesDeadAndRecycledPIDs(t *testing.T) {
 	}
 }
 
+func TestDetachedBackgroundPollSkipsTopologyAndDashboardCatchesUp(t *testing.T) {
+	start, err := store.ReadProcStartTime(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summaries, full atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snap := router.MetricsSnapshot{MaxLoaded: 2, CatalogModelsTotal: 8}
+		if r.URL.Query().Get("cluster") == "1" {
+			full.Add(1)
+			snap.Cluster = &router.ClusterStatus{Role: "mesh"}
+		} else {
+			summaries.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(snap)
+	}))
+	defer server.Close()
+	m := newTestModel(t, TabModels)
+	m.rt.detachedServer = &DetachedSession{ID: "live", PID: os.Getpid(), ProcStartTime: start, Address: server.Listener.Addr().String()}
+	m.rt.serverRunning = true
+	m.rt.detachedMetrics.Cluster = &router.ClusterStatus{Role: "worker"}
+	drainTUICmds(t, m, m.refreshDetachedCmd())
+	if summaries.Load() != 1 || full.Load() != 0 || m.server.TotalCatalogCount != 8 ||
+		m.server.Metrics.Cluster == nil || m.server.Metrics.Cluster.Role != "worker" {
+		t.Fatalf("summary lost dashboard state or fetched topology: %+v", m.server)
+	}
+	// The user changes tabs before the existing poll's completion arrives.
+	poll := m.refreshDetachedCmd()
+	m.tab = TabDashboard
+	if m.refreshDetachedCmd() != nil {
+		t.Fatal("overlapping poll")
+	}
+	drainTUICmds(t, m, poll)
+	if summaries.Load() != 2 || full.Load() != 1 || m.server.Metrics.Cluster == nil || m.server.Metrics.Cluster.Role != "mesh" {
+		t.Fatalf("dashboard did not immediately refresh topology: %+v", m.server)
+	}
+}
+
 func TestDetachedPollCannotUndoReload(t *testing.T) {
 	start, err := store.ReadProcStartTime(os.Getpid())
 	if err != nil {

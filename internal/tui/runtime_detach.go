@@ -133,9 +133,14 @@ func olderCatalogMetrics(next, current router.MetricsSnapshot) bool {
 }
 
 // Called under r.mu after checking the detached session ID.
-func (r *RuntimeManager) acceptDetachedMetricsLocked(snap router.MetricsSnapshot) bool {
+func (r *RuntimeManager) acceptDetachedMetricsLocked(snap router.MetricsSnapshot, includeCluster bool) bool {
 	if olderCatalogMetrics(snap, r.detachedMetrics) {
 		return false
+	}
+	if !includeCluster {
+		// Reload counters and background polls omit topology. Only a
+		// full dashboard poll can replace the last reported cluster.
+		snap.Cluster = r.detachedMetrics.Cluster
 	}
 	r.detachedMetrics = snap
 	r.metricsUnavailable = false
@@ -148,6 +153,10 @@ func (r *RuntimeManager) acceptDetachedMetricsLocked(snap router.MetricsSnapshot
 // sessions and refreshes the detached router's /metrics?format=json snapshot.
 // Safe to call asynchronously from the TUI tick.
 func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
+	r.refreshDetached(ctx, true)
+}
+
+func (r *RuntimeManager) refreshDetached(ctx context.Context, includeCluster bool) {
 	r.mu.Lock()
 	var srvCopy *DetachedSession
 	serverRunning := r.serverRunning
@@ -187,10 +196,10 @@ func (r *RuntimeManager) RefreshDetached(ctx context.Context) {
 				_ = RemoveSession(r.svc.Paths(), srvCopy.ID)
 				r.emit(EventServer, fmt.Sprintf("detached router server (pid %d) exited", srvCopy.PID), "")
 			}
-		} else if snap, ok := fetchMetricsSnapshot(ctx, srvCopy.Address, key); ok {
+		} else if snap, ok := fetchDetachedMetrics(ctx, srvCopy.Address, key, includeCluster); ok {
 			var newFailureCount uint64
 			r.mu.Lock()
-			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID && r.acceptDetachedMetricsLocked(snap) {
+			if r.detachedServer != nil && r.detachedServer.ID == srvCopy.ID && r.acceptDetachedMetricsLocked(snap, includeCluster) {
 				if snap.LoadFailuresTotal > r.lastLoadFailures {
 					r.lastLoadFailures = snap.LoadFailuresTotal
 					newFailureCount = snap.LoadFailuresTotal
@@ -549,7 +558,7 @@ var errReloadRejected = errors.New("catalog reload failed. Previous catalog kept
 func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess DetachedSession, key string) (int, int, error) {
 	// Read the live counters before signalling. The last dashboard poll can
 	// predate a reload by another client, and SIGHUP carries no reply.
-	before, available := fetchMetricsSnapshot(ctx, sess.Address, key)
+	before, available := fetchDetachedMetrics(ctx, sess.Address, key, false)
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -571,7 +580,7 @@ func (r *RuntimeManager) reloadDetachedServer(ctx context.Context, sess Detached
 		r.mu.Unlock()
 		return 0, 0, errors.New("server changed while waiting for the catalog reload")
 	}
-	if !r.acceptDetachedMetricsLocked(snap) {
+	if !r.acceptDetachedMetricsLocked(snap, false) {
 		snap = r.detachedMetrics
 	}
 	r.mu.Unlock()
@@ -598,7 +607,7 @@ func waitForCatalogReload(ctx context.Context, sess DetachedSession, key string,
 			if !isSessionAlive(sess) {
 				return router.MetricsSnapshot{}, errors.New("server exited while reloading the catalog")
 			}
-			snap, ok := fetchMetricsSnapshot(ctx, sess.Address, key)
+			snap, ok := fetchDetachedMetrics(ctx, sess.Address, key, false)
 			if !ok {
 				continue
 			}
@@ -1131,6 +1140,14 @@ func extractLogErrorLine(tail string) string {
 // fetchMetricsSnapshot fetches GET http://<addr>/metrics?format=json with a
 // short timeout. The bearer key (if any) travels only in the request header.
 func fetchMetricsSnapshot(ctx context.Context, addr, apiKey string) (router.MetricsSnapshot, bool) {
-	snap, err := internalapp.RouterMetrics(ctx, addr, apiKey)
+	return fetchDetachedMetrics(ctx, addr, apiKey, true)
+}
+
+func fetchDetachedMetrics(ctx context.Context, addr, apiKey string, includeCluster bool) (router.MetricsSnapshot, bool) {
+	fetch := internalapp.RouterMetricsSummary
+	if includeCluster {
+		fetch = internalapp.RouterMetrics
+	}
+	snap, err := fetch(ctx, addr, apiKey)
 	return snap, err == nil
 }

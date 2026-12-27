@@ -42,6 +42,11 @@ func TestRouterURLs(t *testing.T) {
 		{"[::]:0", nil}, {"0.0.0.0:0", nil},
 		{":12345", routerURLs("[::]:12345", testRouterIPs())},
 	} {
+		// Only wildcard listeners expand to multiple URLs with this
+		// fixture. Explicit addresses must skip interface enumeration.
+		if needsRouterInterfaces(tc.bind) != (len(tc.want) > 1) {
+			t.Errorf("wrong interface discovery policy for %q", tc.bind)
+		}
 		if got := routerURLs(tc.bind, testRouterIPs()); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.bind, got, tc.want)
 		}
