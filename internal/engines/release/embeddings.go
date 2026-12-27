@@ -14,15 +14,15 @@ import (
 var embeddingEvidence []byte
 
 type embeddingBuild struct {
-	Variant               string `json:"variant"`
-	UpstreamVersion       string `json:"upstream_version"`
-	Commit                string `json:"commit"`
-	RecipeRevision        int    `json:"recipe_revision"`
-	Linkage               string `json:"linkage"`
-	ExecutableSHA256      string `json:"executable_sha256"`
-	ArchiveSHA256         string `json:"archive_sha256"`
-	RecipeInstallSHA256   string `json:"recipe_install_sha256"`
-	NixOSExecutableSHA256 string `json:"nixos_executable_sha256"`
+	Variant             string   `json:"variant"`
+	UpstreamVersion     string   `json:"upstream_version"`
+	Commit              string   `json:"commit"`
+	RecipeRevision      int      `json:"recipe_revision"`
+	Linkage             string   `json:"linkage"`
+	ExecutableSHA256    string   `json:"executable_sha256"`
+	ArchiveSHA256       string   `json:"archive_sha256"`
+	RecipeInstallSHA256 string   `json:"recipe_install_sha256"`
+	NixOSExecutables    []string `json:"nixos_executable_sha256s"`
 }
 
 var embeddingBuilds = func() []embeddingBuild {
@@ -75,11 +75,12 @@ func OfflineEmbeddings(in store.EngineInstall, revoked map[string]bool) bool {
 		}
 		// Dynamic packages also depend on the bundled libraries. Direct
 		// recipe installs use a digest over the archive AND recipe. NixOS
-		// can change the executable's loader, so verify that build separately.
+		// patches the loader and host-specific library paths. Each resulting
+		// executable must have passed the embedding checks for this package.
 		if in.Linkage != store.LinkagePrebuiltUpstream {
 			continue
 		}
-		if in.ExecutableSHA256 != pin.ExecutableSHA256 && in.ExecutableSHA256 != pin.NixOSExecutableSHA256 {
+		if in.ExecutableSHA256 != pin.ExecutableSHA256 && !slices.Contains(pin.NixOSExecutables, in.ExecutableSHA256) {
 			continue
 		}
 		return pin.matchesPackage(in)

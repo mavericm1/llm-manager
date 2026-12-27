@@ -62,7 +62,7 @@ its default pooling on b13449. That fixture tests the protocol only.
 | --- | --- | --- |
 | `cpu-avx2` | b13449-r1 | Fully static executable |
 | `cpu-generic` | b13449-r1 | Fully static executable |
-| `prebuilt-cpu` | b13710-r1 | Upstream package and a tested NixOS loader patch |
+| `prebuilt-cpu` | b13710-r1 | Upstream package and two verified NixOS builds |
 
 The signed channel's feature list takes precedence for every listed
 artifact, including a cached listing used offline. An expired listing
@@ -74,11 +74,12 @@ Both release tools and the resolver use
 For a staged build or an installed digest that has left the index, the
 resolver requires matching host metadata, engine, variant, adapter, source
 revision and executable SHA-256. Dynamic builds also require the matching
-archive or direct recipe install digest. NixOS may patch the loader and
-change the executable digest. A different patched binary or a newly rotated
-release needs its own verification. Unknown builds and legacy installs
-without compatibility records remain ineligible. A known revocation in any
-channel blocks the reviewed package, including when it names the original
+archive or direct recipe install digest. On NixOS, the loader and library
+search paths can differ across hosts. Even the same upstream archive can
+produce different executable digests. Each patched executable needs its
+own verification against the pinned BGE fixture. Unknown builds and legacy
+installs without compatibility records remain ineligible. A known revocation
+in any channel blocks the reviewed package, including when it names the original
 archive or the executable before a loader patch. The manager checks again
 before launching a previously resolved engine.
 

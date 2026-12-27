@@ -84,10 +84,11 @@ func TestReviewedPrebuiltRevocationsAcrossChannels(t *testing.T) {
 	// have different identities. Exercise the real reviewed b13710 mapping
 	// without needing to install or run the binary.
 	const (
-		archive  = "6ba5cdcfdaba4168a839c376a87619314eaa0fa2722d8e2653572556d8387c1c"
-		direct   = "14c306c750c68d000deaa140371b23a38d2a2a25d25e1cb0f44a136ea349e2af"
-		upstream = "3e55051c1d6539f06faafa62a947056a7c7198e4cde6d1ae99651a01d86fb50f"
-		patched  = "ae73401397f559171ad0b9b247d5268c5ae9e7d855428067f28f6a634217f2e7"
+		archive    = "6ba5cdcfdaba4168a839c376a87619314eaa0fa2722d8e2653572556d8387c1c"
+		direct     = "14c306c750c68d000deaa140371b23a38d2a2a25d25e1cb0f44a136ea349e2af"
+		upstream   = "3e55051c1d6539f06faafa62a947056a7c7198e4cde6d1ae99651a01d86fb50f"
+		patched    = "ae73401397f559171ad0b9b247d5268c5ae9e7d855428067f28f6a634217f2e7"
+		otherRPATH = "4ff716495f7137ab6392d3fa88bec54b42d34bcf2106ccc91b8a9fe6b2de70f0"
 	)
 	for _, tc := range []struct {
 		name, origin, digest, executable, revoked string
@@ -95,6 +96,8 @@ func TestReviewedPrebuiltRevocationsAcrossChannels(t *testing.T) {
 		{"direct archive", store.OriginPrebuiltUpstream, direct, upstream, archive},
 		{"patched direct executable", store.OriginPrebuiltUpstream, direct, patched, upstream},
 		{"patched registry executable", store.OriginRegistry, archive, patched, upstream},
+		{"alternate NixOS search path", store.OriginPrebuiltUpstream, direct, otherRPATH, archive},
+		{"revoked NixOS executable", store.OriginRegistry, archive, otherRPATH, otherRPATH},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, b, set := newTestExternalService(t)
