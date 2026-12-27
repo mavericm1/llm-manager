@@ -49,6 +49,41 @@ func mustNewLedger(t *testing.T, devices ...DeviceCapacity) *ResourceLedger {
 	return l
 }
 
+func BenchmarkLedgerTracksKind(b *testing.B) {
+	devices := []DeviceCapacity{testHostRAM(64 * testGib)}
+	for i := range 8 {
+		devices = append(devices, testGPU(i, 24*testGib))
+	}
+	ledger, err := NewResourceLedger(devices)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if ledger.tracksKind(DeviceKindVulkan) {
+			b.Fatal("unexpected Vulkan device")
+		}
+	}
+}
+
+func TestLedgerTracksOnlyPresentKinds(t *testing.T) {
+	t.Parallel()
+	kinds := []DeviceKind{DeviceKindRAM, DeviceKindCUDA, DeviceKindVulkan, DeviceKindSYCL, DeviceKindROCm, DeviceKindMetal}
+	queries := append(kinds, "", "unknown")
+	for _, kind := range kinds {
+		d := DeviceCapacity{ID: GPUDeviceID(kind, 0), Kind: kind}
+		if kind == DeviceKindRAM {
+			d.ID = HostRAMDeviceID
+		}
+		ledger := mustNewLedger(t, d)
+		for _, query := range queries {
+			if ledger.tracksKind(query) != (query == kind) {
+				t.Errorf("inventory %q incorrectly classified %q", kind, query)
+			}
+		}
+	}
+}
+
 // deviceOf returns the snapshot entry with the given ID.
 func deviceOf(t *testing.T, l *ResourceLedger, id DeviceID) DeviceCapacity {
 	t.Helper()

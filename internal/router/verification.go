@@ -27,10 +27,11 @@ func (rt *Router) VerifyPending(resolve func(context.Context, string) CatalogEnt
 		if previous != nil {
 			<-previous
 		}
-		for i, pending := range snapshot.ordered {
+		for i := range snapshot.ordered {
 			if ctx.Err() != nil {
 				return
 			}
+			pending := &snapshot.ordered[i].entry
 			if !pending.Verifying {
 				continue
 			}
@@ -43,7 +44,7 @@ func (rt *Router) VerifyPending(resolve func(context.Context, string) CatalogEnt
 				return
 			}
 			if entry.PublicID != pending.PublicID || entry.Workload.ID == "" || entry.Verifying {
-				entry = pending
+				entry = *pending
 				entry.Verifying = false
 				entry.ProvisionError = "invalid catalog verification result"
 			}

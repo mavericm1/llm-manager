@@ -70,13 +70,24 @@ const (
 	DeviceKindMetal DeviceKind = "metal"
 )
 
-// validDeviceKind reports whether k is one of the closed set of device kinds.
-func validDeviceKind(k DeviceKind) bool {
+// deviceKindBit assigns each supported kind a distinct inventory bit.
+// Unknown backends match no inventory and fail device validation.
+func deviceKindBit(k DeviceKind) uint8 {
 	switch k {
-	case DeviceKindRAM, DeviceKindCUDA, DeviceKindVulkan, DeviceKindSYCL, DeviceKindROCm, DeviceKindMetal:
-		return true
+	case DeviceKindRAM:
+		return 1 << 0
+	case DeviceKindCUDA:
+		return 1 << 1
+	case DeviceKindVulkan:
+		return 1 << 2
+	case DeviceKindSYCL:
+		return 1 << 3
+	case DeviceKindROCm:
+		return 1 << 4
+	case DeviceKindMetal:
+		return 1 << 5
 	default:
-		return false
+		return 0
 	}
 }
 
@@ -183,6 +194,7 @@ type ResourceLedger struct {
 	mu           sync.Mutex
 	devices      []DeviceCapacity        // deterministic insertion order
 	byID         map[DeviceID]int        // ID → index into devices
+	kinds        uint8                   // immutable device kind mask
 	reservations map[string]*Reservation // reservation ID → reservation
 	seq          int64                   // reservation ID counter
 }
@@ -200,10 +212,11 @@ func NewResourceLedger(devices []DeviceCapacity) (*ResourceLedger, error) {
 		reservations: map[string]*Reservation{},
 	}
 	for i, d := range devices {
+		kind := deviceKindBit(d.Kind)
 		switch {
 		case d.ID == "":
 			return nil, fmt.Errorf("router: ledger device %d has an empty ID", i)
-		case !validDeviceKind(d.Kind):
+		case kind == 0:
 			return nil, fmt.Errorf("router: ledger device %q has invalid kind %q", d.ID, d.Kind)
 		case d.Index < 0:
 			return nil, fmt.Errorf("router: ledger device %q has negative index %d", d.ID, d.Index)
@@ -225,6 +238,7 @@ func NewResourceLedger(devices []DeviceCapacity) (*ResourceLedger, error) {
 			return nil, fmt.Errorf("router: ledger device %q: ReservedBytes %d != 0 at construction (reservations must start empty)", d.ID, d.ReservedBytes)
 		}
 		l.byID[d.ID] = len(l.devices)
+		l.kinds |= kind
 		l.devices = append(l.devices, d)
 	}
 	return l, nil
@@ -516,11 +530,10 @@ func fitsWithEvictionsLocked(
 	return true
 }
 
-// tracksKind avoids copying the device inventory for every placement hint.
+// tracksKind can run under the scheduler lock. Reservations change byte
+// counts only, so this lookup never needs the ledger lock.
 func (l *ResourceLedger) tracksKind(kind DeviceKind) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return hasDeviceKind(l.devices, kind)
+	return l.kinds&deviceKindBit(kind) != 0
 }
 
 // Snapshot returns a deep copy of the current per-device inventory in

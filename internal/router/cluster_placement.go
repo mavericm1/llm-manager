@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -58,7 +59,7 @@ type nodeState struct {
 	resident map[string]bool
 	// A pending or incompatible local model can constrain replica identity
 	// without ever being offered as a provider on the wire.
-	expected    map[string]string
+	expected    map[string]expectedModel
 	MaxLoaded   int              `json:"max_loaded"`
 	Queued      int              `json:"queued"`
 	Models      map[string]offer `json:"models"`
@@ -67,6 +68,11 @@ type nodeState struct {
 	OriginAware bool             `json:"origin_aware,omitempty"`
 	OriginBusy  int              `json:"origin_busy,omitempty"`
 	DirectBusy  int              `json:"direct_busy,omitempty"`
+}
+
+type expectedModel struct {
+	digest string
+	index  int // index in the local entries used to build this state
 }
 
 type offer struct {
@@ -113,33 +119,44 @@ func (n nodeState) valid() bool {
 }
 
 func (rt *Router) localState(entries []CatalogEntry) nodeState {
-	return rt.stateFor(entries, "")
-}
-
-// Only report the requesting router's share of the current load.
-func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
-	s := rt.sched
-	state := nodeState{OriginAware: origin != "" && rt.cluster != nil && rt.cluster.cfg.MeshPeers != "", Models: make(map[string]offer, len(entries))}
-	now := time.Now().Unix()
-	for _, e := range entries {
+	var state nodeState
+	var now int64
+	for i := range entries {
+		e := &entries[i]
 		if !e.Provisioned || e.Downloading {
 			if e.Verifying || (!e.Provisioned && e.Workload.ModelSet.SetDigest != "") {
 				if state.expected == nil {
-					state.expected = make(map[string]string)
+					state.expected = make(map[string]expectedModel)
 				}
-				state.expected[e.PublicID] = rt.catalog.clusterDigestFor(e)
+				state.expected[e.PublicID] = expectedModel{digest: rt.catalog.clusterDigestFor(*e), index: i}
 			}
 			continue
 		}
-		model := rt.modelEntryJSONFor(e, now)
-		if len(model.Endpoints)+len(model.Operations) == 0 {
-			continue
+		if state.Models == nil {
+			now = time.Now().Unix()
+			state.Models = make(map[string]offer, len(entries))
 		}
-		o := offer{Model: model, Digest: rt.catalog.clusterDigestFor(e)}
-		if s.placementHint(e, &o, origin) {
-			state.Models[e.PublicID] = o
-		}
+		rt.addOffer(&state, *e, now, "")
 	}
+	rt.addLoad(&state, "", true)
+	return state
+}
+
+func (rt *Router) addOffer(state *nodeState, e CatalogEntry, now int64, origin string) {
+	model := rt.modelEntryJSONFor(e, now)
+	if len(model.Endpoints)+len(model.Operations) == 0 {
+		return
+	}
+	o := offer{Model: model, Digest: rt.catalog.clusterDigestFor(e)}
+	if rt.sched.placementHint(e, &o, origin) {
+		state.Models[e.PublicID] = o
+	}
+}
+
+// Only report the requesting router's share of the current load. Local
+// placement also needs the resident keys, which never cross the wire.
+func (rt *Router) addLoad(state *nodeState, origin string, local bool) {
+	s := rt.sched
 	s.mu.Lock()
 	state.Occupied = len(s.slots)
 	state.MaxLoaded = s.cfg.MaxLoaded
@@ -150,7 +167,7 @@ func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 		state.DirectBusy += g.directWaiters()
 		state.OriginBusy += g.originWaiters(origin)
 	}
-	if rt.cluster != nil && rt.cluster.cfg.aggregates() {
+	if local && len(s.slots) != 0 && rt.cluster != nil && rt.cluster.cfg.aggregates() {
 		state.resident = make(map[string]bool, len(s.slots))
 	}
 	for key, slot := range s.slots {
@@ -162,13 +179,34 @@ func (rt *Router) stateFor(entries []CatalogEntry, origin string) nodeState {
 		state.OriginBusy += slot.byOrigin[origin]
 	}
 	s.mu.Unlock()
-	return state
 }
 
 // advertisedState groups aliases only within this provider. Equal weights
 // with different runtime options can still occupy independent slots.
 func (rt *Router) advertisedState(origin string) nodeState {
-	state := rt.stateFor(rt.catalog.List(), origin)
+	// A heartbeat needs only eligible offers. Read a single snapshot without
+	// materializing a catalog list or building local identity constraints.
+	snap := rt.catalog.snap.Load()
+	size := 0
+	if snap != nil {
+		size = snap.provisionedCount
+	}
+	state := nodeState{
+		OriginAware: origin != "" && rt.cluster != nil && rt.cluster.cfg.MeshPeers != "",
+		Models:      make(map[string]offer, size),
+	}
+	if size > 0 {
+		now := time.Now().Unix()
+		for _, record := range snap.ordered {
+			if record.entry.Provisioned && !record.entry.Downloading {
+				rt.addOffer(&state, record.entry, now, origin)
+			}
+		}
+	}
+	rt.addLoad(&state, origin, false)
+	if len(state.Models) < 2 {
+		return state
+	}
 	first := make(map[string]string, len(state.Models))
 	for id, o := range state.Models {
 		if name := first[o.residency]; name == "" || id < name {
@@ -281,7 +319,7 @@ func providers(peers map[string]*peer, local nodeState, id string) []provider {
 			continue
 		}
 		o, ok := p.state.Models[id]
-		if !ok || (constrained && o.Digest != expected) {
+		if !ok || (constrained && o.Digest != expected.digest) {
 			continue
 		}
 		if len(out) > 0 && o.Digest != out[0].offer.Digest {
@@ -309,18 +347,18 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 	local := rt.localState(entries)
 	c := rt.cluster
 	c.mu.Lock()
-	c.expireLocked(time.Now())
-	peers := maps.Clone(c.peers)
+	now := time.Now()
+	c.expireLocked(now)
+	var peers map[string]*peer
+	if len(c.peers) != 0 {
+		peers = maps.Clone(c.peers)
+	}
 	c.mu.Unlock()
-	ids := map[string]bool{}
+	ids := make(map[string]bool, len(local.Models)+len(local.expected))
 	// Keep the status of a known local model visible through verification
 	// and failure. A matching usable replica still takes precedence.
-	unavailable := make(map[string]CatalogEntry, len(local.expected))
-	for _, e := range entries {
-		if _, known := local.expected[e.PublicID]; known && (e.Verifying || e.ProvisionError != "") {
-			unavailable[e.PublicID] = e
-			ids[e.PublicID] = true
-		}
+	for id := range local.expected {
+		ids[id] = true
 	}
 	for id := range local.Models {
 		ids[id] = true
@@ -331,11 +369,15 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 		}
 	}
 	out := make([]modelEntryJSON, 0, len(ids))
+	created := now.Unix()
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		providers := providers(peers, local, id)
 		if len(providers) == 0 {
-			if e, ok := unavailable[id]; ok {
-				out = append(out, rt.modelEntryJSONFor(e, time.Now().Unix()))
+			if expected, ok := local.expected[id]; ok {
+				e := &entries[expected.index]
+				if e.Verifying || e.ProvisionError != "" {
+					out = append(out, rt.modelEntryJSONFor(*e, created))
+				}
 			}
 			continue
 		}
@@ -459,7 +501,8 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 	entry, exists := rt.catalog.Get(id)
 	c := rt.cluster
 	// Internal requests terminate here, even when this peer also routes clients.
-	forwarded := r.Pattern == route.method()+" "+clusterPath+route.path
+	method, routePath, internal := strings.Cut(r.Pattern, " "+clusterPath)
+	forwarded := internal && method == route.method() && routePath == route.path
 	if c == nil || !c.cfg.aggregates() || forwarded {
 		if !exists {
 			route.writeError(w, 404, errTypeInvalidRequest, "model_not_found", "model", unknownModelMessage(id))
@@ -469,7 +512,7 @@ func (rt *Router) resolve(route inferenceRoute, w http.ResponseWriter, r *http.R
 			route.writeVerifying(w)
 			return
 		}
-		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != clusterDigest(entry.Workload)) {
+		if forwarded && (!entry.Provisioned || r.Header.Get(digestHeader) != rt.catalog.clusterDigestFor(entry)) {
 			route.writeError(w, 409, errTypeInvalidRequest, "model_changed", "model", "Worker model changed. Refresh the model list.")
 			return
 		}

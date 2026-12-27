@@ -514,3 +514,33 @@ func TestCatalogClusterDigestIsolatesMemberMutations(t *testing.T) {
 		t.Fatalf("stale digest after Get mutation: got %q want %q", got, wantMutated)
 	}
 }
+
+func TestCatalogVerificationSnapshotIsolation(t *testing.T) {
+	t.Parallel()
+	a, z := pendingEntry(t, "a"), pendingEntry(t, "z")
+	cat, err := NewCatalog(z, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := cat.snap.Load()
+	ready := provisionedEntry(t, "a")
+	ready.Workload.ModelSet.SetDigest = strings.Repeat("d", 64)
+	next := cat.completeVerification(initial, 0, ready)
+	if next == nil || next.verifyingCount != 1 || next.provisionedCount != 1 {
+		t.Fatal("first verification did not publish its own counters")
+	}
+	if !initial.ordered[0].entry.Verifying || initial.verifyingCount != 2 || next.ordered[1] != initial.ordered[1] {
+		t.Fatal("verification mutated the previous snapshot or rebuilt an unchanged record")
+	}
+	got, ok := cat.Get("a")
+	if !ok || !got.Provisioned || cat.clusterDigestFor(got) != clusterDigest(ready.Workload) ||
+		cat.clusterDigestFor(a) != clusterDigest(a.Workload) || !cat.List()[1].Verifying {
+		t.Fatal("lookup, listing and digest disagree after partial verification")
+	}
+	if err := cat.Replace(provisionedEntry(t, "z")); err != nil {
+		t.Fatal(err)
+	}
+	if cat.completeVerification(next, 1, provisionedEntry(t, "z")) != nil || len(cat.List()) != 1 {
+		t.Fatal("stale publication undid a concurrent replacement")
+	}
+}

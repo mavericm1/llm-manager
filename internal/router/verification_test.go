@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,87 @@ func pendingEntry(t *testing.T, id string) CatalogEntry {
 	e := provisionedEntry(t, id)
 	e.Provisioned, e.Verifying = false, true
 	return e
+}
+
+func BenchmarkCatalogVerification(b *testing.B) {
+	entries := benchCatalogEntries(256)
+	for i := range entries {
+		entries[i].Provisioned, entries[i].Verifying = false, true
+	}
+	cat, err := NewCatalog(entries...)
+	if err != nil {
+		b.Fatal(err)
+	}
+	pending := cat.snap.Load()
+	ready := cat.List()
+	for i := range ready {
+		ready[i].Provisioned, ready[i].Verifying = true, false
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		cat.snap.Store(pending)
+		snap := pending
+		for i := range ready {
+			snap = cat.completeVerification(snap, i, ready[i])
+		}
+		if snap.verifyingCount != 0 || snap.provisionedCount != len(ready) {
+			b.Fatal("verification did not publish every entry")
+		}
+	}
+}
+
+func BenchmarkClusterPending(b *testing.B) {
+	entries := benchCatalogEntries(256)
+	for i := range entries {
+		entries[i].Provisioned, entries[i].Verifying = false, true
+	}
+	cat, err := NewCatalog(entries...)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cfg := masterConfig()
+	cfg.Host = "127.0.0.1"
+	rt, err := NewRouter(cfg, cat, &benchLoader{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = rt.Close(context.Background()) })
+	b.Run("Heartbeat", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if st := rt.advertisedState(""); st.Models == nil || len(st.Models) != 0 {
+				b.Fatal("expected an empty offer map")
+			}
+		}
+	})
+	b.Run("Models", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if len(rt.clusterModels(entries)) != len(entries) {
+				b.Fatal("pending models missing from local list")
+			}
+		}
+	})
+}
+
+func BenchmarkClusterForwardedResolve(b *testing.B) {
+	entry := benchCatalogEntries(1)[0]
+	cat, err := NewCatalog(entry)
+	if err != nil {
+		b.Fatal(err)
+	}
+	rt := &Router{catalog: cat}
+	route := inferenceRoutes[0]
+	req := httptest.NewRequest(route.method(), clusterPath+route.path, nil)
+	req.Pattern = route.method() + " " + clusterPath + route.path
+	req.Header.Set(digestHeader, clusterDigest(entry.Workload))
+	rec := httptest.NewRecorder()
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, _, ok := rt.resolve(route, rec, req, entry.PublicID, nil, affinityHint{}); !ok {
+			b.Fatal("matching replica was rejected")
+		}
+	}
 }
 
 func waitVerification(t *testing.T, rt *Router) {

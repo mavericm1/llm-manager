@@ -2,7 +2,6 @@ package router
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -99,17 +98,17 @@ type CatalogEntry struct {
 	HostOverheadBytes uint64
 }
 
-type clusterDigestEntry struct {
-	setDigest string
-	format    string
-	members   []store.FileMember
-	digest    string
+// A record keeps the entry and its portable digest in the same generation.
+// members is private so edits to a Get/List result invalidate the digest.
+type catalogRecord struct {
+	entry   CatalogEntry
+	members []store.FileMember
+	digest  string
 }
 
 type catalogSnapshot struct {
-	entries          map[string]CatalogEntry
-	ordered          []CatalogEntry
-	clusterDigests   map[string]clusterDigestEntry
+	byID             map[string]int // immutable across verification updates
+	ordered          []*catalogRecord
 	provisionedCount int
 	verifyingCount   int
 }
@@ -136,12 +135,23 @@ func NewCatalog(entries ...CatalogEntry) (*Catalog, error) {
 // (CatalogEntry{}, false): callers must answer with an OpenAI-shaped 404 and
 // MUST NOT fetch anything from the network or invoke the loader.
 func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
-	snap := c.snap.Load()
-	if snap == nil {
+	record := c.lookup(publicID)
+	if record == nil {
 		return CatalogEntry{}, false
 	}
-	e, ok := snap.entries[publicID]
-	return e, ok
+	return record.entry, true
+}
+
+func (c *Catalog) lookup(publicID string) *catalogRecord {
+	snap := c.snap.Load()
+	if snap == nil {
+		return nil
+	}
+	i, ok := snap.byID[publicID]
+	if !ok {
+		return nil
+	}
+	return snap.ordered[i]
 }
 
 // Replace atomically hot-reloads the catalog with the given entries: EVERY
@@ -152,16 +162,15 @@ func (c *Catalog) Get(publicID string) (CatalogEntry, bool) {
 // readers see either the complete old or the complete new catalog, never a
 // torn state. An empty entry list is a valid (empty) catalog.
 func (c *Catalog) Replace(entries ...CatalogEntry) error {
-	next := make(map[string]CatalogEntry, len(entries))
-	ordered := make([]CatalogEntry, 0, len(entries))
-	digests := make(map[string]clusterDigestEntry, len(entries))
+	byID := make(map[string]int, len(entries))
+	ordered := make([]*catalogRecord, len(entries))
 	provisioned, verifying := 0, 0
 	for i := range entries {
 		e := entries[i]
 		if strings.TrimSpace(e.PublicID) == "" {
 			return fmt.Errorf("router: catalog entry %d has an empty public ID", i)
 		}
-		if _, exists := next[e.PublicID]; exists {
+		if _, exists := byID[e.PublicID]; exists {
 			return fmt.Errorf("router: duplicate catalog entry for public ID %q", e.PublicID)
 		}
 		if e.Workload.ID == "" {
@@ -173,49 +182,41 @@ func (c *Catalog) Replace(entries ...CatalogEntry) error {
 			}
 			verifying++
 		}
-		// Isolate snapshot Members from caller-side mutations, and retain a
-		// separate private copy for cluster-digest validation so even in-place
-		// edits to Get/List results cannot return a stale cached digest.
-		e.Workload.ModelSet.Members = slices.Clone(e.Workload.ModelSet.Members)
-		next[e.PublicID] = e
-		ordered = append(ordered, e)
+		byID[e.PublicID] = i
+		ordered[i] = newCatalogRecord(e)
 		if e.Provisioned {
 			provisioned++
 		}
-		digests[e.PublicID] = snapshotDigest(e)
 	}
-	sort.Slice(ordered, func(i, j int) bool { return ordered[i].PublicID < ordered[j].PublicID })
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].entry.PublicID < ordered[j].entry.PublicID })
+	for i, record := range ordered {
+		byID[record.entry.PublicID] = i
+	}
 	c.snap.Store(&catalogSnapshot{
-		entries:          next,
+		byID:             byID,
 		ordered:          ordered,
-		clusterDigests:   digests,
 		provisionedCount: provisioned,
 		verifyingCount:   verifying,
 	})
 	return nil
 }
 
-func snapshotDigest(e CatalogEntry) clusterDigestEntry {
-	return clusterDigestEntry{
-		setDigest: e.Workload.ModelSet.SetDigest,
-		format:    e.Workload.ModelSet.Format,
-		members:   slices.Clone(e.Workload.ModelSet.Members),
-		digest:    clusterDigest(e.Workload),
+func newCatalogRecord(e CatalogEntry) *catalogRecord {
+	e.Workload.ModelSet.Members = slices.Clone(e.Workload.ModelSet.Members)
+	return &catalogRecord{
+		entry:   e,
+		members: slices.Clone(e.Workload.ModelSet.Members),
+		digest:  clusterDigest(e.Workload),
 	}
 }
 
-// completeVerification updates one existing ID without re-sorting or
-// recomputing any other entry's digest. A concurrent catalog replacement
-// supersedes the entire verification pass.
+// Verification preserves IDs and order. Copy only a slice of pointers and
+// replace one record, sharing the index and every other record with readers
+// of the previous snapshot. A concurrent reload supersedes the entire pass.
 func (c *Catalog) completeVerification(old *catalogSnapshot, index int, entry CatalogEntry) *catalogSnapshot {
-	entry.Workload.ModelSet.Members = slices.Clone(entry.Workload.ModelSet.Members)
 	next := *old
-	next.entries = maps.Clone(old.entries)
 	next.ordered = slices.Clone(old.ordered)
-	next.clusterDigests = maps.Clone(old.clusterDigests)
-	next.entries[entry.PublicID] = entry
-	next.ordered[index] = entry
-	next.clusterDigests[entry.PublicID] = snapshotDigest(entry)
+	next.ordered[index] = newCatalogRecord(entry)
 	next.verifyingCount--
 	if entry.Provisioned {
 		next.provisionedCount++
@@ -232,7 +233,11 @@ func (c *Catalog) List() []CatalogEntry {
 	if snap == nil || len(snap.ordered) == 0 {
 		return []CatalogEntry{}
 	}
-	return slices.Clone(snap.ordered)
+	entries := make([]CatalogEntry, len(snap.ordered))
+	for i, record := range snap.ordered {
+		entries[i] = record.entry
+	}
+	return entries
 }
 
 // counts reads all availability counters from one immutable snapshot.
@@ -248,13 +253,11 @@ func (c *Catalog) counts() (total, provisioned, verifying int) {
 // its digest inputs match the immutable snapshot copy, falling back to
 // recomputing clusterDigest otherwise.
 func (c *Catalog) clusterDigestFor(e CatalogEntry) string {
-	if snap := c.snap.Load(); snap != nil {
-		if cached, ok := snap.clusterDigests[e.PublicID]; ok &&
-			cached.setDigest == e.Workload.ModelSet.SetDigest &&
-			cached.format == e.Workload.ModelSet.Format &&
-			slices.Equal(cached.members, e.Workload.ModelSet.Members) {
-			return cached.digest
-		}
+	if cached := c.lookup(e.PublicID); cached != nil &&
+		cached.entry.Workload.ModelSet.SetDigest == e.Workload.ModelSet.SetDigest &&
+		cached.entry.Workload.ModelSet.Format == e.Workload.ModelSet.Format &&
+		slices.Equal(cached.members, e.Workload.ModelSet.Members) {
+		return cached.digest
 	}
 	return clusterDigest(e.Workload)
 }
