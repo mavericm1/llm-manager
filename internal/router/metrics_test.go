@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -289,6 +290,90 @@ func TestStatusRecorderImplicitOK(t *testing.T) {
 	}
 	if rec.status != http.StatusOK {
 		t.Errorf("status after implicit Write = %d, want 200", rec.status)
+	}
+}
+
+// A client may close its TCP connection as soon as it has Content-Length
+// bytes. Make the request context reflect that before the proxy returns.
+type closeAfterReply struct {
+	*httptest.ResponseRecorder
+	length int
+	cancel context.CancelFunc
+}
+
+func (w *closeAfterReply) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	if w.Body.Len() == w.length {
+		w.cancel()
+	}
+	return n, err
+}
+
+func TestClientCloseAfterFixedLengthReply(t *testing.T) {
+	const body = `{"model":"a","reply":"ok"}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(upstream.Close)
+	loader, _ := newRecordingLoader(t, fake.LoaderConfig{})
+	rt, _ := testRouter(t, masterConfig(), nativeLoader{loader, upstream.URL}, nativeEntry(t, "a", 0))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/v1/chat/completions", strings.NewReader(chatBody("a", false)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Session-ID", "one")
+	w := &closeAfterReply{httptest.NewRecorder(), len(body), cancel}
+	rt.Handler().ServeHTTP(w, req)
+	if ctx.Err() == nil || w.Code != 200 || w.Body.String() != body {
+		t.Fatalf("expected close after full reply, got %d %q, context error %v", w.Code, w.Body, ctx.Err())
+	}
+	snap := rt.MetricsSnapshot()
+	ep := endpointTiming(t, snap, req.URL.Path)
+	if snap.RequestsSucceeded != 1 || snap.RequestsFailed != 0 || ep.Canceled != 0 || ep.Errors != 0 {
+		t.Errorf("late close counted as a failure: succeeded %d failed %d canceled %d errors %d",
+			snap.RequestsSucceeded, snap.RequestsFailed, ep.Canceled, ep.Errors)
+	}
+	rt.cluster.mu.Lock()
+	defer rt.cluster.mu.Unlock()
+	if b := rt.cluster.affinity.lookup(explicitHint("a", "one"), time.Now()); b == nil || b.outcome != affinitySuccess {
+		t.Error("late close lost the session binding")
+	}
+}
+
+func TestClientCloseRequiresCompleteReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, length                         string
+		stream, early, aborted, wantCanceled bool
+	}{
+		{name: "two writes", length: "4"},
+		{name: "before last write", length: "4", early: true, wantCanceled: true},
+		{name: "truncated", length: "5", wantCanceled: true},
+		{name: "unknown length", wantCanceled: true},
+		{name: "aborted proxy", length: "4", aborted: true, wantCanceled: true},
+		{name: "event stream", length: "4", stream: true, wantCanceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rec := &statusRecorder{ResponseWriter: httptest.NewRecorder(), ctx: ctx, metrics: &routeMetrics{}}
+			if tc.length != "" {
+				rec.Header().Set("Content-Length", tc.length)
+			}
+			if tc.stream {
+				rec.Header().Set("Content-Type", "text/event-stream")
+			}
+			_, _ = rec.Write([]byte("ab"))
+			if tc.early {
+				cancel()
+			}
+			_, _ = rec.Write([]byte("cd"))
+			cancel()
+			if got := rec.clientCanceled(!tc.aborted); got != tc.wantCanceled {
+				t.Fatalf("clientCanceled = %t, want %t", got, tc.wantCanceled)
+			}
+		})
 	}
 }
 

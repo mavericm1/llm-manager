@@ -16,9 +16,11 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -227,14 +229,30 @@ func (rt *Router) MetricsSnapshot() MetricsSnapshot {
 // telemetry wrapper.
 type statusRecorder struct {
 	http.ResponseWriter
+	ctx           context.Context // incoming request, valid until the handler returns
 	status        int
 	admitted      bool
 	metrics       *routeMetrics
 	started       time.Time
 	streamStarted time.Time
 	wroteBody     bool
+	replyBytes    int64
 	sse           *streamOutcome
 	lostEngine    bool // lost the local engine after a successful upgrade
+}
+
+// With immediate proxy flushing, a client can read Content-Length bytes
+// and close before the handler unwinds. Only a complete fixed-length reply
+// can override a canceled context. Never infer completion from a 200 alone.
+func (r *statusRecorder) clientCanceled(completed bool) bool {
+	if r.ctx == nil || r.ctx.Err() == nil {
+		return false
+	}
+	if !completed || r.replyBytes == 0 {
+		return true
+	}
+	length, err := strconv.ParseInt(r.Header().Get("Content-Length"), 10, 64)
+	return err != nil || length != r.replyBytes
 }
 
 func (r *statusRecorder) beginStream() {
@@ -266,9 +284,16 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	if r.status == 0 {
 		r.recordStatus(http.StatusOK)
 	}
+	// A disconnect during the final Write can follow delivery of its last
+	// byte. A disconnect before that Write is still a cancellation.
+	success := r.status >= 200 && r.status < 300
+	count := success && r.streamStarted.IsZero() && r.ctx != nil && r.ctx.Err() == nil
 	n, err := r.ResponseWriter.Write(p)
+	if count && err == nil {
+		r.replyBytes += int64(n)
+	}
 	// Record first body before examining SSE events. A heartbeat counts.
-	if !r.wroteBody && n > 0 && r.status >= 200 && r.status < 300 && r.metrics != nil && !r.started.IsZero() {
+	if !r.wroteBody && n > 0 && success && r.metrics != nil && !r.started.IsZero() {
 		r.wroteBody = true
 		r.metrics.firstBody.observe(time.Since(r.started))
 	}

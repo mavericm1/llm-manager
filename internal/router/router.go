@@ -430,7 +430,7 @@ func (rt *Router) handleInference(route inferenceRoute, rec *statusRecorder, r *
 	// dial writes no status, and an aborted stream can already have a 200.
 	var completed bool
 	finish := func(done func(affinityOutcome)) {
-		if r.Context().Err() != nil {
+		if rec.clientCanceled(completed) {
 			done(affinityNeutral)
 			return
 		}

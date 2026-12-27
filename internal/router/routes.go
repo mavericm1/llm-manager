@@ -130,7 +130,7 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 		start := time.Now()
 		m.total.Add(1)
 		m.active.Add(1)
-		rec := &statusRecorder{ResponseWriter: w, metrics: m, started: start}
+		rec := &statusRecorder{ResponseWriter: w, ctx: r.Context(), metrics: m, started: start}
 		completed := false
 		defer func() {
 			m.active.Add(-1)
@@ -139,7 +139,7 @@ func (rt *Router) registerInference(i int, route inferenceRoute) {
 			if !rec.streamStarted.IsZero() {
 				m.stream.observe(end.Sub(rec.streamStarted))
 			}
-			canceled := r.Context().Err() != nil
+			canceled := rec.clientCanceled(completed)
 			if canceled {
 				m.canceled.Add(1)
 			}
