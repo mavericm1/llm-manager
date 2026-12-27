@@ -497,11 +497,11 @@ func waitDetachedServeReady(ctx context.Context, logPath, bindHost string, bindP
 				}
 			}
 			if boundAddr != "" {
-				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+boundAddr+"/healthz", nil)
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, routerEndpoint(boundAddr)+"/healthz", nil)
 				if err == nil {
 					resp, err := client.Do(req)
 					if err == nil {
-						_ = resp.Body.Close()
+						internalapp.CloseRouterResponse(resp)
 						if resp.StatusCode == http.StatusOK {
 							return boundAddr, nil
 						}

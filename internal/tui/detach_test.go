@@ -212,6 +212,48 @@ func TestSessionsReconcilePrunesDeadAndRecycledPIDs(t *testing.T) {
 	}
 }
 
+func TestDetachedHealthAndProbesUseLoopbackAndReuseConnections(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Host, "127.0.0.1:") {
+			t.Errorf("unexpected probe host %q", r.Host)
+		}
+		if r.URL.Path == "/v1/models" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = fmt.Fprintln(w, "ok")
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+	addr := strings.Replace(server.Listener.Addr().String(), "127.0.0.1", "0.0.0.0", 1)
+	logPath := t.TempDir() + "/serve.log"
+	if err := os.WriteFile(logPath, []byte("llmmgr: serving 0 catalog model(s) (0 provisioned) on http://"+addr+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if got, err := waitDetachedServeReady(ctx, logPath, "0.0.0.0", 0, nil); err != nil || got != addr {
+		t.Fatalf("bound address = %q, %v", got, err)
+	}
+	_, rt := newTestRuntime(t)
+	rt.detachedServer = &DetachedSession{Address: addr}
+	rt.serverRunning = true
+	for _, path := range []string{"/healthz", "/v1/models", "/healthz"} {
+		if _, err := rt.ProbeServer(ctx, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := connections.Load(); got != 1 {
+		t.Errorf("startup and three probes opened %d connections", got)
+	}
+}
+
 func TestDetachedBackgroundPollSkipsTopologyAndDashboardCatchesUp(t *testing.T) {
 	start, err := store.ReadProcStartTime(os.Getpid())
 	if err != nil {

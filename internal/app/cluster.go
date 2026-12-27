@@ -120,10 +120,11 @@ func routerMetrics(ctx context.Context, addr, key string, cluster bool) (router.
 	if err != nil {
 		return snap, fmt.Errorf("app: query router metrics: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		CloseRouterResponse(resp)
 		return snap, fmt.Errorf("router metrics returned HTTP %d (check the router API key)", resp.StatusCode)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return snap, fmt.Errorf("app: read router metrics response: %w", err)
@@ -132,4 +133,11 @@ func routerMetrics(ctx context.Context, addr, key string, cluster bool) (router.
 		return snap, fmt.Errorf("app: decode router metrics: %w", err)
 	}
 	return snap, nil
+}
+
+// CloseRouterResponse drains small health and error bodies so local probes
+// can reuse the connection. Never read an unbounded response just for reuse.
+func CloseRouterResponse(resp *http.Response) {
+	_, _ = io.CopyN(io.Discard, resp.Body, 4<<10)
+	_ = resp.Body.Close()
 }

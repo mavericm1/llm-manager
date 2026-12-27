@@ -536,7 +536,7 @@ func (r *RuntimeManager) ProbeServer(ctx context.Context, path string) (string, 
 	if !running {
 		return "", errors.New("tui: the router server is not running")
 	}
-	url := "http://" + addr + path
+	url := routerEndpoint(addr) + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("tui: probe %s: %w", url, err)
@@ -550,7 +550,7 @@ func (r *RuntimeManager) ProbeServer(ctx context.Context, path string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("tui: probe %s: %w", url, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer internalapp.CloseRouterResponse(resp)
 	latency := time.Since(start).Round(time.Millisecond)
 	summary := fmt.Sprintf("HTTP %d in %s", resp.StatusCode, latency)
 	if path == "/v1/models" && resp.StatusCode == http.StatusOK {

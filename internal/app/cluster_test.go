@@ -30,7 +30,7 @@ func TestRouterMetricsReusesLocalConnectionAndChecksEachKey(t *testing.T) {
 	server.Start()
 	defer server.Close()
 	addr := server.Listener.Addr().String()
-	for _, host := range []string{"localhost", "0.0.0.0", "127.0.0.1"} {
+	for _, host := range []string{"localhost", "127.0.0.1", "0.0.0.0"} {
 		key := "test-key"
 		if host == "127.0.0.1" {
 			key = "wrong-key"
