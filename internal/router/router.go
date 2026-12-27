@@ -148,9 +148,16 @@ func (rt *Router) Close(ctx context.Context) error {
 // not touched at all; only future catalog lookups see the new entries.
 // Successful reloads increment CatalogReloadsTotal.
 func (rt *Router) ReloadCatalog(entries ...CatalogEntry) error {
+	return rt.ReloadCatalogWithSetup(entries, nil)
+}
+
+// ReloadCatalogWithSetup runs setup exactly once after validation and before
+// the new workloads become visible. Use it to install their adapters. Setup
+// must not block on verification or reenter the router.
+func (rt *Router) ReloadCatalogWithSetup(entries []CatalogEntry, setup func()) error {
 	rt.verifyMu.Lock()
 	defer rt.verifyMu.Unlock()
-	if err := rt.catalog.Replace(entries...); err != nil {
+	if err := rt.catalog.replace(entries, setup); err != nil {
 		rt.RecordCatalogReloadFailure()
 		return err
 	}

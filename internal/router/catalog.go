@@ -162,6 +162,10 @@ func (c *Catalog) lookup(publicID string) *catalogRecord {
 // readers see either the complete old or the complete new catalog, never a
 // torn state. An empty entry list is a valid (empty) catalog.
 func (c *Catalog) Replace(entries ...CatalogEntry) error {
+	return c.replace(entries, nil)
+}
+
+func (c *Catalog) replace(entries []CatalogEntry, beforePublish func()) error {
 	byID := make(map[string]int, len(entries))
 	ordered := make([]*catalogRecord, len(entries))
 	provisioned, verifying := 0, 0
@@ -191,6 +195,9 @@ func (c *Catalog) Replace(entries ...CatalogEntry) error {
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].entry.PublicID < ordered[j].entry.PublicID })
 	for i, record := range ordered {
 		byID[record.entry.PublicID] = i
+	}
+	if beforePublish != nil {
+		beforePublish()
 	}
 	c.snap.Store(&catalogSnapshot{
 		byID:             byID,

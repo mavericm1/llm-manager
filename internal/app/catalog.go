@@ -11,6 +11,7 @@ import (
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/resolver"
+	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/modelstore"
 	"github.com/mavericm1/llm-manager/internal/profiles"
 	"github.com/mavericm1/llm-manager/internal/router"
@@ -45,6 +46,46 @@ type PreparedCatalog struct {
 	Entries     []router.CatalogEntry
 	Provisioned int
 	Resolve     func(context.Context, string) router.CatalogEntry
+}
+
+// PinCatalogAdapters binds each external workload to its immutable engine
+// definition so requests in flight keep using the same adapter on reload.
+func PinCatalogAdapters(sup *supervisor.Supervisor, entries []router.CatalogEntry) map[string]struct{} {
+	var keep map[string]struct{}
+	if sup == nil {
+		return nil
+	}
+	for i := range entries {
+		e := &entries[i]
+		engine := e.Workload.Engine
+		if !e.Provisioned || e.Adapter == nil || engine.Digest == "" || !external.IsExternalAdapter(engine.Adapter) {
+			continue
+		}
+		if keep == nil {
+			keep = make(map[string]struct{})
+		}
+		keep[engine.Digest] = struct{}{}
+		sup.RegisterDigestAdapter(engine.Digest, e.Adapter)
+	}
+	return keep
+}
+
+// Reload installs the candidate registry and digest pins only after the
+// router accepts every entry. A rejected catalog leaves both untouched.
+func (p *PreparedCatalog) Reload(rt *router.Router, sup *supervisor.Supervisor, ext config.ExternalEnginesConfig) error {
+	if sup == nil {
+		return rt.ReloadCatalog(p.Entries...)
+	}
+	reg := AdapterRegistryWithExternal(ext)
+	var keep map[string]struct{}
+	if err := rt.ReloadCatalogWithSetup(p.Entries, func() {
+		keep = PinCatalogAdapters(sup, p.Entries)
+		sup.UpdateRegistry(reg)
+	}); err != nil {
+		return err
+	}
+	sup.PruneDigestAdapters(keep)
+	return nil
 }
 
 // PrepareServeCatalog leaves only expensive, uncached imports pending.

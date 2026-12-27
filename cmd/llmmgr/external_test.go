@@ -918,7 +918,7 @@ func TestServeUntrackedLedgerBackendSkipsExclusiveAllAndReloadPreservesConfig(t 
 		if err != nil {
 			t.Fatalf("Supervisor: %v", err)
 		}
-		registerCatalogExternalAdapters(sup, entries)
+		internalapp.PinCatalogAdapters(sup, entries)
 		rt, err := router.NewRouter(router.Config{Host: "127.0.0.1"}, cat, sup)
 		if err != nil {
 			t.Fatalf("NewRouter: %v", err)
@@ -1415,7 +1415,7 @@ func TestServeSingleSnapshotReloadAndPruneDigestAdapters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SupervisorWithOptions: %v", err)
 		}
-		registerCatalogExternalAdapters(sup, entries1)
+		internalapp.PinCatalogAdapters(sup, entries1)
 		if got := sup.EffectiveStartupTimeout(w1); got != 11*time.Second {
 			t.Fatalf("v1 EffectiveStartupTimeout = %s, want 11s", got)
 		}

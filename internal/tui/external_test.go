@@ -11,6 +11,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/bench"
 	"github.com/mavericm1/llm-manager/internal/config"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
@@ -622,7 +623,7 @@ chat_completions = true
 			ExclusiveAll: true,
 		},
 	}
-	registerExternalCatalogAdapters(sup, entries)
+	internalapp.PinCatalogAdapters(sup, entries)
 
 	// untrackedLedgerBackend MUST NOT disable the ledger solely because an
 	// external entry has ExclusiveAll == true.
@@ -1135,8 +1136,58 @@ startup_timeout = "4m"
 chat_completions = true
 `, scriptPath))
 
+	// A valid change to external-engines.toml is only a candidate until
+	// the entire router catalog has been prepared and accepted.
+	path := svc.Paths().DownloadableModelsPath()
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rt.ReloadServerCatalog(ctx); err == nil {
+		t.Fatal("expected an unreadable catalog to fail the reload")
+	}
+	if got := svc.ExternalEngines().Engines["prune-ext"].Health.StartupTimeout; got != "7m" {
+		t.Fatalf("failed preparation changed the service snapshot to %q", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+
+	// Force rejection after resolution. Check both the unpinned registry
+	// and the candidate digest to catch even a partially installed adapter.
+	candidate, err := svc.readExternalEngines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := svc.workloadsWithExternal(&candidate).PrepareServeCatalog(ctx)
+	if err != nil || len(plan.Entries) != 1 || !plan.Entries[0].Provisioned {
+		t.Fatalf("candidate catalog: %+v, %v", plan, err)
+	}
+	workload := plan.Entries[0].Workload
+	plan.Entries = append(plan.Entries, plan.Entries[0])
+	if err := plan.Reload(rt.rt, sup, candidate); err == nil {
+		t.Fatal("router accepted duplicate IDs")
+	}
+	for _, digest := range []string{"", workload.Engine.Digest} {
+		workload.Engine.Digest = digest
+		if got := sup.EffectiveStartupTimeout(workload); got != 7*time.Minute {
+			t.Fatalf("rejected reload changed supervisor timeout to %s for %q", got, digest)
+		}
+	}
+	if snap := rt.ServerStatus().Metrics; snap.CatalogReloadFailuresTotal != 2 || snap.CatalogReloadsTotal != 0 {
+		t.Fatalf("reload metrics after preparation and validation failures: %+v", snap)
+	}
+
 	if _, _, err := rt.ReloadServerCatalog(ctx); err != nil {
 		t.Fatalf("ReloadServerCatalog: %v", err)
+	}
+	if got := svc.ExternalEngines().Engines["prune-ext"].Health.StartupTimeout; got != "4m" {
+		t.Fatalf("successful reload did not commit the candidate: %q", got)
 	}
 	newWorkload, _, err := svc.ResolveWorkloadWithAdapter(ctx, WorkloadRequest{
 		Set:          modelSet,

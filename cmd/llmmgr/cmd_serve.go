@@ -17,7 +17,6 @@ import (
 
 	internalapp "github.com/mavericm1/llm-manager/internal/app"
 	"github.com/mavericm1/llm-manager/internal/config"
-	"github.com/mavericm1/llm-manager/internal/engines/adapters/external"
 	"github.com/mavericm1/llm-manager/internal/engines/supervisor"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -202,7 +201,7 @@ func serveCommand(app *App, args []string) int {
 	if err != nil {
 		return fail(app, err)
 	}
-	registerCatalogExternalAdapters(sup, entries)
+	internalapp.PinCatalogAdapters(sup, entries)
 
 	idleTTL := time.Duration(app.Config.Router.IdleTTLSeconds) * time.Second
 	if *idleTTLFlag > 0 {
@@ -423,39 +422,6 @@ func untrackedLedgerBackend(entries []router.CatalogEntry, ledger *router.Resour
 	return ""
 }
 
-// registerCatalogExternalAdapters pins each provisioned external catalog
-// entry's immutable adapter instance to its exact engine identity digest on
-// sup so concurrent reloads never cross-wire old and new external configs.
-func registerCatalogExternalAdapters(sup *supervisor.Supervisor, entries []router.CatalogEntry) {
-	if sup == nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.Provisioned || e.Adapter == nil || e.Workload.Engine.Digest == "" {
-			continue
-		}
-		if external.IsExternalAdapter(e.Workload.Engine.Adapter) {
-			sup.RegisterDigestAdapter(e.Workload.Engine.Digest, e.Adapter)
-		}
-	}
-}
-
-// catalogExternalDigests returns the set of engine identity digests referenced
-// by provisioned external entries in entries, used to prune stale historical
-// digest-pinned adapters from the supervisor after a catalog swap.
-func catalogExternalDigests(entries []router.CatalogEntry) map[string]struct{} {
-	keep := make(map[string]struct{})
-	for _, e := range entries {
-		if !e.Provisioned || e.Workload.Engine.Digest == "" {
-			continue
-		}
-		if external.IsExternalAdapter(e.Workload.Engine.Adapter) {
-			keep[e.Workload.Engine.Digest] = struct{}{}
-		}
-	}
-	return keep
-}
-
 // watchCatalogReload handles the SIGHUP catalog hot-reload loop until ctx
 // is done: every SIGHUP reads and validates external-engines.toml ONCE into an
 // immutable snapshot, resolves downloadableModels.json through
@@ -491,22 +457,11 @@ func watchCatalogReload(app *App, ctx context.Context, rt *router.Router, sup *s
 				continue
 			}
 			entries, provisioned := plan.Entries, plan.Provisioned
-			prevSnap := app.ExternalEnginesSnapshot()
-			if sup != nil {
-				registerCatalogExternalAdapters(sup, entries)
-				sup.UpdateRegistry(internalapp.AdapterRegistryWithExternal(snap))
-			}
-			if err := rt.ReloadCatalog(entries...); err != nil {
-				if sup != nil {
-					sup.UpdateRegistry(internalapp.AdapterRegistryWithExternal(prevSnap))
-				}
+			if err := plan.Reload(rt, sup, snap); err != nil {
 				_, _ = fmt.Fprintf(app.Stderr, "llmmgr: warning: catalog reload rejected (%v); keeping the previous catalog active\n", err)
 				continue
 			}
 			app.setExternalEnginesSnapshot(snap)
-			if sup != nil {
-				sup.PruneDigestAdapters(catalogExternalDigests(entries))
-			}
 			app.verifyPending(rt, sup, plan)
 			_, _ = fmt.Fprintf(app.Stdout, "llmmgr: reloaded catalog: %d model(s) (%d provisioned)\n",
 				len(entries), provisioned)
@@ -530,7 +485,7 @@ func (a *App) verifyPending(rt *router.Router, sup *supervisor.Supervisor, plan 
 		return
 	}
 	rt.VerifyPending(plan.Resolve, func(entry router.CatalogEntry) {
-		registerCatalogExternalAdapters(sup, []router.CatalogEntry{entry})
+		internalapp.PinCatalogAdapters(sup, []router.CatalogEntry{entry})
 		_, _ = fmt.Fprintf(a.Stdout, "llmmgr: catalog %s: %s\n", entry.PublicID, catalogEntryStatus(entry))
 	})
 }

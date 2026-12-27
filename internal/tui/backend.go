@@ -368,17 +368,31 @@ func (s *Service) ReloadExternalEngines() error {
 // configuration on error), and returns a single immutable snapshot for the
 // caller to reuse across catalog resolution and registry updates.
 func (s *Service) ReloadExternalEnginesSnapshot() (config.ExternalEnginesConfig, error) {
-	path := s.BasePaths().ExternalEnginesFile()
-	extCfg, err := config.LoadExternalEngines(path)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	extCfg, err := s.readExternalEngines()
+	if err == nil {
+		s.commitExternalEngines(extCfg)
+	}
+	return extCfg, err
+}
+
+// Stage a candidate without changing the active snapshot on disk read or
+// subsequent catalog failure. Callers can fall back to the last good value.
+func (s *Service) readExternalEngines() (config.ExternalEnginesConfig, error) {
+	extCfg, err := config.LoadExternalEngines(s.BasePaths().ExternalEnginesFile())
 	if err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		s.externalEnginesErr = err
 		return cloneExternalEnginesConfig(s.externalEngines), err
 	}
-	s.externalEngines = extCfg
+	return extCfg, nil
+}
+
+func (s *Service) commitExternalEngines(extCfg config.ExternalEnginesConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.externalEngines = cloneExternalEnginesConfig(extCfg)
 	s.externalEnginesErr = nil
-	return cloneExternalEnginesConfig(extCfg), nil
 }
 
 // SetRegistryOverrides replaces all session overrides. Empty fields restore
