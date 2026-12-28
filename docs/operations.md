@@ -61,8 +61,7 @@ cluster peers. Startup, runtime capacity and live inference still need a
 running server.
 
 For Vulkan, run `vulkaninfo --summary` in the same environment as the
-router. On NixOS, `nix run .#llmmgr -- catalog check` supplies vulkan-tools.
-The portable `result/bin/llmmgr` relies on the caller’s PATH. A catalog
+router. Make sure `vulkaninfo` is on the router’s `PATH`. See [NixOS GPU checks](nixos.md#gpu-checks) for the flake wrapper. A catalog
 check runs at most one Vulkan probe across all entries. It allows up to
 eight seconds for device enumeration. If the tool was missing, timed out
 or failed, fix the cause and reload the router to retry immediately.

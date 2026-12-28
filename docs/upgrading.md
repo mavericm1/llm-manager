@@ -10,8 +10,8 @@
 Revocations recorded by any channel apply to installed engines, including
 pinned ones. Keep the provenance files alongside each engine when restoring
 a backup. The manager uses them to check the original upstream archive,
-executable and companion libraries even after an index update or a NixOS
-loader patch.
+executable and companion libraries even after an index update or a [NixOS
+loader patch](nixos.md#prebuilt-engines).
 
 New native registry installs record their companion archive digests in
 `registry-companions.json` inside the package. An empty list means the

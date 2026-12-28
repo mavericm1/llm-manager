@@ -8,9 +8,7 @@ the exact same internal packages and invariants as the CLI (no behavior
 fork). Every keybinding, flag and behavior in this guide is verified
 against the source (`cmd/llmmgr/cmd_tui.go`, `internal/tui/*.go`).
 
-Project overview: [`../README.md`](../README.md); turnkey walkthrough:
-[`quickstart.md`](quickstart.md); design: [`../ARCHITECTURE.md`](../ARCHITECTURE.md)
-(frozen).
+[Project overview](../README.md) · [Quickstart](quickstart.md) · [NixOS](nixos.md) · [Architecture](../ARCHITECTURE.md)
 
 ## Launching
 
@@ -515,8 +513,9 @@ including `auto`, and model settings stay intact.
 - **Choose engine** means the selected variant is no longer installed. Press
   `e` to choose a replacement or reinstall it from Engines.
 - **Vulkan check** or **CUDA check** means the GPU probe failed. The table
-  still shows the active version. On Linux, `nix run . -- tui` and the Nix
-  development shell include `vulkaninfo`. CUDA detection uses `nvidia-smi`.
+  still shows the active version. Check that `vulkaninfo` for Vulkan or
+  `nvidia-smi` for CUDA is available in the same shell as `llmmgr tui`.
+  See [NixOS GPU checks](nixos.md#gpu-checks).
 - **Blocked** means the engine could not run this model with its current
   settings. Press `Enter` for the full reason.
 - **Provisioned** means the model and engine resolved locally. Actual memory

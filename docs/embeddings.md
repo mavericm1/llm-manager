@@ -74,7 +74,7 @@ Both release tools and the resolver use
 For a staged build or an installed digest that has left the index, the
 resolver requires matching host metadata, engine, variant, adapter, source
 revision and executable SHA-256. Dynamic builds also require the matching
-archive or direct recipe install digest. On NixOS, the loader and library
+archive or direct recipe install digest. On [NixOS](nixos.md#prebuilt-engines), the loader and library
 search paths can differ across hosts. Even the same upstream archive can
 produce different executable digests. Each patched executable needs its
 own verification against the pinned BGE fixture. Unknown builds and legacy
@@ -85,14 +85,14 @@ before launching a previously resolved engine.
 
 ## Verify a candidate before updating the records
 
-Use a trusted local server binary and
+From the repository root, use Python 3, a trusted local server binary and
 [the pinned BGE fixture](https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf/blob/d32f8c040ea3b516330eeb75b72bcc2d3a780ab7/bge-small-en-v1.5-q8_0.gguf).
 The optional check validates the fixture digest, starts the server on
 loopback, checks both encodings and reversed input order, and stops the
 process. It prints the executable digest and the measured differences.
 
 ```sh
-nix develop --command python3 build/verification/verify_embeddings.py \
+python3 build/verification/verify_embeddings.py \
   --executable /path/to/llama-server --model /path/to/bge-small-en-v1.5-q8_0.gguf
 ```
 
