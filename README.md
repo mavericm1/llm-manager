@@ -12,6 +12,25 @@ Run local LLMs and serve several models through one API. `llmmgr` can install a 
 - **Browse, chat and benchmark.** Open `llmmgr tui` to work with the same models and engines you use on the command line.
 - **Route by model ID.** Send requests to one machine or a cluster. OpenAI and Anthropic endpoint support depends on the engine.
 
+## How it works
+
+The CLI and terminal UI resolve a model and engine from the same inventory. For a direct run, the supervisor starts and monitors the engine. For API requests, the router looks up the public model ID, loads or evicts engines as needed and forwards requests over loopback HTTP. See the [architecture](ARCHITECTURE.md).
+
+```mermaid
+flowchart LR
+  CLI[CLI] --> App[Workload resolution]
+  TUI[Terminal UI] --> App
+  App --> Store[(Five JSON stores)]
+  App --> Models[Model files]
+  App --> Installer[Engine installer]
+  App -->|direct run| Supervisor
+  App -->|provisioned catalog| Router
+  Client[API client] --> Router
+  Router -->|load and evict| Supervisor
+  Supervisor -->|spawn and monitor| Engines[Engine subprocesses]
+  Router -->|loopback HTTP| Engines
+```
+
 ## Install
 
 The installer verifies the release archive against its SHA-256 manifest and places `llmmgr` in `~/.local/bin`. Use these commands on Linux (x86_64 or ARM64) or Apple Silicon macOS. On [NixOS](docs/nixos.md), start with the flake wrapper.
@@ -134,30 +153,6 @@ Reuse GGUF files or Hugging Face safetensors snapshots across engines that suppo
 ### Optional GGUF files and speculative decoding
 
 Use `llmmgr quants` to find draft models, adapters and support files. Select **Companion files** in the Hub or use `--companion` when pulling. A compatible llama.cpp build can use `--spec-type` and `--draft-model` on launch. See [companion files and draft models](docs/workflows.md#companion-files-and-draft-models) for examples.
-
-## How it works
-
-The CLI and terminal UI resolve a model and engine from the same inventory. For a direct run, the supervisor starts and monitors the engine. For API requests, the router looks up the public model ID, loads or evicts engines as needed and forwards requests over loopback HTTP. See the [architecture](ARCHITECTURE.md).
-
-<details>
-<summary>See how the CLI, terminal UI and router share engines</summary>
-
-```mermaid
-flowchart LR
-  CLI[CLI] --> App[Workload resolution]
-  TUI[Terminal UI] --> App
-  App --> Store[(Five JSON stores)]
-  App --> Models[Model files]
-  App --> Installer[Engine installer]
-  App -->|direct run| Supervisor
-  App -->|provisioned catalog| Router
-  Client[API client] --> Router
-  Router -->|load and evict| Supervisor
-  Supervisor -->|spawn and monitor| Engines[Engine subprocesses]
-  Router -->|loopback HTTP| Engines
-```
-
-</details>
 
 ## Documentation
 
