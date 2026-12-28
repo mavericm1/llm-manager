@@ -168,7 +168,7 @@ Validate changes with `llmmgr engine external validate` and inspect dry-run comm
 | `LLMMGR_CLUSTER_TOKEN` | Shared registration secret, overrides `cluster_token` in `credentials.toml` |
 | `LLMMGR_TRUSTED_PUBKEY` | Extra trusted Minisign public key path or inline key (same as `--pubkey`) |
 | `LLMMGR_REPO_ROOT` | Default repository checkout root for `llmmgr engine build` (`scripts/build-engine.sh`) |
-| `NIX_LD`, `NIX_GLIBC_LIB`, `NIX_GCC_LIB`, `NIX_VULKAN_LIB` | Optional NixOS runtime-library hints used by the automatic `prebuilt-upstream` compatibility patch |
+| `NIX_LD`, `NIX_GLIBC_LIB`, `NIX_GCC_LIB`, `NIX_VULKAN_LIB` | Optional [NixOS runtime-library hints](nixos.md#prebuilt-engines) used by the automatic `prebuilt-upstream` compatibility patch |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Standard XDG base directory overrides |
 
-Use [profiles](quickstart.md#6-profiles-benchmarking--optimization) for per-workload settings. Explicit run flags override the selected profile. See the [store contract](contracts/store-layout.md) for JSON field definitions.
+Use [profiles](workflows.md#profiles-and-benchmarks) for per-workload settings. Explicit run flags override the selected profile. See the [store contract](contracts/store-layout.md) for JSON field definitions.

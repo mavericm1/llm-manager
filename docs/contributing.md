@@ -1,8 +1,6 @@
 # Contributing to llm-manager
 
-Welcome! This guide covers everything you need to build, test and verify
-`llmmgr` — either entirely in **Docker** (no Nix installation required) or
-with **native Nix / NixOS**.
+To run a model, start with the [quickstart](quickstart.md). For development, choose Docker or [native Nix](nixos.md#build-from-source). Both provide the pinned project tools.
 
 Before you touch anything, read the two mandatory documents:
 

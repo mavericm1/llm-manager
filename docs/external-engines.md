@@ -292,7 +292,7 @@ Because `PATH` is not inherited from your shell, Python-based servers that invok
 
 - `executable = "/abs/path/to/venv/bin/python"` (pointing directly at the venv's interpreter)
 - `VIRTUAL_ENV = "/abs/path/to/venv"`
-- `PATH = "/abs/path/to/venv/bin:/usr/bin:/bin"` (add `/run/current-system/sw/bin` on NixOS if needed)
+- `PATH = "/abs/path/to/venv/bin:/usr/bin:/bin"` (include the directories your server uses, such as `/run/current-system/sw/bin` on [NixOS](nixos.md))
 - `HF_HUB_OFFLINE = "1"` so the server never phones home to Hugging Face when serving local snapshots
 - Optional `PYTHONPATH` if your server package lives in an editable checkout
 - Optional `CUDA_VISIBLE_DEVICES = "${MAIN_GPU}"` (or a pinned index matching `resources.gpu_index`) for GPU isolation

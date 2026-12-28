@@ -8,7 +8,7 @@ For protocol support by engine version, see the [native API compatibility matrix
 | `llama.cpp/cpu-avx2` | GGUF | `fully-static` (musl) | AVX2-class CPU (resolver filters on `cpu_features`) | any x86_64 Linux |
 | `llama.cpp/cuda12` | GGUF | `driver-dependent` (CUDA 12.8.1 statically linked, glibc ≥ 2.35, standard loader) | NVIDIA driver (`libcuda.so.1`) — **no** CUDA toolkit | Ubuntu 22.04-class distros |
 | `llama.cpp/vulkan` | GGUF | `driver-dependent` (source build, glibc ≥ 2.35) | Vulkan loader + driver (`libvulkan.so.1`, API ≥ 1.2) | Ubuntu 22.04-class distros |
-| `llama.cpp/cuda12-nixos-local` | GGUF | NixOS-local re-staging of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
+| `llama.cpp/cuda12-nixos-local` | GGUF | [NixOS-local re-staging](nixos.md#local-cuda-build-on-nixos) of `cuda12` (interpreter rewritten by `scripts/stage-nixos-cuda-local.sh`) | NVIDIA driver on NixOS | bare NixOS only (not a portable release) |
 | `llama.cpp/prebuilt-sycl-fp16`, `prebuilt-sycl-fp32` | GGUF | `prebuilt-upstream` | Intel Level Zero, oneAPI 2026.2, OpenSSL 3 | Linux x86_64, glibc ≥ 2.39 |
 | `llama.cpp/rocm` | GGUF | `driver-dependent` | ROCm 6.4.4, RDNA 3/3.5/4 targets listed in the recipe | Linux x86_64, glibc ≥ 2.35 |
 | `prism-llama.cpp/prebuilt-sycl-fp16-b12389`, `prebuilt-sycl-fp32-b12389` | GGUF | `prebuilt-upstream` | Intel Level Zero and oneAPI 2025.3.3 | Linux x86_64, glibc ≥ 2.39 |
@@ -47,7 +47,7 @@ For protocol support by engine version, see the [native API compatibility matrix
 Each packaged engine has a pinned recipe
 (Recipe Schema v1, [`docs/contracts/recipe-schema.md`](contracts/recipe-schema.md))
 and Linux packages must pass the `verify-elf` linkage gate
-(`nix run .#verify-elf -- --help`) before publication. The gate enforces one
+before publication. The gate enforces one
 of three linkage classes — `fully-static`, `driver-dependent` and
 `prebuilt-upstream` (the official-upstream-release class added by the
 Option-1 amendment: a bundled `.so` tree resolved inside the immutable
@@ -94,7 +94,7 @@ The short names select the current stable release. To select a retained version,
 
 vLLM 0.35.0 uses private CPython 3.12.16 except on ROCm, which uses 3.14.11. The retained 0.34.0 ROCm build uses CPython 3.12.16 and ROCm 10.0. Use a manager newer than 0.5.5 for that build. The AMD SDK Python module is extracted directly from its verified source archive. Metal pairs the macOS CPU wheel with the matching vLLM-Metal plugin and uses released MLX wheels in place of upstream Git pins. Validate your model on the target device before deployment.
 
-Allow about 9 GiB for CUDA plus cache and model files. ROCm includes multiple device libraries and can require considerably more space. NixOS hosts with stub-ld need `patchelf` during installation. Triton uses a C compiler at runtime.
+Allow about 9 GiB for CUDA plus cache and model files. ROCm includes multiple device libraries and can require considerably more space. On NixOS, check the [prebuilt engine requirements](nixos.md#prebuilt-engines) before installing. Triton uses a C compiler at runtime.
 
 The adapter serves offline on loopback. CUDA, ROCm and Intel XPU use one GPU, defaulting to device 0. The router reserves that device exclusively. Apple Silicon Metal uses unified memory and CPU runs use host RAM. The adapter excludes partial offload, tensor splitting, GGUF, embeddings and vision. Automatic engine selection skips vLLM.
 

@@ -1,17 +1,47 @@
-# llm-manager (`llmmgr`)
+# llm-manager
 
-Run local models from a terminal or serve several models through one router with OpenAI and Anthropic APIs. The CLI and terminal UI share model storage, engine selection and process supervision. Use `--explain` to see why an engine was selected.
+Run local LLMs and serve several models through one API. `llmmgr` can install a verified inference engine, explain why it picked that build and measure how well it runs your model.
+
+[Quickstart](docs/quickstart.md) · [Install](#install) · [Run a model](#run-a-model) · [Terminal UI](#terminal-ui) · [Serve models](#serve-models) · [Docs](#documentation)
+
+## What you can do
+
+- **Reuse your models.** Pull from Hugging Face or import local files. Try the same GGUF or safetensors weights across compatible engines.
+- **See what fits.** Check quantizations against available memory. Inspect the engine choice with `--explain` or override it with `--engine`.
+- **Tune on your machine.** Compare engines and settings with `llmmgr optimize`, then save a profile for latency, throughput or memory.
+- **Browse, chat and benchmark.** Open `llmmgr tui` to work with the same models and engines you use on the command line.
+- **Route by model ID.** Send requests to one machine or a cluster. OpenAI and Anthropic endpoint support depends on the engine.
+
+## How it works
+
+The CLI and terminal UI resolve a model and engine from the same inventory. For a direct run, the supervisor starts and monitors the engine. For API requests, the router looks up the public model ID, loads or evicts engines as needed and forwards requests over loopback HTTP. See the [architecture](ARCHITECTURE.md).
+
+```mermaid
+flowchart LR
+  CLI[CLI] --> App[Workload resolution]
+  TUI[Terminal UI] --> App
+  App --> Store[(Five JSON stores)]
+  App --> Models[Model files]
+  App --> Installer[Engine installer]
+  App -->|direct run| Supervisor
+  App -->|provisioned catalog| Router
+  Client[API client] --> Router
+  Router -->|load and evict| Supervisor
+  Supervisor -->|spawn and monitor| Engines[Engine subprocesses]
+  Router -->|loopback HTTP| Engines
+```
 
 ## Install
 
-The installer supports Linux x86_64, Linux ARM64 and Apple Silicon macOS. It checks the release archive against its SHA-256 manifest and installs to `~/.local/bin`. Make sure that directory is on your `PATH`.
+The installer verifies the release archive against its SHA-256 manifest and places `llmmgr` in `~/.local/bin`. Use these commands on Linux (x86_64 or ARM64) or Apple Silicon macOS. On [NixOS](docs/nixos.md), start with the flake wrapper.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mavericm1/llm-manager/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 llmmgr --version
 ```
 
-You can also run `nix run github:mavericm1/llm-manager -- --help`, use the [Docker guide](docs/docker.md), or download a [release](https://github.com/mavericm1/llm-manager/releases).
+[Docker](docs/docker.md) · [Release archives](https://github.com/mavericm1/llm-manager/releases)
 
 <details>
 <summary>Download and verify a specific Linux x86_64 release</summary>
@@ -34,7 +64,7 @@ tar -xzf "$asset" llmmgr
 
 ## Run a model
 
-For a model from Hugging Face, check which quantizations fit your hardware. Use the same full reference for download and launch.
+Check the estimated memory fit before downloading. This example uses Qwen3 8B at Q4_K_M. If you choose another model, use its full reference for both the download and the router.
 
 ```sh
 llmmgr quants hf:Qwen/Qwen3-8B-GGUF
@@ -43,112 +73,95 @@ llmmgr pull "$ref"
 llmmgr run "$ref" --explain
 ```
 
-### Optional GGUF files and speculative decoding
-
-Interactive GGUF pulls offer optional files before downloading, including draft models, adapters, and support files such as `config.json`, `generation_config.json`, `params` and `template`. In Hub, open **Companion files** from the pull form. Use Space on individual files or **Select all**, then Ctrl+S to apply. Press Ctrl+S again in the pull form to download. In a terminal, enter file numbers, type `all`, or press Enter to skip. For scripts, `--companion all` downloads every listed companion for the selected weights. Use `--no-companions` to skip the prompt. Noninteractive pulls keep their previous defaults.
-
-`llmmgr quants` lists companion paths and sizes. Use `--companion` once per file. A kind (`dflash`, `mtp`, `lora`, `imatrix`, `config`, `params`, or `template`) selects a single match. If several match, use the exact repository path. For example, with a compatible model and drafter you can run
-
-```sh
-llmmgr pull hf:org/model:Q4_K_M --companion dflash
-llmmgr pull hf:org/drafters --companions-only --companion dflash/head.gguf
-llmmgr run hf:org/model:Q4_K_M --spec-type draft-dflash2 --draft-model /absolute/path/to/head.gguf
-```
-
-The pull prints verified paths. Companions stay in the pinned repository directory and can be shared across models. They do not change a model's digest or get removed with its weights. Pulling a file leaves runtime settings unchanged.
-
-In the Hub search or quant browser, open Pull and choose **Companion files** to toggle files in the submenu (in manual Pull forms, press Ctrl+L on **companions** to look up files for the typed reference). In **Catalog** or **Run**, use the arrows on **spec-type** to select a DFlash or MTP file in the model directory. For files in other repositories, press Ctrl+L on **draft-model** or enter an absolute path. Check **spec-type** against the target model and engine build. The picker infers the mode from the filename and directory. For embedded MTP, select `draft-mtp` and leave the path empty. Use `none` to disable speculation. Changes take effect on the next launch.
-
-The same `--spec-type` and `--draft-model` options work with `catalog add`, `profile set` and `bench`. These options use llama.cpp arguments and require a compatible engine. LoRA adapters need their own engine arguments. Imatrix files are calibration data.
+Press Enter to skip optional files if prompted. On first launch, `llmmgr` can download a verified engine. It explains the selection, prints the endpoint and runs in the foreground. Press Ctrl+C to stop it.
 
 ### Import a local file
 
-For a local file, replace `./model.gguf` with its path. This example makes an independent copy and registers the public ID `mymodel` for the router.
+Already have a GGUF? Replace `./model.gguf` with its path. This makes an independent copy and gives it the local alias `mymodel`.
 
 ```sh
-llmmgr import ./model.gguf --copy --alias mymodel --catalog
-llmmgr inspect mymodel
+llmmgr import ./model.gguf --copy --alias mymodel
 llmmgr run mymodel --explain
 ```
 
-On a fresh host, `run` can download a compatible verified engine. It prints the engine endpoint and stays in the foreground. Press Ctrl+C to stop it. For a small local test, use the [bundled fixture](docs/model-management.md#offline-smoke-test).
+For a smaller test, try the [bundled fixture](docs/model-management.md#offline-smoke-test).
 
-### Model compatibility
+## Terminal UI
 
-Choose engines that load your GGUF files or Hugging Face safetensors snapshots directly. Check `llmmgr engine recipes` for available builds and the [backend checks](docs/evidence/engine-qualification.md#backend-checks) for other upstream options. Engine-specific model packs are outside llmmgr's scope. See [model portability](docs/evidence/engine-qualification.md#model-portability) for details.
+Run `llmmgr tui` to browse Hugging Face, import local weights, chat, benchmark and monitor processes. The CLI and terminal UI share your models and engine installs.
 
-**Copying a catalog entry** keeps the same model files and runtime settings. Select an engine that supports the model's format and architecture. A mismatch warning leaves the entry saved for editing.
+![Command palette showing dashboard, models, Hub, inference, engines, catalog, logs and benchmark actions](docs/palette.svg)
 
-Send the exact router ID from `GET /v1/models` in client requests. Local import aliases only work as router IDs when exposed under the same name.
+Press `:` for the command palette or `?` for shortcuts. On the Dashboard, press `c` to inspect cluster nodes and models. See the [terminal UI guide](docs/tui.md).
 
 ## Serve models
 
-After the local example, stop the foreground engine and start the router.
+For the Qwen example, stop the foreground engine with Ctrl+C. Register the same weights under the public ID `qwen3-8b` and start a local router. The router needs the model and engine installed in advance.
 
 ```sh
-llmmgr serve --host 127.0.0.1 --port 8080
+llmmgr catalog add qwen3-8b hf:Qwen/Qwen3-8B-GGUF:Q4_K_M
+llmmgr serve --standalone --host 127.0.0.1 --port 8080
 ```
 
-In a second terminal, check availability and send a request.
+In a second terminal, list the models and send a chat request. This example assumes loopback defaults with no API key.
 
 ```sh
 curl -fsS http://127.0.0.1:8080/v1/models
 curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"mymodel","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"qwen3-8b","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-These commands assume loopback defaults with no configured API key. The router only serves exposed catalog entries. Provision models and engines before serving. See [operations](docs/operations.md) for authentication, reloads and monitoring.
+For the local import, register it with `llmmgr catalog add local-model mymodel` before starting the router and use `local-model` in the request. Clients always send the public ID from `/v1/models`.
 
-See the [endpoint coverage table](docs/evidence/endpoint-coverage.md) for reranking, transcription, speech, Realtime, raw completion, infill and SD.cpp WebUI support.
+### Connect a client
 
-For OpenAI Responses, Anthropic Messages or Anthropic token counting, check the model's `endpoints` in `GET /v1/models`. Each route requires native support in the selected local engine. See [curl, Codex CLI, Claude Code and SDK examples](docs/native-apis.md) and the [engine compatibility matrix](docs/engine-native-matrix.md).
+Check each model’s `endpoints` before connecting. OpenAI Responses, Anthropic Messages and token counting require native engine support. See [Codex CLI, Claude Code and SDK examples](docs/native-apis.md), the [engine compatibility matrix](docs/engine-native-matrix.md) and [endpoint coverage](docs/evidence/endpoint-coverage.md) for image, audio, embedding and other workloads.
+
+By default the router keeps one model loaded at a time. With enough memory, use `--max-loaded 2` to keep two resident. See [operations](docs/operations.md) for authentication, live catalog reloads and monitoring.
 
 ### Serve across machines
 
-For [mesh mode](docs/cluster.md#mesh-mode), run `llmmgr serve --mesh http://PEER:8080,http://OTHER:8080` on each host, listing the other hosts. Clients can use any node.
+In a [mesh](docs/cluster.md#mesh-mode), clients can connect to any node. For a single entry point, run a master with workers. The master prefers ready replicas before loading another copy. Each request runs on one host, so the model must fit there.
 
-Run `llmmgr serve --cluster-master` on one host and `llmmgr serve --join http://MASTER:8080` on each worker. For LAN use, configure a shared cluster token, separate router API keys and reachable bind addresses in **Config → C**. You can also use [credentials.toml](docs/configuration.md#credentialstoml) or environment variables. Use a private encrypted network. The master combines live catalogs and prefers a loaded copy or an idle machine before swapping models. See [cluster setup and routing](docs/cluster.md).
+Use a private encrypted network, a shared cluster token and separate API keys. Follow the [cluster setup guide](docs/cluster.md) to configure addresses and credentials.
 
-## Terminal UI
+## Benchmark and tune
 
-Run `llmmgr tui` to browse the Hub, import models, manage engines, chat, benchmark and monitor running processes. On the Dashboard, check live cluster status or press `c` for node and model details. Press `:` for the command palette or `?` for shortcuts. See the [TUI guide](docs/tui.md).
+Which engine works best for your model on this machine? Stop any running example first. Measure the imported `mymodel` and compare installed managed engines and settings.
 
-![Command palette showing dashboard, models, Hub, inference, engines, catalog, logs and benchmark actions](docs/palette.svg)
+```sh
+llmmgr bench mymodel
+llmmgr optimize mymodel --goal balanced --save-profile balanced-fast
+```
+
+You can also optimize for latency, throughput or memory. The saved profile holds runtime settings. Select the winning engine separately when you run the model. See [profiles and benchmarks](docs/workflows.md#profiles-and-benchmarks).
 
 ## Engines and hardware
 
-Use `llmmgr engine recipes` to see host compatibility for the recipes embedded in your binary. Text engines include `llama.cpp`, `ik_llama.cpp`, `mistral.rs` (GGUF and safetensors), `prism-llama.cpp`, `llamAmpere`, `llama-cpp-turboquant`, and `seppia` (CUDA safetensors/GGUF). Image generation uses `stable-diffusion.cpp` (`sd-server`, serving `POST /v1/images/generations` and `POST /v1/images/edits`). Linux x86_64 users can select Intel GPUs with `--backend sycl` and AMD GPUs with `--backend rocm` or `--backend hip`. CUDA, Vulkan, Metal and CPU availability also depends on the engine and platform. See [GPU runtime requirements](docs/hardware.md).
+Use `llmmgr engine recipes` to check builds for your host. Support for CPU, CUDA, ROCm/HIP, SYCL, Vulkan and Metal varies by engine and platform. Check the [hardware guide](docs/hardware.md) and [engine matrix](docs/engines.md).
 
-[vLLM](docs/engines.md#vllm) supports local safetensors snapshots by explicit selection with `--engine vllm`. The manager downloads a private Python runtime and verified wheels on first install. Recipes cover Linux CPU, CUDA, ROCm, Intel XPU and Apple Silicon CPU and Metal.
+- **Text** — llama.cpp, ik_llama.cpp, mistral.rs, prism-llama.cpp, llamAmpere, llama-cpp-turboquant and seppia.
+- **vLLM** — select [vLLM](docs/engines.md#vllm) explicitly with `--engine vllm` for local safetensors snapshots.
+- **Images** — stable-diffusion.cpp serves image generation and editing through `sd-server`.
+- **Your own server** — define an [external engine](docs/external-engines.md) and select it explicitly. The manager starts and supervises the process.
 
-[External inference engines](docs/external-engines.md) let `llmmgr` start and supervise your own local foreground HTTP server. Define it in `~/.config/llm-manager/external-engines.toml` or in the TUI's **Engines → External** view. For a definition named `my-llama`, preview the launch without executing the binary using `llmmgr engine external explain my-llama mymodel`. Select it with `--engine external:my-llama` for `run`, `bench` or `optimize`. For `serve`, use `catalog add` with `--engine-policy external:my-llama`. Automatic selection skips external engines.
+### Model compatibility
 
-[Hardware selection](docs/hardware.md) · [Engine matrix, release provenance and linkage](docs/engines.md) · [External engines](docs/external-engines.md) · [Redistribution review](docs/licensing/redistribution-review.md)
+Reuse GGUF files or Hugging Face safetensors snapshots across engines that support the format and architecture. Copying a catalog entry reuses the same files and runtime settings. See [model portability](docs/evidence/engine-qualification.md#model-portability).
 
-## How it works
+### Optional GGUF files and speculative decoding
 
-```mermaid
-flowchart LR
-  CLI[CLI] --> App[Workload resolution]
-  TUI[Terminal UI] --> App
-  App --> Store[(Five JSON stores)]
-  App --> Models[Model files]
-  App --> Installer[Engine installer]
-  App -->|direct run| Supervisor
-  App -->|provisioned catalog| Router
-  Client[API client] --> Router
-  Router -->|load and evict| Supervisor
-  Supervisor -->|spawn and monitor| Engines[Engine subprocesses]
-  Router -->|loopback HTTP| Engines
-```
+Use `llmmgr quants` to find draft models, adapters and support files. Select **Companion files** in the Hub or use `--companion` when pulling. A compatible llama.cpp build can use `--spec-type` and `--draft-model` on launch. See [companion files and draft models](docs/workflows.md#companion-files-and-draft-models) for examples.
 
 ## Documentation
 
-- [Quickstart and build walkthrough](docs/quickstart.md) · [CLI reference](docs/cli.md) · [Terminal UI guide](docs/tui.md) · [Docker guide](docs/docker.md)
-- [Operating the router](docs/operations.md) · [Configuration and storage](docs/configuration.md) · [Model management](docs/model-management.md) · [vLLM](docs/engines.md#vllm) · [External engines](docs/external-engines.md) · [Hardware selection](docs/hardware.md) · [Engine matrix](docs/engines.md)
-- [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Changelog](CHANGELOG.md) · [Agent skills](skills/README.md) · [Evidence reports](docs/evidence/README.md)
+- **Get started** — [Quickstart](docs/quickstart.md) · [CLI](docs/cli.md) · [Terminal UI](docs/tui.md) · [Docker](docs/docker.md) · [NixOS and Nix](docs/nixos.md)
+- **Manage models** — [Model management](docs/model-management.md) · [Engine workflows](docs/workflows.md) · [Build engines](docs/build-engines.md)
+- **Operate** — [Router](docs/operations.md) · [Cluster](docs/cluster.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md)
+- **Explore** — [Agent skills](skills/README.md) · [Evidence reports](docs/evidence/README.md) · [Redistribution review](docs/licensing/redistribution-review.md)
+- **Upgrade** — [Upgrade guide](docs/upgrading.md) · [Changelog](CHANGELOG.md)
 
 ## Contributing
 
-Read the [contributor guide](docs/contributing.md), [agent guide](AGENTGUIDE.md), [architecture](ARCHITECTURE.md) and [contracts](docs/contracts/README.md). Build with `nix build .#llmmgr` and verify with `nix flake check`. The contributor guide also covers the Docker development environment.
+Read the [contributor guide](docs/contributing.md), [agent guide](AGENTGUIDE.md), [architecture](ARCHITECTURE.md) and [contracts](docs/contracts/README.md). Choose [Docker](docs/contributing.md) or the [Nix build instructions](docs/nixos.md#build-from-source).
