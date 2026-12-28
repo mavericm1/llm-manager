@@ -222,6 +222,7 @@ func TestVideoInputRequiresReviewedBuildAndVisionProjector(t *testing.T) {
 		{"llama.cpp", "b13741-r1", image, []string{"--no-mmproj"}, false},
 		{"llama.cpp", "b13741-r1", image, []string{"--mmproj=other.gguf"}, false},
 		{"llama.cpp", "b13741-r1", image, []string{"--embeddings"}, false},
+		{"llama.cpp", "b13741-r1", image, []string{"--rerank"}, false},
 	} {
 		var adapter adapters.Adapter = a
 		if tc.name == "seppia" {
@@ -240,6 +241,36 @@ func TestVideoInputRequiresReviewedBuildAndVisionProjector(t *testing.T) {
 		}
 		if tc.version == "v0.9.4-r1" && e.NativeAPIs != 0 {
 			t.Errorf("video enabled unrelated routes: %b", e.NativeAPIs)
+		}
+	}
+}
+
+func TestVideoInputBuildOriginsAndModelRoles(t *testing.T) {
+	a := llama.NewAdapter(nil)
+	image := endpointFixture(t, map[string]any{"general.architecture": "clip", "clip.has_vision_encoder": true})
+	generation := endpointFixture(t, map[string]any{"general.architecture": "sample"})
+	ranker := endpointFixture(t, map[string]any{"general.architecture": "sample", "sample.pooling_type": uint32(4)})
+	decision := endpointFixture(t, map[string]any{"general.architecture": "sample", "sample.decision.type": "sample"})
+	for _, tc := range []struct {
+		name, origin, version, weights string
+		want                           bool
+	}{
+		{"reviewed local", adapters.OriginLocalBuild, "b13449-r1", generation, true},
+		{"external", adapters.OriginExternal, "b13449-r1", generation, false},
+		{"newer local", adapters.OriginLocalBuild, "b13741-r1", generation, false},
+		{"newer registry", adapters.OriginRegistry, "b13741-r1", generation, true},
+		{"ranker", adapters.OriginRegistry, "b13741-r1", ranker, false},
+		{"decision", adapters.OriginRegistry, "b13741-r1", decision, false},
+	} {
+		w := adapters.Workload{
+			Engine:   adapters.EngineRef{Name: "llama.cpp", Adapter: a.Name(), AdapterVersion: 1, Version: tc.version, Origin: tc.origin},
+			ModelSet: store.ModelSet{Format: "gguf", Metadata: store.GGUFMetadata{Architecture: "sample"}},
+			Members:  []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: tc.weights}, {Role: adapters.RoleMMProj, AbsPath: image}},
+		}
+		e := router.CatalogEntry{Provisioned: true, Workload: w, Adapter: a, Capabilities: a.Capabilities(w.Engine), NativeAPIs: nativeAPIs(a, w)}
+		resolveAdditionalAPIs(&e, gguf.ParseFile)
+		if e.VideoInput != tc.want {
+			t.Errorf("%s: video = %v, want %v", tc.name, e.VideoInput, tc.want)
 		}
 	}
 }

@@ -562,12 +562,7 @@ func TestModelsVideoInput(t *testing.T) {
 	if got := list[0].Architecture.InputModalities; !slices.Equal(got, want) {
 		t.Fatalf("model list inputs = %v, want %v", got, want)
 	}
-	rec := httptest.NewRecorder()
-	rt.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/models/vision", nil))
-	var single modelEntryJSON
-	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
-		t.Fatal(err)
-	}
+	single := getDiscoveredModel(t, rt, e.PublicID)
 	if !slices.Equal(single.Architecture.InputModalities, want) || !slices.Equal(single.Architecture.OutputModalities, []string{"text"}) {
 		t.Errorf("single model architecture = %+v", single.Architecture)
 	}
@@ -585,4 +580,18 @@ func TestModelsVideoInput(t *testing.T) {
 			t.Errorf("%s advertised video: %v", name, inputs)
 		}
 	}
+}
+
+func getDiscoveredModel(t *testing.T, rt *Router, id string) modelEntryJSON {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	rt.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/models/"+id, nil))
+	var single modelEntryJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || single.ID != id || single.Architecture == nil {
+		t.Fatalf("GET /v1/models/%s = %d: %s", id, rec.Code, rec.Body.String())
+	}
+	return single
 }

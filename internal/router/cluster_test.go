@@ -2028,7 +2028,7 @@ func TestClusterVideoInput(t *testing.T) {
 	}
 	embeddings := vision("split", false)
 	embeddings.EmbeddingMode = true
-	_, master := testRouter(t, masterConfig(), &benchLoader{},
+	front, master := testRouter(t, masterConfig(), &benchLoader{},
 		vision("both", true), vision("local", true), vision("remote", false), embeddings)
 	rt, worker := testRouter(t, workerConfig(master), &benchLoader{},
 		vision("both", true), vision("local", false), vision("remote", true), vision("worker", true), vision("split", true))
@@ -2042,6 +2042,10 @@ func TestClusterVideoInput(t *testing.T) {
 		want := []string{"text", "image"}
 		if m.ID == "both" || m.ID == "worker" || m.ID == "split" {
 			want = append(want, "video")
+		}
+		single := getDiscoveredModel(t, front, m.ID)
+		if got := single.Architecture.InputModalities; !slices.Equal(got, want) {
+			t.Errorf("%s single-model inputs = %v, want %v", m.ID, got, want)
 		}
 		if !slices.Equal(m.Architecture.InputModalities, want) {
 			t.Errorf("%s inputs = %v, want %v", m.ID, m.Architecture.InputModalities, want)
