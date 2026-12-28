@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -543,4 +544,54 @@ func TestCatalogVerificationSnapshotIsolation(t *testing.T) {
 	if cat.completeVerification(next, 1, provisionedEntry(t, "z")) != nil || len(cat.List()) != 1 {
 		t.Fatal("stale publication undid a concurrent replacement")
 	}
+}
+
+func TestModelsVideoInput(t *testing.T) {
+	t.Parallel()
+	e := provisionedEntry(t, "vision")
+	e.Workload.Members = append(e.Workload.Members, adapters.ResolvedMember{
+		Role: adapters.RoleMMProj, AbsPath: "/models/projector.gguf",
+	})
+	e.VideoInput = true
+	rt, srv := testRouter(t, Config{}, &benchLoader{}, e)
+	want := []string{"text", "image", "video"}
+	list := clusterList(t, srv)
+	if len(list) != 1 {
+		t.Fatalf("got %d models, want 1", len(list))
+	}
+	if got := list[0].Architecture.InputModalities; !slices.Equal(got, want) {
+		t.Fatalf("model list inputs = %v, want %v", got, want)
+	}
+	single := getDiscoveredModel(t, rt, e.PublicID)
+	if !slices.Equal(single.Architecture.InputModalities, want) || !slices.Equal(single.Architecture.OutputModalities, []string{"text"}) {
+		t.Errorf("single model architecture = %+v", single.Architecture)
+	}
+	for name, change := range map[string]func(*CatalogEntry){
+		"image only": func(e *CatalogEntry) { e.VideoInput = false },
+		"missing":    func(e *CatalogEntry) { e.Provisioned = false },
+		"text only":  func(e *CatalogEntry) { e.Workload.Members = e.Workload.Members[:1] },
+		"audio only": func(e *CatalogEntry) { e.AudioOnlyProjector = true },
+		"embeddings": func(e *CatalogEntry) { e.EmbeddingMode = true },
+		"ranking":    func(e *CatalogEntry) { e.RankingMode = true },
+	} {
+		other := e
+		change(&other)
+		if inputs := rt.modelEntryJSONFor(other, 0).Architecture.InputModalities; slices.Contains(inputs, "video") {
+			t.Errorf("%s advertised video: %v", name, inputs)
+		}
+	}
+}
+
+func getDiscoveredModel(t *testing.T, rt *Router, id string) modelEntryJSON {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	rt.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/models/"+id, nil))
+	var single modelEntryJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || single.ID != id || single.Architecture == nil {
+		t.Fatalf("GET /v1/models/%s = %d: %s", id, rec.Code, rec.Body.String())
+	}
+	return single
 }

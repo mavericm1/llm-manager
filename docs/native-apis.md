@@ -25,6 +25,12 @@ curl -fsS -H "Authorization: Bearer $LLMMGR_API_KEY" "$base/v1/models/mymodel"
 
 Check the running router's `endpoints` array for each required POST path. It distinguishes Chat Completions, legacy Completions and Embeddings. For embeddings, use a separate catalog ID configured with `--embeddings`. That ID won't accept generation requests. The `multimodal` capability and `architecture.input_modalities` describe vision. An unloaded model can be ready to use on demand. A missing model needs provisioning.
 
+For video attachments, check for `"video"` in `architecture.input_modalities` before sending a `video_url` content part to `/v1/chat/completions`. Catalog `--capabilities` tags are informational. The router checks the selected build and the GGUF projector's vision encoder when loading the catalog. Image support alone is insufficient. In a cluster, every replica eligible for Chat Completions under that ID must support video.
+
+This covers [reviewed llama.cpp builds](engine-native-matrix.md) and newer official `b<N>-r1` releases, plus llamAmpere v0.9.2.4, v0.9.3, v0.9.3.2 and v0.9.4 (recipe revision 1). Discovery works while unloaded. It does not test the host's decoder tools (`ffmpeg` and `ffprobe`) or guarantee support for a particular codec.
+
+Managed `llama-server` processes do not inherit your shell's `PATH`. If the engine cannot find `ffmpeg` and `ffprobe`, add `--video-ffmpeg-dir` and the absolute directory containing both tools to your profile's `extra_args`. For example, on NixOS with both tools installed system-wide, use `extra_args = ["--video-ffmpeg-dir", "/run/current-system/sw/bin"]`. Keep any existing arguments.
+
 For example, `llmmgr catalog list --endpoints --json` might show these paths for a local generation model.
 
 ```json

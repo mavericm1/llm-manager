@@ -18,15 +18,16 @@ func TestAudioProjector(t *testing.T) {
 	}
 }
 
-func TestAmbiguousAudioProjector(t *testing.T) {
-	for _, key := range []string{"clip.has_audio_encoder", "clip.projector_type"} {
-		b := newBuilder(Version3, 1, 4)
+func TestAmbiguousProjector(t *testing.T) {
+	for _, key := range []string{"clip.has_audio_encoder", "clip.has_vision_encoder", "clip.projector_type"} {
+		b := newBuilder(Version3, 1, 5)
 		b.kvString("general.architecture", "clip")
 		b.kvBool("clip.has_audio_encoder", 1)
 		b.kvString("clip.audio.projector_type", "lfm3a")
+		b.kvBool("clip.has_vision_encoder", 1)
 		b.kvBool(key, 1)
 		info, err := Parse(bytes.NewReader(b.bytes()), DefaultLimits())
-		if err != nil || info.AudioInput {
+		if err != nil || info.AudioInput || info.VisionInput {
 			t.Fatalf("ambiguous %s accepted: %+v %v", key, info, err)
 		}
 	}

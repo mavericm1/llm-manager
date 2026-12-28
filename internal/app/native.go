@@ -126,6 +126,54 @@ func nativeAPIs(a adapters.Adapter, w adapters.Workload) router.NativeAPIs {
 	return compatibleAPIs(a, e)
 }
 
+// Video is a chat input, independent of native route support. In particular,
+// the v0.9.4 review covers video_url only. Other llama-server forks and
+// engines with image support need their own evidence.
+func supportsVideoInput(entry *router.CatalogEntry) bool {
+	w := entry.Workload
+	e := w.Engine
+	if entry.EmbeddingMode || !entry.Capabilities.SupportsVision || e.Adapter != llama.AdapterName || e.AdapterVersion != llama.AdapterVersion ||
+		entry.Adapter == nil || entry.Adapter.Name() != e.Adapter || entry.Adapter.Version() != e.AdapterVersion {
+		return false
+	}
+	switch e.Origin {
+	case adapters.OriginRegistry, adapters.OriginPrebuiltUpstream, adapters.OriginLocalBuild:
+	default:
+		return false
+	}
+	switch e.Name {
+	case "llama.cpp":
+		if !slices.Contains(reviewedBuilds[e.Name].versions, e.Version) && !newerLlamaBuild(e) {
+			return false
+		}
+	case "llamAmpere":
+		switch e.Version {
+		case "v0.9.2.4-r1", "v0.9.3-r1", "v0.9.3.2-r1", "v0.9.4-r1":
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+	// Extra arguments may repeat the resolved projector or override it.
+	projector, _ := w.MMProjPath()
+	for i, arg := range w.Options.ExtraArgs {
+		flag, value, inline := strings.Cut(arg, "=")
+		switch flag {
+		case "--no-mmproj", "--no-mmproj-auto", "-mmu", "--mmproj-url", "--api-prefix", "--no-endpoint-completion":
+			return false
+		case "-mm", "--mmproj":
+			if !inline && i+1 < len(w.Options.ExtraArgs) {
+				value = w.Options.ExtraArgs[i+1]
+			}
+			if value != projector {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type readGGUF func(string) (gguf.Info, error)
 
 func classifyGGUFProjector(w adapters.Workload, read readGGUF) (gguf.Info, bool) {
@@ -182,6 +230,7 @@ func resolveAdditionalAPIs(entry *router.CatalogEntry, read readGGUF) {
 		}
 		return
 	}
+	entry.VideoInput = mm.VisionInput && !info.IsDecision && supportsVideoInput(entry)
 	if info.IsDecision || entry.NativeAPIs == 0 || len(w.Options.ExtraArgs) != 0 || w.PublicModelID == "unknown" {
 		return
 	}

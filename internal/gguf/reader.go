@@ -427,7 +427,7 @@ func (p *parser) readValue(key []byte, st *parseState) error {
 }
 
 // Malformed or ambiguous optional projector metadata cannot establish
-// audio support. It need not block import for unrelated workloads.
+// encoder support. It need not block import for unrelated workloads.
 func (p *parser) readProjectorField(key []byte, vt uint32, st *parseState) error {
 	var flag *bool
 	var name *string
@@ -786,7 +786,7 @@ func (p *parser) skipArray(depth int, vocab *parseState) error {
 func (st *parseState) finalize() {
 	info := &st.info
 	if st.invalidProjector {
-		info.AudioInput, info.AudioOutput = false, false
+		info.AudioInput, info.AudioOutput, info.VisionInput = false, false, false
 	}
 	info.IsRanker = info.Architecture != "" && st.rankPoolingKey == info.Architecture+".pooling_type"
 	if !st.invalidFIM {

@@ -12,12 +12,14 @@ import (
 	"net/textproto"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/fake"
 	"github.com/mavericm1/llm-manager/internal/store"
 )
@@ -2010,6 +2012,43 @@ func TestClusterAliasPendingPlacement(t *testing.T) {
 				check(firstID, scenario != "local spare")
 				check(secondID, scenario == "distinct profiles")
 			})
+		}
+	}
+}
+
+func TestClusterVideoInput(t *testing.T) {
+	t.Parallel()
+	vision := func(id string, video bool) CatalogEntry {
+		e := provisionedEntry(t, id)
+		e.Workload.Members = append(e.Workload.Members, adapters.ResolvedMember{
+			Role: adapters.RoleMMProj, AbsPath: "/models/projector.gguf",
+		})
+		e.VideoInput = video
+		return e
+	}
+	embeddings := vision("split", false)
+	embeddings.EmbeddingMode = true
+	front, master := testRouter(t, masterConfig(), &benchLoader{},
+		vision("both", true), vision("local", true), vision("remote", false), embeddings)
+	rt, worker := testRouter(t, workerConfig(master), &benchLoader{},
+		vision("both", true), vision("local", false), vision("remote", true), vision("worker", true), vision("split", true))
+	joinWorker(t, rt, worker)
+
+	models := clusterList(t, master)
+	if len(models) != 5 {
+		t.Fatalf("got %d models, want 5", len(models))
+	}
+	for _, m := range models {
+		want := []string{"text", "image"}
+		if m.ID == "both" || m.ID == "worker" || m.ID == "split" {
+			want = append(want, "video")
+		}
+		single := getDiscoveredModel(t, front, m.ID)
+		if got := single.Architecture.InputModalities; !slices.Equal(got, want) {
+			t.Errorf("%s single-model inputs = %v, want %v", m.ID, got, want)
+		}
+		if !slices.Equal(m.Architecture.InputModalities, want) {
+			t.Errorf("%s inputs = %v, want %v", m.ID, m.Architecture.InputModalities, want)
 		}
 	}
 }
