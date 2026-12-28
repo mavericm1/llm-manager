@@ -417,9 +417,20 @@ func (rt *Router) clusterModels(entries []CatalogEntry) []modelEntryJSON {
 				OutputModalities: mergeStrings(m.Architecture.OutputModalities, other.Architecture.OutputModalities),
 			}
 		}
+		// Placement selects by endpoint without inspecting message content.
+		// Every eligible chat replica must therefore accept video_url.
+		inputs := m.Architecture.InputModalities
+		if i := slices.Index(inputs, "video"); i >= 0 && slices.ContainsFunc(providers, chatWithoutVideo) {
+			m.Architecture.InputModalities = slices.Delete(inputs, i, i+1)
+		}
 		out = append(out, m)
 	}
 	return out
+}
+
+func chatWithoutVideo(p provider) bool {
+	m := p.offer.Model
+	return slices.Contains(m.Endpoints, "/v1/chat/completions") && !slices.Contains(m.Architecture.InputModalities, "video")
 }
 
 func statusRank(st ModelStatus) int {

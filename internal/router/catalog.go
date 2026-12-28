@@ -56,6 +56,8 @@ type CatalogEntry struct {
 	RankingMode bool
 	// AudioOnlyProjector suppresses vision inference from mmproj presence.
 	AudioOnlyProjector bool
+	// VideoInput reports reviewed video_url support for this build and projector.
+	VideoInput bool
 	// Provisioned reports whether the model file set and engine are
 	// locally available. Unprovisioned entries return actionable 503s.
 	Provisioned bool

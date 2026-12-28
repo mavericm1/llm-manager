@@ -50,7 +50,7 @@ Run in an empty directory. Set `VERSION` to the desired release tag.
 
 ```sh
 set -eu
-VERSION=${VERSION:-v0.6.4}
+VERSION=${VERSION:-v0.6.5}
 asset="llmmgr-$VERSION-linux-x86_64.tar.gz"
 base="https://github.com/mavericm1/llm-manager/releases/download/$VERSION"
 curl -fsSLO "$base/$asset"

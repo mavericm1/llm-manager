@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.5
+
+- Fixed video input discovery on `GET /v1/models` and `GET /v1/models/{id}` for supported llama.cpp and llamAmpere vision workloads. Clusters advertise video only when every eligible chat replica supports it.
+
 ## v0.6.4
 
 - Fixed installation of Seppia v0.8.6 CUDA 12 in the TUI and CLI. The installer now allows up to 3 GiB of unpacked files for upstream Seppia CUDA packages while keeping the existing archive and per-file limits.

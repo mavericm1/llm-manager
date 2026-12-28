@@ -181,9 +181,7 @@ func (rt *Router) RecordCatalogReloadFailure() {
 // It NEVER carries filesystem paths. The capabilities/architecture fields
 // mirror what llama-server itself returns on its /v1/models: without them,
 // OpenAI-compatible clients that discover model capabilities from the
-// listing conclude a vision model is text-only and refuse to send images
-// (llama-server advertises input_modalities [text image video] for a
-// model with an mmproj projector; the router must not strip that).
+// listing may refuse to send images or video to a capable model.
 type modelEntryJSON struct {
 	ID        string      `json:"id"`
 	Object    string      `json:"object"`
@@ -305,6 +303,9 @@ func (rt *Router) modelEntryJSONFor(e CatalogEntry, now int64) modelEntryJSON {
 	inputModalities := []string{"text"}
 	if vision || (imageGeneration && caps.SupportsEndpoint(adapters.EndpointImagesEdits)) {
 		inputModalities = append(inputModalities, "image")
+	}
+	if vision && e.VideoInput && slices.Contains(paths, "/v1/chat/completions") {
+		inputModalities = append(inputModalities, "video")
 	}
 	// Output modalities: text only for text-generation engines; image
 	// for image-generation engines. A pure image-generation engine

@@ -11,6 +11,7 @@ import (
 
 	"github.com/mavericm1/llm-manager/internal/engines/adapters"
 	"github.com/mavericm1/llm-manager/internal/engines/adapters/llama"
+	"github.com/mavericm1/llm-manager/internal/engines/adapters/seppia"
 	"github.com/mavericm1/llm-manager/internal/gguf"
 	"github.com/mavericm1/llm-manager/internal/router"
 	"github.com/mavericm1/llm-manager/internal/store"
@@ -191,6 +192,54 @@ func TestExtendedCatalogCapabilities(t *testing.T) {
 		e := resolve(test.version, "lfm3", audio, test.proj)
 		if got := e.NativeAPIs & (router.Transcription | router.Realtime | router.Speech); got != test.want {
 			t.Errorf("%s: got %b want %b", test.version, got, test.want)
+		}
+	}
+}
+
+func TestVideoInputRequiresReviewedBuildAndVisionProjector(t *testing.T) {
+	a := llama.NewAdapter(nil)
+	weights := endpointFixture(t, map[string]any{"general.architecture": "sample"})
+	image := endpointFixture(t, map[string]any{"general.architecture": "clip", "clip.has_vision_encoder": true})
+	audio := endpointFixture(t, map[string]any{"general.architecture": "clip", "clip.has_audio_encoder": true})
+	unknown := endpointFixture(t, map[string]any{"general.architecture": "clip"})
+	for _, tc := range []struct {
+		name, version, projector string
+		args                     []string
+		want                     bool
+	}{
+		{"llamAmpere", "v0.9.4-r1", image, []string{"--video-ffmpeg-dir", "/bin"}, true},
+		{"llamAmpere", "v0.9.3.2-r1", image, nil, true},
+		{"llama.cpp", "b13449-r1", image, nil, true},
+		{"llama.cpp", "b13741-r1", image, nil, true},
+		{"llama.cpp", "b13741-r2", image, nil, false},
+		{"llamAmpere", "v0.9.4-r2", image, nil, false},
+		{"seppia", "v0.8.6-r1", image, nil, false},
+		{"prism-llama.cpp", "prism-b12389-d9963a7-r1", image, nil, false},
+		{"llama.cpp", "b13741-r1", audio, nil, false},
+		{"llama.cpp", "b13741-r1", unknown, nil, false},
+		{"llama.cpp", "b13741-r1", image, []string{"--mmproj", image}, true},
+		{"llama.cpp", "b13741-r1", image, []string{"-mm", "other.gguf"}, false},
+		{"llama.cpp", "b13741-r1", image, []string{"--no-mmproj"}, false},
+		{"llama.cpp", "b13741-r1", image, []string{"--mmproj=other.gguf"}, false},
+		{"llama.cpp", "b13741-r1", image, []string{"--embeddings"}, false},
+	} {
+		var adapter adapters.Adapter = a
+		if tc.name == "seppia" {
+			adapter = seppia.NewAdapter(nil)
+		}
+		w := adapters.Workload{
+			Engine:   adapters.EngineRef{Name: tc.name, Version: tc.version, Adapter: adapter.Name(), AdapterVersion: 1, Origin: adapters.OriginPrebuiltUpstream},
+			ModelSet: store.ModelSet{Format: "gguf", Metadata: store.GGUFMetadata{Architecture: "sample"}},
+			Members:  []adapters.ResolvedMember{{Role: adapters.RoleWeights, AbsPath: weights}, {Role: adapters.RoleMMProj, AbsPath: tc.projector}},
+			Options:  adapters.RuntimeOptions{Vision: true, ExtraArgs: tc.args},
+		}
+		e := router.CatalogEntry{Provisioned: true, Workload: w, Adapter: adapter, Capabilities: adapter.Capabilities(w.Engine), NativeAPIs: nativeAPIs(adapter, w), EmbeddingMode: embeddingMode(w)}
+		resolveAdditionalAPIs(&e, gguf.ParseFile)
+		if e.VideoInput != tc.want {
+			t.Errorf("%s %s args=%v projector=%s: video = %v, want %v", tc.name, tc.version, tc.args, tc.projector, e.VideoInput, tc.want)
+		}
+		if tc.version == "v0.9.4-r1" && e.NativeAPIs != 0 {
+			t.Errorf("video enabled unrelated routes: %b", e.NativeAPIs)
 		}
 	}
 }
