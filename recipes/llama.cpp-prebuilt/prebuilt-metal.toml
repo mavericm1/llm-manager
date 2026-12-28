@@ -6,11 +6,11 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13741/llama-b13741-bin-macos-arm64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13748/llama-b13748-bin-macos-arm64.tar.gz",
 ]
-sha256 = "b8925d2e3b7141f6ae73d07787c4e0cc6ec5634bad25f077845159291c2e32c1"
+sha256 = "f6619b0dacc27031dd03696ccf9ac3775e731929ed30c231595401b344ab7549"
 archive_format = "tar.gz"
-executable_path = "llama-b13741/llama-server"
+executable_path = "llama-b13748/llama-server"
 executable_sha256 = "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f"
 
 [compatibility]
@@ -26,5 +26,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13741/LICENSE",
+  "llama-b13748/LICENSE",
 ]
