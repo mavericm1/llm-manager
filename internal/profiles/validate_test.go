@@ -43,7 +43,7 @@ func TestValidateBlockKVCache(t *testing.T) {
 	}
 
 	// Every quantized block type is caught.
-	for _, kv := range []string{"q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"} {
+	for _, kv := range []string{"q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl", "sjkvarn4"} {
 		res = ValidateForWorkload("llama.cpp", adapters.RuntimeOptions{KVCacheTypeK: kv}, caps, meta, false)
 		if res.Err == nil {
 			t.Errorf("%s with head_dim=8 passed; want a block-size failure", kv)

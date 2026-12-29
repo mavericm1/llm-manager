@@ -158,6 +158,14 @@ func TestNormalizeOptions(t *testing.T) {
 	if _, err := NormalizeOptions(adapters.RuntimeOptions{KVCacheTypeK: ""}); err != nil {
 		t.Errorf("empty KV cache type rejected: %v", err)
 	}
+	// llamAmpere sjkvarn4 KV cache type is allowed and normalized.
+	sj, err := NormalizeOptions(adapters.RuntimeOptions{KVCacheTypeK: " SJKVARN4 ", KVCacheTypeV: "sjkvarn4"})
+	if err != nil {
+		t.Fatalf("sjkvarn4 KV cache type rejected: %v", err)
+	}
+	if sj.KVCacheTypeK != "sjkvarn4" || sj.KVCacheTypeV != "sjkvarn4" {
+		t.Errorf("sjkvarn4 not normalized: k=%q v=%q", sj.KVCacheTypeK, sj.KVCacheTypeV)
+	}
 
 	// Negative ranges rejected.
 	for _, tc := range []adapters.RuntimeOptions{

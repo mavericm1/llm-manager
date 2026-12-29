@@ -62,20 +62,22 @@ var knownKVCacheTypes = map[string]bool{
 	"q5_1":   true,
 	"q5_0":   true,
 	"q4_1":   true,
-	"q4_0":   true,
-	"iq4_nl": true,
+	"q4_0":     true,
+	"iq4_nl":   true,
+	"sjkvarn4": true,
 }
 
 // quantizedBlockKVTypes is the subset of knownKVCacheTypes that use
 // quantized blocks (block size QuantizedKVBlockSize). f32/f16/bf16 are
 // unquantized and carry no block-size constraint.
 var quantizedBlockKVTypes = map[string]bool{
-	"q8_0":   true,
-	"q5_1":   true,
-	"q5_0":   true,
-	"q4_1":   true,
-	"q4_0":   true,
-	"iq4_nl": true,
+	"q8_0":     true,
+	"q5_1":     true,
+	"q5_0":     true,
+	"q4_1":     true,
+	"q4_0":     true,
+	"iq4_nl":   true,
+	"sjkvarn4": true,
 }
 
 // Profile is one named runtime profile: the persisted, normalized
@@ -115,11 +117,11 @@ func NormalizeOptions(opts adapters.RuntimeOptions) (adapters.RuntimeOptions, er
 	out := opts
 	out.KVCacheTypeK = canonicalKVCacheType(opts.KVCacheTypeK)
 	if !knownKVCacheTypes[out.KVCacheTypeK] {
-		return adapters.RuntimeOptions{}, fmt.Errorf("profiles: unknown KV cache type k %q (known types: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; \"\" = engine default)", opts.KVCacheTypeK)
+		return adapters.RuntimeOptions{}, fmt.Errorf("profiles: unknown KV cache type k %q (known types: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; \"\" = engine default)", opts.KVCacheTypeK)
 	}
 	out.KVCacheTypeV = canonicalKVCacheType(opts.KVCacheTypeV)
 	if !knownKVCacheTypes[out.KVCacheTypeV] {
-		return adapters.RuntimeOptions{}, fmt.Errorf("profiles: unknown KV cache type v %q (known types: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; \"\" = engine default)", opts.KVCacheTypeV)
+		return adapters.RuntimeOptions{}, fmt.Errorf("profiles: unknown KV cache type v %q (known types: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; \"\" = engine default)", opts.KVCacheTypeV)
 	}
 	if out.ContextSize < 0 {
 		return adapters.RuntimeOptions{}, fmt.Errorf("profiles: context size %d must be >= 0", out.ContextSize)
