@@ -246,11 +246,11 @@
       "arch": "x86_64",
       "archive_format": "tar.gz",
       "backend": "cpu",
-      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "f4c688c5da4afb95f3f491f29ed9af8dac57cb7370815c1ccddd1b7c1b2e6ce2",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "e84ce44eae210b497c639479df70cfd2d1f0c4fc0f0614df604714f21b12a490",
       "features": [
         "chat",
         "completions"
@@ -264,15 +264,15 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "96451368621435e8b227a24c4f6b719155ff4148b860fade34470be7379e4c91"
+        "recipe_sha256": "6cc2bd9aa67c1a522e242acc06366fabab8c0e3fd0ad95875cf52fecdbd1117d"
       },
       "recipe_revision": 1,
-      "sha256": "7529fb6e7737c5cabea88703ca02d604482d3557c81c079ae6a5c9054fac32b5",
-      "size": 24874748,
+      "sha256": "7c3d012802bdb004a4b0a07fdd750e6aff465504d827337c91697bec0888aa08",
+      "size": 24876252,
       "supported_architectures": null,
-      "upstream_version": "b13792",
+      "upstream_version": "b13800",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-x64.tar.gz"
       ],
       "variant": "prebuilt-cpu"
     },
@@ -282,11 +282,11 @@
       "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cpu",
-      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "39a2baef71150f839a6e74c37d136104664bda26737d1b1bb8352e68c201004b",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "d065057ce71c7b13afe2e5a059a03e68c4da04dae72b5571366dcc6651ab7d6a",
       "features": [
         "chat",
         "completions"
@@ -300,161 +300,17 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "5656e956e89fbf69ccbbe34902293b6a75ddbbddb1edb470f84da16b3d6700b4"
+        "recipe_sha256": "0e6ad284f543b735b9fa810fcd867f6cbf9c68dbb815c5ebe79f6231f092e4eb"
       },
       "recipe_revision": 1,
-      "sha256": "08bd8552b53f4973dfc0788c76c216048188bfec7205a9cd983b639b2cd47967",
-      "size": 20305957,
+      "sha256": "168fa8aded1d099a6d1e08b406ac4703f6034bd9fa648b1f4ad37aa05a794517",
+      "size": 20308371,
       "supported_architectures": null,
-      "upstream_version": "b13792",
+      "upstream_version": "b13800",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-arm64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-arm64.tar.gz"
       ],
       "variant": "prebuilt-cpu-aarch64"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cpu",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "ab8233c233992d0b82384dd471278d5696fe10479a9c1697f93e1e9ac810c0d4",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "c01e0fe016d454829e4ddb922015532b43b4395889d995dc1129ea28c7c5f6eb"
-      },
-      "recipe_revision": 1,
-      "sha256": "3faec8796c792c4bdc9f84259646ea86b5f396c030b83ddc1d9cd51bb0308586",
-      "size": 20280283,
-      "supported_architectures": null,
-      "upstream_version": "b13751",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cpu-aarch64-b13751"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cpu",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "5a2d95cc791b324c7be5bc2a0f8751bf9dac5e7fdc8b5042da6f14a5757ea828",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "2847c5af9f994c4bc8ee71c6d19cd1095231e2c21382f2c8cd4b649a3f7d8e34"
-      },
-      "recipe_revision": 1,
-      "sha256": "65d4374fa1b60cd1522eb0330033f19e1f47c8a7882947891a5b7b3d4611177f",
-      "size": 20278520,
-      "supported_architectures": null,
-      "upstream_version": "b13753",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cpu-aarch64-b13753"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cpu",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "3ee62dd10e959e5f930ac4206cb1358e9c3562d0ebd86cddf9dbd79c7b073475",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "ce250cca2588a3d62b3c0dbb77050924fe90e8d6b7d25d19b4579f3492372582"
-      },
-      "recipe_revision": 1,
-      "sha256": "8b054f334b635107da163d10208d1cd245ead18870b8c0e9ef2b745f13519206",
-      "size": 20281356,
-      "supported_architectures": null,
-      "upstream_version": "b13755",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cpu-aarch64-b13755"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cpu",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "3fd39ac9d86e90bac606a9cb11cdfbcfb5d26b7fdfb54e33848c74af447a8ae8",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "c6640bdeee13e3f2f3d4f25d57aaf3531066705631426c8649a411b7be8f19fd"
-      },
-      "recipe_revision": 1,
-      "sha256": "5b39e506789c946c4f491458adf673026103129246a8575d1c82133a248d6c5c",
-      "size": 20292242,
-      "supported_architectures": null,
-      "upstream_version": "b13758",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cpu-aarch64-b13758"
     },
     {
       "adapter": "llama-server",
@@ -639,14 +495,14 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cpu",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
+      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "5009a396edc1d73711f5a154f4304fb8cef72e79069ef203b98987348e100863",
+      "executable_path": "llama-b13792/llama-server",
+      "executable_sha256": "39a2baef71150f839a6e74c37d136104664bda26737d1b1bb8352e68c201004b",
       "features": [
         "chat",
         "completions"
@@ -654,35 +510,35 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "432f2b2afbbae5dba21e6c0127ee7cac9ace3d935d4482017c7756e7b356928d"
+        "recipe_sha256": "1a78510b89ef3a1f03f7c9aad4afb6fe2e613b4f6b8c7eb6e82eb30da31cbde5"
       },
       "recipe_revision": 1,
-      "sha256": "f740b64cefd0de80e83fb9075fad7be447b48fa2e68417ea1158219d8cb97f2c",
-      "size": 24850186,
+      "sha256": "08bd8552b53f4973dfc0788c76c216048188bfec7205a9cd983b639b2cd47967",
+      "size": 20305957,
       "supported_architectures": null,
-      "upstream_version": "b13751",
+      "upstream_version": "b13792",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cpu-b13751"
+      "variant": "prebuilt-cpu-aarch64-b13792"
     },
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cpu",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "6ccd7db525e2f33a4187330a41d72fd4f1fe3391c549e94aba7a5bb1f1b83147",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "b613bab46e9dc5dcb7ede0c7f5f85809709614852e7eca762fadfe6ec626c0d3",
       "features": [
         "chat",
         "completions"
@@ -690,35 +546,35 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "55b0ec32c46cb6df8200510d3fb772580bd01aea34f276860b8d7e0b9c9c74dc"
+        "recipe_sha256": "28ce7345c82f57e7ad41497c5ea1521da2461250d50238f47e4f5bd947c7beb8"
       },
       "recipe_revision": 1,
-      "sha256": "1ddb42fa9fa03410fe4ad225cd943f837f6afc7b69cb7a6409b7a23dab938760",
-      "size": 24849112,
+      "sha256": "d249f100ed4e31a718883ebf7eb62fada9547c047230368e9f94bcf486892885",
+      "size": 20305012,
       "supported_architectures": null,
-      "upstream_version": "b13753",
+      "upstream_version": "b13793",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cpu-b13753"
+      "variant": "prebuilt-cpu-aarch64-b13793"
     },
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cpu",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "01406b3137cb9f4cfe5bc8ae185a00d520d3401dc2e469a218d92176660eb202",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "c79a23939affe0b28e9f84922cc961bffdf00fadb90b703d29cfff9bcd677683",
       "features": [
         "chat",
         "completions"
@@ -726,35 +582,35 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "92039b0efec8d62df450a20c9485a463fe3dd46200746133f9a688738f8f3826"
+        "recipe_sha256": "917126e007210600587fdfdbe2d1c5f312bbc5239b14a81b215298cfdacbe858"
       },
       "recipe_revision": 1,
-      "sha256": "933075d95c12d31442211819f5a253c9f632c3c3e09b6c02cf5f9df551cf4113",
-      "size": 24848769,
+      "sha256": "c5dad0563101b7046ac2d287ad79459eb24a3129a5e3f5c91ffc0fea95cc99c7",
+      "size": 20303054,
       "supported_architectures": null,
-      "upstream_version": "b13755",
+      "upstream_version": "b13797",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cpu-b13755"
+      "variant": "prebuilt-cpu-aarch64-b13797"
     },
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cpu",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "6b1bafc92b52172218998667d10489112cb0d04bb2d621b4ad85b66d378c39bf",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "ea57c0f48ab16bac15b31e21e018d41589b3d5ca5aeaffe4b7bfd546d462eb13",
       "features": [
         "chat",
         "completions"
@@ -762,23 +618,23 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "b7ef42db259a9b9d8daa3b449ec3a850ff739bf27dfc4c2643b2ca009a3d612c"
+        "recipe_sha256": "3621262453a577e932ea9630932f5261e0713ae8979986da5be1af6783a8e86e"
       },
       "recipe_revision": 1,
-      "sha256": "56acd04ffc0ed905ea639169f116025f00704fed52ec8e4b8aafea79075608db",
-      "size": 24869102,
+      "sha256": "b3e61da9ee5156dfe49ffd21b1f922c84f4c4c92e6524e5142a3e70f755cd4a2",
+      "size": 20308673,
       "supported_architectures": null,
-      "upstream_version": "b13758",
+      "upstream_version": "b13799",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cpu-b13758"
+      "variant": "prebuilt-cpu-aarch64-b13799"
     },
     {
       "adapter": "llama-server",
@@ -965,39 +821,12 @@
       "adapter_version": 1,
       "arch": "x86_64",
       "archive_format": "tar.gz",
-      "backend": "cuda",
+      "backend": "cpu",
       "commit": "4ce0974e706b419540b3b3e94d08210963761654",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "60fc6c7ba83dbd086af736c6997f9047ea1673fb7d5ccb7eeca37fdbaa0aefb0",
-          "size": 594379411,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13792/cudart-llama-b13792-bin-ubuntu-cuda-12.8-x64.tar.gz"
-          ]
-        }
-      ],
       "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "525.60.13",
-        "ptx_targets": [
-          "50",
-          "61",
-          "70",
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "120a"
-        ],
-        "toolkit_version": "12.8.2"
-      },
       "executable": "llama-server",
       "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "25adb1abf2b794c80d2156898cb9d0d9a2590caf8730959a54034cc797737209",
+      "executable_sha256": "f4c688c5da4afb95f3f491f29ed9af8dac57cb7370815c1ccddd1b7c1b2e6ce2",
       "features": [
         "chat",
         "completions"
@@ -1005,275 +834,194 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.38",
+      "glibc_min": "2.35",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "a3f8c95fce76698bb5eff1de3c56b3832ea29d4daecc67017d62e0c5534b9aca"
+        "recipe_sha256": "a5749498b9a6472ec28e0ddcc23f77a5d814d5974769441bbc9db58229b43402"
       },
       "recipe_revision": 1,
-      "sha256": "2996e462e3e5b9ce2b70018d50fc67ac2e49cec945052c203f0082e581cdea42",
-      "size": 244776623,
+      "sha256": "7529fb6e7737c5cabea88703ca02d604482d3557c81c079ae6a5c9054fac32b5",
+      "size": 24874748,
       "supported_architectures": null,
       "upstream_version": "b13792",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-cuda-12.8-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-b13792"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "a0b8d46781e81a35b0ab980a9779937a509f5d99aafcbd3eb909bf06a7401f06",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "e9cf79d43d165b84b65923e02d240e5eef9db8adbeee047eb9f1b2b51716e4ea"
+      },
+      "recipe_revision": 1,
+      "sha256": "da8a63ff2969aa01519ce9e8d4c33af58bc44f36edc59f46a1c306d715eb2879",
+      "size": 24874303,
+      "supported_architectures": null,
+      "upstream_version": "b13793",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-b13793"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "b6a1464069790fc76d2a0795df8e466089b838eadd6807bbc67f3d487427059b",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "a539ce4cd32f6aef7ce34ca4d67a7bcfc6fa2c88fda943136605874ea1a11246"
+      },
+      "recipe_revision": 1,
+      "sha256": "789a27bb1df40d63e9b0b4e5ea56d458c6489186f825db7c244d6aaf3ecd31c3",
+      "size": 24874855,
+      "supported_architectures": null,
+      "upstream_version": "b13797",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-b13797"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cpu",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "0f0dbec11687586f01f563437fb8f47766de3f138a0588487ad66457377d59d5",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "b4c329214b0a3972b57531e93c20b7acb7a0555e954fcc46ef30e3d3e929e11f"
+      },
+      "recipe_revision": 1,
+      "sha256": "67be1aafc8f12ec0015e8b0d2a4021e7676229bf6056ed2087d7f29d1c484e7e",
+      "size": 24876045,
+      "supported_architectures": null,
+      "upstream_version": "b13799",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cpu-b13799"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "ff2d78af1c967f6d56c54c510f2bea8fd88878b6b03900cd94084eabde7f7ce7",
+          "size": 594379587,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13800/cudart-llama-b13800-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [
+          "50",
+          "61",
+          "70",
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "120a"
+        ],
+        "toolkit_version": "12.8.2"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "a1dfa8775f6771c949da18761bd917549cfd11577eab99775017cc2ab503ec8a",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "9dc0e7b24b1cc3515bab96d69075b66166239f6d4fa41d6f91c570fad6531a62"
+      },
+      "recipe_revision": 1,
+      "sha256": "060ff9fad4f390588d9232588b66b35c858478b86f38256c15d90f2bf42d8b93",
+      "size": 244810828,
+      "supported_architectures": null,
+      "upstream_version": "b13800",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-cuda-12.8-x64.tar.gz"
       ],
       "variant": "prebuilt-cuda12"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "x86_64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "262aaa048591cac3030404c02c970450b0947f8ec6f0b7f63ab6dcc2733b76c7",
-          "size": 594379729,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13751/cudart-llama-b13751-bin-ubuntu-cuda-12.8-x64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "525.60.13",
-        "ptx_targets": [
-          "50",
-          "61",
-          "70",
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "120a"
-        ],
-        "toolkit_version": "12.8.2"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "e3099b65a8402dc7c6336d27dde0a048dfb82c7d917c8bb4175573fbb9a99aa1",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "cbdd658815dc3c6f53299bdad6e7814dfd0ef042866ee5c7f9b4afebbeae1da6"
-      },
-      "recipe_revision": 1,
-      "sha256": "c212acf5c6666f17e6905008fc9d72b0e624cfe01612f56f299b52be173f19cc",
-      "size": 245350699,
-      "supported_architectures": null,
-      "upstream_version": "b13751",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-cuda-12.8-x64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda12-b13751"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "x86_64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "33ec02b9fe505021ee4e5c7f7bce40091ba458e88532c2dd64daa17950494207",
-          "size": 594379551,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13753/cudart-llama-b13753-bin-ubuntu-cuda-12.8-x64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "525.60.13",
-        "ptx_targets": [
-          "50",
-          "61",
-          "70",
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "120a"
-        ],
-        "toolkit_version": "12.8.2"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "319d5174ca75fb75f345be51cbb2a7c1cc3ae67838d1909388830a511c66c55b",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "64804abac24d3d9df45809c5a3da8ba08371058a7e6acee3e1c2cbcbb7e91e8a"
-      },
-      "recipe_revision": 1,
-      "sha256": "d9f97bfa74b9ccf38b99a0e1c45a2eb203f7c411582ab8f849bf1fc5d1eb6d0c",
-      "size": 245349983,
-      "supported_architectures": null,
-      "upstream_version": "b13753",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-cuda-12.8-x64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda12-b13753"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "x86_64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "be8280713af708300d90a3f49c58931125182fa1613831878a07d0ee85ecf369",
-          "size": 594379730,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13755/cudart-llama-b13755-bin-ubuntu-cuda-12.8-x64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "525.60.13",
-        "ptx_targets": [
-          "50",
-          "61",
-          "70",
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "120a"
-        ],
-        "toolkit_version": "12.8.2"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "8494700e2488a80f800ffa452ad8978b5ee1fd3102e4e65fff648a176c2c2b9b",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "e8e3e6ce57dc7ac2620f1bec5303e7262d358f034b2310950ef3c7d6c23febb4"
-      },
-      "recipe_revision": 1,
-      "sha256": "cd0b9860239d1f86c3fc8d9318986bc0b72410a85ed41934e7e8909f68226ee2",
-      "size": 244496463,
-      "supported_architectures": null,
-      "upstream_version": "b13755",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-cuda-12.8-x64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda12-b13755"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "x86_64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "66fe2adb8b493ca1d6621ccbac7262a0f0530447a9473a5ef5abcc4c0ed10bb3",
-          "size": 594379613,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13758/cudart-llama-b13758-bin-ubuntu-cuda-12.8-x64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "525.60.13",
-        "ptx_targets": [
-          "50",
-          "61",
-          "70",
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "120a"
-        ],
-        "toolkit_version": "12.8.2"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "036612a3671df1473277b0307457a67db9a66df4bfe3e1bc26a1290060bc3fd6",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "38d700632967201cfaebac9bb30e2a29f4149b36fd4634b3b71f862faa9b06c6"
-      },
-      "recipe_revision": 1,
-      "sha256": "394a8e6ab4baaaf13b214cb555444f5c8c5782bf6f0c8942eebef4ff51a842c9",
-      "size": 244511435,
-      "supported_architectures": null,
-      "upstream_version": "b13758",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-cuda-12.8-x64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda12-b13758"
     },
     {
       "adapter": "llama-server",
@@ -1600,17 +1348,20 @@
       "companions": [
         {
           "archive_format": "tar.gz",
-          "sha256": "8c0b65a0796a25c521f93ab481ae7d64298ada36b8320820f9cd6cbb929e44ac",
-          "size": 444080294,
+          "sha256": "60fc6c7ba83dbd086af736c6997f9047ea1673fb7d5ccb7eeca37fdbaa0aefb0",
+          "size": 594379411,
           "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13792/cudart-llama-b13792-bin-ubuntu-cuda-13.5-x64.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13792/cudart-llama-b13792-bin-ubuntu-cuda-12.8-x64.tar.gz"
           ]
         }
       ],
       "cpu_features": [],
       "cuda": {
-        "min_driver_version": "580.65.06",
+        "min_driver_version": "525.60.13",
         "ptx_targets": [
+          "50",
+          "61",
+          "70",
           "75",
           "80",
           "90"
@@ -1618,11 +1369,9 @@
         "sm_targets": [
           "86",
           "89",
-          "103",
-          "120a",
-          "121a"
+          "120a"
         ],
-        "toolkit_version": "13.5.0"
+        "toolkit_version": "12.8.2"
       },
       "executable": "llama-server",
       "executable_path": "llama-b13792/llama-server",
@@ -1640,15 +1389,266 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "42509bd10bf20686ec2fed41c29cb5bda6e470e11844b4a4541c292082693843"
+        "recipe_sha256": "b729f77015386a17e0c61f407d8c4ac92ad0c5164024740ea4e38225b68cd124"
       },
       "recipe_revision": 1,
-      "sha256": "9436301269c08ea79e059d7a4f51e471f93026a8b69cf01da7a6d74c3cc83a30",
-      "size": 228714982,
+      "sha256": "2996e462e3e5b9ce2b70018d50fc67ac2e49cec945052c203f0082e581cdea42",
+      "size": 244776623,
       "supported_architectures": null,
       "upstream_version": "b13792",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-cuda-13.5-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda12-b13792"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "0f477e3b3da71b157ec5946d3652ac9701f1fe2dd4bde301ed4a96bef1550f6d",
+          "size": 594379621,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13793/cudart-llama-b13793-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [
+          "50",
+          "61",
+          "70",
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "120a"
+        ],
+        "toolkit_version": "12.8.2"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "aefe4568dc7e6cafa925cb8ffb5736293ab192f723a6134e98e93420029b27e4",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "615ead2b609ff88f897d9d6fc063e88f3f69367cd1deda5cc61a1787ae6b1588"
+      },
+      "recipe_revision": 1,
+      "sha256": "6dc99c44ee5772f19ae2b2e52c43df744245bae2df4787f0f38089f4835f53e0",
+      "size": 244803746,
+      "supported_architectures": null,
+      "upstream_version": "b13793",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda12-b13793"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "ac4837904c4da85c42e13e3efe69e9a529f4e9fdee792a8ec0d9ca0bcac48f91",
+          "size": 594379730,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13797/cudart-llama-b13797-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [
+          "50",
+          "61",
+          "70",
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "120a"
+        ],
+        "toolkit_version": "12.8.2"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "253a3f4672e9f87729ed361fe1feeafcd47890a00da57f758823cb9f94a820e7",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "3d6aee4f44e9e6367e93c23a53829fb55115b3f34aa9a1000ba96801fc498423"
+      },
+      "recipe_revision": 1,
+      "sha256": "575a62572970f502b9e3aff1d9bdfe031a3fa7237cbc3898d3499a7d27029d4d",
+      "size": 244805317,
+      "supported_architectures": null,
+      "upstream_version": "b13797",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda12-b13797"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "673cdbfc6a02b17d297b13c39385faae8807ee34235927a37b52997b302039b1",
+          "size": 594373748,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13799/cudart-llama-b13799-bin-ubuntu-cuda-12.8-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "525.60.13",
+        "ptx_targets": [
+          "50",
+          "61",
+          "70",
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "120a"
+        ],
+        "toolkit_version": "12.8.2"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "b536463deafd74368b91acf77c7ebf2dec0d5df7bf40a981af34bb0283c1bc5a",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "89341a169071478cd58ad642d0c4390b19de6f88c6e37632a06200261865ea00"
+      },
+      "recipe_revision": 1,
+      "sha256": "5d07346e8caaeada60f6bc2ffc4453f4f04ad57069a64e33eb01cd6c451a6b1c",
+      "size": 244813970,
+      "supported_architectures": null,
+      "upstream_version": "b13799",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda12-b13799"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "53735d9848c21f08a7e2f318320c654c7a101cf1493eedc143f837980ef6c4ca",
+          "size": 444080025,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13800/cudart-llama-b13800-bin-ubuntu-cuda-13.5-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "a1dfa8775f6771c949da18761bd917549cfd11577eab99775017cc2ab503ec8a",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "200bd88778bd9e2c7eabc0f14a00a0064871ab881a403192e38a691b9fb01e26"
+      },
+      "recipe_revision": 1,
+      "sha256": "199022835f29a1a65eba68abae3a68dd013f2404dce154ce0766425e69400142",
+      "size": 228769631,
+      "supported_architectures": null,
+      "upstream_version": "b13800",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-cuda-13.5-x64.tar.gz"
       ],
       "variant": "prebuilt-cuda13"
     },
@@ -1658,14 +1658,14 @@
       "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cuda",
-      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
       "companions": [
         {
           "archive_format": "tar.gz",
-          "sha256": "ba01b3ee4440d60873981a0ffe6ba9ce916243e1b5b5b6a36b35dcc1995aeb20",
-          "size": 559873951,
+          "sha256": "e6f21694fa17ff80e41a5eb1b761b8f87f2a6f1ffa1107e3e64458e86a2a5bbb",
+          "size": 559873856,
           "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13792/cudart-llama-b13792-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13800/cudart-llama-b13800-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           ]
         }
       ],
@@ -1687,8 +1687,8 @@
         "toolkit_version": "13.5.0"
       },
       "executable": "llama-server",
-      "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "39a2baef71150f839a6e74c37d136104664bda26737d1b1bb8352e68c201004b",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "d065057ce71c7b13afe2e5a059a03e68c4da04dae72b5571366dcc6651ab7d6a",
       "features": [
         "chat",
         "completions"
@@ -1702,265 +1702,17 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "e549068fcfaeebdc9f3915382c4e2caeb82d2f4204b5ed96edd4f115919ba9a4"
+        "recipe_sha256": "ba99ab580b9a75ab7771b7823448810d607750e849e2667f043732524739f94e"
       },
       "recipe_revision": 1,
-      "sha256": "65eb804b58cf10a752a9879f3fd727fbd64c99bd08c805811f02e9296c055098",
-      "size": 223703634,
+      "sha256": "07bbafbbf503c45dad90314da5eedb4d496bdf10821085f5a8372c707f7a6ac4",
+      "size": 223760219,
       "supported_architectures": null,
-      "upstream_version": "b13792",
+      "upstream_version": "b13800",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-cuda-13.5-arm64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-cuda-13.5-arm64.tar.gz"
       ],
       "variant": "prebuilt-cuda13-aarch64"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "2d2cdc08dc41df7d9fc536369ddc387aefc05d822d0db00bdf61e0ec8464d5f1",
-          "size": 559873948,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13751/cudart-llama-b13751-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "580.65.06",
-        "ptx_targets": [
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "103",
-          "120a",
-          "121a"
-        ],
-        "toolkit_version": "13.5.0"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "ab8233c233992d0b82384dd471278d5696fe10479a9c1697f93e1e9ac810c0d4",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "5eb0404eda9e9c032ae9f1389229e702a71e6adfa71055de43ed8bc1b6bc25c7"
-      },
-      "recipe_revision": 1,
-      "sha256": "2fcd6210970f1b796cafafba66fd08c798d10feb504219cf458fb150f3f0033a",
-      "size": 223321101,
-      "supported_architectures": null,
-      "upstream_version": "b13751",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda13-aarch64-b13751"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "c56f3fc44d285a952771b4979e88cf15d2dac90784b1d9cb44c4da5e50185d93",
-          "size": 559873904,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13753/cudart-llama-b13753-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "580.65.06",
-        "ptx_targets": [
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "103",
-          "120a",
-          "121a"
-        ],
-        "toolkit_version": "13.5.0"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "5a2d95cc791b324c7be5bc2a0f8751bf9dac5e7fdc8b5042da6f14a5757ea828",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "098d5bec8a091b8aeb350c9378617def3043f3e3b026573a0afc21a8f052f334"
-      },
-      "recipe_revision": 1,
-      "sha256": "7d99934b6088d85250dba4e66676b001c4894d66c4edfeb724f0e3a5ebfb0389",
-      "size": 223319215,
-      "supported_architectures": null,
-      "upstream_version": "b13753",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda13-aarch64-b13753"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "f351f67fd3fdfa63ed9faf5291852d854d65dd1724f9761ab40f891cb6798245",
-          "size": 559873945,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13755/cudart-llama-b13755-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "580.65.06",
-        "ptx_targets": [
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "103",
-          "120a",
-          "121a"
-        ],
-        "toolkit_version": "13.5.0"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "3ee62dd10e959e5f930ac4206cb1358e9c3562d0ebd86cddf9dbd79c7b073475",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "888d30e5df376ccb8565aeaa1b2da472ab29098c3d317d3a64c7296ff6165866"
-      },
-      "recipe_revision": 1,
-      "sha256": "9f99ac7201d3e494ba9414d3fd7fa327b1f62177590ff3ba1aecd4d9a74cd265",
-      "size": 222969167,
-      "supported_architectures": null,
-      "upstream_version": "b13755",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda13-aarch64-b13755"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "cuda",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
-      "companions": [
-        {
-          "archive_format": "tar.gz",
-          "sha256": "ed34c342bb544af68a850d99eeb371e7e7eb788db543484336aed4db23c6ddc7",
-          "size": 559873936,
-          "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13758/cudart-llama-b13758-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-          ]
-        }
-      ],
-      "cpu_features": [],
-      "cuda": {
-        "min_driver_version": "580.65.06",
-        "ptx_targets": [
-          "75",
-          "80",
-          "90"
-        ],
-        "sm_targets": [
-          "86",
-          "89",
-          "103",
-          "120a",
-          "121a"
-        ],
-        "toolkit_version": "13.5.0"
-      },
-      "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "3fd39ac9d86e90bac606a9cb11cdfbcfb5d26b7fdfb54e33848c74af447a8ae8",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "2dd6eac84ffd4b25c2c238d4b63f0f25e373c61b68bae981e9c843efd676d0a6"
-      },
-      "recipe_revision": 1,
-      "sha256": "f34ba127801a19e50ecb71fcb1dbfae1fe314413f0e90e860c5a61bec313342f",
-      "size": 222985980,
-      "supported_architectures": null,
-      "upstream_version": "b13758",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-cuda-13.5-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-cuda13-aarch64-b13758"
     },
     {
       "adapter": "llama-server",
@@ -2275,17 +2027,17 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cuda",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
+      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
       "companions": [
         {
           "archive_format": "tar.gz",
-          "sha256": "ed6be67a5a243539ec354988f37388afc9df1e1dd41b850a02782ad75d137960",
-          "size": 444080177,
+          "sha256": "ba01b3ee4440d60873981a0ffe6ba9ce916243e1b5b5b6a36b35dcc1995aeb20",
+          "size": 559873951,
           "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13751/cudart-llama-b13751-bin-ubuntu-cuda-13.5-x64.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13792/cudart-llama-b13792-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           ]
         }
       ],
@@ -2307,8 +2059,8 @@
         "toolkit_version": "13.5.0"
       },
       "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "e3099b65a8402dc7c6336d27dde0a048dfb82c7d917c8bb4175573fbb9a99aa1",
+      "executable_path": "llama-b13792/llama-server",
+      "executable_sha256": "39a2baef71150f839a6e74c37d136104664bda26737d1b1bb8352e68c201004b",
       "features": [
         "chat",
         "completions"
@@ -2322,32 +2074,32 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "1c4a834b1bce90ec6084d69ea71cf965e80610bbe9fd8a7163349270a91b0e51"
+        "recipe_sha256": "007b5658b0a5808d2a56b280eca4a7e57837bb854e13c1452b013ca51713146d"
       },
       "recipe_revision": 1,
-      "sha256": "7f2881cd92e237719e7e8f4f3017ae4e735020e33e72b5441b49d1eeea6a1864",
-      "size": 228338896,
+      "sha256": "65eb804b58cf10a752a9879f3fd727fbd64c99bd08c805811f02e9296c055098",
+      "size": 223703634,
       "supported_architectures": null,
-      "upstream_version": "b13751",
+      "upstream_version": "b13792",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-cuda-13.5-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-cuda-13.5-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cuda13-b13751"
+      "variant": "prebuilt-cuda13-aarch64-b13792"
     },
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cuda",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
       "companions": [
         {
           "archive_format": "tar.gz",
-          "sha256": "09ec08223f4c16af496c0e9293dc87888a820f3e5acbf9fd119415ff83aa37de",
-          "size": 444080247,
+          "sha256": "cb032bd132a58259bd9acae8bd4d7d118152bf4e2a2a3ac03ccd0d6cc06c2240",
+          "size": 559873914,
           "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13753/cudart-llama-b13753-bin-ubuntu-cuda-13.5-x64.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13793/cudart-llama-b13793-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           ]
         }
       ],
@@ -2369,8 +2121,8 @@
         "toolkit_version": "13.5.0"
       },
       "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "319d5174ca75fb75f345be51cbb2a7c1cc3ae67838d1909388830a511c66c55b",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "b613bab46e9dc5dcb7ede0c7f5f85809709614852e7eca762fadfe6ec626c0d3",
       "features": [
         "chat",
         "completions"
@@ -2384,32 +2136,32 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "2fab3b5dd7d55895739b4feceb421d614b5066e28b83f3f26f06aada7612e578"
+        "recipe_sha256": "1a683fa44615d72b9ac28999c5f7adc4352160611203ab0fdc69166a2a687176"
       },
       "recipe_revision": 1,
-      "sha256": "1076ed49cf9bc5baca0e2ca54a24df0f6db783fab474ded7476794c917ec0d9d",
-      "size": 228337340,
+      "sha256": "65fe6976edcdd41bc465f164f7449f0415db3b3b8960ed79a03327247beafb3c",
+      "size": 223759838,
       "supported_architectures": null,
-      "upstream_version": "b13753",
+      "upstream_version": "b13793",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-cuda-13.5-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-cuda-13.5-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cuda13-b13753"
+      "variant": "prebuilt-cuda13-aarch64-b13793"
     },
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cuda",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
       "companions": [
         {
           "archive_format": "tar.gz",
-          "sha256": "562687167c82e5e5e17a5974fcc1071cbbe98d86586560f92bcd30f7166d89d8",
-          "size": 444079144,
+          "sha256": "c22b9821d862643492cf3b13664f58afd4058e88cd3cb4c7bdfc6af4039515cb",
+          "size": 559873860,
           "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13755/cudart-llama-b13755-bin-ubuntu-cuda-13.5-x64.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13797/cudart-llama-b13797-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           ]
         }
       ],
@@ -2431,8 +2183,8 @@
         "toolkit_version": "13.5.0"
       },
       "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "8494700e2488a80f800ffa452ad8978b5ee1fd3102e4e65fff648a176c2c2b9b",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "c79a23939affe0b28e9f84922cc961bffdf00fadb90b703d29cfff9bcd677683",
       "features": [
         "chat",
         "completions"
@@ -2446,32 +2198,32 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "3e96c9a59e525deec2256dbb264b70faad6fe53b72b09501067d7b953cad8698"
+        "recipe_sha256": "8478f9aa176c7ad482a9713887ce7264bfd0fa01c589ef67a84bccb35fc58254"
       },
       "recipe_revision": 1,
-      "sha256": "d53400f5a8d2e186711718d6c4dfb4397435230badfd1eeefa23fcbf45bcd666",
-      "size": 228001239,
+      "sha256": "cf5e1e2d1d4bfb07955cebf73e0ffe844aab34dd5889b21ddb2b5fb3edcc9953",
+      "size": 223761171,
       "supported_architectures": null,
-      "upstream_version": "b13755",
+      "upstream_version": "b13797",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-cuda-13.5-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-cuda-13.5-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cuda13-b13755"
+      "variant": "prebuilt-cuda13-aarch64-b13797"
     },
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "cuda",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
       "companions": [
         {
           "archive_format": "tar.gz",
-          "sha256": "05d5687ac12c8b3ee34ce4b936e80e3ac8bc43d5952456817a6dca6ade416104",
-          "size": 444080020,
+          "sha256": "2fe6edef29fbb0a2ff0444980b69afe07725c30bae37b7ffdcf1e463ccf18d3c",
+          "size": 559873912,
           "urls": [
-            "https://github.com/ggml-org/llama.cpp/releases/download/b13758/cudart-llama-b13758-bin-ubuntu-cuda-13.5-x64.tar.gz"
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13799/cudart-llama-b13799-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           ]
         }
       ],
@@ -2493,8 +2245,8 @@
         "toolkit_version": "13.5.0"
       },
       "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "036612a3671df1473277b0307457a67db9a66df4bfe3e1bc26a1290060bc3fd6",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "ea57c0f48ab16bac15b31e21e018d41589b3d5ca5aeaffe4b7bfd546d462eb13",
       "features": [
         "chat",
         "completions"
@@ -2508,17 +2260,17 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "126bd03c8a479c5784fb49f89389b27381738d2ef9aa5d2f10bc3383309f3ec4"
+        "recipe_sha256": "ad539c444229db6727737676154e426332c76fe800f957f68320fb73dc39509d"
       },
       "recipe_revision": 1,
-      "sha256": "f3c43987259383c5ca080dc813ff814331c77970e9e15754fce6dd1f2495d37a",
-      "size": 228010785,
+      "sha256": "32f533a9fc65b68cf0e05828638e663b3417167899010dc798edd32277a86e75",
+      "size": 223759987,
       "supported_architectures": null,
-      "upstream_version": "b13758",
+      "upstream_version": "b13799",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-cuda-13.5-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-cuda-13.5-arm64.tar.gz"
       ],
-      "variant": "prebuilt-cuda13-b13758"
+      "variant": "prebuilt-cuda13-aarch64-b13799"
     },
     {
       "adapter": "llama-server",
@@ -2833,14 +2585,40 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "aarch64",
+      "arch": "x86_64",
       "archive_format": "tar.gz",
-      "backend": "metal",
+      "backend": "cuda",
       "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "8c0b65a0796a25c521f93ab481ae7d64298ada36b8320820f9cd6cbb929e44ac",
+          "size": 444080294,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13792/cudart-llama-b13792-bin-ubuntu-cuda-13.5-x64.tar.gz"
+          ]
+        }
+      ],
       "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
       "executable": "llama-server",
       "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "executable_sha256": "25adb1abf2b794c80d2156898cb9d0d9a2590caf8730959a54034cc797737209",
       "features": [
         "chat",
         "completions"
@@ -2848,162 +2626,244 @@
       "formats": [
         "gguf"
       ],
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
-      "os": "darwin",
+      "os": "linux",
       "provenance": {
-        "recipe_sha256": "e7375d3e94fb20a03f7a007dab73775f818e25a7233320801bffccdc0ebfdc5e"
+        "recipe_sha256": "d685668077da10591c5565d15159ce5b2d7058dcc11b7e5ebf0a1529be433232"
       },
       "recipe_revision": 1,
-      "sha256": "9a8e82addf5aefb2f08de4264abaa7f9cf4647c045371f86dd74c5feba30abd2",
-      "size": 17968696,
+      "sha256": "9436301269c08ea79e059d7a4f51e471f93026a8b69cf01da7a6d74c3cc83a30",
+      "size": 228714982,
       "supported_architectures": null,
       "upstream_version": "b13792",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-macos-arm64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-cuda-13.5-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda13-b13792"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "b54c6b5954522a6f29c653aedfafb1c3573d2d42b07deffd29a6570e1d61e565",
+          "size": 444078926,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13793/cudart-llama-b13793-bin-ubuntu-cuda-13.5-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "aefe4568dc7e6cafa925cb8ffb5736293ab192f723a6134e98e93420029b27e4",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "a8194a8077bb84a648de407f128528606a0d53c0ddee9f59f8e83d8407623973"
+      },
+      "recipe_revision": 1,
+      "sha256": "47008d5d6609b847fad17f2814982536881236894284e9cfb0fa5972e0aaa1b5",
+      "size": 228779900,
+      "supported_architectures": null,
+      "upstream_version": "b13793",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-cuda-13.5-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda13-b13793"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "8a5728366ee66e93e292e5f740b0b64c477f10e5d69e30a5ca4a84463e07c04b",
+          "size": 444078930,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13797/cudart-llama-b13797-bin-ubuntu-cuda-13.5-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "253a3f4672e9f87729ed361fe1feeafcd47890a00da57f758823cb9f94a820e7",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "b6dc9b29b8033a5492fefc0d0465d0a055ab34e430b1d5c97c0fd99eb19b6031"
+      },
+      "recipe_revision": 1,
+      "sha256": "6cee6186e4c499c377bc0aa03cfba4d9e07f3b3f336a5abc697c0ac0c8fce8e4",
+      "size": 228782591,
+      "supported_architectures": null,
+      "upstream_version": "b13797",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-cuda-13.5-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda13-b13797"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "cuda",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
+      "companions": [
+        {
+          "archive_format": "tar.gz",
+          "sha256": "d54b56863bb5180493330d11b85fc13fde7878e27058f26b247ae1f82fa9b38f",
+          "size": 444080021,
+          "urls": [
+            "https://github.com/ggml-org/llama.cpp/releases/download/b13799/cudart-llama-b13799-bin-ubuntu-cuda-13.5-x64.tar.gz"
+          ]
+        }
+      ],
+      "cpu_features": [],
+      "cuda": {
+        "min_driver_version": "580.65.06",
+        "ptx_targets": [
+          "75",
+          "80",
+          "90"
+        ],
+        "sm_targets": [
+          "86",
+          "89",
+          "103",
+          "120a",
+          "121a"
+        ],
+        "toolkit_version": "13.5.0"
+      },
+      "executable": "llama-server",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "b536463deafd74368b91acf77c7ebf2dec0d5df7bf40a981af34bb0283c1bc5a",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.38",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "e45b9bb720e6b83b5c38acc4e91131122a9d6d39997ae873c15c4e438c11cf03"
+      },
+      "recipe_revision": 1,
+      "sha256": "62d7e7147f879e0ffaac7f8befcabfe1d7a637588c846705aaa72da954f13103",
+      "size": 228769100,
+      "supported_architectures": null,
+      "upstream_version": "b13799",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-cuda-13.5-x64.tar.gz"
+      ],
+      "variant": "prebuilt-cuda13-b13799"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "77d0ba7c3f568d9313376196282d15c54348636ec23efb33709f0413e9871bc9"
+      },
+      "recipe_revision": 1,
+      "sha256": "e161a1fbccdbb485384f97a6fde84aeff79f9de22802e675d36a60fc8f32c971",
+      "size": 17971367,
+      "supported_architectures": null,
+      "upstream_version": "b13800",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-macos-arm64.tar.gz"
       ],
       "variant": "prebuilt-metal"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "metal",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "darwin",
-      "provenance": {
-        "recipe_sha256": "4b68e7843a8f914c4a537b175208270cc1b8350e13f0c8968829e68567b15308"
-      },
-      "recipe_revision": 1,
-      "sha256": "2a02258c145384f428207ac4b315861250a4b798a005188d2a7f48309a881b41",
-      "size": 17926809,
-      "supported_architectures": null,
-      "upstream_version": "b13751",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-macos-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-metal-b13751"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "metal",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "darwin",
-      "provenance": {
-        "recipe_sha256": "5d33c14846a71711feac69fdc4a4f89772dffcfd2dead75a14b6111f5beaef79"
-      },
-      "recipe_revision": 1,
-      "sha256": "5e08aa00d5271ac2382b47a6da26da26665672712fa42141ba4cf475a6e723b1",
-      "size": 17926802,
-      "supported_architectures": null,
-      "upstream_version": "b13753",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-macos-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-metal-b13753"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "metal",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "darwin",
-      "provenance": {
-        "recipe_sha256": "ef1d79673d6eff65956f1c3a72da206c3a4e01f18b283eeb47d0e60b80d284e6"
-      },
-      "recipe_revision": 1,
-      "sha256": "8517b928fb085408e0f6d78e551965fad6202185ad4a99d53f3f79b7357ce8a5",
-      "size": 17927255,
-      "supported_architectures": null,
-      "upstream_version": "b13755",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-macos-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-metal-b13755"
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "metal",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "darwin",
-      "provenance": {
-        "recipe_sha256": "d291a0aa84714608d71bb88df5b88a7bca585e3c18d96332035f0b414b0aceff"
-      },
-      "recipe_revision": 1,
-      "sha256": "9ed8f1516bb0840bdac44c638529d03fd37d09ed69e07a658e098b7bf9a9c7e3",
-      "size": 17934585,
-      "supported_architectures": null,
-      "upstream_version": "b13758",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-macos-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-metal-b13758"
     },
     {
       "adapter": "llama-server",
@@ -3183,6 +3043,146 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13792/llama-server",
+      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "9a1dd6ba30e79f34ac3d9c3cc917997fc9a56b6d687620707253ce32ab2bc5b1"
+      },
+      "recipe_revision": 1,
+      "sha256": "9a8e82addf5aefb2f08de4264abaa7f9cf4647c045371f86dd74c5feba30abd2",
+      "size": 17968696,
+      "supported_architectures": null,
+      "upstream_version": "b13792",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-macos-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-metal-b13792"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "cf2c7c72be1d4b52d26195fec3695300131746063bd2cf9cebe099e8dab3b38d"
+      },
+      "recipe_revision": 1,
+      "sha256": "626cdbf592652394573cd67b3d4ce501b513294fe6931e32970fb4c0430835aa",
+      "size": 17968712,
+      "supported_architectures": null,
+      "upstream_version": "b13793",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-macos-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-metal-b13793"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "24f05cfe5d3474ede2a4ef01292d42afd455fdf8fcb4c5dbd36ab1845abe2d9a"
+      },
+      "recipe_revision": 1,
+      "sha256": "1aedc922102c8a56ce7db5d12c144f62c01d05450e97b939f232d4ed0fa5bdb2",
+      "size": 17968896,
+      "supported_architectures": null,
+      "upstream_version": "b13797",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-macos-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-metal-b13797"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "aarch64",
+      "archive_format": "tar.gz",
+      "backend": "metal",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "b98ac18a32c1f421253cdf26b304884469a9f40f585d1bab8579544ca3a3108f",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "darwin",
+      "provenance": {
+        "recipe_sha256": "768d4c49a3191fdcd9c611b701341f0ea03aaec931c702a8b760c9d7517039e5"
+      },
+      "recipe_revision": 1,
+      "sha256": "410513297517e38aada2b9424fa93912b9f2c24a9b404528a9acf0dc73d7586b",
+      "size": 17971327,
+      "supported_architectures": null,
+      "upstream_version": "b13799",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-macos-arm64.tar.gz"
+      ],
+      "variant": "prebuilt-metal-b13799"
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
       "arch": "x86_64",
       "archive_format": "tar.gz",
       "backend": "sycl",
@@ -3266,11 +3266,11 @@
       "arch": "x86_64",
       "archive_format": "tar.gz",
       "backend": "vulkan",
-      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "f4c688c5da4afb95f3f491f29ed9af8dac57cb7370815c1ccddd1b7c1b2e6ce2",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "e84ce44eae210b497c639479df70cfd2d1f0c4fc0f0614df604714f21b12a490",
       "features": [
         "chat",
         "completions"
@@ -3284,15 +3284,15 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "275a4e4d3aabe5f01521aad43c2f033b1bc014de3a2de1f4a3b59505a3fb3a45"
+        "recipe_sha256": "7b1e0d3437da4ed79148d8f412794f7d2f12ae99130a164d165588ec97643460"
       },
       "recipe_revision": 1,
-      "sha256": "1dd2989e86cff8376f7bfa9a037258a86c8c753703b320df6c3185f167ab847c",
-      "size": 33064020,
+      "sha256": "2833d67e7b3ab068c9188d0713b8882784367c6ac7e8c2a515598755a0abdc35",
+      "size": 33063504,
       "supported_architectures": null,
-      "upstream_version": "b13792",
+      "upstream_version": "b13800",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-vulkan-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-vulkan-x64.tar.gz"
       ],
       "variant": "prebuilt-vulkan",
       "vulkan": {
@@ -3306,11 +3306,11 @@
       "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "vulkan",
-      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13792/llama-server",
-      "executable_sha256": "39a2baef71150f839a6e74c37d136104664bda26737d1b1bb8352e68c201004b",
+      "executable_path": "llama-b13800/llama-server",
+      "executable_sha256": "d065057ce71c7b13afe2e5a059a03e68c4da04dae72b5571366dcc6651ab7d6a",
       "features": [
         "chat",
         "completions"
@@ -3324,177 +3324,17 @@
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "330854f3e2c155476c094e7d2cd8da7ef1e900e5f4d23527e95ab84a27cda422"
+        "recipe_sha256": "8517c635e1101021e8100dd65b5243f3bebd26680615cf3c23223ae6b550368e"
       },
       "recipe_revision": 1,
-      "sha256": "9e1428da6f78922ebd55e19117c215fa3f415fd01957ac800647f5fe2b900ad5",
-      "size": 28481597,
+      "sha256": "8e3a8549c684a10cf918b8110be2c1207d5e51dac722e38b2ac3d5f0845cfb76",
+      "size": 28483701,
       "supported_architectures": null,
-      "upstream_version": "b13792",
+      "upstream_version": "b13800",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-vulkan-arm64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13800/llama-b13800-bin-ubuntu-vulkan-arm64.tar.gz"
       ],
       "variant": "prebuilt-vulkan-aarch64",
-      "vulkan": {
-        "loader_discovery": "linked",
-        "min_api_version": "1.2.0"
-      }
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "vulkan",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "ab8233c233992d0b82384dd471278d5696fe10479a9c1697f93e1e9ac810c0d4",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "759bcaec5ccb7cc48361df7bd354911341ab92a04dc07d310c07b93591f38943"
-      },
-      "recipe_revision": 1,
-      "sha256": "c2e14056d197001d32c8523199348dbbb74e6d348bb3ec632d11093399eaa4e8",
-      "size": 24974566,
-      "supported_architectures": null,
-      "upstream_version": "b13751",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-vulkan-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-vulkan-aarch64-b13751",
-      "vulkan": {
-        "loader_discovery": "linked",
-        "min_api_version": "1.2.0"
-      }
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "vulkan",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "5a2d95cc791b324c7be5bc2a0f8751bf9dac5e7fdc8b5042da6f14a5757ea828",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "13b6b2eecb760f8b75459ca61b5fee3a0cf241621f5c218f0446460064dc4568"
-      },
-      "recipe_revision": 1,
-      "sha256": "377976bd19e708d7d8912f2938f1e64b51760d26cfb1d63fe933cd6191b8cd26",
-      "size": 24975291,
-      "supported_architectures": null,
-      "upstream_version": "b13753",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-vulkan-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-vulkan-aarch64-b13753",
-      "vulkan": {
-        "loader_discovery": "linked",
-        "min_api_version": "1.2.0"
-      }
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "vulkan",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "3ee62dd10e959e5f930ac4206cb1358e9c3562d0ebd86cddf9dbd79c7b073475",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "ea85a25c04a35d47c0ba6357c6d839b4ff72511df96b8b194fb9204666e45b5c"
-      },
-      "recipe_revision": 1,
-      "sha256": "197cc5c27d45c529d33c7870027b3c65c93403bb7a4ce67153b19bac0018963a",
-      "size": 24974265,
-      "supported_architectures": null,
-      "upstream_version": "b13755",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-vulkan-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-vulkan-aarch64-b13755",
-      "vulkan": {
-        "loader_discovery": "linked",
-        "min_api_version": "1.2.0"
-      }
-    },
-    {
-      "adapter": "llama-server",
-      "adapter_version": 1,
-      "arch": "aarch64",
-      "archive_format": "tar.gz",
-      "backend": "vulkan",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
-      "cpu_features": [],
-      "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "3fd39ac9d86e90bac606a9cb11cdfbcfb5d26b7fdfb54e33848c74af447a8ae8",
-      "features": [
-        "chat",
-        "completions"
-      ],
-      "formats": [
-        "gguf"
-      ],
-      "glibc_min": "2.38",
-      "linkage": "prebuilt-upstream",
-      "mode": "prebuilt",
-      "name": "llama.cpp",
-      "os": "linux",
-      "provenance": {
-        "recipe_sha256": "af0f8997464e0b87029b6de7bd85b6b79d3d3a81c1181a9bd33aa18918062ce3"
-      },
-      "recipe_revision": 1,
-      "sha256": "0981a8a14a6c992f9e3fed117bc234e56fa6a72b2b6694dd946dbb4def86fecc",
-      "size": 24991360,
-      "supported_architectures": null,
-      "upstream_version": "b13758",
-      "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-vulkan-arm64.tar.gz"
-      ],
-      "variant": "prebuilt-vulkan-aarch64-b13758",
       "vulkan": {
         "loader_discovery": "linked",
         "min_api_version": "1.2.0"
@@ -3703,14 +3543,14 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "vulkan",
-      "commit": "126f6a93c9b2d0350522780dc2dd9430c2822c9c",
+      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13751/llama-server",
-      "executable_sha256": "5009a396edc1d73711f5a154f4304fb8cef72e79069ef203b98987348e100863",
+      "executable_path": "llama-b13792/llama-server",
+      "executable_sha256": "39a2baef71150f839a6e74c37d136104664bda26737d1b1bb8352e68c201004b",
       "features": [
         "chat",
         "completions"
@@ -3718,23 +3558,23 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "e2d171cac6cca6b138ac7f2cd738fb3298c5e58f2387d7d25a76e738cad71528"
+        "recipe_sha256": "6d90a1b6d58fa203f6307bb5cdd3c7cf1a786293938a5807219c7c3fcd725eb1"
       },
       "recipe_revision": 1,
-      "sha256": "a503a4882ad27bff381b087f2a724fb8979d8e25a5366f31b9af992a1b564ee6",
-      "size": 29544477,
+      "sha256": "9e1428da6f78922ebd55e19117c215fa3f415fd01957ac800647f5fe2b900ad5",
+      "size": 28481597,
       "supported_architectures": null,
-      "upstream_version": "b13751",
+      "upstream_version": "b13792",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13751/llama-b13751-bin-ubuntu-vulkan-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-vulkan-arm64.tar.gz"
       ],
-      "variant": "prebuilt-vulkan-b13751",
+      "variant": "prebuilt-vulkan-aarch64-b13792",
       "vulkan": {
         "loader_discovery": "linked",
         "min_api_version": "1.2.0"
@@ -3743,14 +3583,14 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "vulkan",
-      "commit": "7bda1fc7d53a33c32e48bb8c7b800ef1b99ef9df",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13753/llama-server",
-      "executable_sha256": "6ccd7db525e2f33a4187330a41d72fd4f1fe3391c549e94aba7a5bb1f1b83147",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "b613bab46e9dc5dcb7ede0c7f5f85809709614852e7eca762fadfe6ec626c0d3",
       "features": [
         "chat",
         "completions"
@@ -3758,23 +3598,23 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "ab79c4f9f6e50c4cb7c417fb549babea399921e7d4a7c9b6caf03ec020c0fb89"
+        "recipe_sha256": "27159bba8cf64ea2b1d8fba3f163958939ce466fec1f036dbe9ac115a400ab2a"
       },
       "recipe_revision": 1,
-      "sha256": "16fb0b2d83668e6cbe8234087698d053b92d9be23fc35bca700b3fc8ca86a3e9",
-      "size": 29543638,
+      "sha256": "a5097bb4f808a14d33d4d760b25953375c2e5816770e46507bf2b956bc3c434c",
+      "size": 28480228,
       "supported_architectures": null,
-      "upstream_version": "b13753",
+      "upstream_version": "b13793",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13753/llama-b13753-bin-ubuntu-vulkan-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-vulkan-arm64.tar.gz"
       ],
-      "variant": "prebuilt-vulkan-b13753",
+      "variant": "prebuilt-vulkan-aarch64-b13793",
       "vulkan": {
         "loader_discovery": "linked",
         "min_api_version": "1.2.0"
@@ -3783,14 +3623,14 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "vulkan",
-      "commit": "2da0b02475e852c933bc6613ca86b9a2161440ee",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13755/llama-server",
-      "executable_sha256": "01406b3137cb9f4cfe5bc8ae185a00d520d3401dc2e469a218d92176660eb202",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "c79a23939affe0b28e9f84922cc961bffdf00fadb90b703d29cfff9bcd677683",
       "features": [
         "chat",
         "completions"
@@ -3798,23 +3638,23 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "3987b16f8a03e1c5bca965772f6b00e9848180b7ffbe464cc3e0dcf576ef0e2f"
+        "recipe_sha256": "8f346575f435bffe8c9752d9cd9eb06a8d60527274c0074910ffb262cc2de954"
       },
       "recipe_revision": 1,
-      "sha256": "9e6e8780e25fb3de06ed596064d386f99080d20deee96f1a4c229021a8118f88",
-      "size": 29543168,
+      "sha256": "2aa358c5cfac3589a8b9efb2deefe1562793daa24377cf11299013fc94d49bc9",
+      "size": 28481085,
       "supported_architectures": null,
-      "upstream_version": "b13755",
+      "upstream_version": "b13797",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13755/llama-b13755-bin-ubuntu-vulkan-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-vulkan-arm64.tar.gz"
       ],
-      "variant": "prebuilt-vulkan-b13755",
+      "variant": "prebuilt-vulkan-aarch64-b13797",
       "vulkan": {
         "loader_discovery": "linked",
         "min_api_version": "1.2.0"
@@ -3823,14 +3663,14 @@
     {
       "adapter": "llama-server",
       "adapter_version": 1,
-      "arch": "x86_64",
+      "arch": "aarch64",
       "archive_format": "tar.gz",
       "backend": "vulkan",
-      "commit": "df263f8d224348370e1c5cd0cab7cd04c863f953",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
       "cpu_features": [],
       "executable": "llama-server",
-      "executable_path": "llama-b13758/llama-server",
-      "executable_sha256": "6b1bafc92b52172218998667d10489112cb0d04bb2d621b4ad85b66d378c39bf",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "ea57c0f48ab16bac15b31e21e018d41589b3d5ca5aeaffe4b7bfd546d462eb13",
       "features": [
         "chat",
         "completions"
@@ -3838,23 +3678,23 @@
       "formats": [
         "gguf"
       ],
-      "glibc_min": "2.35",
+      "glibc_min": "2.38",
       "linkage": "prebuilt-upstream",
       "mode": "prebuilt",
       "name": "llama.cpp",
       "os": "linux",
       "provenance": {
-        "recipe_sha256": "70e486aa354a067814af8544153d59f091ec4302d669373a509207288459d1b3"
+        "recipe_sha256": "635e1160ce6f1ef558195a625fed838269790acee232c7526bd89b867f48520d"
       },
       "recipe_revision": 1,
-      "sha256": "ad0dd24423d906c9b85ccbd36f855cf2ce0d0d7df5cb6cbdd2836ff68c4531c3",
-      "size": 29564376,
+      "sha256": "b90eb38d4c6803395304b7ed2f2a472254923b3f1d6e72fa782591fed2d78801",
+      "size": 28482729,
       "supported_architectures": null,
-      "upstream_version": "b13758",
+      "upstream_version": "b13799",
       "urls": [
-        "https://github.com/ggml-org/llama.cpp/releases/download/b13758/llama-b13758-bin-ubuntu-vulkan-x64.tar.gz"
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-vulkan-arm64.tar.gz"
       ],
-      "variant": "prebuilt-vulkan-b13758",
+      "variant": "prebuilt-vulkan-aarch64-b13799",
       "vulkan": {
         "loader_discovery": "linked",
         "min_api_version": "1.2.0"
@@ -4055,6 +3895,166 @@
         "https://github.com/ggml-org/llama.cpp/releases/download/b13791/llama-b13791-bin-ubuntu-vulkan-x64.tar.gz"
       ],
       "variant": "prebuilt-vulkan-b13791",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "4ce0974e706b419540b3b3e94d08210963761654",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13792/llama-server",
+      "executable_sha256": "f4c688c5da4afb95f3f491f29ed9af8dac57cb7370815c1ccddd1b7c1b2e6ce2",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "0dd08a9294b1ec6d514aed652f52351d4adbc85d6942e8a5f41d6307856e2b2e"
+      },
+      "recipe_revision": 1,
+      "sha256": "1dd2989e86cff8376f7bfa9a037258a86c8c753703b320df6c3185f167ab847c",
+      "size": 33064020,
+      "supported_architectures": null,
+      "upstream_version": "b13792",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13792/llama-b13792-bin-ubuntu-vulkan-x64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan-b13792",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "e7cf044795a45a80a7882f2399a462ab7135e521",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13793/llama-server",
+      "executable_sha256": "a0b8d46781e81a35b0ab980a9779937a509f5d99aafcbd3eb909bf06a7401f06",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "608e039803eac5bd3ed18bca2110cdbeb977dd0466ea46d74b8703e8306bb574"
+      },
+      "recipe_revision": 1,
+      "sha256": "e6694aa8a60d19d29cb3efc112952f30d38cfb758dd1d55ac5fa32063d414897",
+      "size": 33064259,
+      "supported_architectures": null,
+      "upstream_version": "b13793",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13793/llama-b13793-bin-ubuntu-vulkan-x64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan-b13793",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13797/llama-server",
+      "executable_sha256": "b6a1464069790fc76d2a0795df8e466089b838eadd6807bbc67f3d487427059b",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "310d28a1fc60acb005fb9c75b7820c0bab1fe62a75e33589e43b9aa5088481b2"
+      },
+      "recipe_revision": 1,
+      "sha256": "f5a72df7290d9d5528a29c9ef74a6d4a8a80566e6ba2eb2b4fcf7ef53da959d4",
+      "size": 33064525,
+      "supported_architectures": null,
+      "upstream_version": "b13797",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13797/llama-b13797-bin-ubuntu-vulkan-x64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan-b13797",
+      "vulkan": {
+        "loader_discovery": "linked",
+        "min_api_version": "1.2.0"
+      }
+    },
+    {
+      "adapter": "llama-server",
+      "adapter_version": 1,
+      "arch": "x86_64",
+      "archive_format": "tar.gz",
+      "backend": "vulkan",
+      "commit": "4855beff56b2e741b77ff71b808f42189af8df03",
+      "cpu_features": [],
+      "executable": "llama-server",
+      "executable_path": "llama-b13799/llama-server",
+      "executable_sha256": "0f0dbec11687586f01f563437fb8f47766de3f138a0588487ad66457377d59d5",
+      "features": [
+        "chat",
+        "completions"
+      ],
+      "formats": [
+        "gguf"
+      ],
+      "glibc_min": "2.35",
+      "linkage": "prebuilt-upstream",
+      "mode": "prebuilt",
+      "name": "llama.cpp",
+      "os": "linux",
+      "provenance": {
+        "recipe_sha256": "2d7e8d4f67b9d36fffb488640a79e0954e28c9b203856a9ac5041fb1502435ed"
+      },
+      "recipe_revision": 1,
+      "sha256": "7d713a33399758cd4b4f8ab2dc699b94b9cae21ab6e6077612da8328528eff2a",
+      "size": 33063865,
+      "supported_architectures": null,
+      "upstream_version": "b13799",
+      "urls": [
+        "https://github.com/ggml-org/llama.cpp/releases/download/b13799/llama-b13799-bin-ubuntu-vulkan-x64.tar.gz"
+      ],
+      "variant": "prebuilt-vulkan-b13799",
       "vulkan": {
         "loader_discovery": "linked",
         "min_api_version": "1.2.0"
@@ -9010,9 +9010,9 @@
     }
   ],
   "channel": "stable",
-  "expires": "2027-01-28T05:44:04Z",
-  "published_at": "2026-12-29T05:44:04Z",
+  "expires": "2027-01-28T18:39:51Z",
+  "published_at": "2026-12-29T18:39:51Z",
   "revoked_sha256": [],
   "schema": 1,
-  "snapshot": 70
+  "snapshot": 72
 }
