@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13810/llama-b13810-bin-ubuntu-arm64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13815/llama-b13815-bin-ubuntu-arm64.tar.gz",
 ]
-sha256 = "17571bc337de55b5fed9cb158ef2a4941b4cd63e9094097d6dc6e392bde15111"
+sha256 = "0cdfc997c07bfb9beca1ce1ec54362fb06014a7a712aa81c7238ccc5784a55ab"
 archive_format = "tar.gz"
-executable_path = "llama-b13810/llama-server"
-executable_sha256 = "513796fdd21e21d0f0173b44a9cb0e1bf1ac981d46fedf735f36d76947c94943"
+executable_path = "llama-b13815/llama-server"
+executable_sha256 = "ad9539b385ff5af553b2c832074cd9efa89198394c653fdf0f0d5a6fa53d82e5"
 
 [compatibility]
 os = "linux"
@@ -27,5 +27,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13810/LICENSE",
+  "llama-b13815/LICENSE",
 ]

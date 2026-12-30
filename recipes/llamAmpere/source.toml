@@ -4,7 +4,7 @@ name = "llamAmpere"
 
 [source]
 repo = "https://github.com/JakeATX/llamAmpere.git"
-commit = "02d215076a65144024069d2246ea4d80d774cd22"
-upstream_version = "v0.9.6"
+commit = "5e4fc9cd2963e03752411f6587b4cd4368e28868"
+upstream_version = "v0.9.6.2"
 submodules = []
 dep = []
