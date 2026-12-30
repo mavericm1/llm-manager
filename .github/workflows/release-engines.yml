@@ -27,9 +27,8 @@
 #   3. assemble, sign with the isolated MINISIGN_SECRET_KEY and validate with
 #      the frozen 0B validator (registry/schema/v1/validate-registry.py)
 #      against registry/keys/*.pub — fails closed on any non-zero exit;
-#   4. publish the immutable GitHub Release engines-<channel>-s<N>
-#      (refuses to overwrite an existing tag: releases are create-once);
-#   5. update the `gh-pages` branch with exact raw bytes at
+#   4. update the gh-pages branch with exact signed bytes for the managed
+#      and native snapshots, including the native client endpoint at
 #      registry/v1/<channel>/snapshot.json and .minisig (preserving the other
 #      channel untouched) so llmmgr fetches from:
 #      https://mavericm1.github.io/llm-manager/registry/v1/<channel>/snapshot.json
@@ -42,7 +41,7 @@
 #     public key embedded in llmmgr (ARCHITECTURE.md §6 key rotation).
 #   - GitHub Pages enabled from the `gh-pages` branch (root `/`).
 
-name: release engines
+name: publish engine registry
 
 on:
   workflow_dispatch:
@@ -78,8 +77,7 @@ on:
       url_base:
         description: >-
           Comma-separated HTTPS base URLs for mode == "build" archives
-          (origin first, mirrors after). Empty = default to this repository's
-          GitHub Release download URL for the new tag.
+          already hosted externally (required for build artifacts).
         type: string
         default: ""
       ttl_days:
@@ -91,22 +89,22 @@ on:
         type: string
         default: ""
       publish_pages:
-        description: Publish signed full and native channel snapshots to the gh-pages branch
+        description: Publish signed snapshots to gh-pages (disable for a signing dry run)
         type: boolean
         default: true
 
 permissions:
-  contents: write # create immutable GitHub Release + push gh-pages branch
+  contents: write # push gh-pages branch
   actions: read # download candidate artifacts from build_run_id
 
-# Never run two releases at once; a queued run waits for the current one.
+# Never run two registry publishes at once; a queued run waits for the current one.
 concurrency:
   group: release-engines
   cancel-in-progress: false
 
 jobs:
   sign-and-release:
-    name: sign snapshot & publish engines release
+    name: sign snapshots & publish registry
     runs-on: ubuntu-latest
     environment: release-signing # restricted: protected env, isolated signing secret
     steps:
@@ -271,8 +269,7 @@ jobs:
             echo "gh-pages branch does not exist yet (first registry publish)"
           fi
 
-      # Allocate under release-engines concurrency, including releases whose
-      # Pages push failed or was intentionally disabled.
+      # Allocate from the last published snapshot under release-engines concurrency.
       - name: Resolve snapshot number
         id: number
         env:
@@ -282,18 +279,13 @@ jobs:
           set -euo pipefail
           number="$REQUESTED"
           if [[ "$number" == auto ]]; then
-            git ls-remote --tags --refs origin "refs/tags/engines-$CHANNEL-s*" > release-tags.txt
             number=$(python3 - <<'PY'
-          import json, os, re
+          import json, os
           from pathlib import Path
 
           channel = os.environ["CHANNEL"]
           prior = Path("prior-state.json")
           last = json.loads(prior.read_text())["channels"][channel]["last_snapshot"] if prior.exists() else 0
-          for line in Path("release-tags.txt").read_text().splitlines():
-              match = re.fullmatch(rf"refs/tags/engines-{channel}-s([0-9]+)", line.split()[1])
-              if match:
-                  last = max(last, int(match[1]))
           # Different signed bytes must never share a snapshot number, even
           # when a user upgrades from a native-only client on the same day.
           kinds = {json.loads(p.read_text())["linkage"] == "managed-python"
@@ -330,13 +322,9 @@ jobs:
           unset MINISIGN_SECRET_KEY
           chmod 600 "$key_file"
 
-          # URL bases for mode == "build" archives: explicit input or the
-          # new GitHub Release download URL (origin; mirrors optional).
-          if [ -n "$URL_BASE" ]; then
-            IFS=',' read -ra bases <<<"$URL_BASE"
-          else
-            bases=("https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}")
-          fi
+          # Prebuilt recipes carry upstream URLs. The signer requires explicit
+          # hosting for build archives because Pages only serves metadata.
+          IFS=',' read -ra bases <<<"$URL_BASE"
           url_args=()
           for b in "${bases[@]}"; do
             b="${b%/}"
@@ -400,34 +388,6 @@ jobs:
           elif (( ${#native[@]} )); then
             sign_snapshot "$((SNAPSHOT - 1))" "${TAG}-native.json" "${native[@]}"
           fi
-
-      - name: Publish immutable GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: engines-${{ inputs.channel }}-s${{ steps.number.outputs.snapshot }}
-          CHANNEL: ${{ inputs.channel }}
-          SNAPSHOT: ${{ steps.number.outputs.snapshot }}
-        run: |
-          set -euo pipefail
-          # Immutability: refuse to overwrite an existing release. Snapshot
-          # numbers are monotonic per channel (registry-schema.md §3); a
-          # re-publish must bump the snapshot number, never replace bytes.
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "::error::release $TAG already exists; releases are immutable — bump the snapshot number" >&2
-            exit 1
-          fi
-          assets=("${TAG}.json" "${TAG}.json.minisig")
-          if [[ -f "${TAG}-native.json" ]]; then
-            assets+=("${TAG}-native.json" "${TAG}-native.json.minisig")
-          fi
-          while IFS= read -r f; do
-            assets+=("$f")
-          done < <(find candidates -type f \( \
-            -name '*.tar.zst' -o -name '*.spdx.json' -o -name '*.artifact.json' \
-            \) | sort)
-          gh release create "$TAG" "${assets[@]}" \
-            --title "engines ${TAG}" \
-            --notes "Signed llm-manager engine snapshot ${TAG} (channel ${CHANNEL}, snapshot ${SNAPSHOT}). Verify with: minisign -V -p registry/keys/release-trusted.pub -m ${TAG}.json -x ${TAG}.json.minisig"
 
       - name: Publish static snapshot to GitHub Pages (gh-pages branch)
         if: inputs.publish_pages
