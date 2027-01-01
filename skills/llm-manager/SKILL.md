@@ -137,7 +137,7 @@ llmmgr catalog list --json
 plus the shared runtime flags `--ctx`, `--threads`, `--gpu-layers` (-1 = all,
 0 = CPU only), `--flash-attention` or `--flash-attention=false`, `--slots`, `--batch`,
 `--kv-cache-type-k`, `--kv-cache-type-v` (f32|f16|bf16|q8_0|q5_1|q5_0|q4_1|
-q4_0|iq4_nl), `--embeddings`, `--vision`, `--spec-type`, `--draft-model`,
+q4_0|iq4_nl|sjkvarn4), `--embeddings`, `--vision`, `--spec-type`, `--draft-model`,
 `--extra-arg <arg>` (repeatable). For named external engines check the
 specific options with `engine external explain` first. Arbitrary extra
 arguments, KV types and explicit flash attention off are unsupported.

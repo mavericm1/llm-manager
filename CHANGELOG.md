@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.6
+
+- Added `sjkvarn4` to the supported KV cache type options across catalog/profile forms, CLI flags, validation, and documentation.
+
 ## v0.6.5
 
 - Fixed video input discovery on `GET /v1/models` and `GET /v1/models/{id}` for supported llama.cpp and llamAmpere vision workloads. Clusters advertise video only when every eligible chat replica supports it.
