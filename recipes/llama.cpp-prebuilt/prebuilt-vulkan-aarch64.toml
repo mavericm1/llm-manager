@@ -6,12 +6,12 @@ patches = []
 
 [prebuilt]
 urls = [
-  "https://github.com/ggml-org/llama.cpp/releases/download/b13844/llama-b13844-bin-ubuntu-vulkan-arm64.tar.gz",
+  "https://github.com/ggml-org/llama.cpp/releases/download/b13876/llama-b13876-bin-ubuntu-vulkan-arm64.tar.gz",
 ]
-sha256 = "7e49416e047756faf09146b32615ca7b7e02f1d9cbd8b467737d27fac08849d4"
+sha256 = "60f056f2ec444ff6fcd7c2d9e8b0bf2a8db967150e2f3b7396af6892b708959a"
 archive_format = "tar.gz"
-executable_path = "llama-b13844/llama-server"
-executable_sha256 = "d6a62380aea61a02ce2123b8517c7e91fad98b57b7f229f0f6d94753f57737ac"
+executable_path = "llama-b13876/llama-server"
+executable_sha256 = "4d1df50f36732bdc12792f14b5d0887d593ff824c0c7cbb719188c80cd69a37f"
 
 [compatibility]
 os = "linux"
@@ -31,5 +31,5 @@ executable = "llama-server"
 adapter = "llama-server"
 adapter_version = 1
 license_files = [
-  "llama-b13844/LICENSE",
+  "llama-b13876/LICENSE",
 ]
