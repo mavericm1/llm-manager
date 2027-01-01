@@ -175,7 +175,7 @@ gpu_layers = -1             # -1 = all, 0 = CPU only, positive = layer count
 parallel_slots = 4          # int, 0 = engine default
 batch_size = 0              # int, 0 = engine default
 flash_attention = true      # true or false
-kv_cache_type_k = "q8_0"    # "" | f32 | f16 | bf16 | q8_0 | q5_1 | q5_0 | q4_1 | q4_0 | iq4_nl
+kv_cache_type_k = "q8_0"    # "" | f32 | f16 | bf16 | q8_0 | q5_1 | q5_0 | q4_1 | q4_0 | iq4_nl | sjkvarn4
 kv_cache_type_v = "q8_0"    # same vocabulary
 embeddings = false          # request an embeddings-capable workload
 vision = false              # external safetensors vision can work without mmproj

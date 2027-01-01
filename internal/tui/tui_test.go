@@ -134,6 +134,27 @@ func TestRuntimeOptionsFromForm(t *testing.T) {
 	if opts.KVCacheTypeK != "q8_0" || opts.KVCacheTypeV != "" {
 		t.Errorf("kv cache = %q/%q", opts.KVCacheTypeK, opts.KVCacheTypeV)
 	}
+	// sjkvarn4 is available in the TUI KV-cache choice list and accepted by runtimeOptionsFromForm.
+	foundSJ := false
+	for _, opt := range kvCacheTypeOptions {
+		if opt == "sjkvarn4" {
+			foundSJ = true
+			break
+		}
+	}
+	if !foundSJ {
+		t.Errorf("kvCacheTypeOptions = %v, want sjkvarn4 included", kvCacheTypeOptions)
+	}
+	sjOpts, err := runtimeOptionsFromForm(map[string]string{
+		"kv-cache-type-k": "sjkvarn4",
+		"kv-cache-type-v": "sjkvarn4",
+	}, map[string]bool{})
+	if err != nil {
+		t.Fatalf("runtimeOptionsFromForm(sjkvarn4): %v", err)
+	}
+	if sjOpts.KVCacheTypeK != "sjkvarn4" || sjOpts.KVCacheTypeV != "sjkvarn4" {
+		t.Errorf("sjkvarn4 kv cache = %q/%q", sjOpts.KVCacheTypeK, sjOpts.KVCacheTypeV)
+	}
 	if !opts.Embeddings || opts.Vision {
 		t.Errorf("bool fields = %+v", opts)
 	}

@@ -26,7 +26,7 @@ import (
 
 // kvCacheTypeOptions is the frozen KV-cache vocabulary of the CLI's
 // --kv-cache-type-k/-v flags ("default" = engine default).
-var kvCacheTypeOptions = []string{"default", "f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"}
+var kvCacheTypeOptions = []string{"default", "f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl", "sjkvarn4"}
 
 // backendOptions is the backend filter vocabulary ("(any)" = no filter).
 var backendOptions = []string{"(any)", "cpu", "cuda", "vulkan", "sycl", "rocm", "metal"}

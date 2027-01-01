@@ -142,7 +142,7 @@ description = "GPU 8k context"
 context_size = 8192
 gpu_layers = -1        # -1 = all layers, 0 = CPU only, N > 0 = N layers
 flash_attention = true
-kv_cache_type_k = "q8_0" # f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1
+kv_cache_type_k = "q8_0" # f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1, sjkvarn4
 kv_cache_type_v = "q8_0"
 parallel_slots = 2
 batch_size = 512

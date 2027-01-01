@@ -186,7 +186,7 @@ options:
   -gpu-layers value
     GPU layer offload count (-1 = all, 0 = CPU only)
   -kv-cache-type-k string
-    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; "" = engine default)
   -kv-cache-type-v string
     V-cache type (same vocabulary as --kv-cache-type-k)
   -profile string
@@ -454,7 +454,7 @@ options:
   -json
     print the benchmark record as JSON
   -kv-cache-type-k string
-    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; "" = engine default)
   -kv-cache-type-v string
     V-cache type (same vocabulary as --kv-cache-type-k)
   -llama-bench string
@@ -580,7 +580,7 @@ options:
   -gpu-layers value
     GPU layer offload count (-1 = all, 0 = CPU only)
   -kv-cache-type-k string
-    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; "" = engine default)
   -kv-cache-type-v string
     V-cache type (same vocabulary as --kv-cache-type-k)
   -no-router
@@ -643,7 +643,7 @@ options:
   -gpu-layers value
     GPU layer offload count (-1 = all, 0 = CPU only)
   -kv-cache-type-k string
-    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; "" = engine default)
   -kv-cache-type-v string
     V-cache type (same vocabulary as --kv-cache-type-k)
   -slots int
@@ -903,7 +903,7 @@ options:
   -json
     print the dry-run explanation as JSON
   -kv-cache-type-k string
-    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; "" = engine default)
+    K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; "" = engine default)
   -kv-cache-type-v string
     V-cache type (same vocabulary as --kv-cache-type-k)
   -profile string

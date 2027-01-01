@@ -42,7 +42,7 @@ func registerRuntimeFlags(fs *flag.FlagSet) *runtimeFlags {
 	fs.Var(f.flashAttention, "flash-attention", "flash attention: on/off (default: engine)")
 	f.slots = fs.Int("slots", 0, "parallel request slots (0 = engine default)")
 	f.batch = fs.Int("batch", 0, "logical batch size (0 = engine default)")
-	f.kvCacheTypeK = fs.String("kv-cache-type-k", "", "K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl; \"\" = engine default)")
+	f.kvCacheTypeK = fs.String("kv-cache-type-k", "", "K-cache type (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0, iq4_nl, sjkvarn4; \"\" = engine default)")
 	f.kvCacheTypeV = fs.String("kv-cache-type-v", "", "V-cache type (same vocabulary as --kv-cache-type-k)")
 	f.embeddings = fs.Bool("embeddings", false, "request an embeddings-capable workload")
 	f.vision = fs.Bool("vision", false, "request a vision workload (GGUF requires an mmproj member)")
