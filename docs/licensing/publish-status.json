@@ -627,303 +627,303 @@
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "seppia/prebuilt-cuda12-v0.8.6": {
+    "llamAmpere/prebuilt-cuda12-sm86-v0.9.6.6": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "seppia/prebuilt-cuda13-v0.8.6": {
+    "llama.cpp/prebuilt-cpu-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llamAmpere/prebuilt-cuda12-sm86-v0.9.6.5": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13875": {
+    "llama.cpp/prebuilt-cuda12-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13875": {
+    "llama.cpp/prebuilt-cuda13-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13875": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13875": {
+    "llama.cpp/prebuilt-metal-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13875": {
+    "llama.cpp/prebuilt-vulkan-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13875": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13894": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13875": {
+    "llama.cpp/prebuilt-cpu-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13875": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13874": {
+    "llama.cpp/prebuilt-cuda12-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13874": {
+    "llama.cpp/prebuilt-cuda13-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13874": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13874": {
+    "llama.cpp/prebuilt-metal-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13874": {
+    "llama.cpp/prebuilt-vulkan-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13874": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13893": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13874": {
+    "llama.cpp/prebuilt-cpu-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13874": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13871": {
+    "llama.cpp/prebuilt-cuda12-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13871": {
+    "llama.cpp/prebuilt-cuda13-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13871": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13871": {
+    "llama.cpp/prebuilt-metal-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13871": {
+    "llama.cpp/prebuilt-vulkan-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13871": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13888": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13871": {
+    "llama.cpp/prebuilt-cpu-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13871": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13870": {
+    "llama.cpp/prebuilt-cuda12-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13870": {
+    "llama.cpp/prebuilt-cuda13-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13870": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13870": {
+    "llama.cpp/prebuilt-metal-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13870": {
+    "llama.cpp/prebuilt-vulkan-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13870": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13887": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13870": {
+    "llama.cpp/prebuilt-cpu-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13870": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13869": {
+    "llama.cpp/prebuilt-cuda12-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13869": {
+    "llama.cpp/prebuilt-cuda13-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13869": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13869": {
+    "llama.cpp/prebuilt-metal-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13869": {
+    "llama.cpp/prebuilt-vulkan-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13869": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13886": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13869": {
+    "llama.cpp/prebuilt-cpu-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13869": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13868": {
+    "llama.cpp/prebuilt-cuda12-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13868": {
+    "llama.cpp/prebuilt-cuda13-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13868": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13868": {
+    "llama.cpp/prebuilt-metal-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13868": {
+    "llama.cpp/prebuilt-vulkan-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13868": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13885": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13868": {
+    "llama.cpp/prebuilt-cpu-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13868": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13866": {
+    "llama.cpp/prebuilt-cuda12-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13866": {
+    "llama.cpp/prebuilt-cuda13-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13866": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13866": {
+    "llama.cpp/prebuilt-metal-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13866": {
+    "llama.cpp/prebuilt-vulkan-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13866": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13884": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13866": {
+    "llama.cpp/prebuilt-cpu-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13866": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13865": {
+    "llama.cpp/prebuilt-cuda12-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13865": {
+    "llama.cpp/prebuilt-cuda13-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13865": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13865": {
+    "llama.cpp/prebuilt-metal-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13865": {
+    "llama.cpp/prebuilt-vulkan-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13865": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13883": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13865": {
+    "llama.cpp/prebuilt-cpu-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13865": {
+    "llama.cpp/prebuilt-cpu-aarch64-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-b13863": {
+    "llama.cpp/prebuilt-cuda12-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cpu-aarch64-b13863": {
+    "llama.cpp/prebuilt-cuda13-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda12-b13863": {
+    "llama.cpp/prebuilt-cuda13-aarch64-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-b13863": {
+    "llama.cpp/prebuilt-metal-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-cuda13-aarch64-b13863": {
+    "llama.cpp/prebuilt-vulkan-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-metal-b13863": {
+    "llama.cpp/prebuilt-vulkan-aarch64-b13882": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-b13863": {
+    "seppia/prebuilt-cuda12-v0.8.7": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     },
-    "llama.cpp/prebuilt-vulkan-aarch64-b13863": {
+    "seppia/prebuilt-cuda13-v0.8.7": {
       "status": "PUBLISH",
       "mode": "prebuilt"
     }
