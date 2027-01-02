@@ -4,7 +4,7 @@ name = "seppia"
 
 [source]
 repo = "https://github.com/sfumato-ai/seppia.git"
-commit = "db55e62db9d27eb4e523aa94450e93458a34ffb2"
-upstream_version = "v0.8.7"
+commit = "fd672f6f204d4453afd2f50baf67507b5efaa2f0"
+upstream_version = "v0.9.0"
 submodules = []
 dep = []
